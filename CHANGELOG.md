@@ -219,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Providers use the shared call periods, Dashboard quality shows measured median duration, legacy settings links preserve query and section destinations after lazy loading, obsolete compatibility views are removed, and empty or undefined tooltip help is rejected.
+
 - AVA Bot now explains approximate license grace deadlines without hiding offline status, keeps phone-line deep links responsive within the page, and avoids repeating connection status in its header.
 
 - Audio transport status now keeps unavailable probes and version gates explicit, with the restart notice below its header and status cards and focused coverage for transport-status counts.

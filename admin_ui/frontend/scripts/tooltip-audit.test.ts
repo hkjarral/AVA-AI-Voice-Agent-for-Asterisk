@@ -52,3 +52,34 @@ it('accepts only an isolated ID-bound caption wrapper beside its single control'
  expect(auditTooltips('<div><div><label htmlFor="voice">Voice</label><HelpTooltip content="Help"/></div><TextInput id="voice"/><TextInput id="other"/></div>','fixture.tsx')).toHaveLength(1);
  expect(auditTooltips('<div><div><label htmlFor="voice">Voice</label><p>Other content</p><HelpTooltip content="Help"/></div><TextInput id="voice"/></div>','fixture.tsx')).toHaveLength(1);
 });
+
+it.each([
+ ['undefined', 'undefined'],
+ ['parenthesized undefined', '(undefined)'],
+ ['empty string', "''"],
+ ['whitespace string', "'   '"],
+ ['empty template', '``'],
+ ['whitespace template', '`   `'],
+ ['empty concatenation', "'' + ''"],
+ ['whitespace concatenation', "' ' + '' + '  '"],
+ ['parenthesized concatenation', "('' + (' ' + ''))"],
+])('rejects %s help at every supported field boundary', (_description, expression) => {
+ expect(auditTooltips(`<label>Voice<HelpTooltip content={${expression}}/><input/></label>`, 'fixture.tsx')).toHaveLength(1);
+ expect(auditTooltips(`<Field label="Voice" help={${expression}}><input/></Field>`, 'fixture.tsx')).toHaveLength(1);
+ expect(auditTooltips(`<FormField label="Voice" help={${expression}}><input/></FormField>`, 'fixture.tsx')).toHaveLength(1);
+ expect(auditTooltips(`<div><label>Voice<input/></label><HelpTooltip content={${expression}}/></div>`, 'fixture.tsx')).toHaveLength(1);
+});
+it('rejects a tooltip without a content value', () => {
+ expect(auditTooltips('<label>Voice<HelpTooltip/><input/></label>', 'fixture.tsx')).toHaveLength(1);
+ expect(auditTooltips('<div><label>Voice<input/></label><HelpTooltip/></div>', 'fixture.tsx')).toHaveLength(1);
+ expect(auditTooltips('<Field label="Voice" help><input/></Field>', 'fixture.tsx')).toHaveLength(1);
+});
+it.each([
+ '<label>Voice<HelpTooltip content={voiceHelp}/><input/></label>',
+ '<Field label="Voice" help={getHelp(field)}><input/></Field>',
+ '<label>Voice<HelpTooltip content={prefix + " voice"}/><input/></label>',
+ '<FormField label="Voice" help={"Select " + "the voice."}><input/></FormField>',
+ '<div><label>Voice<input/></label><HelpTooltip content={dynamicHelp}/></div>',
+])('preserves meaningful static and legitimate dynamic help: %s', source => {
+ expect(auditTooltips(source, 'fixture.tsx')).toEqual([]);
+});

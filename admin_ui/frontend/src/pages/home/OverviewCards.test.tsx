@@ -4,9 +4,9 @@ import '@testing-library/jest-dom/vitest';
 import { render as renderBase, screen, within, fireEvent } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { OverviewCards } from './OverviewCards';
-import type { Overview } from './types';
+import {parseOverviewHistory,type Overview} from './types';
 const render=(ui:Parameters<typeof renderBase>[0],options?:Parameters<typeof renderBase>[1])=>renderBase(<MemoryRouter>{ui}</MemoryRouter>,options);
-const fixture: Overview = { window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:21,outcomes:{completed:6,transferred:5,abandoned:4,no_response:3,failed:2,unknown:1},duration:{average_seconds:90,sample_calls:20,denominator:'Recorded durations'},latency:{median_ms:260,sample_calls:4,sample_turns:8,coverage:'pipeline_calls_only',definition:'Processing start to first audio'},recent_calls:[]},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[{since:'2026-01-01T23:59:00Z',calls:2}]},agents:{state:'ready',enabled:4,disabled:2,total:6,issues:1,rows:[]}};
+const fixture: Overview = { window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:21,outcomes:{completed:6,transferred:5,abandoned:4,no_response:3,failed:2,unknown:1},duration:{average_seconds:90,median_seconds:30,sample_calls:20,denominator:'Recorded durations'},latency:{median_ms:260,sample_calls:4,sample_turns:8,coverage:'pipeline_calls_only',definition:'Processing start to first audio'},recent_calls:[]},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[{since:'2026-01-01T23:59:00Z',calls:2}]},agents:{state:'ready',enabled:4,disabled:2,total:6,issues:1,rows:[]}};
 it('uses all six recorded outcomes and honest pipeline coverage with independent duration samples',()=>{
  render(<OverviewCards data={fixture} activeCalls={0} observedAt={fixture.observed_at} minutes={5} setMinutes={()=>{}}/>);
  const outcomes=screen.getByRole('region',{name:'Call outcomes'});for(const label of ['Completed','Transferred','Abandoned','No response','Failed','Unknown']) expect(within(outcomes).getByText(label)).toBeVisible();
@@ -17,10 +17,36 @@ it('shows unavailable rather than zero or retained active counts and separates f
  expect(within(screen.getByRole('region',{name:'Calls'})).getByText('Unavailable')).toBeVisible();expect(within(screen.getByRole('region',{name:'Agents'})).getByText('4')).toBeVisible();expect(screen.queryByText('0.26 s')).toBeNull();
 });
 it('changes only the explicitly selected arrival window',()=>{const change=vi.fn();render(<OverviewCards data={fixture} activeCalls={null} minutes={5} setMinutes={change}/>);fireEvent.click(screen.getByRole('button',{name:'30m'}));expect(change).toHaveBeenCalledWith(30);expect(screen.getByText('Call starts per minute')).toBeVisible();});
-it('rounds durations before separating minutes and seconds and labels unmeasured agent types',()=>{render(<OverviewCards data={{...fixture,history:{...fixture.history,duration:{...fixture.history.duration,average_seconds:59.9},latency:{...fixture.history.latency,median_ms:null}}}} activeCalls={null} minutes={5} setMinutes={()=>{}}/>);expect(screen.getByText('1m 0s')).toBeVisible();expect(screen.getByText('Not measured for this agent type')).toBeVisible();expect(screen.queryByText('0m 60s')).toBeNull();});
+it('rounds durations before separating minutes and seconds and labels unmeasured agent types',()=>{render(<OverviewCards data={{...fixture,history:{...fixture.history,duration:{...fixture.history.duration,median_seconds:59.9},latency:{...fixture.history.latency,median_ms:null}}}} activeCalls={null} minutes={5} setMinutes={()=>{}}/>);expect(screen.getByText('1m 0s')).toBeVisible();expect(screen.getByText('Not measured for this agent type')).toBeVisible();expect(screen.queryByText('0m 60s')).toBeNull();});
 it('keeps tooltip buttons outside paragraph wrappers',()=>{
  const {container}=render(<OverviewCards data={fixture} activeCalls={0} minutes={5} setMinutes={()=>{}}/>);
  const tooltips=container.querySelectorAll('button[aria-expanded]');
  expect(tooltips.length).toBeGreaterThan(0);
  for(const tooltip of tooltips) expect(tooltip.closest('p')).toBeNull();
+});
+
+it('renders the accepted duration median rather than the average',()=>{
+ render(<OverviewCards data={fixture} activeCalls={0} minutes={5} setMinutes={()=>{}}/>);
+ const quality=within(screen.getByRole('region',{name:'Conversation quality'}));
+ expect(quality.getByText('Median duration')).toBeVisible();
+ expect(quality.getByText('0m 30s')).toBeVisible();
+ expect(quality.queryByText('1m 30s')).toBeNull();
+ expect(quality.queryByText('Average duration')).toBeNull();
+ fireEvent.focus(quality.getByRole('button',{name:'Median duration help'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent('Median recorded call duration in this 24-hour window.');
+});
+it.each([{median:0,label:'0m 0s'},{median:null,label:'No samples yet'}])('keeps the actual duration median $median without an average fallback',({median,label})=>{
+ const data={...fixture,history:{...fixture.history,duration:{...fixture.history.duration,median_seconds:median}}};
+ render(<OverviewCards data={data} activeCalls={0} minutes={5} setMinutes={()=>{}}/>);
+ const quality=within(screen.getByRole('region',{name:'Conversation quality'}));
+ expect(quality.getByText(label)).toBeVisible();
+ expect(quality.queryByText('1m 30s')).toBeNull();
+});
+it.each([0,null,30])('accepts the nullable duration median contract value %s',median=>{
+ const data={...fixture,history:{...fixture.history,duration:{...fixture.history.duration,median_seconds:median}}};
+ expect(parseOverviewHistory(data)?.history.duration.median_seconds).toBe(median);
+});
+it.each([undefined,NaN,Infinity,-1,'30'])('rejects a missing or malformed duration median %s',median=>{
+ const data={...fixture,history:{...fixture.history,duration:{...fixture.history.duration,median_seconds:median}}};
+ expect(parseOverviewHistory(data)).toBeNull();
 });

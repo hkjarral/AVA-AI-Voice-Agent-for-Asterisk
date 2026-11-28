@@ -20,7 +20,7 @@ let data:any;
 const page=()=>render(<QueryContext.Provider value={new QueryStore()}><MemoryRouter><Home/></MemoryRouter></QueryContext.Provider>);
 beforeEach(()=>{
  vi.resetAllMocks();auth.isAdmin=true;
- data={window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:40,outcomes:{completed:27,transferred:0,abandoned:0,no_response:0,failed:13,unknown:0},duration:{average_seconds:3,sample_calls:40},latency:{median_ms:null,sample_calls:0,sample_turns:0},recent_calls:[],attention_calls:[call],attention_total:13},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[]},agents:{state:'ready',enabled:1,issues:0,disabled:1,total:2,rows:[{slug:'disabled',name:'Disabled desk',enabled:false,issues:[{code:'bad',detail:'Disabled issue',href:'/agents'}]}]}};
+ data={window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:40,outcomes:{completed:27,transferred:0,abandoned:0,no_response:0,failed:13,unknown:0},duration:{average_seconds:3,median_seconds:3,sample_calls:40},latency:{median_ms:null,sample_calls:0,sample_turns:0},recent_calls:[],attention_calls:[call],attention_total:13},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[]},agents:{state:'ready',enabled:1,issues:0,disabled:1,total:2,rows:[{slug:'disabled',name:'Disabled desk',enabled:false,issues:[{code:'bad',detail:'Disabled issue',href:'/agents'}]}]}};
  vi.mocked(axios.get).mockImplementation(async url=>{
   if(String(url).startsWith('/api/home/overview'))return {data};
   if(url==='/api/alerts?limit=6')return {data:{alerts:[info,warning],attention:info}};

@@ -101,7 +101,7 @@ const ProvidersPage: React.FC = () => {
     useEffect(()=>{
       let current=true;
       setSummary(null);setCost(null);setSummaryUnavailable(false);setCostUnavailable(false);
-      axios.get('/api/calls/summary/by-provider',{params:{period:period==='today'?'all':period,...(period==='today'?{start_date:new Date().toISOString().slice(0,10)}:{})}}).then(({data})=>{if(current)setSummary(data);}).catch(()=>{if(current)setSummaryUnavailable(true);});
+      axios.get('/api/calls/summary/by-provider',{params:{period}}).then(({data})=>{if(current)setSummary(data);}).catch(()=>{if(current)setSummaryUnavailable(true);});
       axios.get('/api/providers/cost-estimate',{params:{period,tab:activeTab}}).then(({data})=>{if(current)setCost(data);}).catch(()=>{if(current)setCostUnavailable(true);});
       return ()=>{current=false;};
     },[period,activeTab]);
@@ -1113,7 +1113,7 @@ const ProvidersPage: React.FC = () => {
             {!editingProvider && !assistantDocument && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
 
             <TabStrip tabs={[{id:'full',label:'Full agents'},{id:'modular',label:'Modular providers'}]}/>
-            <div className="flex flex-wrap items-center gap-2"><Field className="flex items-center gap-2 text-sm" label="Period" help="Call and latency totals use this period. Today starts at midnight UTC. Health always describes the last 24 hours."><Select aria-label="Period" value={period} onChange={event=>setPeriod(event.target.value)}><option value="all">All</option><option value="today">Today</option><option value="7d">7d</option><option value="30d">30d</option></Select></Field></div>
+            <div className="flex flex-wrap items-center gap-2"><Field className="flex items-center gap-2 text-sm" label="Period" help="Call and latency totals use this period. Health always describes the last 24 hours."><Select aria-label="Period" value={period} onChange={event=>setPeriod(event.target.value)}><option value="7d">7d</option><option value="15d">15d</option><option value="30d">30d</option><option value="all">All</option></Select></Field></div>
             <ProviderOverview tab={activeTab} entries={scopedEntries} config={config} health={providerHealth} healthUnavailable={providerHealthUnavailable} summary={summary} summaryUnavailable={summaryUnavailable} cost={cost} costUnavailable={costUnavailable} onAttention={()=>setStatusFilter('attention')}/>
             <div className="flex flex-wrap items-center gap-3">
              <Field className="flex items-center gap-2 text-sm" label="Type" help="Filter the selected tab by full agents or component capability."><Select aria-label="Type" value={typeFilter} onChange={event=>setTypeFilter(event.target.value)}><option value="all">All</option><option value="full">Full agents</option><option value="stt">STT</option><option value="llm">LLM</option><option value="tts">TTS</option></Select></Field>

@@ -17,4 +17,17 @@ it('switches scoped cards and status filtering without inventing cost data',asyn
 it('opens the saved provider page with four tabs and retained hidden field state',async()=>{open('/providers/voice');await screen.findByRole('heading',{name:/voice/});expect(screen.getByRole('link',{name:'Back to Providers'})).toBeVisible();for(const name of ['Connection','Models & voice','Audio','Advanced'])expect(screen.getByRole('tab',{name})).toBeVisible();fireEvent.click(screen.getByRole('tab',{name:'Models & voice'}));const model=screen.getByRole('combobox',{name:/LLM Model/});const chosen=(model as HTMLSelectElement).options[1].value;fireEvent.change(model,{target:{value:chosen}});fireEvent.click(screen.getByRole('tab',{name:'Audio'}));expect(model).not.toBeVisible();fireEvent.click(screen.getByRole('tab',{name:'Models & voice'}));expect(model).toBeVisible();expect(model).toHaveValue(chosen);});
 it('handles unknown provider routes without creating or testing anything',async()=>{open('/providers/deleted');expect(await screen.findByRole('alert')).toHaveTextContent('Provider not found');expect(axios.post).not.toHaveBeenCalled();});
 it('keeps existing header dialogs available',async()=>{open();fireEvent.click(await screen.findByRole('button',{name:'Ask AVA settings'}));expect(await screen.findByRole('dialog',{name:'Ask AVA settings'})).toBeVisible();fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Close'}));await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());fireEvent.click(screen.getByRole('button',{name:'Manage API keys'}));expect(await screen.findByRole('dialog',{name:'Provider API keys'})).toBeVisible();});
-it('uses the shared selected period and UTC calendar start for Today',async()=>{open();const period=await screen.findByRole('combobox',{name:'Period'});fireEvent.change(period,{target:{value:'7d'}});await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary/by-provider',{params:{period:'7d'}}));expect(axios.get).toHaveBeenCalledWith('/api/providers/cost-estimate',{params:{period:'7d',tab:'full'}});fireEvent.change(period,{target:{value:'today'}});await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary/by-provider',{params:{period:'all',start_date:new Date().toISOString().slice(0,10)}}));});
+it('offers the ordered shared periods and sends each directly to the provider summary',async()=>{
+ open();
+ const period=await screen.findByRole('combobox',{name:'Period'});
+ expect(within(period).getAllByRole('option').map(option=>option.textContent)).toEqual(['7d','15d','30d','All']);
+ expect(period).toHaveValue('all');
+ for(const selected of ['7d','15d','30d','all']){
+  fireEvent.change(period,{target:{value:selected}});
+  await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary/by-provider',{params:{period:selected}}));
+  expect(axios.get).toHaveBeenCalledWith('/api/providers/cost-estimate',{params:{period:selected,tab:'full'}});
+ }
+ const summaryCalls=vi.mocked(axios.get).mock.calls.filter(([url])=>url==='/api/calls/summary/by-provider');
+ for(const [,options] of summaryCalls)expect(Object.keys(options?.params||{})).toEqual(['period']);
+ expect(screen.queryByRole('option',{name:'Today'})).toBeNull();
+});

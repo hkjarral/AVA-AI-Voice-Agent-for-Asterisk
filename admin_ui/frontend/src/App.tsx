@@ -1,3 +1,4 @@
+import { HashScroll } from './components/shell/HashScroll';
 import { CompatibilityPage, LegacySettingsRedirect } from './components/shell/CompatibilityPage';
 import React, { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
@@ -180,7 +181,7 @@ export function ApplicationRoutes() {
             <Route path="*" element={
                 <RequireAuth>
                     <AccessFrame>
-                        <RoutedPageBoundary><Suspense fallback={<PageLoader />}>
+                        <RoutedPageBoundary><Suspense fallback={<PageLoader />}><HashScroll/>
                             <Routes>
                                 {/* Setup Wizard Route (lazy) */}
                                 <Route path="/wizard" element={<Wizard />} />

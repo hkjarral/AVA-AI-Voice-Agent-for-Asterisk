@@ -66,7 +66,7 @@ export type Overview = {
     window: { since: string; until: string; hours: 24; timezone: 'UTC' }; observed_at: string;
     history: { state: 'ready' | 'unavailable' | 'forbidden'; total: number | null;
         outcomes: Record<'completed' | 'transferred' | 'abandoned' | 'no_response' | 'failed' | 'unknown', number> | null;
-        duration: { average_seconds: number | null; sample_calls: number; denominator: string };
+        duration: { average_seconds: number | null; median_seconds: number | null; sample_calls: number; denominator: string };
         latency: { median_ms: number | null; sample_calls: number; sample_turns: number; coverage: 'pipeline_calls_only'; definition: string };
         recent_calls: OverviewCall[]; attention_calls?: OverviewCall[]; attention_total?: number | null };
     arrivals: { state: 'ready' | 'unavailable' | 'forbidden'; minutes: 5 | 30; bucket_seconds: 60; buckets: { since: string; calls: number }[] };
@@ -82,7 +82,7 @@ const record = (item: unknown): item is Record<string, any> => !!item && typeof 
 const count = (item: unknown) => item === null || (typeof item === 'number' && Number.isFinite(item) && item >= 0);
 function validHistory(history: unknown): history is Overview['history'] {
     if (!record(history) || !['ready','unavailable','forbidden'].includes(history.state) || !record(history.duration) || !record(history.latency) || !Array.isArray(history.recent_calls)) return false;
-    if (!count(history.total) || !count(history.duration.average_seconds) || !count(history.duration.sample_calls) || !count(history.latency.median_ms) || !count(history.latency.sample_calls) || !count(history.latency.sample_turns)) return false;
+    if (!count(history.total) || !count(history.duration.average_seconds) || !count(history.duration.median_seconds) || !count(history.duration.sample_calls) || !count(history.latency.median_ms) || !count(history.latency.sample_calls) || !count(history.latency.sample_turns)) return false;
     if (history.state === 'ready' && (!record(history.outcomes) || !['completed','transferred','abandoned','no_response','failed','unknown'].every(key => count(history.outcomes[key])))) return false;
     const validCall = (call: unknown) => record(call) && (call.record_id === null || typeof call.record_id === 'string') && (call.start_time === null || typeof call.start_time === 'string') && count(call.duration_seconds) && typeof call.agent_name === 'string' && typeof call.outcome === 'string' && (call.caller_label === null || typeof call.caller_label === 'string');
     return history.recent_calls.every(validCall) && (history.attention_calls === undefined || (Array.isArray(history.attention_calls) && history.attention_calls.length <= 10 && history.attention_calls.every(validCall))) && (history.attention_total === undefined || count(history.attention_total));

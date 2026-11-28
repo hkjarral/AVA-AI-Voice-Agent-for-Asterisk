@@ -5,13 +5,26 @@ function auditTooltips(source, filename) {
  const failures=[];
  const name=node=>node.tagName?.getText(file);
  const opening=node=>ts.isJsxElement(node)?node.openingElement:node;
+ const staticString=expression=>{
+  if(ts.isParenthesizedExpression(expression))return staticString(expression.expression);
+  if(ts.isStringLiteral(expression)||ts.isNoSubstitutionTemplateLiteral(expression))return expression.text;
+  if(ts.isBinaryExpression(expression)&&expression.operatorToken.kind===ts.SyntaxKind.PlusToken){
+   const left=staticString(expression.left),right=staticString(expression.right);
+   if(left!==null&&right!==null)return left+right;
+  }
+  return null;
+ };
  const hasText=attribute=>{
   const value=attribute.initializer;
   if(!value)return false;
   if(ts.isStringLiteral(value))return value.text.trim().length>0;
   if(ts.isJsxExpression(value)&&value.expression){
-   if(ts.isStringLiteral(value.expression))return value.expression.text.trim().length>0;
-   return value.expression.kind!==ts.SyntaxKind.NullKeyword && value.expression.kind!==ts.SyntaxKind.FalseKeyword;
+   let expression=value.expression;
+   while(ts.isParenthesizedExpression(expression))expression=expression.expression;
+   if(expression.kind===ts.SyntaxKind.NullKeyword||expression.kind===ts.SyntaxKind.FalseKeyword||
+      (ts.isIdentifier(expression)&&expression.text==='undefined'))return false;
+   const text=staticString(expression);
+   return text===null||text.trim().length>0;
   }
   return false;
  };
@@ -54,8 +67,6 @@ function auditTooltips(source, filename) {
   if (!directCaption && !caption) return false;
   const content=attribute(tooltip,'content');
   if (!content||!hasText(content)) return false;
-  const expression=ts.isJsxExpression(content.initializer)&&content.initializer.expression;
-  if (expression && ((ts.isNoSubstitutionTemplateLiteral(expression)&&!expression.text.trim()) || (ts.isIdentifier(expression)&&expression.text==='undefined'))) return false;
   const target=attributeValue(attribute(label,'htmlFor'));
   const id=attributeValue(attribute(control,'id'));
   let inLabel=false;
