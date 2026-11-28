@@ -60,9 +60,7 @@ def test_revision_viewer_reads_old_values_only_as_change_markers(tmp_path,monkey
 
 def test_status_and_engine_health_are_projected_before_response(monkeypatch):
     snapshot={'summary':{'state':'ready'},'components':{'ai_engine':{'state':'ready','details':{'prompt':NOTE}}, NOTE:{'state':'ready'}},'event_id':5}
-    monkeypatch.setattr(live_status,'_ensure_probe_loop',lambda:None)
-    monkeypatch.setattr(live_status.status_hub,'snapshot',AsyncMock(return_value=snapshot))
-    monkeypatch.setattr(live_status,'refresh_live_status',AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(live_status,'get_live_status',AsyncMock(return_value=snapshot))
     result=client(live_status.router,'/api/system').get('/api/system/live-status')
     assert result.status_code == 200 and NOTE not in result.text
     assert result.json()['components']=={'ai_engine':{'state':'ready'}}
