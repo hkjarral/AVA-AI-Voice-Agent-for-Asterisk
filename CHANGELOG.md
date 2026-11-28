@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Environment page shows a banner when saved variables are not yet in the running containers, with Show differences (names and containers only, never values) and Apply changes. Each tab has section links, Apply asks first with the containers that restart, calls in progress and expected downtime, provider key rows link to their provider page, and local LLM prompting is marked as managed on Models → Runtime.
+
+- Admin API adds `GET /api/config/env/pending`, comparing the saved `.env` with each container's running environment by hash and returning variable names, containers and change type without values.
+
 - Updates page has Check & target and Jobs tabs under a header and four cards (running version, available release with notes link, last job with its log, rollback point). Proceed and Roll back confirm first with the version change, containers that restart, calls in progress and a downtime estimate; the rollback point can be restored from its card. A running job and its live output stay visible on both tabs.
 
 - Admin API adds `GET /api/system/updates/rollback-point` (the backup from the most recent successful update and what it covers) and `GET /api/system/updates/impact` (read-only summary for the update confirm: versions, containers restarting, calls in progress, expected downtime).

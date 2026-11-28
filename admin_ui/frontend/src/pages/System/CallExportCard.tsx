@@ -122,7 +122,7 @@ export function CallExportCard({ token, env, change, secretInput, savedUrl, unsa
                 {status.last_gap_at != null && <p>Recorded gap at {timestamp(status.last_gap_at)}{gapStart && gapEnd && ` · ${gapStart} to ${gapEnd}`}</p>}
             </>}
         </div>
-        <div className="mt-5 border-t border-border pt-4">
+        <div id="env-backfill" className="mt-5 border-t border-border pt-4">
             <h3 className="mb-2 font-semibold">Backfill call history</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
                 <FormInput label="From (UTC)" type="datetime-local" step="0.001" value={since} onChange={event => setSince(event.target.value)} />

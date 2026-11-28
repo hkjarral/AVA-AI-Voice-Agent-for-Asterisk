@@ -96,7 +96,7 @@ it('routes each former Environment setting to its single editor and preserves un
     }
     expect(screen.getByLabelText('Media Directory')).toHaveValue('/media-test');
     expect(screen.getByLabelText('Log Level')).toBeEnabled();
-    fireEvent.click(screen.getByRole('button',{name:'System'}));
+    fireEvent.click(screen.getByRole('tab',{name:'System'}));
     expect(await screen.findByLabelText('TZ')).toHaveValue('UTC');
     for(const key of Object.keys(sharedKeys)) expect(screen.queryByLabelText(key)).toBeNull();
     window.history.replaceState(null,'','/env');
@@ -111,7 +111,7 @@ it('keeps local model format and preamble read-only on Environment, where the ba
     const base=await screen.findByRole('textbox',{name:'System Prompt'});
     expect(base).toHaveValue('Model base instruction');
     for (const [label,value] of [['Chat Format','custom-format'],['Voice Preamble','Keep it concise.']]) {
-        expect(screen.getByRole('link',{name:label+' — Managed on LLM Defaults'})).toHaveAttribute('href','/llm');
+        expect(screen.getByRole('link',{name:label+' — Managed on Models → Runtime'})).toHaveAttribute('href','/models?tab=runtime');
         expect(screen.getByText(value)).toBeVisible();
         expect(screen.queryByLabelText(label)).toBeNull();
     }
