@@ -35,6 +35,7 @@ export function conversationQualityCard({
         subLabel,
         action,
         figures,
+        figureColumns: figures.length === 3 ? 3 : figures.length === 2 ? 2 : undefined,
         beforeFigures: (
             <>
                 <div className="mt-3 text-xs text-muted-foreground">
