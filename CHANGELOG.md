@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Restart confirmations explain which calls the calls-in-progress figure includes.
+
 - Settings drafts can explicitly preserve URL tab and section navigation without bypassing resource, query, unload or save guards; provider and pipeline editors opt in. Shared settings pages support workflow-specific description copy.
 
 - Upgrade verification now clears call-history filters, selects All time, and compares the current unfiltered footer total with the saved database count.
