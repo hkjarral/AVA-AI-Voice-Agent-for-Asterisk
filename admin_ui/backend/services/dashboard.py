@@ -318,8 +318,8 @@ def topology_catalog():
 _HISTORY_BUDGET_SECONDS=2.0
 _LATENCY_BUDGET_SECONDS=1.0
 WINDOWS={'24h':24,'7d':168,'30d':720,'all':None}
-# Calls card span in minutes and its bucket width in seconds.
-CALLS_WINDOWS={'30m':(30,60),'1h':(60,120),'3h':(180,300),'6h':(360,600),'12h':(720,1800),'24h':(1440,3600)}
+# Calls card span in minutes; its sparkline always has 60 buckets.
+CALLS_WINDOWS={'30m':30,'1h':60,'3h':180,'6h':360,'12h':720,'24h':1440}
 
 
 def _window_filter(since,until):
@@ -442,7 +442,7 @@ def overview(principal, minutes=5, *, now=None, section='all', window='24h', cal
     if calls_window is None:
         if minutes not in (5,30): raise ValueError('Arrivals window must be 5 or 30 minutes')
         bucket_seconds=60
-    elif calls_window in CALLS_WINDOWS: minutes,bucket_seconds=CALLS_WINDOWS[calls_window]
+    elif calls_window in CALLS_WINDOWS: minutes=CALLS_WINDOWS[calls_window]; bucket_seconds=minutes
     else: raise ValueError('Unknown Calls window')
     until=(now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
     hours=WINDOWS[window]
@@ -473,7 +473,6 @@ def overview(principal, minutes=5, *, now=None, section='all', window='24h', cal
              'duration':{'average_seconds':None,'median_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
              'latency':{'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION},'recent_calls':[],'attention_calls':[],'attention_total':None}
     arrivals={'state':state,'minutes':minutes,'bucket_seconds':bucket_seconds,'buckets':[]}
-    if calls_window is not None: arrivals['calls_window']=calls_window
     periods=None
     if principal.has('calls.read'):
         try:
