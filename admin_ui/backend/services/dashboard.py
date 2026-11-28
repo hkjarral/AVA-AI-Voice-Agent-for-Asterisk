@@ -22,7 +22,7 @@ from src.utils.voice_catalog import full_agent_kind
 OUTCOMES = ('completed','transferred','abandoned','no_response','failed','unknown')
 ROLES = ('stt','llm','tts')
 DURATION_DENOMINATOR = 'Ordinary call records with a finite non-negative numeric duration in this window'
-LATENCY_DEFINITION = 'AVA caller-turn processing to first reply audio; observed modular pipeline turns only'
+LATENCY_DEFINITION = 'AVA caller-turn processing to first reply audio; median of recorded turns, or the stored per-call average for calls recorded before 8.0'
 _KEYS = {'deepgram':'DEEPGRAM_API_KEY','openai':'OPENAI_API_KEY','openai_realtime':'OPENAI_API_KEY',
          'google':'GOOGLE_API_KEY','google_live':'GOOGLE_API_KEY','grok':'XAI_API_KEY',
          'elevenlabs':'ELEVENLABS_API_KEY','elevenlabs_agent':'ELEVENLABS_API_KEY','minimax':'MINIMAX_API_KEY',
