@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Outbound read endpoints expose global queue and campaign summaries, exact attention/outcome filters, and VICIdial summary/login availability using the engine’s existing calling-window rules.
+
 - Read-only call-history summaries provide period and agent rollups, median timing, hang-up classifications, recording availability and transcript/note search without exposing protected call content to summary-only accounts.
 - Admin diagnostics add container/host readings, update impact and rollback information, saved-versus-running environment/transport/VAD status, knowledge counts and provider cost-availability metadata.
 
