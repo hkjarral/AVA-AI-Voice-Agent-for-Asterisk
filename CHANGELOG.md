@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Docker page shows one Services table with image build date, health, uptime, live CPU and memory, restart count and last exit reason (including out-of-memory), a per-container Logs link, and cards for containers, Docker disk, host CPU/RAM/disk and engine pairing. Restart and clean actions confirm first and show the calls a restart would drop; the separate disk-usage tab is gone.
+
+- Admin API `GET /api/system/docker/overview` returns host figures, calls in progress, the running release and per-container state, health, restart count, last exit and Docker stats in one request, without environment variables, mounts or labels.
+
 - Admin document previews pin the XML parser version that preserves Word namespaces during DOCX conversion.
 
 - Admin navigation now groups configuration pages consistently, keeps Users & Roles and legacy recording deep links available, keeps legacy settings URLs working, and defaults new browser sessions to the light theme. Shared headers, metric cards, tabs, section links, settings layouts and impact confirmations provide consistent page chrome, with a baseline-aware check for missing field help.
