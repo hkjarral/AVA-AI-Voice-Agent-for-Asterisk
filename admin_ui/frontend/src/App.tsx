@@ -1,3 +1,4 @@
+import { CompatibilityPage, LegacySettingsRedirect, SetupEntry } from './components/shell/CompatibilityPage';
 import React, { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
@@ -31,14 +32,9 @@ const AgentEditorPage = lazy(() => import('./pages/AgentEditorPage'));
 const MigrationStatusPage = lazy(() => import('./pages/MigrationStatusPage'));
 const LegacyContextsRedirect = lazy(() => import('./pages/LegacyContextsRedirect'));
 const ProfilesPage = lazy(() => import('./pages/ProfilesPage'));
-const ToolsPage = lazy(() => import('./pages/ToolsPage'));
 const AvaBotPage = lazy(() => import('./pages/AvaBotPage'));
-const MCPPage = lazy(() => import('./pages/MCPPage'));
-const VADPage = lazy(() => import('./pages/Advanced/VADPage'));
 const StreamingPage = lazy(() => import('./pages/Advanced/StreamingPage'));
-const LLMPage = lazy(() => import('./pages/Advanced/LLMPage'));
 const TransportPage = lazy(() => import('./pages/Advanced/TransportPage'));
-const BargeInPage = lazy(() => import('./pages/Advanced/BargeInPage'));
 const ChangeHistoryPage = lazy(() => import('./pages/System/ChangeHistoryPage'));
 const ReportsPanel = lazy(() => import('./components/avabot/ReportsPanel'));
 const MyChatPanel = lazy(() => import('./components/account/MyChatPanel'));
@@ -50,7 +46,6 @@ const Wizard = lazy(() => import('./pages/Wizard'));
 const RawYamlPage = lazy(() => import('./pages/Advanced/RawYamlPage'));
 const LogsPage = lazy(() => import('./pages/System/LogsPage'));
 const TerminalPage = lazy(() => import('./pages/System/TerminalPage'));
-const ModelsPage = lazy(() => import('./pages/System/ModelsPage'));
 const UpdatesPage = lazy(() => import('./pages/System/UpdatesPage'));
 const AsteriskPage = lazy(() => import('./pages/System/AsteriskPage'));
 
@@ -187,6 +182,7 @@ export function ApplicationRoutes() {
                             <Routes>
                                 {/* Setup Wizard Route (lazy) */}
                                 <Route path="/wizard" element={<Wizard />} />
+                                <Route path="/setup" element={<SetupEntry />} />
 
                                 <Route path="/" element={isAdmin ? <Dashboard /> : <ViewerOverview page="Dashboard" />} />
                                 <Route path="/history" element={<CallHistoryPage />} />
@@ -203,16 +199,16 @@ export function ApplicationRoutes() {
                                 <Route path="/agents/migration" element={<MigrationStatusPage />} />
                                 <Route path="/contexts" element={<LegacyContextsRedirect />} />
                                 <Route path="/profiles" element={<ProfilesPage />} />
-                                <Route path="/tools" element={<ToolsPage />} />
-                                <Route path="/mcp" element={<MCPPage />} />
+                                <Route path="/tools" element={<CompatibilityPage page="tools"/>} />
+                                <Route path="/mcp" element={<LegacySettingsRedirect to="/tools?tab=mcp"/>} />
                                 <Route path="/ava-bot" element={<AvaBotPage named={user?.is_recovery === false} capabilities={capabilities} />} />
 
                                 {/* Advanced Settings */}
-                                <Route path="/vad" element={<VADPage />} />
+                                <Route path="/vad" element={<CompatibilityPage page="vad"/>} />
                                 <Route path="/streaming" element={<StreamingPage />} />
-                                <Route path="/llm" element={<LLMPage />} />
+                                <Route path="/llm" element={<LegacySettingsRedirect to="/models#runtime"/>} />
                                 <Route path="/transport" element={<TransportPage />} />
-                                <Route path="/barge-in" element={<BargeInPage />} />
+                                <Route path="/barge-in" element={<LegacySettingsRedirect to="/vad#barge-in"/>} />
                                 <Route path="/yaml" element={<RawYamlPage />} />
 
                                 {/* System Management */}
@@ -225,7 +221,7 @@ export function ApplicationRoutes() {
                                 <Route path="/asterisk" element={<AsteriskPage key={user?.username} isAdmin={isAdmin} />} />
                                 <Route path="/logs" element={<LogsPage />} />
                                 <Route path="/terminal" element={<TerminalPage />} />
-                                <Route path="/models" element={<ModelsPage />} />
+                                <Route path="/models" element={<CompatibilityPage page="models"/>} />
                                 <Route path="/updates" element={<UpdatesPage />} />
 
                                 {/* Help */}

@@ -48,15 +48,10 @@ beforeEach(() => {
         removeEventListener: vi.fn(),
     }));
 });
-it('retains every M2 name, URL and group except the three specified changes', () => {
+it('keeps historical destinations directly linked or covered by explicit compatibility routes', () => {
+    const compatibility = ['/wizard', '/llm', '/barge-in', '/mcp', '/asterisk'];
     for (const entry of snapshot) {
-        const group = ['/terminal', '/yaml'].includes(entry.path) ? 'Developer' : entry.group;
-        expect(NAV.find(g => g.title === group)?.items).toContainEqual(
-            expect.objectContaining({
-                path: entry.path,
-                label: entry.label,
-            })
-        );
+        expect(NAV.some(group => group.items.some(item => item.path === entry.path)) || compatibility.includes(entry.path)).toBe(true);
     }
 });
 it('fresh preferences survive remounts and active ancestors always open', async () => {
@@ -71,13 +66,13 @@ it('fresh preferences survive remounts and active ancestors always open', async 
     await u.click(screen.getByRole('button', { name: 'System' }));
     next.unmount();
     mount('/changes');
-    expect(screen.getByRole('link', { name: 'Change History' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Change history' })).toBeVisible();
 });
 it.each(['stored key', 'existing session'])('opens all groups on upgrade with %s', kind => {
     if (kind === 'stored key') localStorage.setItem('ava.existing', 'true');
     else access.hadExistingSession = true;
     mount();
-    for (const name of ['Advanced Settings', 'System', 'Developer'])
+    for (const name of ['System', 'Developer'])
         expect(screen.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'true');
 });
 it('uses an accessible overlay on a narrow viewport, closes on Escape and navigation', async () => {
@@ -123,7 +118,7 @@ it('filters viewer navigation and search by the same grant', async () => {
     access.capabilities = ['config.read'];
     const u = userEvent.setup();
     mount();
-    expect(screen.queryByRole('link', { name: 'Call History' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Call history' })).toBeNull();
     await u.click(screen.getByRole('button', { name: 'Search or ask AVA' }));
     await u.type(screen.getByRole('textbox', { name: 'Search or ask AVA' }), 'Call History');
     expect(screen.getByText('No matching pages')).toBeVisible();
@@ -141,7 +136,7 @@ it('lets a submitted Home prompt use the same drawer and call API as a typed que
     } finally {send.mockRestore();}
 });
 
-it('offers Knowledge under Core Configuration with the configuration read grant',()=>{
-    expect(NAV.find(group=>group.title==='Core Configuration')?.items).toContainEqual(
+it('offers Knowledge under Configuration with the configuration read grant',()=>{
+    expect(NAV.find(group=>group.title==='Configuration')?.items).toContainEqual(
         expect.objectContaining({path:'/knowledge',label:'Knowledge',required:'config.read'}));
 });

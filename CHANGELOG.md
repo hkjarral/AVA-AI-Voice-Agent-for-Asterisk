@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Admin navigation now groups configuration pages consistently, keeps legacy settings URLs working, and defaults new browser sessions to the light theme. Shared headers, metric cards, tabs, section links, settings layouts and impact confirmations provide consistent page chrome, with a baseline-aware check for missing field help.
+
 - The mounted access regression matrix now explicitly covers the approved configuration-read policies for the Dashboard Overview and topology read routes, including refusal of unrelated credentials.
 
 - Dashboard now shares Overview and Live Topology tabs with ordinary-call summaries, recent protected call links, and runtime-based Agent focus. The responsive map supports concurrent-call selection, scoped visibility preferences through shared controls, command-palette navigation, pause and fit controls, and explicit stale or unavailable observations while preserving existing recovery notices and restricted viewer behavior.

@@ -54,8 +54,8 @@ it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard'])(
         );
         expect(await screen.findByText("You don't have access to this page")).toBeTruthy();
         expect(screen.queryByRole('link', { name: 'Environment' })).toBeNull();
-        expect(screen.queryByRole('link', { name: 'Users & Roles' })).toBeNull();
-        expect(screen.getByRole('link', { name: 'Call History' })).toBeTruthy();
+        expect(screen.queryByRole('link', { name: 'Users' })).toBeNull();
+        expect(screen.getByRole('link', { name: 'Call history' })).toBeTruthy();
         expect(axios.get).not.toHaveBeenCalled();
     }
 );

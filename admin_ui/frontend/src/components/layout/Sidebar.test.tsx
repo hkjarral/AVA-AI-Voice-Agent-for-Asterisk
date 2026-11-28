@@ -81,7 +81,7 @@ it('links Change History as the last page in System', () => {
     fireEvent.click(screen.getByRole('button', {name:'System'}));
     const system = screen.getByRole('region', {name:'System'});
     const links = within(system).getAllByRole('link');
-    expect(links[links.length - 1]).toHaveAccessibleName('Change History');
+    expect(links[links.length - 1]).toHaveAccessibleName('Change history');
     expect(links[links.length - 1]).toHaveAttribute('href', '/changes');
 });
 
