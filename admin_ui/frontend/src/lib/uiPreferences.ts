@@ -11,7 +11,12 @@ export interface UiPreferences {
         quality_period?: DashboardPeriod;
     };
     history?: { period?: HistoryPeriod };
+    /** Shared PeriodChips choices keyed by `storageKey` (one key per page/card). */
+    periods?: Record<string, DashboardPeriod>;
 }
+type Group = 'dashboard' | 'history' | 'periods';
+const GROUPS = ['dashboard', 'history', 'periods'] as const;
+const PERIOD_KEY = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 interface Snapshot {
     preferences: UiPreferences;
     loading: boolean;
@@ -54,7 +59,7 @@ function parse(value: unknown): UiPreferences {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw Error('Invalid preferences');
     const result: Record<string, Record<string, string>> = {};
-    for (const group of ['dashboard', 'history'] as const) {
+    for (const group of GROUPS) {
         const item = (value as Record<string, unknown>)[group];
         if (item === undefined) continue;
         if (!item || typeof item !== 'object' || Array.isArray(item))
@@ -62,11 +67,16 @@ function parse(value: unknown): UiPreferences {
         const fields =
             group === 'dashboard'
                 ? (['calls_window', 'outcomes_period', 'quality_period'] as const)
-                : (['period'] as const);
+                : group === 'history'
+                  ? (['period'] as const)
+                  : Object.keys(item);
         for (const field of fields) {
             const choice = (item as Record<string, unknown>)[field];
             if (choice === undefined) continue;
-            if (typeof choice !== 'string' || !values[field].includes(choice))
+            const allowed = group === 'periods'
+                ? PERIOD_KEY.test(field) && values.outcomes_period.includes(choice as string)
+                : values[field as keyof typeof values].includes(choice as string);
+            if (typeof choice !== 'string' || !allowed)
                 throw Error('Invalid preferences');
             (result[group] ??= {})[field] = choice;
         }
@@ -79,6 +89,7 @@ function merge(before: UiPreferences, patch: UiPreferences): UiPreferences {
         ...patch,
         ...(patch.dashboard ? { dashboard: { ...before.dashboard, ...patch.dashboard } } : {}),
         ...(patch.history ? { history: { ...before.history, ...patch.history } } : {}),
+        ...(patch.periods ? { periods: { ...before.periods, ...patch.periods } } : {}),
     };
 }
 function withoutSaved(
@@ -86,10 +97,10 @@ function withoutSaved(
     saved: UiPreferences
 ): UiPreferences | undefined {
     const remaining: UiPreferences = {};
-    for (const group of ['dashboard', 'history'] as const) {
+    for (const group of GROUPS) {
         const fields = { ...unsaved?.[group] } as Record<string, string>;
         for (const key of Object.keys(saved[group] ?? {})) delete fields[key];
-        if (Object.keys(fields).length) remaining[group] = fields;
+        if (Object.keys(fields).length) (remaining as Record<Group, Record<string, string>>)[group] = fields;
     }
     return Object.keys(remaining).length ? remaining : undefined;
 }
@@ -156,7 +167,7 @@ export function useUiPreferences() {
         if (entry === noSession) return Promise.resolve(false);
         const normalized = parse(patch);
         const sequence = ++entry.nextWrite;
-        for (const group of ['dashboard', 'history'] as const) {
+        for (const group of GROUPS) {
             for (const key of Object.keys(normalized[group] ?? {}))
                 entry.versions.set(`${group}.${key}`, sequence);
         }
@@ -165,7 +176,7 @@ export function useUiPreferences() {
         const result = new Promise<boolean>(done => {
             resolve = done;
         });
-        // Each request carries only the changed fields: the server merges them atomically.
+        // Writes are queued so each request starts from the last confirmed state.
         entry.queue = entry.queue.then(async () => {
             if (session !== entry) {
                 resolve(false);
@@ -179,9 +190,15 @@ export function useUiPreferences() {
             entry.revision++;
             publish(entry, { saving: true, error: entry.unsaved ? saveError : '' });
             try {
-                const { data } = await axios.put('/api/ui/preferences', normalized, config(entry));
+                // The server merges top-level keys shallowly, so each changed group is sent whole.
+                const body: UiPreferences = {};
+                for (const group of GROUPS) {
+                    if (normalized[group])
+                        (body as Record<Group, unknown>)[group] = { ...entry.state.preferences[group], ...normalized[group] };
+                }
+                const { data } = await axios.put('/api/ui/preferences', body, config(entry));
                 const confirmed = parse(data);
-                for (const group of ['dashboard', 'history'] as const) {
+                for (const group of GROUPS) {
                     const saved = confirmed[group] as Record<string, string> | undefined;
                     if (
                         Object.entries(normalized[group] ?? {}).some(
@@ -202,13 +219,13 @@ export function useUiPreferences() {
             } catch {
                 if (session === entry) {
                     const failed: UiPreferences = {};
-                    for (const group of ['dashboard', 'history'] as const) {
+                    for (const group of GROUPS) {
                         const fields = Object.fromEntries(
                             Object.entries(normalized[group] ?? {}).filter(
                                 ([key]) => entry.versions.get(`${group}.${key}`) === sequence
                             )
                         );
-                        if (Object.keys(fields).length) failed[group] = fields;
+                        if (Object.keys(fields).length) (failed as Record<Group, Record<string, string>>)[group] = fields;
                     }
                     entry.unsaved = Object.keys(failed).length
                         ? merge(entry.unsaved ?? {}, failed)

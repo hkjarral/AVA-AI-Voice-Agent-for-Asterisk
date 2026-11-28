@@ -141,7 +141,8 @@ it('keeps an independent failed choice visible until retry confirms that patch',
     expect(result.current.preferences.dashboard).toEqual({ quality_period: '30d' });
     act(() => result.current.retry());
     await waitFor(() => expect(result.current.error).toBe(''));
-    expect(vi.mocked(axios.put).mock.calls[2][1]).toEqual({ dashboard: { outcomes_period: '7d' } });
+    // The retry carries the confirmed sibling too, so the server's shallow merge keeps it.
+    expect(vi.mocked(axios.put).mock.calls[2][1]).toEqual({ dashboard: { quality_period: '30d', outcomes_period: '7d' } });
     expect(result.current.preferences.dashboard).toEqual({
         outcomes_period: '7d',
         quality_period: '30d',
@@ -226,4 +227,21 @@ it('drops server-owned notices on reads and never includes them in preference wr
         dashboard: { outcomes_period: '24h' },
         history: { period: '7d' },
     });
+});
+it('sends each changed group whole so the server shallow merge keeps sibling card choices', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: { dashboard: { calls_window: '1h' } } });
+    vi.mocked(axios.put).mockImplementation(async (_url, body) => ({ data: body }));
+    const { result } = renderHook(() => useUiPreferences());
+    await waitFor(() => expect(result.current.preferences.dashboard?.calls_window).toBe('1h'));
+    await act(async () => {
+        await result.current.save({ dashboard: { outcomes_period: '7d' } });
+    });
+    expect(vi.mocked(axios.put).mock.calls[0][1]).toEqual({ dashboard: { calls_window: '1h', outcomes_period: '7d' } });
+    expect(result.current.preferences.dashboard).toEqual({ calls_window: '1h', outcomes_period: '7d' });
+});
+it('rejects unknown period values and malformed period keys', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: { periods: { 'agents.calls': '15d' } } });
+    const { result } = renderHook(() => useUiPreferences());
+    await waitFor(() => expect(result.current.error).not.toBe(''));
+    expect(() => result.current.save({ periods: { 'Bad Key': '7d' } })).toThrow();
 });
