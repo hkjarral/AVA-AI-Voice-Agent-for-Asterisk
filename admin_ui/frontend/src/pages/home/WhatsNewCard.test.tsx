@@ -92,3 +92,12 @@ it('requires an explicit administrator acknowledgment and disables it while busy
     expect(screen.getByRole('link', {name: 'Review your agents'})).toBeVisible();
     expect(screen.queryByRole('button', {name: 'I have reviewed the agent settings'})).toBeNull();
 });
+
+it('retains hidden items and individual done states in read-only Setup mode', () => {
+    const {acknowledgeAgents} = show({forceVisible:true, readOnly:true,
+        value:{available:true,dismissed:true,pending:{agents:false,asterisk:true,chat:false}}});
+    expect(screen.getByRole('link',{name:'Review your agents'})).toBeVisible();
+    expect(screen.getAllByLabelText('Complete')).toHaveLength(2);
+    expect(screen.queryByRole('button',{name:'I have reviewed the agent settings'})).toBeNull();
+    expect(acknowledgeAgents).not.toHaveBeenCalled();
+});

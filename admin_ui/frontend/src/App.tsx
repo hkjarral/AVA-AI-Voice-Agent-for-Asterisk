@@ -1,4 +1,4 @@
-import { CompatibilityPage, LegacySettingsRedirect, SetupEntry } from './components/shell/CompatibilityPage';
+import { CompatibilityPage, LegacySettingsRedirect } from './components/shell/CompatibilityPage';
 import React, { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
@@ -49,7 +49,7 @@ const RawYamlPage = lazy(() => import('./pages/Advanced/RawYamlPage'));
 const LogsPage = lazy(() => import('./pages/System/LogsPage'));
 const TerminalPage = lazy(() => import('./pages/System/TerminalPage'));
 const UpdatesPage = lazy(() => import('./pages/System/UpdatesPage'));
-const AsteriskPage = lazy(() => import('./pages/System/AsteriskPage'));
+const SetupPage = lazy(() => import('./pages/SetupPage'));
 
 // Loading fallback for lazy-loaded pages
 const PageLoader = () => <div aria-label="Loading page" className="min-h-32 py-4"><Skeleton lines={4}/></div>;
@@ -184,7 +184,7 @@ export function ApplicationRoutes() {
                             <Routes>
                                 {/* Setup Wizard Route (lazy) */}
                                 <Route path="/wizard" element={<Wizard />} />
-                                <Route path="/setup" element={<SetupEntry />} />
+                                <Route path="/setup" element={<SetupPage key={user?.username} />} />
 
                                 <Route path="/" element={isAdmin ? <Dashboard /> : <ViewerOverview page="Dashboard" />} />
                                 <Route path="/history" element={<CallHistoryPage />} />
@@ -224,7 +224,7 @@ export function ApplicationRoutes() {
                                     <ReportsPanel named={user?.is_recovery === false} admin={isAdmin} capabilities={capabilities}/></div>} />
                                 <Route path="/env" element={<EnvPage />} />
                                 <Route path="/docker" element={<DockerPage />} />
-                                <Route path="/asterisk" element={<AsteriskPage key={user?.username} isAdmin={isAdmin} />} />
+                                <Route path="/asterisk" element={<LegacySettingsRedirect to="/setup" />} />
                                 <Route path="/logs" element={<LogsPage />} />
                                 <Route path="/terminal" element={<TerminalPage />} />
                                 <Route path="/models" element={<CompatibilityPage page="models"/>} />

@@ -1,6 +1,6 @@
 import CuratedReads from '../../components/pbx/CuratedReads';
 import CallAvaPanel from './CallAvaPanel';
-import SetupPanel from '../../components/pbx/SetupPanel';
+import SetupPanel, {type SetupStatusControls} from '../../components/pbx/SetupPanel';
 import {ConnectionSettings} from '../../components/config/ConnectionSettings';
 import { useState, useEffect, useCallback } from 'react';
 import {
@@ -464,11 +464,11 @@ const AsteriskDiagnostics = () => {
     );
 };
 
-export default function AsteriskPage({isAdmin=false}:{isAdmin?:boolean}={}) {
+export default function AsteriskPage({isAdmin=false,statusControls,onBusyChange}:{isAdmin?:boolean;statusControls?:SetupStatusControls;onBusyChange?:(busy:boolean)=>void}={}) {
     return <div className="mx-auto max-w-5xl space-y-6 p-6">
-        <SetupPanel location="asterisk" canManage={isAdmin}/>
-        <CuratedReads canManage={isAdmin}/>
-        {isAdmin && <ConnectionSettings kind="asterisk"/>}
+        <SetupPanel location="asterisk" canManage={isAdmin} statusControls={statusControls} onBusyChange={onBusyChange}/>
+        <CuratedReads canManage={isAdmin} preservesSectionNavigation={Boolean(statusControls)}/>
+        {isAdmin && <ConnectionSettings kind="asterisk" preservesSectionNavigation={Boolean(statusControls)}/>}
         <CallAvaPanel isAdmin={isAdmin}/>
         {isAdmin && <AsteriskDiagnostics/>}
     </div>;

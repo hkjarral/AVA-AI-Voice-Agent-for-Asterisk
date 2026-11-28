@@ -1,6 +1,5 @@
 import { Suspense, lazy } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { PageHeader } from '../ui/PageHeader';
 const Models=lazy(()=>import('../../pages/System/ModelsPage'));
 const VAD=lazy(()=>import('../../pages/Advanced/VADPage'));
 const BargeIn=lazy(()=>import('../../pages/Advanced/BargeInPage'));
@@ -18,9 +17,4 @@ export function CompatibilityPage({page}: {page:'models'|'vad'|'tools'}) {
  <Link to={base} aria-current={!panel?'page':undefined}>{page==='vad'?'Voice activity detection':'Tools'}</Link>
  <Link to={page==='vad'?'/vad#barge-in':'/tools?tab=mcp'} aria-current={panel?'page':undefined}>{page==='vad'?'Barge-in':'MCP'}</Link>
  </nav><Suspense fallback={<p role="status">Loading settings…</p>}>{body}</Suspense></div>;
-}
-// Existing setup controls remain reachable from Setup.
-export function SetupEntry() {
- return <div className="space-y-6"><PageHeader title="Setup" description="Set up AVA and check your Asterisk connection."/>
- <div className="flex flex-wrap gap-4"><Link to="/wizard" className="rounded-md bg-primary px-4 py-2 text-primary-foreground">Run setup wizard</Link><Link to="/asterisk" className="rounded-md border px-4 py-2">Asterisk connection checks</Link></div></div>;
 }

@@ -108,7 +108,7 @@ function detail(key: Key, value: Observation) {
         ? `The PJSIP module is running. Its use count is ${data.use_count}.`
         : 'res_pjsip.so is not loaded.';
 }
-export default function CuratedReads({ canManage }: { canManage: boolean }) {
+export default function CuratedReads({ canManage, preservesSectionNavigation=false }: { canManage: boolean; preservesSectionNavigation?:boolean }) {
     const accepted = useRef<Settings | undefined>(undefined);
     const [installedForm, setInstalledForm] = useState('core show functions');
     const [technical, setTechnical] = useState(false);
@@ -127,6 +127,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const [message, setMessage] = useState('');
     const [results, setResults] = useState<Partial<Record<Key, Observation>>>({});
     const form = useSettingsForm<Settings>({
+        preservesSectionNavigation,
         active: canManage,
         load: async () => {
             const {data} = await axios.get<Settings>('/api/pbx/catalog/settings');
@@ -219,38 +220,38 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                                         form.setValue({...form.value!, enabled: {...choices, [group.key]: event.target.checked}})
                                     }
                                 />{' '}
-                                Enable {group.label}
+                                Enable {group.label} <HelpTooltip content="Allows this reviewed read when the display-group settings are saved." ariaLabel={`Enable ${group.label} help`}/>
                             </label>
                         )}
                         {group.key === 'installed_display' && <div className="w-full space-y-2">
-                            <label>Exact Asterisk display
+                            <label>Exact Asterisk display <HelpTooltip content="Enter the full display command. AVA checks which commands this phone system supports." ariaLabel="Exact Asterisk display help"/>
                                 <TextInput value={installedForm} maxLength={90} disabled={busy || !settings.enabled.installed_display}
                                     onChange={event=>{setInstalledForm(event.target.value); setResults(previous=>({...previous,installed_display:undefined}));}} />
                             </label>
                             <p>1. Enter the full display, such as core show functions. 2. Choose Read Other Asterisk displays. AVA checks which commands your phone system supports.</p>
                             {settings.enabled.installed_display && <label><Toggle role="checkbox" checked={technical} disabled={busy || !settings.enabled.installed_display}
-                                onChange={event=>{setTechnical(event.target.checked); setResults(previous=>({...previous,installed_display:undefined}));}} /> Include the sanitized technical output</label>}
+                                onChange={event=>{setTechnical(event.target.checked); setResults(previous=>({...previous,installed_display:undefined}));}} /> Include the sanitized technical output <HelpTooltip content="Includes sanitized operational text in the requested display. Review it before sharing." ariaLabel="Sanitized technical output help"/></label>}
                         </div>}
                         {group.key === 'applications' && <label className="w-full space-y-1">
-                            <span>One exact application name (optional)</span>
+                            <span>One exact application name (optional)</span> <HelpTooltip content="Leave blank for the registered count. Names are case-sensitive. Registration does not verify working routing or calls." ariaLabel="One exact application name (optional) help"/>
                             <TextInput aria-label="One exact application name (optional)" value={application} maxLength={64} disabled={busy || !settings.enabled.applications}
                                 onChange={event => {setApplication(event.target.value);setResults(previous => ({...previous,applications:undefined}));}} />
                             <span className="block text-sm">Leave blank for the registered count. Names are case-sensitive. Registration does not verify working routing or calls.</span>
                         </label>}
                         {group.key === 'modules'  && <label className="w-full space-y-1">
-                            <span>One exact module file (optional)</span>
+                            <span>One exact module file (optional)</span> <HelpTooltip content="Leave blank for module counts. Use one exact .so file; substring or ambiguous matches stay unknown." ariaLabel="One exact module file (optional) help"/>
                             <TextInput aria-label="One exact module file (optional)" value={module} maxLength={63} disabled={busy || !settings.enabled.modules}
                                 onChange={event => {setModule(event.target.value);setResults(previous => ({...previous,modules:undefined}));}} />
                             <span className="block text-sm">Leave blank for module counts. Use one exact .so file; substring or ambiguous matches stay unknown. The res_pjsip.so command keeps the separate PJSIP module switch below. Module names and descriptions are not shared.</span>
                         </label>}
                         {group.key === 'queues' && <label className="w-full space-y-1">
-                            <span>One exact queue (optional)</span>
+                            <span>One exact queue (optional)</span> <HelpTooltip content="Leave blank for the reviewed queue listing. Queue names are case-sensitive." ariaLabel="One exact queue (optional) help"/>
                             <TextInput aria-label="One exact queue (optional)" value={queue} maxLength={64} disabled={busy || !settings.enabled.queues}
                                 onChange={event => {setQueue(event.target.value); setResults(previous => ({...previous, queues: undefined}));}} />
                             <span className="block text-sm">Leave blank for the reviewed queue listing. Queue names are case-sensitive; only letters, digits, underscore and hyphen are supported. Other layouts remain unknown.</span>
                         </label>}
                         {group.key === 'bridge_inventory' && <label className="w-full space-y-1">
-                            <span>Bridge display</span>
+                            <span>Bridge display</span> <HelpTooltip content="Choose observed bridge memberships or listed technologies. Displayed rows do not establish a native total." ariaLabel="Bridge display help"/>
                             <Select aria-label="Bridge display" aria-describedby="bridge-display-help" value={bridgeForm} disabled={busy || !settings.enabled.bridge_inventory}
                                 onChange={event => {setBridgeForm(event.target.value);setResults(previous=>({...previous,bridge_inventory:undefined}));}}>
                                 <option value="bridge show all">Observed bridge memberships</option>
@@ -259,7 +260,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                             <span id="bridge-display-help" className="block whitespace-normal text-sm">Active bridge counts require call read permission. Both lists have no native total and report displayed rows only. Only reviewed holding-bridge and unsuspended technology layouts qualify; other output remains unknown. Names, IDs and channel details are not shared.</span>
                         </label>}
                         {group.key === 'workload' && <label className="w-full space-y-1">
-                            <span>Workload display</span>
+                            <span>Workload display</span> <HelpTooltip content="This measures task queues, not calls. It does not measure CPU use or call health." ariaLabel="Workload display help"/>
                             <Select aria-label="Workload display" value={workloadForm} disabled={busy || !settings.enabled.workload}
                                 onChange={event => {setWorkloadForm(event.target.value); setResults(previous => ({...previous, workload: undefined}));}}>
                                 <option value="core show taskprocessors">Current task queues and historical counters</option>
@@ -268,7 +269,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                             <span className="block text-sm">This measures task queues, not calls. It does not measure CPU use or call health. Unverified output remains unknown.</span>
                         </label>}
                         {group.key === 'endpoints' && <label className="w-full space-y-1">
-                            <span>Endpoint display</span>
+                            <span>Endpoint display</span> <HelpTooltip content="Active endpoint counts require call read permission. Older servers may return the compatible idle listing." ariaLabel="Endpoint display help"/>
                             <Select aria-label="Endpoint display" aria-describedby="endpoint-display-help" value={endpointSchema} disabled={busy || !settings.enabled.endpoints}
                                 onChange={event => {setEndpointSchema(event.target.value); setResults(previous => ({...previous, endpoints: undefined}));}}>
                                 <option value="2">Idle inventory (compatible)</option>
@@ -277,14 +278,14 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                             <span id="endpoint-display-help" className="block whitespace-normal text-sm">Active endpoint counts require call read permission. Only reviewed active layouts qualify. Caller, channel and dialplan details are never shared. Older servers may return the compatible idle listing.</span>
                         </label>}
                         {group.key === 'media_inventory'  && <label className="w-full space-y-1">
-                            <span>Media display</span>
+                            <span>Media display</span> <HelpTooltip content="Choose the reviewed media inventory to read from this phone system." ariaLabel="Media display help"/>
                             <Select aria-label="Media display" value={mediaForm} disabled={busy || !settings.enabled.media_inventory}
                                 onChange={event => {setMediaForm(event.target.value); setResults(previous => ({...previous, media_inventory: undefined}));}}>
                                 {mediaForms.map(form => <option key={form.command} value={form.command}>{form.label}</option>)}
                             </Select>
                         </label>}
                         {group.key === 'version' && <label className="w-full space-y-1">
-                            <span>Version display</span>
+                            <span>Version display</span> <HelpTooltip content="Choose the Asterisk or PJPROJECT version display." ariaLabel="Version display help"/>
                             <Select aria-label="Version display" value={versionForm} disabled={busy || !settings.enabled.version}
                                 onChange={event => {setVersionForm(event.target.value); setResults(previous => ({...previous, version: undefined}));}}>
                                 <option value="core show version">Asterisk</option>

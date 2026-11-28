@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
+import HelpTooltip from '../ui/HelpTooltip';
 import { Button } from '../ui';
 import {ControlSocketAccess, type SocketDetection} from './ControlSocketAccess';
 
-type Check = {
+export type Check = {
     id: string;
     title: string;
     status: string;
@@ -12,7 +13,7 @@ type Check = {
     fix: string;
 };
 type Port = { id: string; purpose: string; protocol: string; port: number; end_port?: number };
-type Report = { checks: Check[]; ports: Port[] };
+export type Report = { checks: Check[]; ports: Port[] };
 const labels: Record<string, string> = {
     pass: 'Passed',
     fail: 'Failed',
@@ -21,43 +22,44 @@ const labels: Record<string, string> = {
     not_applicable: 'Not applicable',
 };
 
-export function ConnectionCheckList({ refresh = 0, socket }: { refresh?: number; socket?: SocketDetection }) {
+export function ConnectionCheckList({ refresh = 0, socket, externalControls, onRegisterRun, onReport }: {
+    refresh?: number; socket?: SocketDetection; externalControls?: boolean;
+    onRegisterRun?: (run: () => Promise<void>) => void; onReport?: (report: Report | null) => void;
+}) {
     const [attempt, setAttempt] = useState(0);
     const [report, setReport] = useState<Report | null>(null);
     const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
-    useEffect(() => {
-        let active = true;
+    const active = useRef(true), request = useRef(0);
+    useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+    const read = useCallback(async () => {
+        const ticket = ++request.current;
         setState('loading');
-        axios
-            .get<Report>('/api/system/connection-check')
-            .then(({ data }) => {
-                if (!Array.isArray(data?.checks) || !Array.isArray(data?.ports)) throw Error();
-                if (active) {
-                    setReport(data);
-                    setState('ready');
-                }
-            })
-            .catch(() => {
-                if (active) {
-                    setReport(null);
-                    setState('error');
-                }
-            });
-        return () => {
-            active = false;
-        };
-    }, [refresh, attempt]);
+        try {
+            const {data} = await axios.get<Report>('/api/system/connection-check');
+            if (!Array.isArray(data?.checks) || !Array.isArray(data?.ports)) throw Error();
+            if (active.current && ticket === request.current) { setReport(data); setState('ready'); onReport?.(data); }
+        } catch {
+            if (active.current && ticket === request.current) { setReport(null); setState('error'); onReport?.(null); }
+        }
+    }, [onReport]);
+    useEffect(() => { void read(); }, [refresh, attempt, read]);
+    useEffect(() => { onRegisterRun?.(read); }, [onRegisterRun, read]);
+    const group = (id: string) => /dialplan|test_call|setup_journal/.test(id) ? 'Dialplan'
+        : /permission|group|selinux|history_store/.test(id) ? 'Permissions'
+        : /rtp|audiosocket|websocket|media|bind_/.test(id) ? 'Media' : 'Connection';
+    const rank = (status: string) => status === 'fail' ? 0 : status === 'unknown' || status === 'warn' ? 1 : 2;
+    const checks = externalControls ? [...(report?.checks ?? [])].sort((a,b) => rank(a.status) - rank(b.status)) : report?.checks ?? [];
     return (
         <section aria-label="Connection check" className="space-y-3 rounded-lg border bg-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-semibold">Connection check</h2>
-                <Button
+                {!externalControls && <Button
                     variant="secondary"
                     disabled={state === 'loading'}
                     onClick={() => setAttempt(n => n + 1)}
                 >
                     Run checks again
-                </Button>
+                </Button>}
             </div>
             <ControlSocketAccess result={socket}/>
             {state === 'loading' && <p role="status">Checking the connection…</p>}
@@ -70,11 +72,13 @@ export function ConnectionCheckList({ refresh = 0, socket }: { refresh?: number;
                 <>
                     {!report.checks.length && <p>No check results were returned.</p>}
                     <ul className="divide-y">
-                        {report.checks.map(check => (
+                        {checks.map((check, index) => (
                             <li key={check.id} className="space-y-1 py-2 text-sm">
+                                {externalControls && (index === 0 || group(check.id) !== group(checks[index - 1].id)) && <h3 className="pt-2 font-semibold">{group(check.id)}</h3>}
                                 <div className="flex flex-wrap justify-between gap-x-3">
                                     <strong>{check.title}</strong>
-                                    <span>{labels[check.status] ?? labels.unknown}</span>
+                                    {externalControls && <HelpTooltip content={check.source + ": " + check.detail} ariaLabel={check.title + " help"}/>}
+                                    <span className={externalControls ? "rounded-full border px-2 py-0.5 text-xs " + (check.status === "fail" ? "text-destructive" : check.status === "pass" ? "text-success" : "text-muted-foreground") : undefined}>{labels[check.status] ?? labels.unknown}</span>
                                 </div>
                                 <p>{check.detail}</p>
                                 <p className="text-muted-foreground">{check.source}</p>

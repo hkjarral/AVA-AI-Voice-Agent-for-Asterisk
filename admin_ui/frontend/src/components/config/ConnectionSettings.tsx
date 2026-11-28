@@ -10,7 +10,7 @@ import {useConfirmDialog} from '../../hooks/useConfirmDialog';
 import {envString, hasEnvValue, isSecretMarker, type EnvValue} from '../../utils/envValue';
 import {ariFields, ariStorageKey, providerKeyFields} from './connectionFields';
 
-type Props = {kind:'asterisk'|'providers'; providers?:Record<string,unknown>; buttonLabel?:string};
+type Props = {preservesSectionNavigation?:boolean;kind:'asterisk'|'providers'; providers?:Record<string,unknown>; buttonLabel?:string};
 type Draft = {saved:Record<string,EnvValue>; storage:Record<string,string>; edits:Record<string,string>};
 export function ConnectionSettings(props:Props) {
     const [open,setOpen] = useState(false);
@@ -18,11 +18,12 @@ export function ConnectionSettings(props:Props) {
         {open && <ConnectionEditor {...props} close={()=>setOpen(false)}/>}</>;
 }
 
-function ConnectionEditor({kind, providers, close}:Props & {close:()=>void}) {
+function ConnectionEditor({kind, providers, close, preservesSectionNavigation=false}:Props & {close:()=>void}) {
     const {confirm} = useConfirmDialog();
     const fields = kind === 'asterisk' ? ariFields : providerKeyFields(providers);
     const secret = (key:string,value?:EnvValue) => kind === 'providers' || key === 'ASTERISK_ARI_PASSWORD' || isSecretMarker(value);
     const form = useSettingsForm<Draft>({
+        preservesSectionNavigation,
         load: async()=>{
             const {data} = await axios.get('/api/config/env');
             if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Environment unavailable.');
@@ -55,7 +56,7 @@ function ConnectionEditor({kind, providers, close}:Props & {close:()=>void}) {
                     const saved=form.value!.saved[key];
                     const value=form.value!.edits[key] ?? saved;
                     return secret(key,saved) ? <SecretInput key={key} name={key} label={label} value={value} onChange={v=>change(key,v)}/> :
-                        <Field key={key} label={label}><TextInput name={key} type={key==='ASTERISK_ARI_PORT' ? 'number' : 'text'} value={envString(value)} placeholder={key==='ASTERISK_ARI_PORT' ? '8088' : undefined} onChange={e=>change(key,e.target.value)}/></Field>;
+                        <Field key={key} label={label} help="Saved connection value. Changes are written only when you choose Save Changes."><TextInput name={key} type={key==='ASTERISK_ARI_PORT' ? 'number' : 'text'} value={envString(value)} placeholder={key==='ASTERISK_ARI_PORT' ? '8088' : undefined} onChange={e=>change(key,e.target.value)}/></Field>;
                 })}
             </fieldset>}
     </Modal>;

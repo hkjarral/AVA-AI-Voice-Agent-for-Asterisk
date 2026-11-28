@@ -20,6 +20,7 @@ let ApplicationRoutes: typeof import('./App')['ApplicationRoutes'];
 beforeAll(async()=>{
     for (const page of new Set(Object.values(legacyRoutes))) {
         if (page==='LegacyContextsRedirect') continue;
+        if (page==='AsteriskPage') {vi.doMock('./pages/SetupPage',()=>({default:()=>createElement('output',null,'Mounted SetupPage')}));continue;}
         const path=views.find(view=>view.endsWith('/'+page+'.tsx'));
         if (!path) throw new Error('Missing baseline view '+page);
         vi.doMock(path,()=>({default:()=>createElement('output',null,'Mounted '+page)}));
@@ -28,9 +29,10 @@ beforeAll(async()=>{
 });
 function RedirectLocation(){const location=useLocation();return createElement('output',{'aria-label':'Current route'},location.pathname+location.search+location.hash);}
 it.each(Object.entries(legacyRoutes))('preserves the 7.x deep link %s',async(pattern,page)=>{
-    const view=['/mcp','/barge-in'].includes(pattern)?createElement(Fragment,null,createElement(RedirectLocation),createElement(ApplicationRoutes)):createElement(ApplicationRoutes);
+    const view=['/mcp','/barge-in','/asterisk'].includes(pattern)?createElement(Fragment,null,createElement(RedirectLocation),createElement(ApplicationRoutes)):createElement(ApplicationRoutes);
     render(createElement(MemoryRouter,{initialEntries:[pattern.replace(':slug','fixture-agent')]},view));
     if (page==='LegacyContextsRedirect') expect(await screen.findByRole('heading',{name:'Contexts were replaced by Agents'})).toBeTruthy();
+    else if(pattern==='/asterisk'){expect(await screen.findByText('Mounted SetupPage')).toBeTruthy();expect(screen.getByLabelText('Current route').textContent).toBe('/setup');}
     else if(pattern==='/mcp'){expect(await screen.findByText('Mounted ToolsPage')).toBeTruthy();expect(screen.getByLabelText('Current route').textContent).toBe('/tools?tab=mcp');}
     else if(pattern==='/barge-in'){expect(await screen.findByText('Mounted VADPage')).toBeTruthy();expect(screen.getByLabelText('Current route').textContent).toBe('/vad#barge-in');}
     else expect(await screen.findByText('Mounted '+page)).toBeTruthy();

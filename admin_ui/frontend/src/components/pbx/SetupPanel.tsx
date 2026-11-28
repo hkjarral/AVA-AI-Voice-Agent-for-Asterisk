@@ -2,14 +2,15 @@ import ReactMarkdown from 'react-markdown';
 import guidedSetup from '../../content/pbx-guided-setup.md?raw';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
+import HelpTooltip from '../ui/HelpTooltip';
 import { Button, Field, Select, TextInput, Toggle } from '../ui';
 import { AgentRouteTest } from './AgentRouteTest';
-import { ConnectionCheckList } from './ConnectionCheckList';
+import { ConnectionCheckList, type Report } from './ConnectionCheckList';
 import type { SocketDetection } from './ControlSocketAccess';
 
 type Step = { name: string; outcome: string; detail: string };
 type FileTarget = { target: string; path: string };
-type Detection = SocketDetection & { mode: string; already_connected: boolean; guidance: string; missing: string[] };
+type Detection = SocketDetection & { flavour?: string; config_dir?: string | null; mode: string; already_connected: boolean; guidance: string; missing: string[] };
 type Setup = {
     journal_damaged?: boolean;
     manual_recovery?: Recovery;
@@ -144,9 +145,13 @@ function SetupTransaction({
     onBusyChange,
     onOperation,
     targetAgent,
+    externalControls,
+    onRegisterDetection,
     systemPhone = false,
     onExtensionObserved,
 }: {
+    externalControls?: boolean;
+    onRegisterDetection?: (run: () => Promise<void>) => void;
     targetAgent?: string;
     systemPhone?: boolean;
     onExtensionObserved?: (number: string | null) => void;
@@ -258,6 +263,12 @@ function SetupTransaction({
         void read();
         onRefresh();
     }
+    useEffect(() => {
+        onRegisterDetection?.(async () => {
+            resetApproval(); setResult(null); setError(''); setDetecting(true);
+            await read();
+        });
+    }, [onRegisterDetection, read]);
     async function act(action: Action) {
         if (lock.current || (action === 'plan' && !validExtension)) return;
         const needsReplacement = preview?.plan.targets.some(target => target.needs_decision);
@@ -356,16 +367,24 @@ function SetupTransaction({
                     <h2 className="text-lg font-semibold">
                         {targetAgent ? 'Internal extension setup' : 'Asterisk setup'}
                     </h2>
-                    <Button
+                    {!externalControls && <Button
                         variant="secondary"
                         disabled={detecting || Boolean(busy)}
                         onClick={refresh}
                     >
                         Run detection again
-                    </Button>
+                    </Button>}
                 </div>
                 {error && <p role="alert">{error}</p>}
                 {detecting && <p role="status">Detecting Asterisk…</p>}
+                {externalControls && !detecting && setup?.detection && <dl aria-label="Asterisk detection" className="grid gap-3 text-sm sm:grid-cols-2">
+                    {[
+                        ['Asterisk flavour', setup.detection.flavour || 'Not detected', 'Asterisk flavour reported by the existing PBX detection.'],
+                        ['Asterisk version', setup.detection.version || 'Not detected', 'Version observed by the existing PBX detection.'],
+                        ['Configuration path', setup.detection.config_dir || 'Not checked from here', 'Configuration directory observed on the Asterisk host.'],
+                        ['Dialplan mode', setup.detection.mode, 'Existing PBX setup mode: automatic or guided; this does not prove the dialplan is loaded.'],
+                    ].map(([label, value, help]) => <div key={label}><dt className="text-muted-foreground">{label} <HelpTooltip content={help} ariaLabel={label + ' help'}/></dt><dd className="break-all font-medium">{value}</dd></div>)}
+                </dl>}
                 {!detecting && setup?.journal_damaged && (
                     <section role="alert" className="space-y-2">
                         <h3 className="font-semibold">Setup journal damaged</h3>
@@ -669,26 +688,48 @@ function SetupTransaction({
     );
 }
 
+export type SetupStatusControls = {
+    registerRun: (run: () => Promise<void>) => void;
+    onProgress: (progress: string) => void;
+    onReport: (report: Report | null) => void;
+};
+
 export default function SetupPanel({
     location,
     canManage,
     onBusyChange,
     onOperation,
-}: { location: 'wizard' | 'asterisk'; canManage: boolean } & WizardCallbacks) {
+    statusControls,
+}: { statusControls?: SetupStatusControls; location: 'wizard' | 'asterisk'; canManage: boolean } & WizardCallbacks) {
     const [revision, setRevision] = useState(0);
     const [socket, setSocket] = useState<SocketDetection>();
+    const detectionRun = useRef<() => Promise<void>>(async () => {});
+    const checksRun = useRef<() => Promise<void>>(async () => {});
+    const registerDetection = useCallback((run: () => Promise<void>) => { detectionRun.current = run; }, []);
+    const registerChecks = useCallback((run: () => Promise<void>) => { checksRun.current = run; }, []);
+    useEffect(() => {
+        if (!statusControls) return;
+        statusControls.registerRun(async () => {
+            try {
+                if (canManage) { statusControls.onProgress('Detecting Asterisk…'); await detectionRun.current(); }
+                statusControls.onProgress('Checking the connection…'); await checksRun.current();
+            } finally { statusControls.onProgress(''); }
+        });
+    }, [statusControls, canManage]);
     return (
         <div className="min-w-0 space-y-4">
             {canManage && (
                 <SetupTransaction
                     location={location}
+                    externalControls={Boolean(statusControls)}
+                    onRegisterDetection={registerDetection}
                     onBusyChange={onBusyChange}
                     onOperation={onOperation}
                     onSocketCheck={setSocket}
                     onRefresh={() => setRevision(n => n + 1)}
                 />
             )}
-            <ConnectionCheckList refresh={revision} socket={canManage ? socket : undefined} />
+            <ConnectionCheckList refresh={revision} socket={canManage ? socket : undefined} externalControls={Boolean(statusControls)} onRegisterRun={registerChecks} onReport={statusControls?.onReport} />
         </div>
     );
 }
