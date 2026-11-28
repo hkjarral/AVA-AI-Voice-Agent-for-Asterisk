@@ -33,7 +33,8 @@ const calls = (url: string) => vi.mocked(axios.get).mock.calls.filter(([path]) =
 beforeEach(() => {
     vi.resetAllMocks();
     mocks.auth = { token: 'synthetic-A', loading: false };
-    mocks.confirm.mockResolvedValue(false);
+    // Apply always confirms with its impact (S14); these tests exercise what happens after approval.
+    mocks.confirm.mockResolvedValue(true);
     window.history.replaceState(null, '', '/env#system');
     Element.prototype.scrollIntoView = vi.fn();
     readEnv = async () => ({ data: env });
@@ -171,6 +172,7 @@ describe('Environment action ownership', () => {
     });
 
     it('releases a canceled confirmation without discarding the draft', async () => {
+        mocks.confirm.mockResolvedValue(false);
         render(page());
         await flush();
         fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), { target: { value: 'off' } });
@@ -228,6 +230,7 @@ describe('Environment action ownership', () => {
         const view = render(page());
         await flush();
         fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        await vi.waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
         view.unmount();
         await act(async () => { pending.resolve({ data: { status: 'success' } }); });
         expect(axios.post).toHaveBeenCalledTimes(1);

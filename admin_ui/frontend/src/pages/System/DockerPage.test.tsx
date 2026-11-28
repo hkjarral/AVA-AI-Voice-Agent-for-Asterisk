@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { MemoryRouter } from 'react-router-dom';
 import DockerPage from './DockerPage';
 
 vi.mock('axios');
@@ -30,9 +31,9 @@ it('preserves the stale-usage warning until a current refresh succeeds', async (
         }
         return { data: url === '/api/system/docker/prune' ? { job: null } : [] };
     });
-    render(<DockerPage />);
-    await screen.findAllByText('1GB');
-    const refresh = screen.getAllByRole('button', { name: 'Refresh' })[1];
+    render(<MemoryRouter><DockerPage /></MemoryRouter>);
+    await screen.findAllByText('Build cache 1GB');
+    const refresh = screen.getByRole('button', { name: 'Refresh disk usage' });
     fireEvent.click(refresh);
     const warning = await screen.findByText('Disk usage refresh failed. Displayed values may be outdated.');
     await waitFor(() => expect(refresh).toBeEnabled());
@@ -49,7 +50,7 @@ it('keeps cleanup actions available if initial usage cannot be measured', async 
         if (url === '/api/system/docker/disk-usage') throw new Error('fixture unavailable');
         return { data: url === '/api/system/docker/prune' ? { job: null } : [] };
     });
-    render(<DockerPage />);
+    render(<MemoryRouter><DockerPage /></MemoryRouter>);
     await screen.findByText('Unable to load Docker disk usage');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Clean Unused Images' })).toBeEnabled());
     expect(screen.getByRole('button', { name: 'Clean Build Cache' })).toBeEnabled();

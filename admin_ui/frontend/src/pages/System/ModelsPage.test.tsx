@@ -9,6 +9,8 @@ import ModelsPage from './ModelsPage';
 import type { LiveStatusSnapshot } from '../../hooks/useLiveStatus';
 
 vi.mock('axios');
+// The local LLM form on the Runtime tab has its own tests.
+vi.mock('../Advanced/LLMPage', () => ({ default: () => null }));
 
 const liveStatusState = vi.hoisted(() => ({
     current: {
@@ -160,7 +162,7 @@ describe('ModelsPage Local AI status', () => {
 
         expect(screen.getByText(/Local AI Server is reachable but degraded/i)).toBeInTheDocument();
         expect(screen.queryByText(/Local AI Server is not reachable/i)).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Start Local AI Server/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^Start Local AI Server/i })).not.toBeInTheDocument();
         expect(screen.getAllByText('vosk-model-en-us-0.22').length).toBeGreaterThan(0);
         expect(screen.getAllByText('en_US-lessac-medium.onnx').length).toBeGreaterThan(0);
     });
@@ -173,14 +175,14 @@ describe('ModelsPage Local AI status', () => {
         };
         mockModelsPageApis('connected');
         const view = render(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Reachable')).toBeInTheDocument());
 
         liveStatusState.current.snapshot = {
             ...liveStatusSnapshot(), event_id: 8,
             components: { local_ai_server: { ...failed, updated_at: '2026-06-27T05:31:23Z' } },
         };
         view.rerender(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Reachable')).toBeInTheDocument());
         expect(screen.queryByText(/Local AI Server is not reachable/i)).not.toBeInTheDocument();
 
         // A new, fresh failure must still be shown; recovery is not sticky.
@@ -189,7 +191,7 @@ describe('ModelsPage Local AI status', () => {
             components: { local_ai_server: { ...failed, freshness: 'fresh', updated_at: '2026-06-27T05:31:24Z' } },
         };
         view.rerender(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Unreachable')).toBeInTheDocument());
     });
 
     it('does not hide a current outage behind stale ready status', async () => {
@@ -199,7 +201,7 @@ describe('ModelsPage Local AI status', () => {
         };
         mockModelsPageApis('error');
         render(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Unreachable')).toBeInTheDocument());
     });
 
     it('falls back to legacy health status when pushed Local AI state is unknown', async () => {
@@ -224,7 +226,7 @@ describe('ModelsPage Local AI status', () => {
         await waitFor(() => {
             expect(vi.mocked(axios.get)).toHaveBeenCalledWith('/api/system/health', expect.objectContaining({ signal: expect.any(AbortSignal) }));
         });
-        await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Unreachable')).toBeInTheDocument());
         expect(screen.getByText(/Local AI Server is not reachable/i)).toBeInTheDocument();
     });
     it.each(['/app/models/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17', '/models/custom-b'])('retains and applies explicit SenseVoice settings at %s after a failure', async path => {

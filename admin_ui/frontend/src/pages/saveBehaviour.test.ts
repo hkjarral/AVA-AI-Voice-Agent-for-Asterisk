@@ -18,7 +18,7 @@ const allowed:Record<string, readonly string[]> = {
     'pages/PipelinesPage': ['Create pipeline'],
     'pages/ProfilesPage': ['Apply Changes','Create profile'],
     'pages/ProvidersPage': ['Create provider'],
-    'pages/System/EnvPage': ['Apply Changes'],
+    'pages/System/EnvPage': ['Apply Changes','Apply changes'], // Header action and the pending-apply banner run the same apply.
     'pages/System/UsersPage': ['Create user','Save access','Save password'], // Independent account operations.
     'pages/ToolsPage': ['Apply Changes'],
 };

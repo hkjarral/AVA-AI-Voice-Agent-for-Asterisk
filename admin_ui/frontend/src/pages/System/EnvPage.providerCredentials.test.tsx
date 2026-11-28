@@ -102,7 +102,7 @@ describe('EnvPage provider credential audit', () => {
 
     it('offers Add or Replace according to server-assigned credential presence, including aliases', async () => {
         render(<MemoryRouter><EnvPage /></MemoryRouter>);
-        fireEvent.click(await screen.findByRole('button', { name: 'System' }));
+        fireEvent.click(await screen.findByRole('tab', { name: 'System' }));
         expect(screen.getByRole('button', { name: 'Replace AAVA_OUTBOUND_PBX_TYPE' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Add CUSTOM_SUPPLIER_KEY' })).toBeInTheDocument();
         window.history.replaceState(null, '', '/env');
@@ -152,7 +152,7 @@ it('keeps system log levels, time zones, ports and paths editable on Environment
     expect(await screen.findByLabelText('Log Level')).toBeEnabled();
     expect(screen.getByLabelText('Media Directory')).toHaveValue('/audio');
     expect(screen.getByLabelText('Bind Port')).toBeEnabled();
-    fireEvent.click(screen.getByRole('button',{name:'System'}));
+    fireEvent.click(screen.getByRole('tab', { name: 'System' }));
     expect(await screen.findByLabelText('TZ')).toHaveValue('UTC');
     window.history.replaceState(null,'','/env');
 });

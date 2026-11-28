@@ -3,51 +3,21 @@ import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { envStrings, isSecretMarker } from '../../utils/envValue';
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useAsyncScope } from '../../hooks/useAsyncScope';
-import { HardDrive, Download, Trash2, RefreshCw, CheckCircle2, XCircle, Loader2, Mic, Volume2, Brain, AlertTriangle, Cpu, Terminal, Settings, Play, Wrench } from 'lucide-react';
-import { Link } from 'react-router-dom';
-import { ConfigCard } from '../../components/ui/ConfigCard';
+import { RefreshCw, CheckCircle2, XCircle, Mic, Volume2, Brain, AlertTriangle, Terminal, Settings, Play } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { Pill } from '../../components/ui/Pill';
+import { CardRow, type MetricCard } from '../../components/shell/CardRow';
+import { TabStrip } from '../../components/shell/TabStrip';
+import { ModelLibrary, libraryType, type CatalogFit, type DownloadState, type InstalledModel, type ModelInfo, type ModelType } from '../../components/models/ModelLibrary';
+import LLMPage from '../Advanced/LLMPage';
+import { formatBytes } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
-
-interface ModelInfo {
-    id: string;
-    name: string;
-    description?: string;
-    language?: string;
-    region?: string;
-    backend?: string;
-    size_mb: number;
-    size_display: string;
-    model_path?: string;
-    download_url?: string;
-    config_url?: string;  // For TTS models that need JSON config
-    voice_files?: Record<string, string>;  // For Kokoro TTS voice files
-    vocoder_url?: string;  // For Matcha TTS vocoder
-    installed?: boolean;
-    quality?: string;
-    gender?: string;
-    auto_download?: boolean;  // Models that auto-download from HuggingFace on first use
-    note?: string;  // Info note about the model
-    recommended?: boolean;
-    system_recommended?: boolean;
-    recommended_ram_gb?: number;
-    tool_calling?: 'recommended' | 'experimental' | 'none' | string;
-    tool_calling_note?: string;
-    chat_format?: string;
-    source?: 'user';  // Set on community-added entries from /api/custom-models
-    expected_sha256?: string;  // Optional SHA256 for download integrity check
-}
-
-interface InstalledModel {
-    name: string;
-    path: string;
-    size_mb: number;
-    type: 'stt' | 'tts' | 'llm';
-}
 
 interface Toast {
     id: number;
@@ -149,6 +119,14 @@ interface ApplyProgressState {
 
 type ServerStatus = 'connected' | 'degraded' | 'error' | 'loading';
 
+const MODEL_TABS = [
+    { id: 'runtime', label: 'Runtime' },
+    { id: 'library', label: 'Model library' },
+    { id: 'community', label: 'Community models' },
+] as const;
+
+const headerButton = 'inline-flex h-9 items-center rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent disabled:opacity-50';
+
 const ModelsPage = () => {
     const { confirm } = useConfirmDialog();
     const liveStatus = useLiveStatus();
@@ -168,8 +146,6 @@ const ModelsPage = () => {
     const [downloadingModel, setDownloadingModel] = useState<string | null>(null);
     const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
     const [deletingModel, setDeletingModel] = useState<string | null>(null);
-    const [selectedTab, setSelectedTab] = useState<'installed' | 'stt' | 'tts' | 'llm'>('installed');
-    const [selectedRegion, setSelectedRegion] = useState<string>('all');
     const [toasts, setToasts] = useState<Toast[]>([]);
 
     // Active models state (from Local AI Server)
@@ -188,6 +164,13 @@ const ModelsPage = () => {
     const [runtimeGpu, setRuntimeGpu] = useState<RuntimeGpuStatus | null>(null);
     const [runtimeMode, setRuntimeMode] = useState<string | null>(null);
     const [applyProgress, setApplyProgress] = useState<ApplyProgressState | null>(null);
+    const [checkedAt, setCheckedAt] = useState<number | null>(null);
+    const [catalogFit, setCatalogFit] = useState<CatalogFit | null>(null);
+    const [modelDownloads, setModelDownloads] = useState<DownloadState[]>([]);
+    const [serverStats, setServerStats] = useState<{ cpu: number | null; memory: number | null; cores: number | null; calls: number | null } | null>(null);
+    const [searchParams] = useSearchParams();
+    const pageTab = MODEL_TABS.find(tab => tab.id === searchParams.get('tab'))?.id ?? 'runtime';
+    const fitType = libraryType(searchParams.get('type'));
 
     // Rebuild dialog state
     const [rebuildDialog, setRebuildDialog] = useState<{
@@ -220,6 +203,7 @@ const ModelsPage = () => {
 
     const hydrateLocalAIStatus = useCallback((details: any, status: ServerStatus) => {
         setServerStatus(status);
+        setCheckedAt(Date.now());
         setRuntimeGpu((details?.gpu || null) as RuntimeGpuStatus | null);
         setRuntimeMode((details?.config?.runtime_mode || details?.runtime_mode || null) as string | null);
         setActiveModels({
@@ -500,7 +484,7 @@ const ModelsPage = () => {
                 const res = await axios.get('/api/wizard/local/download-progress', { signal: request.signal, timeout: 15000 });
                 if (!request.isCurrent() || downloadOwner.current !== owner) return;
                 if (res.data.running) {
-                    setDownloadingModel(res.data.job_id || 'active download');
+                    setDownloadingModel(res.data.current_file || res.data.job_id || 'active download');
                     setDownloadProgress({
                         bytes_downloaded: res.data.bytes_downloaded || 0,
                         total_bytes: res.data.total_bytes || 0, percent: res.data.percent || 0,
@@ -571,49 +555,13 @@ const ModelsPage = () => {
         }
     };
 
-    const getTypeIcon = (type: string) => {
-        switch (type) {
-            case 'stt': return <Mic className="w-4 h-4" />;
-            case 'tts': return <Volume2 className="w-4 h-4" />;
-            case 'llm': return <Brain className="w-4 h-4" />;
-            default: return <HardDrive className="w-4 h-4" />;
-        }
+    const modelKey = (value: string) => {
+        const parts = (value || '').trim().split('/').filter(Boolean);
+        return (parts[parts.length - 1] || '').trim();
     };
-
-    const filterByRegion = (models: ModelInfo[]) => {
-        if (selectedRegion === 'all') return models;
-        return models.filter(m => m.region === selectedRegion);
-    };
-
-    const getUniqueRegions = () => {
-        const regions = new Set<string>();
-        [...catalog.stt, ...catalog.tts].forEach(m => {
-            if (m.region) regions.add(m.region);
-        });
-        return Array.from(regions);
-    };
-
-    const normalizeModelKey = (value: string) => {
-        const raw = (value || '').trim();
-        if (!raw) return '';
-        const parts = raw.split('/').filter(Boolean);
-        return (parts[parts.length - 1] || raw).trim();
-    };
-
     const isModelInstalled = (modelPath: string) => {
-        const key = normalizeModelKey(modelPath);
-        if (!key) return false;
-        return installedModels.some(m => normalizeModelKey(m.path) === key);
-    };
-
-    // Get friendly display name for installed model by matching against catalog
-    const getModelDisplayName = (model: InstalledModel): string => {
-        const allCatalogModels = [...catalog.stt, ...catalog.tts, ...catalog.llm];
-        const installedKey = normalizeModelKey(model.path);
-        const catalogMatch = allCatalogModels.find(cm =>
-            cm.model_path && normalizeModelKey(cm.model_path) === installedKey
-        );
-        return catalogMatch?.name || model.name;
+        const key = modelKey(modelPath);
+        return !!key && installedModels.some(m => modelKey(m.path) === key);
     };
 
     const isTruthy = (value: string | undefined | null): boolean => {
@@ -633,7 +581,6 @@ const ModelsPage = () => {
     // client-side instead of failing after the long apply flow.
     const fasterWhisperDevice = (pendingSttExtra.device || envConfig.FASTER_WHISPER_DEVICE || 'cpu').trim().toLowerCase();
     const melottsDevice = (envConfig.MELOTTS_DEVICE || 'cpu').trim().toLowerCase();
-    const gpuStatusKnown = typeof envConfig.GPU_AVAILABLE !== 'undefined';
     const runtimeGpuKnown = runtimeGpu !== null && typeof runtimeGpu.runtime_detected === 'boolean';
     const runtimeGpuDetected = runtimeGpu?.runtime_detected === true;
     const runtimeGpuUsable = runtimeGpu?.runtime_usable === true;
@@ -949,9 +896,134 @@ const ModelsPage = () => {
         }
     };
 
+
+    // B2: fit verdicts for the library type in view (also feeds Model storage free space).
+    const fetchFit = useCallback(async (type: ModelType) => {
+        try {
+            const res = await axios.get('/api/local-ai/catalog/fit', { params: { type }, timeout: 20000 });
+            if (isMounted()) setCatalogFit(res.data && Array.isArray(res.data.models) ? res.data : null);
+        } catch {
+            if (isMounted()) setCatalogFit(null);
+        }
+    }, [isMounted]);
+
+    // B2 download jobs; only model jobs are kept (bulk/script jobs carry other ids).
+    const fetchDownloads = useCallback(async () => {
+        try {
+            const res = await axios.get('/api/local-ai/downloads', { timeout: 10000 });
+            if (isMounted()) setModelDownloads(Array.isArray(res.data?.downloads) ? res.data.downloads : []);
+        } catch { /* keep the last known list */ }
+    }, [isMounted]);
+
+    // B1: local_ai_server container CPU/RAM, host cores and calls in progress.
+    const fetchServerStats = useCallback(async () => {
+        try {
+            const { data } = await axios.get('/api/system/docker/overview', { timeout: 30000 });
+            const row = (data?.containers || []).find((c: any) => c.name === 'local_ai_server');
+            if (isMounted()) setServerStats({
+                cpu: row?.stats_available ? row.cpu_percent : null, memory: row?.stats_available ? row.memory_bytes : null,
+                cores: data?.host?.cpu_count ?? null, calls: data?.calls_in_progress_known ? data.calls_in_progress : null,
+            });
+        } catch {
+            if (isMounted()) setServerStats(null);
+        }
+    }, [isMounted]);
+
+    useEffect(() => { void fetchFit(fitType); }, [fetchFit, fitType]);
+    useEffect(() => { void fetchServerStats(); }, [fetchServerStats]);
+    const downloadsActive = !!downloadingModel || modelDownloads.some(d => d.state === 'downloading' || d.state === 'queued');
+    useEffect(() => {
+        void fetchDownloads();
+        if (!downloadsActive) return;
+        const timer = every(() => { void fetchDownloads(); }, 2000);
+        return () => clearEvery(timer);
+    }, [fetchDownloads, downloadsActive, every, clearEvery]);
+
+    const refreshAll = () => { void fetchModels(); void fetchActiveModels(); void fetchFit(fitType); void fetchDownloads(); void fetchServerStats(); };
+
+    const restartLocalAI = async () => {
+        const confirmed = await confirm({
+            title: 'Restart local AI server?',
+            description: 'Local models stop until it is back; calls using local STT, LLM or TTS fail meanwhile. The container is recreated so .env changes are read again.',
+            impact: { containers: ['local_ai_server'], callsInProgress: serverStats?.calls ?? null, downtime: 'About a minute, longer while large models load' },
+            confirmText: 'Restart',
+            variant: 'destructive',
+        });
+        if (!confirmed || !isMounted()) return;
+        setRestarting(true);
+        // recreate=true so env_file (.env) changes are applied (MED-R2); a plain restart does NOT re-read .env.
+        axios.post('/api/system/containers/local_ai_server/restart?recreate=true')
+            .then(response => {
+                if (showServiceRecovery(response.data)) { setRestarting(false); return; }
+                later(() => { fetchActiveModels(); setRestarting(false); }, 5000);
+            })
+            .catch(() => setRestarting(false));
+    };
+
+    const needsBackend = (model: ModelInfo, type: ModelType) => !!model.auto_download && !model.download_url
+        && (type === 'tts' ? !isModelInstalled(model.model_path || '') : type === 'stt' && !isBackendAvailable(model.backend));
+
+    const enableBackend = (model: ModelInfo, type: ModelType) => {
+        const backend = model.backend || (type === 'tts' ? 'melotts' : 'faster_whisper');
+        const names: Record<string, string> = { faster_whisper: 'Faster Whisper', whisper_cpp: 'Whisper.cpp', melotts: 'MeloTTS', kokoro: 'Kokoro' };
+        const seconds: Record<string, number> = { whisper_cpp: 240, melotts: 300 };
+        openRebuildDialog(backend, names[backend] || model.backend || 'Backend', seconds[backend] ?? 180);
+    };
+
+    const loadedLine = (loaded: boolean | undefined, name: string) => (serverStatus === 'connected' || serverStatus === 'degraded') && loaded ? name : 'Not loaded · minimal mode';
+    const sttName = activeModels ? activeModels.stt.display || getModelName(activeModels.stt.path) : '';
+    const llmName = activeModels ? activeModels.llm.display || getModelName(activeModels.llm.path) : '';
+    const ttsName = activeModels ? activeModels.tts.display || getModelName(activeModels.tts.path) : '';
+    const activePaths = activeModels ? [activeModels.stt.path, activeModels.tts.path, activeModels.llm.path].filter(Boolean) : [];
+    const onGpu = runtimeGpuKnown ? runtimeGpuUsable : gpuDetected;
+    const device = onGpu ? 'GPU' : 'CPU';
+    const serverLabel = serverStatus === 'connected' ? 'Local AI server reachable' : serverStatus === 'degraded' ? 'Local AI server degraded' : serverStatus === 'error' ? 'Local AI server unreachable' : 'Checking local AI server';
+    const loadedFact = (label: string, loaded?: boolean) => `${label} ${activeModels && loaded ? 'loaded' : 'not loaded'}`;
+    const headerFacts = [device, gpuDetected || runtimeGpuDetected ? 'GPU' : 'no GPU', loadedFact('STT', activeModels?.stt.loaded), loadedFact('LLM', activeModels?.llm.loaded), loadedFact('TTS', activeModels?.tts.loaded)];
+    const installedCount = (type: ModelType) => installedModels.filter(m => m.type === type).length;
+    const installedMb = installedModels.reduce((sum, m) => sum + (m.size_mb || 0), 0);
+    const probe = runtimeGpuKnown
+        ? `Runtime probe: ${runtimeGpuUsable ? 'GPU usable' : 'GPU not usable'}${runtimeGpu?.source ? ` via ${runtimeGpu.source}` : ''}${runtimeGpu?.error ? ` · ${runtimeGpu.error}` : ''}`
+        : serverStatus === 'error' ? 'The server did not answer the health check.' : 'Runtime probe did not report GPU details.';
+
+    const cards: MetricCard[] = [
+        {
+            id: 'server', label: 'Server', help: 'Whether the Admin UI can reach the local AI server, from its last health check.',
+            figures: [{ value: serverStatus === 'connected' ? 'Reachable' : serverStatus === 'degraded' ? 'Degraded' : serverStatus === 'error' ? 'Unreachable' : '…', caption: 'Status', help: 'Degraded means it answers but a model or check is not healthy.' }],
+            note: <div className="space-y-1"><p>{probe}</p>{checkedAt && <p>Last check {new Date(checkedAt).toLocaleTimeString()}</p>}</div>,
+        },
+        {
+            id: 'hardware', label: 'Hardware', help: 'Where local models run and what the local AI server container uses.',
+            subLabel: `${device}${serverStats?.cores ? ` · ${serverStats.cores} cores` : ''} · ${gpuDetected || runtimeGpuDetected ? 'GPU detected' : 'no GPU detected'}`,
+            figures: [
+                { value: serverStats?.cpu != null ? `${serverStats.cpu}%` : '—', caption: 'CPU', help: 'What the local AI server container uses right now.' },
+                { value: serverStats?.memory != null ? formatBytes(serverStats.memory) : '—', caption: 'RAM', help: 'What the local AI server container uses right now.' },
+            ],
+            pills: !onGpu ? <span className="inline-flex items-center gap-1"><Pill tone="danger">LLM not recommended on CPU</Pill>
+                <HelpTooltip content="Local language models are slow without a GPU. Calls may wait several seconds per reply." ariaLabel="LLM on CPU help" /></span> : undefined,
+        },
+        {
+            id: 'loaded', label: 'Loaded models', help: 'Models ready for calls now. Change them on the Runtime tab.',
+            figures: [],
+            note: <ul className="space-y-1 text-sm text-foreground">
+                <li><span className="text-muted-foreground">STT </span>{loadedLine(activeModels?.stt.loaded, sttName)}</li>
+                <li><span className="text-muted-foreground">LLM </span>{loadedLine(activeModels?.llm.loaded, llmName)}</li>
+                <li><span className="text-muted-foreground">TTS </span>{loadedLine(activeModels?.tts.loaded, ttsName)}</li>
+            </ul>,
+        },
+        {
+            id: 'storage', label: 'Model storage', help: 'Models on this server, the space they use, and the space left.',
+            figures: (['stt', 'tts', 'llm'] as const).map(type => ({ value: installedCount(type), caption: type.toUpperCase(), help: `Installed ${type.toUpperCase()} models.` })),
+            note: <div className="space-y-1">
+                <p>{`${formatBytes(installedMb * 1024 * 1024)} on disk · ${catalogFit?.free_disk_bytes != null ? `${formatBytes(catalogFit.free_disk_bytes)} free` : 'free space unknown'}`}</p>
+                {downloadingModel && <p role="status">Downloading {downloadProgress?.current_file || downloadingModel} · <span>{downloadProgress && downloadProgress.total_bytes > 0 ? `${downloadProgress.percent}%` : 'starting'}</span></p>}
+            </div>,
+        },
+    ];
+
     return (
         <>
-            <div className="p-6 space-y-6">
+            <div className="space-y-6">
                 {/* Toast notifications */}
                 <div className="fixed top-4 right-4 z-50 space-y-2">
                     {toasts.map(toast => (
@@ -976,93 +1048,28 @@ const ModelsPage = () => {
                     ))}
                 </div>
 
-                {/* Local AI Server Section - Compact Header */}
-                <div className="rounded-lg border border-border bg-card">
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border">
-                        <div className="flex flex-wrap items-center gap-3">
-                            <Cpu className="w-5 h-5 text-blue-500" />
-                            <h3 className="font-semibold">Local AI Server</h3>
-                            <span className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 ${serverStatus === 'connected' ? 'bg-green-500/10 text-green-500' :
-                                serverStatus === 'degraded' ? 'bg-yellow-500/10 text-yellow-500' :
-                                serverStatus === 'error' ? 'bg-red-500/10 text-red-500' : 'bg-yellow-500/10 text-yellow-500'
-                                }`}>
-                                {serverStatus === 'connected' ? (
-                                    <><CheckCircle2 className="w-3 h-3" /> Connected</>
-                                ) : serverStatus === 'degraded' ? (
-                                    <><AlertTriangle className="w-3 h-3" /> Degraded</>
-                                ) : serverStatus === 'error' ? (
-                                    <><XCircle className="w-3 h-3" /> Error</>
-                                ) : (
-                                    'Loading...'
-                                )}
-                            </span>
-                            <div className="flex items-center gap-1 text-xs">
-                                <span className="text-muted-foreground">GPU Detected:</span>
-                                <span
-                                    className={`px-2 py-0.5 rounded-full font-medium ${gpuStatusKnown
-                                        ? (gpuDetected ? 'bg-green-500/10 text-green-500' : 'bg-amber-500/10 text-amber-500')
-                                        : 'bg-muted text-muted-foreground'
-                                        }`}
-                                    title={`Host/preflight signal from .env GPU_AVAILABLE=${envConfig.GPU_AVAILABLE ?? 'unset'}`}
-                                >
-                                    Host
-                                </span>
-                                <span className="text-muted-foreground">/</span>
-                                <span
-                                    className={`px-2 py-0.5 rounded-full font-medium ${runtimeGpuKnown
-                                        ? (runtimeGpuDetected ? 'bg-green-500/10 text-green-500' : 'bg-amber-500/10 text-amber-500')
-                                        : 'bg-muted text-muted-foreground'
-                                        }`}
-                                    title={runtimeGpu?.error || 'Runtime probe from local_ai_server status'}
-                                >
-                                    Runtime
-                                </span>
-                            </div>
-                        </div>
-                        <div className="flex gap-1">
-                            <Link
-                                to="/env"
-                                className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
-                                title="Configure"
-                            >
-                                <Settings className="w-4 h-4" />
-                            </Link>
-                            <button
-                                onClick={async () => {
-                                    const confirmed = await confirm({
-                                        title: 'Restart Local AI Server?',
-                                        description: 'This recreates the Local AI Server container so any .env changes (model paths, GPU settings) are re-read. Model inference will be interrupted briefly.',
-                                        confirmText: 'Restart',
-                                        variant: 'destructive'
-                                    });
-                                    if (!confirmed || !isMounted()) return;
-                                    setRestarting(true);
-                                    // recreate=true so env_file (.env) changes are applied (MED-R2);
-                                    // a plain restart does NOT re-read .env.
-                                    axios.post('/api/system/containers/local_ai_server/restart?recreate=true')
-                                        .then(response => {
-                                            if (showServiceRecovery(response.data)) { setRestarting(false); return; }
-                                            later(() => { fetchActiveModels(); setRestarting(false); }, 5000);
-                                        })
-                                        .catch(() => setRestarting(false));
-                                }}
-                                disabled={restarting}
-                                className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
-                                aria-label="Restart"
-                                title="Restart"
-                            >
-                                <RefreshCw className={`w-4 h-4 ${restarting ? 'animate-spin' : ''}`} />
-                            </button>
-                            <Link
-                                to="/logs?container=local_ai_server"
-                                className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
-                                title="View Logs"
-                            >
-                                <Terminal className="w-4 h-4" />
-                            </Link>
-                        </div>
-                    </div>
+                <PageHeader
+                    title="Models"
+                    description="Speech, language and voice models on the local AI server."
+                    readiness={{ label: serverLabel, facts: headerFacts, help: 'Local AI server state, the device it runs on, and which models are loaded.', ready: serverStatus === 'loading' ? undefined : serverStatus === 'connected' }}
+                    actions={<div className="flex flex-wrap gap-2">
+                        <Link to="/env" className={headerButton}><Settings className="mr-2 h-4 w-4" />Configure</Link>
+                        <button type="button" onClick={() => void restartLocalAI()} disabled={restarting} className={headerButton}>
+                            <RefreshCw className={`mr-2 h-4 w-4 ${restarting ? 'animate-spin' : ''}`} />Restart local AI server
+                        </button>
+                        <Link to="/logs?container=local_ai_server" className={headerButton}><Terminal className="mr-2 h-4 w-4" />View logs</Link>
+                        <button type="button" onClick={refreshAll} disabled={loading} className={headerButton}>
+                            <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh
+                        </button>
+                    </div>}
+                />
 
+                <CardRow cards={cards} />
+
+                <TabStrip tabs={MODEL_TABS} label="Models sections" />
+
+                {pageTab === 'runtime' && <div className="space-y-6">
+                    <section aria-label="Local AI runtime" className="rounded-lg border border-border bg-card">
                     {(serverStatus === 'connected' || serverStatus === 'degraded') && activeModels && (
                         <div className="p-4 space-y-4">
                             {serverStatus === 'degraded' && (
@@ -1070,18 +1077,7 @@ const ModelsPage = () => {
                                     Local AI Server is reachable but degraded. Model controls remain available; check unloaded models and runtime warnings before using local STT, LLM, or TTS in calls.
                                 </div>
                             )}
-                            <div className="text-xs text-muted-foreground">
-                                {runtimeGpuKnown ? (
-                                    <span>
-                                        Runtime probe: {runtimeGpuUsable ? 'GPU usable' : 'GPU not usable'}
-                                        {runtimeGpu?.source ? ` via ${runtimeGpu.source}` : ''}
-                                        {runtimeGpu?.name ? ` (${runtimeGpu.name}${runtimeGpu.memory_gb ? `, ${runtimeGpu.memory_gb} GB` : ''})` : ''}
-                                        {runtimeGpu?.error ? ` • ${runtimeGpu.error}` : ''}
-                                    </span>
-                                ) : (
-                                    <span>Runtime probe: unavailable (Local AI status did not report GPU details)</span>
-                                )}
-                            </div>
+                            {/* The runtime probe line is shown on the Server card. */}
                             {!gpuDetected && (fasterWhisperDevice === 'cuda' || melottsDevice === 'cuda') && (
                                 <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
                                     CUDA device is configured for Local AI while preflight reports no GPU. This can cause degraded startup. Update device settings in <Link to="/env" className="underline">Env</Link> or force apply changes knowingly.
@@ -1305,7 +1301,7 @@ const ModelsPage = () => {
                                                     </div>
                                                     {((pendingSttExtra.sherpa_model_type ?? (activeModels.stt as any).sherpa_model_type) === 'offline') && (
                                                         <div>
-                                                            <Field label="Silero VAD Path">
+                                                            <Field label="Silero VAD Path" help="Voice activity model the offline Sherpa recogniser uses to split speech. Leave as is unless you installed a different one.">
                                                                 <TextInput
                                                                     type="text"
                                                                     className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_vad_model_path ? 'border-yellow-500' : 'border-border'}`}
@@ -1394,7 +1390,7 @@ const ModelsPage = () => {
                                                     </div>
                                                     {(pendingSttExtra.tone_decoder_type ?? (activeModels.stt as any).tone_decoder_type ?? 'beam_search') === 'beam_search' && (
                                                         <div>
-                                                            <Field label="KenLM Path">
+                                                            <Field label="KenLM Path" help="Optional language model that improves T-one beam search accuracy. Leave empty to decode without it.">
                                                                 <TextInput
                                                                     type="text"
                                                                     className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_kenlm_path ? 'border-yellow-500' : 'border-border'}`}
@@ -1747,6 +1743,7 @@ const ModelsPage = () => {
                                             disabled={restarting}
                                         />
                                         Force apply incompatible selections
+                                        <HelpTooltip content="Apply even though the checks above found problems. A rebuild may run and calls using local models can fail meanwhile." ariaLabel="Force apply help" />
                                     </label>
                                 </div>
                             )}
@@ -1784,425 +1781,31 @@ const ModelsPage = () => {
                             </div>
                         </div>
                     )}
-                </div>
+                    </section>
+                    <LLMPage scope="local" />
+                </div>}
 
-                {/* Model Library Section - Full Width */}
-                <div className="rounded-lg border border-border bg-card">
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border">
-                        <div>
-                            <h3 className="font-semibold">Model Library</h3>
-                            <p className="text-sm text-muted-foreground">Download and manage STT, TTS, and LLM models</p>
-                        </div>
-                        <button
-                            onClick={fetchModels}
-                            disabled={loading}
-                            className="p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                            aria-label="Refresh"
-                            title="Refresh"
-                        >
-                            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                        </button>
-                    </div>
-                    {/* Tabs and Region Filter */}
-                    <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-border">
-                        <button
-                            onClick={() => setSelectedTab('installed')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${selectedTab === 'installed'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            Installed ({installedModels.length})
-                        </button>
-                        <button
-                            onClick={() => setSelectedTab('stt')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1.5 ${selectedTab === 'stt'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            <Mic className="w-3.5 h-3.5" /> STT ({catalog.stt.length})
-                        </button>
-                        <button
-                            onClick={() => setSelectedTab('tts')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1.5 ${selectedTab === 'tts'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            <Volume2 className="w-3.5 h-3.5" /> TTS ({catalog.tts.length})
-                        </button>
-                        <button
-                            onClick={() => setSelectedTab('llm')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1.5 ${selectedTab === 'llm'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            <Brain className="w-3.5 h-3.5" /> LLM ({catalog.llm.length})
-                        </button>
-                        {selectedTab !== 'installed' && selectedTab !== 'llm' && (
-                            <Select
-                                value={selectedRegion}
-                                onChange={e => setSelectedRegion(e.target.value)}
-                                className="ml-auto py-1.5"
-                            >
-                                <option value="all">All Regions</option>
-                                {getUniqueRegions().map(region => (
-                                    <option key={region} value={region}>
-                                        {regionNames[region] || region}
-                                    </option>
-                                ))}
-                            </Select>
-                        )}
-                    </div>
+                {pageTab === 'library' && <ModelLibrary
+                    catalog={catalog}
+                    installed={installedModels}
+                    fit={catalogFit}
+                    downloads={modelDownloads}
+                    activePaths={activePaths}
+                    languageNames={languageNames}
+                    regionNames={regionNames}
+                    loading={loading}
+                    downloadingModel={downloadingModel}
+                    downloadPercent={downloadProgress && downloadProgress.total_bytes > 0 ? downloadProgress.percent : null}
+                    deletingModel={deletingModel}
+                    onDownload={(model, type) => void handleDownload(model, type)}
+                    onDelete={model => void handleDelete(model)}
+                    onEnableBackend={enableBackend}
+                    needsBackend={needsBackend}
+                />}
 
-                    {/* Content Area */}
-                    <div className="p-4">
-                        {/* Download Progress Bar */}
-                        {downloadingModel && downloadProgress && (
-                            <div className="mb-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
-                                <div className="flex justify-between items-center mb-2">
-                                    <span className="text-sm font-medium text-blue-800 dark:text-blue-300">
-                                        Downloading: {downloadProgress.current_file || downloadingModel}
-                                    </span>
-                                    <span className="text-sm text-blue-600 dark:text-blue-400">
-                                        {downloadProgress.total_bytes > 0 ? `${downloadProgress.percent}%` : 'Downloading...'}
-                                    </span>
-                                </div>
-                                <div className="w-full bg-blue-200 dark:bg-blue-800 rounded-full h-2 mb-2 overflow-hidden">
-                                    {downloadProgress.total_bytes > 0 ? (
-                                        <div
-                                            className="bg-blue-600 dark:bg-blue-400 h-2 rounded-full transition-all duration-300"
-                                            style={{ width: `${downloadProgress.percent}%` }}
-                                        />
-                                    ) : (
-                                        <div className="bg-blue-600 dark:bg-blue-400 h-2 rounded-full animate-pulse w-full opacity-50" />
-                                    )}
-                                </div>
-                                <div className="flex justify-between text-xs text-blue-600 dark:text-blue-400">
-                                    <span>
-                                        {(downloadProgress.bytes_downloaded / (1024 * 1024)).toFixed(1)} MB
-                                        {downloadProgress.total_bytes > 0 && ` / ${(downloadProgress.total_bytes / (1024 * 1024)).toFixed(1)} MB`}
-                                    </span>
-                                    <span>
-                                        {downloadProgress.speed_bps > 0 && `${(downloadProgress.speed_bps / (1024 * 1024)).toFixed(2)} MB/s`}
-                                        {downloadProgress.eta_seconds !== null && downloadProgress.eta_seconds > 0 && (
-                                            <> • ETA: {Math.floor(downloadProgress.eta_seconds / 60)}m {downloadProgress.eta_seconds % 60}s</>
-                                        )}
-                                    </span>
-                                </div>
-                            </div>
-                        )}
-
-                        {loading ? (
-                            <div className="flex justify-center items-center py-12">
-                                <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
-                            </div>
-                        ) : (
-                            <>
-                                {/* Installed Models Tab */}
-                                {selectedTab === 'installed' && (
-                                    <div className="space-y-4">
-                                        {installedModels.length === 0 ? (
-                                            <div className="text-center py-12 text-muted-foreground">
-                                                <HardDrive className="w-12 h-12 mx-auto mb-4 opacity-50" />
-                                                <p>No models installed yet.</p>
-                                                <p className="text-sm mt-2">Browse the STT, TTS, and LLM tabs to download models.</p>
-                                            </div>
-                                        ) : (
-                                            <div className="grid gap-4">
-                                                {installedModels.map(model => (
-                                                    <ConfigCard key={model.path}>
-                                                        <div className="flex justify-between items-center">
-                                                            <div className="flex flex-wrap items-center gap-3">
-                                                                <div className={`p-2 rounded-lg ${model.type === 'stt' ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600' :
-                                                                    model.type === 'tts' ? 'bg-green-100 dark:bg-green-900/30 text-green-600' :
-                                                                        'bg-purple-100 dark:bg-purple-900/30 text-purple-600'
-                                                                    }`}>
-                                                                    {getTypeIcon(model.type)}
-                                                                </div>
-                                                                <div>
-                                                                    <p className="font-medium">{getModelDisplayName(model)}</p>
-                                                                    <p className="text-sm text-muted-foreground">
-                                                                        {model.type.toUpperCase()} • {model.size_mb.toFixed(0)} MB • {model.name}
-                                                                    </p>
-                                                                </div>
-                                                            </div>
-                                                            <button
-                                                                aria-label={deletingModel === model.name ? `Deleting model ${model.name}` : `Delete model ${model.name}`}
-                                                                title={deletingModel === model.name ? `Deleting model ${model.name}` : `Delete model ${model.name}`}
-                                                                onClick={() => handleDelete(model)}
-                                                                disabled={deletingModel === model.name}
-                                                                className="p-2 rounded-md bg-red-100 dark:bg-red-900/30 text-red-600 hover:bg-red-200 dark:hover:bg-red-900/50 transition-colors"
-                                                            >
-                                                                {deletingModel === model.name ? (
-                                                                    <Loader2 className="w-4 h-4 animate-spin" />
-                                                                ) : (
-                                                                    <Trash2 className="w-4 h-4" />
-                                                                )}
-                                                            </button>
-                                                        </div>
-                                                    </ConfigCard>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-
-                                {/* STT Models Tab */}
-                                {selectedTab === 'stt' && (
-                                    <div className="grid gap-4">
-                                        {filterByRegion(catalog.stt).map(model => (
-                                            <ConfigCard key={model.id}>
-                                                <div className="flex justify-between items-center">
-                                                    <div className="flex flex-wrap items-center gap-3">
-                                                        <div className="p-2 rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-600">
-                                                            <Mic className="w-4 h-4" />
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <p className="font-medium">{model.name}</p>
-                                                                {model.source === 'user' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-full">
-                                                                        Community
-                                                                    </span>
-                                                                )}
-                                                                {!model.auto_download && isModelInstalled(model.model_path || '') && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-600 rounded-full">
-                                                                        Installed
-                                                                    </span>
-                                                                )}
-                                                                {model.system_recommended && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-full">
-                                                                        Recommended
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p className="text-sm text-muted-foreground">
-                                                                {languageNames[model.language || ''] || model.language} • {model.size_display} • {model.backend}
-                                                            </p>
-                                                            {(model.description || model.note) && (
-                                                                <div className="mt-1 space-y-1">
-                                                                    {model.description && (
-                                                                        <p className="text-xs text-muted-foreground">
-                                                                            {model.description}
-                                                                        </p>
-                                                                    )}
-                                                                    {model.note && (
-                                                                        <p className="text-xs text-amber-600 dark:text-amber-500">
-                                                                            {model.note}
-                                                                        </p>
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    {!isModelInstalled(model.model_path || '') && model.download_url && (
-                                                        <button
-                                                            onClick={() => handleDownload(model, 'stt')}
-                                                            disabled={downloadingModel === model.id}
-                                                            className="px-3 py-2 rounded-md bg-blue-600 text-white hover:bg-blue-700 transition-colors flex items-center gap-2 text-sm"
-                                                        >
-                                                            {downloadingModel === model.id ? (
-                                                                <Loader2 className="w-4 h-4 animate-spin" />
-                                                            ) : (
-                                                                <Download className="w-4 h-4" />
-                                                            )}
-                                                            Download
-                                                        </button>
-                                                    )}
-                                                    {model.auto_download && !model.download_url && !isBackendAvailable(model.backend) && (
-                                                        <div className="flex flex-col items-end gap-1">
-                                                            <button
-                                                                onClick={() => openRebuildDialog(
-                                                                    model.backend || 'faster_whisper',
-                                                                    model.backend === 'faster_whisper' ? 'Faster Whisper' :
-                                                                        model.backend === 'whisper_cpp' ? 'Whisper.cpp' :
-                                                                            model.backend || 'Backend',
-                                                                    model.backend === 'faster_whisper' ? 180 :
-                                                                        model.backend === 'whisper_cpp' ? 240 : 180
-                                                                )}
-                                                                className="px-3 py-2 rounded-md bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-900/50 text-sm flex items-center gap-2 transition-colors cursor-pointer"
-                                                            >
-                                                                <Wrench className="w-4 h-4" />
-                                                                Enable Backend
-                                                            </button>
-                                                            <span className="text-[10px] text-amber-600 dark:text-amber-500 max-w-[200px] text-right">
-                                                                {model.note || 'Requires container rebuild (~3 min)'}
-                                                            </span>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </ConfigCard>
-                                        ))}
-                                    </div>
-                                )}
-
-                                {/* TTS Models Tab */}
-                                {selectedTab === 'tts' && (
-                                    <div className="grid gap-4">
-                                        {filterByRegion(catalog.tts).map(model => (
-                                            <ConfigCard key={model.id}>
-                                                <div className="flex justify-between items-center">
-                                                    <div className="flex flex-wrap items-center gap-3">
-                                                        <div className="p-2 rounded-lg bg-green-100 dark:bg-green-900/30 text-green-600">
-                                                            <Volume2 className="w-4 h-4" />
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <p className="font-medium">{model.name}</p>
-                                                                {model.source === 'user' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-full">
-                                                                        Community
-                                                                    </span>
-                                                                )}
-                                                                {model.gender && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-muted text-muted-foreground rounded-full">
-                                                                        {model.gender}
-                                                                    </span>
-                                                                )}
-                                                                {isModelInstalled(model.model_path || '') && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-600 rounded-full">
-                                                                        Installed
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p className="text-sm text-muted-foreground">
-                                                                {languageNames[model.language || ''] || model.language} • {model.size_display} • {model.quality || 'medium'}
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    {!isModelInstalled(model.model_path || '') && model.download_url && (
-                                                        <button
-                                                            onClick={() => handleDownload(model, 'tts')}
-                                                            disabled={downloadingModel === model.id}
-                                                            className="px-3 py-2 rounded-md bg-green-600 text-white hover:bg-green-700 transition-colors flex items-center gap-2 text-sm"
-                                                        >
-                                                            {downloadingModel === model.id ? (
-                                                                <Loader2 className="w-4 h-4 animate-spin" />
-                                                            ) : (
-                                                                <Download className="w-4 h-4" />
-                                                            )}
-                                                            Download
-                                                        </button>
-                                                    )}
-                                                    {!isModelInstalled(model.model_path || '') && model.auto_download && !model.download_url && (
-                                                        <div className="flex flex-col items-end gap-1">
-                                                            <button
-                                                                onClick={() => openRebuildDialog(
-                                                                    model.backend || 'melotts',
-                                                                    model.backend === 'melotts' ? 'MeloTTS' :
-                                                                        model.backend === 'kokoro' ? 'Kokoro' :
-                                                                            model.backend || 'Backend',
-                                                                    model.backend === 'melotts' ? 300 : 180
-                                                                )}
-                                                                className="px-3 py-2 rounded-md bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-900/50 text-sm flex items-center gap-2 transition-colors cursor-pointer"
-                                                            >
-                                                                <Wrench className="w-4 h-4" />
-                                                                Enable Backend
-                                                            </button>
-                                                            <span className="text-[10px] text-amber-600 dark:text-amber-500 max-w-[200px] text-right">
-                                                                {model.note || 'Requires container rebuild (~5 min)'}
-                                                            </span>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </ConfigCard>
-                                        ))}
-                                    </div>
-                                )}
-
-                                {/* LLM Models Tab */}
-                                {selectedTab === 'llm' && (
-                                    <div className="grid gap-4">
-                                        {catalog.llm.map(model => (
-                                            <ConfigCard key={model.id}>
-                                                <div className="flex justify-between items-center">
-                                                    <div className="flex flex-wrap items-center gap-3">
-                                                        <div className="p-2 rounded-lg bg-purple-100 dark:bg-purple-900/30 text-purple-600">
-                                                            <Brain className="w-4 h-4" />
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <p className="font-medium">{model.name}</p>
-                                                                {model.source === 'user' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-full">
-                                                                        Community
-                                                                    </span>
-                                                                )}
-                                                                {isModelInstalled(model.model_path || '') && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-600 rounded-full">
-                                                                        Installed
-                                                                    </span>
-                                                                )}
-                                                                {model.tool_calling === 'recommended' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-full">
-                                                                        Tool calls
-                                                                    </span>
-                                                                )}
-                                                                {model.tool_calling === 'experimental' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 rounded-full">
-                                                                        Tool calls (exp)
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p className="text-sm text-muted-foreground">
-                                                                {model.size_display}
-                                                                {model.recommended_ram_gb ? ` • RAM ${model.recommended_ram_gb}GB+` : ''}
-                                                            </p>
-                                                            {(model.description || model.tool_calling_note || model.note) && (
-                                                                <div className="mt-1 space-y-1">
-                                                                    {model.description && (
-                                                                        <p className="text-xs text-muted-foreground">
-                                                                            {model.description}
-                                                                        </p>
-                                                                    )}
-                                                                    {model.tool_calling_note && (
-                                                                        <p className="text-xs text-muted-foreground">
-                                                                            {model.tool_calling_note}
-                                                                        </p>
-                                                                    )}
-                                                                    {model.note && (
-                                                                        <p className="text-xs text-amber-600 dark:text-amber-500">
-                                                                            {model.note}
-                                                                        </p>
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    {!isModelInstalled(model.model_path || '') && model.download_url && (
-                                                        <button
-                                                            onClick={() => handleDownload(model, 'llm')}
-                                                            disabled={downloadingModel === model.id}
-                                                            className="px-3 py-2 rounded-md bg-purple-600 text-white hover:bg-purple-700 transition-colors flex items-center gap-2 text-sm"
-                                                        >
-                                                            {downloadingModel === model.id ? (
-                                                                <Loader2 className="w-4 h-4 animate-spin" />
-                                                            ) : (
-                                                                <Download className="w-4 h-4" />
-                                                            )}
-                                                            Download
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </ConfigCard>
-                                        ))}
-                                    </div>
-                                )}
-                            </>
-                        )}
-                    </div>
-                </div>
+                {pageTab === 'community' && <CustomModelsPanel onChanged={fetchModels} />}
             </div>
 
-            {/* Custom (community) models — off by default */}
-            <div className="max-w-7xl mx-auto px-6 pb-6">
-                <CustomModelsPanel onChanged={fetchModels} />
-            </div>
-
-            {/* Rebuild Backend Dialog */}
             <RebuildBackendDialog
                 isOpen={rebuildDialog.isOpen}
                 backend={rebuildDialog.backend}

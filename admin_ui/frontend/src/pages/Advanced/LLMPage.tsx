@@ -42,7 +42,10 @@ const CHAT_FORMAT_OPTIONS = [
     { value: 'functionary-v2', label: 'Functionary v2 (tool-calling tuned)' },
 ];
 
-const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'runtime'; agentCount?: number}) => {
+// Runtime remains an alias for existing callers; Models hosts the local scope.
+const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'local' | 'runtime'; agentCount?: number}) => {
+    const showDefaults = scope === 'all' || scope === 'defaults';
+    const showLocal = scope !== 'defaults';
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(null);
     const written = useRef<Partial<Record<Part, WrittenPart>>>({});
     const store = useQueryStore();
@@ -259,12 +262,13 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'run
                 </div>
             )}
 
-            <PageHeader eyebrow="Settings" title={scope === 'defaults' ? 'Agent defaults' : scope === 'runtime' ? 'Runtime defaults' : 'LLM Defaults'} description={scope === 'defaults' ? 'Fallback greeting and instructions for agents and routes without their own text.' : 'Set default parameters for Large Language Model interactions.'}
+            <PageHeader eyebrow={scope === 'local' ? undefined : 'Settings'} title={scope === 'defaults' ? 'Agent defaults' : scope === 'runtime' ? 'Runtime defaults' : scope === 'local' ? 'Local LLM' : 'LLM Defaults'}
+                description={scope === 'defaults' ? 'Fallback greeting and instructions for agents and routes without their own text.' : scope === 'local' ? 'Prompting and tool calling for the local language model. The local AI server reads them after a restart.' : 'Set default parameters for Large Language Model interactions.'}
                 actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult} applyHint={scope === 'defaults' ? 'Applies to new calls' : undefined}
                     onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>}/>
             <fieldset className="min-w-0 space-y-6" disabled={form.saving}>
             {scope === 'runtime' && <p className="text-sm text-muted-foreground"><Link to="/agents?tab=defaults" className="text-brand-text underline">Greeting and prompt fallbacks moved to Agents → Defaults →</Link></p>}
-            {scope !== 'runtime' && <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
+            {showDefaults && <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
@@ -304,7 +308,8 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'run
                 </ConfigCard>
             </ConfigSection>}
 
-            {scope !== 'defaults' && <><ConfigSection title="Local LLM Prompting" description="Chat template and voice preamble for the local LLM (llama-cpp). Requires local_ai_server restart.">
+            {showLocal && <>
+            <ConfigSection title="Local LLM Prompting" description="Chat template and voice preamble for the local LLM (llama-cpp). Requires local_ai_server restart.">
                 <ConfigCard>
                     <div className="space-y-6">
                         <div className="space-y-2">

@@ -37,6 +37,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Audio profile controls now share one settings panel with profile usage, support badges and help for each summary value. Default and in-use profiles keep their reset and editing controls while deletion stays unavailable in both the list and editor.
 
 - Dashboard aligns its operational and topology cards, keeps release guidance above the overview until explicitly hidden, links failed and abandoned calls across the full 24-hour window, and moves service alerts to Live Topology. Caller labels respect content permissions, recorded calls offer protected playback, and agent issues open Agents for review. The shared hide confirmation and monochrome AVA Bot navigation icon keep existing controls and theme conventions consistent.
+- Environment page shows a banner when saved variables are not yet in the running containers, with Show differences (names and containers only, never values) and Apply changes. Each tab has section links, Apply asks first with the containers that restart, calls in progress and expected downtime, provider key rows link to their provider page, and local LLM prompting is marked as managed on Models → Runtime.
+
+- Admin API adds `GET /api/config/env/pending`, comparing the saved `.env` with each container's running environment by hash and returning variable names, containers and change type without values.
+
+- Updates page has Check & target and Jobs tabs under a header and four cards (running version, available release with notes link, last job with its log, rollback point). Proceed and Roll back confirm first with the version change, containers that restart, calls in progress and a downtime estimate; the rollback point can be restored from its card. A running job and its live output stay visible on both tabs.
+
+- Admin API adds `GET /api/system/updates/rollback-point` (the backup from the most recent successful update and what it covers) and `GET /api/system/updates/impact` (read-only summary for the update confirm: versions, containers restarting, calls in progress, expected downtime).
+
+- Models page has Runtime, Model library and Community models tabs under a header and four cards (server, hardware with container CPU/RAM, loaded models, model storage). The library has STT, TTS and LLM sub-tabs, a language filter, an Installed only switch and search, recommended models first, fit pills, download progress inside the button with a red failure state that explains why and retries, a details card per model, and Play for the active voice. Local LLM prompting and tool-calling settings moved from LLM defaults to the Runtime tab; `/llm` opens it.
+
+- Admin API adds `GET /api/local-ai/catalog/fit` (installed, active and fit verdict per catalog model, recommended first), `GET /api/local-ai/downloads` (per-model download state with failure reason and attempts) and `POST /api/local-ai/tts-sample` (a short WAV sample from the loaded local voice).
+
+- Docker page shows one Services table with image build date, health, uptime, live CPU and memory, restart count and last exit reason (including out-of-memory), a per-container Logs link, and cards for containers, Docker disk, host CPU/RAM/disk and engine pairing. Restart and clean actions confirm first and show the calls a restart would drop; the separate disk-usage tab is gone.
+
+- Admin API `GET /api/system/docker/overview` returns host figures, calls in progress, the running release and per-container state, health, restart count, last exit and Docker stats in one request, without environment variables, mounts or labels.
 
 - Admin document previews pin the XML parser version that preserves Word namespaces during DOCX conversion.
 
