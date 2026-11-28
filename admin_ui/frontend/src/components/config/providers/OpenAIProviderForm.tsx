@@ -1,3 +1,4 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { modelOptions, modelIds, providerDefault, voiceIdsForModel, effectiveOpenAITtsModel } from '../../../config/providerCatalog';
 import React from 'react';
@@ -25,9 +26,9 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
     return (
         <div className="space-y-6">
             <div className="space-y-4">
-                <h4 className="font-semibold text-sm border-b pb-2">Authentication</h4>
+                <ProviderFormSection tab="connection"><h4 className="font-semibold text-sm border-b pb-2">Authentication</h4></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <Field
+                    <ProviderFormSection tab="connection"><Field
                         label="API Key (env or literal)"
                         help={
                             <>
@@ -49,8 +50,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             onChange={(e) => handleChange('api_key', e.target.value)}
                             placeholder="${OPENAI_API_KEY}"
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field
                         label="Organization (optional)"
                         help={
                             <>
@@ -71,8 +72,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             onChange={(e) => handleChange('organization', e.target.value)}
                             placeholder="org_123..."
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field
                         label="Project (optional)"
                         help={
                             <>
@@ -93,8 +94,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             onChange={(e) => handleChange('project', e.target.value)}
                             placeholder="proj_123..."
                         />
-                    </Field>
-                    <div className="space-y-2">
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="connection"><div className="space-y-2">
                         <Field
                             label="Realtime API Version"
                             help={
@@ -121,15 +122,15 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                         <p className="text-xs text-muted-foreground">
                             <strong>GA</strong> is the only supported value as of 2026-05-12. The <code>beta</code> option is retained so operators with legacy YAML overrides see their pinned state — OpenAI rejects beta sessions with <code>beta_api_shape_disabled</code>.
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
                 </div>
             </div>
 
             {isLLM && (
                 <div className="space-y-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">LLM (Chat Completions)</h4>
+                    <ProviderFormSection tab="models"><h4 className="font-semibold text-sm border-b pb-2">LLM (Chat Completions)</h4></ProviderFormSection>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <Field
+                        <ProviderFormSection tab="connection"><Field
                             label={<>Chat API Base URL
                             <span className="text-xs text-muted-foreground ml-2">(chat_base_url)</span></>}
                             help={
@@ -153,8 +154,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                                 onChange={(e) => handleChange('chat_base_url', e.target.value)}
                                 placeholder="https://api.openai.com/v1"
                             />
-                        </Field>
-                        <Field
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="models"><Field
                             label="Chat Model"
                             help={
                                 <>
@@ -179,8 +180,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                                 {config.chat_model && !modelIds('openai', 'llm').includes(config.chat_model) && <option value={config.chat_model}>{config.chat_model} (configured)</option>}
                                 {modelOptions('openai', 'llm').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
                             </Select>
-                        </Field>
-                        <div className="space-y-2">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label="Default Modalities"
                                 help={
@@ -207,8 +208,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                                 </Select>
                             </Field>
                             <p className="text-xs text-muted-foreground">Hold Ctrl/Cmd to select multiple.</p>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><div className="space-y-2">
                             <Field
                                 label="Response Timeout (sec)"
                                 help={
@@ -231,16 +232,16 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Max wait time for LLM response. Increase for complex prompts.
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
                     </div>
                 </div>
             )}
 
             {isSTT && (
                 <div className="space-y-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">STT (audio.transcriptions)</h4>
+                    <ProviderFormSection tab="audio"><h4 className="font-semibold text-sm border-b pb-2">STT (audio.transcriptions)</h4></ProviderFormSection>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <Field
+                        <ProviderFormSection tab="connection"><Field
                             label={<>STT API Base URL
                             <span className="text-xs text-muted-foreground ml-2">(stt_base_url)</span></>}
                             help={
@@ -262,8 +263,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                                 onChange={(e) => handleChange('stt_base_url', e.target.value)}
                                 placeholder="https://api.openai.com/v1/audio/transcriptions"
                             />
-                        </Field>
-                        <div className="space-y-2">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label="STT Model"
                                 help={
@@ -290,8 +291,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Note: <code>whisper-1</code> supports more <code>response_format</code> options than the GPT-4o transcribe models.
                             </p>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Input Encoding"
                                 help={
@@ -317,8 +318,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Audio format for STT. Linear16 recommended for Whisper.
                             </p>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Input Sample Rate (Hz)"
                                 help={
@@ -340,8 +341,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Sample rate for STT. 16000 Hz optimal for Whisper models.
                             </p>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Chunk Size (ms)"
                                 help={
@@ -363,32 +364,32 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Audio chunk duration. 20ms is standard for real-time.
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
                     </div>
                 </div>
             )}
 
             {isTTS && (
                 <div className="space-y-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">TTS</h4>
-                    <p className="text-xs text-muted-foreground">Speech API models retire January 6, 2027. Realtime models use a separate WebSocket workflow; switching requires real-call acceptance.</p>
-                    <Field label="TTS API Workflow" htmlFor="openai-tts-transport">
+                    <ProviderFormSection tab="models"><h4 className="font-semibold text-sm border-b pb-2">TTS</h4></ProviderFormSection>
+                    <ProviderFormSection tab="models"><p className="text-xs text-muted-foreground">Speech API models retire January 6, 2027. Realtime models use a separate WebSocket workflow; switching requires real-call acceptance.</p></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field label="TTS API Workflow" htmlFor="openai-tts-transport" help="Choose the synthesis API workflow. Available voices and tuning fields depend on this selection.">
                         <Select id="openai-tts-transport" value={config.tts_transport ?? providerDefault('openai', 'tts_transport')} onChange={event => handleChange('tts_transport', event.target.value)}>
                             <option value="auto">Auto (by model)</option><option value="speech">Speech API</option><option value="realtime">Realtime API</option>
                         </Select>
-                    </Field>
-                    <Field label="Realtime WebSocket URL" htmlFor="openai-tts-realtime-url">
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="connection"><Field label="Realtime WebSocket URL" htmlFor="openai-tts-realtime-url" help="Endpoint for realtime speech synthesis. Saved URLs hide their entire query string.">
                         <TextInput id="openai-tts-realtime-url" value={config.tts_realtime_base_url ?? 'wss://api.openai.com/v1/realtime'} onChange={event => handleChange('tts_realtime_base_url', event.target.value)} />
-                    </Field>
-                    <Field label="Realtime Synthesis Timeout (sec)" htmlFor="openai-tts-realtime-timeout">
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><Field label="Realtime Synthesis Timeout (sec)" htmlFor="openai-tts-realtime-timeout" help="Maximum time to wait for realtime synthesis before failing the request.">
                         <TextInput id="openai-tts-realtime-timeout" type="number" min={1} max={120} value={config.tts_realtime_timeout_sec ?? providerDefault('openai', 'tts_realtime_timeout_sec')} onChange={event => handleChange('tts_realtime_timeout_sec', Number(event.target.value))} />
-                    </Field>
-                    <p className="text-xs text-muted-foreground">Total generation budget for each text fragment. Separate from the legacy Speech API response timeout.</p>
-                    <Field label="Speech Instructions" htmlFor="openai-tts-instructions">
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><p className="text-xs text-muted-foreground">Total generation budget for each text fragment. Separate from the legacy Speech API response timeout.</p></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field label="Speech Instructions" htmlFor="openai-tts-instructions" help="Additional speaking-style directions for supported synthesis models.">
                         <TextInput id="openai-tts-instructions" value={config.tts_instructions ?? ''} onChange={event => handleChange('tts_instructions', event.target.value)} />
-                    </Field>
+                    </Field></ProviderFormSection>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <Field
+                        <ProviderFormSection tab="connection"><Field
                             label={<>TTS API Base URL
                             <span className="text-xs text-muted-foreground ml-2">(tts_base_url)</span></>}
                             help={
@@ -411,8 +412,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                                 onChange={(e) => handleChange('tts_base_url', e.target.value)}
                                 placeholder="https://api.openai.com/v1/audio/speech"
                             />
-                        </Field>
-                        <div className="space-y-2">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label="TTS Model"
                                 help={
@@ -440,8 +441,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Legacy Speech models remain selectable until their announced retirement.
                             </p>
-                        </div>
-                        <Field
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="models"><Field
                             label="Voice"
                             help={
                                 <>
@@ -464,8 +465,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                                 {config.voice && !voices.includes(config.voice) && <option value={config.voice}>{config.voice} (configured; verify model compatibility)</option>}
                                 {voices.map(voice => <option key={voice} value={voice}>{voice}</option>)}
                             </Select>
-                        </Field>
-                        <div className="space-y-2">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Target Encoding"
                                 help={
@@ -492,8 +493,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Final format for playback. Match your Asterisk codec.
                             </p>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Target Sample Rate (Hz)"
                                 help={
@@ -516,16 +517,16 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Final sample rate. 8000 Hz for standard telephony.
                             </p>
-                        </div>
-                        <div className="md:col-span-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="md:col-span-2">
                             <OutputResamplerField
                                 value={config.output_resampler}
                                 sourceRate={config.source_format?.sample_rate || config.source_sample_rate_hz || 24000}
                                 targetRate={config.target_sample_rate_hz || 8000}
                                 onChange={(value) => handleChange('output_resampler', value)}
                             />
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Chunk Size (ms)"
                                 help={
@@ -547,8 +548,8 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Audio chunk duration. 20ms is standard for real-time.
                             </p>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><div className="space-y-2">
                             <Field
                                 label="Response Timeout (sec)"
                                 help={
@@ -570,20 +571,20 @@ const OpenAIProviderForm: React.FC<OpenAIProviderFormProps> = ({ config, onChang
                             <p className="text-xs text-muted-foreground">
                                 Max wait time for TTS response. Increase for longer text.
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
                     </div>
                 </div>
             )}
 
-            <div className="flex items-center space-x-2">
+            <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                 <Toggle
                     role="checkbox"
                     id="enabled"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}
                 />
-                <label htmlFor="enabled" className="text-sm font-medium">Enabled</label>
-            </div>
+                <Field htmlFor="enabled" className="text-sm font-medium" label={<>Enabled</>} help="Enable this provider for new calls. Existing calls continue with their current settings."><span/></Field>
+            </div></ProviderFormSection>
         </div>
     );
 };

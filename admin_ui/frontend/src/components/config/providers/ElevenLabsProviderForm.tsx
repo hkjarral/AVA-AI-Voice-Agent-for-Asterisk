@@ -1,10 +1,10 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { modelOptions, modelIds, providerDefault } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
 import React from 'react';
 import { Info, Mic } from 'lucide-react';
 import ProviderCredentialsCard, { applyCredentialPatch } from './ProviderCredentialsCard';
-import HelpTooltip from '../../ui/HelpTooltip';
 import OutputResamplerField from './OutputResamplerField';
 
 interface ElevenLabsProviderFormProps {
@@ -42,7 +42,7 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
 
     return (
         <div className="space-y-6">
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Credentials</h4>
                 <div className="space-y-3">
                     <ProviderCredentialsCard
@@ -81,14 +81,12 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                         />
                     )}
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             {/* Mode Selection */}
             <div className="space-y-2">
-                <div className="flex items-center gap-1.5">
-                    <label className="text-sm font-medium">Provider Mode</label>
-                    <HelpTooltip
-                        content={
+                <ProviderFormSection tab="connection"><div className="flex items-center gap-1.5">
+                    <Field className="text-sm font-medium" label={<>Provider Mode</>} help={
                             <>
                                 <strong>Provider Mode</strong> — selects how ElevenLabs participates in the call. This is the most important setting on this form: it changes which fields are required and how audio is routed.
                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -97,46 +95,38 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                                 </ul>
                                 Pricing for both modes is roughly 8-10¢/min.
                             </>
-                        }
-                        link="https://elevenlabs.io/docs/conversational-ai/overview"
-                        linkText="Conversational AI docs"
-                    />
-                </div>
-                <div className="flex gap-4">
-                    <label className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary">
-                        <TextInput
+                        } helpLink="https://elevenlabs.io/docs/conversational-ai/overview" helpLinkText="Conversational AI docs"><span/></Field>
+
+                </div></ProviderFormSection>
+                <ProviderFormSection tab="connection"><div className="flex gap-4">
+                    <Field className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary" label="Conversational Agent" help="Use ElevenLabs as the complete speech recognition, language and voice agent."><TextInput
                             type="radio"
                             name="elevenlabs_mode"
                             value="agent"
                             checked={mode === 'agent'}
                             onChange={() => handleModeChange('agent')}
                             className="w-4 h-4"
-                        />
-                        <div>
-                            <span className="block font-medium text-sm">Conversational Agent</span>
+                        /><div>
+
                             <span className="block text-xs text-muted-foreground">End-to-end (STT+LLM+TTS)</span>
-                        </div>
-                    </label>
-                    <label className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary">
-                        <TextInput
+                        </div></Field>
+                    <Field className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary" label="TTS Engine" help="Use ElevenLabs only for speech synthesis in a modular pipeline."><TextInput
                             type="radio"
                             name="elevenlabs_mode"
                             value="tts"
                             checked={mode === 'tts'}
                             onChange={() => handleModeChange('tts')}
                             className="w-4 h-4"
-                        />
-                        <div>
-                            <span className="block font-medium text-sm">TTS Engine</span>
+                        /><div>
+
                             <span className="block text-xs text-muted-foreground">Text-to-Speech Only</span>
-                        </div>
-                    </label>
-                </div>
+                        </div></Field>
+                </div></ProviderFormSection>
             </div>
 
             {/* Agent Mode Info */}
             {mode === 'agent' && (
-                <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-md border border-blue-100 dark:border-blue-900/20">
+                <ProviderFormSection tab="models"><div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-md border border-blue-100 dark:border-blue-900/20">
                     <div className="flex items-start gap-3">
                         <Info className="w-5 h-5 text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" />
                         <div className="text-sm text-blue-800 dark:text-blue-300">
@@ -147,12 +137,12 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                             </p>
                         </div>
                     </div>
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* TTS Mode Info */}
             {mode === 'tts' && (
-                <div className="bg-purple-50/50 dark:bg-purple-900/10 p-4 rounded-md border border-purple-100 dark:border-purple-900/20">
+                <ProviderFormSection tab="models"><div className="bg-purple-50/50 dark:bg-purple-900/10 p-4 rounded-md border border-purple-100 dark:border-purple-900/20">
                     <div className="flex items-start gap-3">
                         <Mic className="w-5 h-5 text-purple-600 dark:text-purple-400 mt-0.5 flex-shrink-0" />
                         <div className="text-sm text-purple-800 dark:text-purple-300">
@@ -163,12 +153,12 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                             </p>
                         </div>
                     </div>
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* Agent Configuration */}
             {mode === 'agent' && (
-                <div>
+                <ProviderFormSection tab="models"><div>
                     <h4 className="font-semibold mb-3">Agent Details</h4>
                     <div className="space-y-4">
                         {/* Tools Hint */}
@@ -176,12 +166,12 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                             <strong>Note:</strong> Ensure client tools (hangup_call, etc.) are defined in the ElevenLabs dashboard for this agent.
                         </div>
                     </div>
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* TTS Configuration */}
             {mode === 'tts' && (
-                <div>
+                <ProviderFormSection tab="models"><div>
                     <h4 className="font-semibold mb-3">Voice Settings</h4>
                     <div className="space-y-4">
                         <div className="space-y-2">
@@ -243,9 +233,7 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
 
                         <div className="space-y-2">
                             <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Stability (0.0 - 1.0)</label>
-                                <HelpTooltip
-                                    content={
+                                <Field className="text-sm font-medium" label={<>Stability (0.0 - 1.0)</>} help={
                                         <>
                                             <strong>Stability</strong> — controls how consistent the voice sounds across utterances.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -254,10 +242,8 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                                                 <li><strong>0.5</strong> (default) — balanced for most telephony use cases.</li>
                                             </ul>
                                         </>
-                                    }
-                                    link="https://elevenlabs.io/docs/api-reference/voices/settings/get"
-                                    linkText="Voice settings reference"
-                                />
+                                    } helpLink="https://elevenlabs.io/docs/api-reference/voices/settings/get" helpLinkText="Voice settings reference"><span/></Field>
+
                             </div>
                             {(config.model_id ?? providerDefault('elevenlabs', 'model_id')) === 'eleven_v3' ? (
                                 <Select aria-label="Stability" value={config.stability ?? 0.5} onChange={event => handleChange('stability', Number(event.target.value))}>
@@ -302,20 +288,20 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                             </p>
                         </div>
                     </div>
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* Authentication */}
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Authentication</h4>
                 <div className="bg-amber-50/30 dark:bg-amber-900/10 p-3 rounded-md border border-amber-200 dark:border-amber-900/30 mb-3">
                     <p className="text-sm text-amber-800 dark:text-amber-300">
                         <strong>⚠️ Required:</strong> Set <code className="bg-amber-100 dark:bg-amber-900/50 px-1 rounded">ELEVENLABS_API_KEY</code> in your <strong>.env file</strong>.
                     </p>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <ProviderFormSection tab="audio"><div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
                     <Field
                         label="Asterisk Input Sample Rate (Hz)"
@@ -395,26 +381,24 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                         onChange={(value) => handleChange('output_resampler', value)}
                     />
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
-            <div className="flex items-center space-x-2">
+            <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                 <Toggle
                     role="checkbox"
                     id="enabled"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}
                 />
-                <label htmlFor="enabled" className="text-sm font-medium">Enabled</label>
-                <HelpTooltip
-                    content={
+                <Field htmlFor="enabled" className="text-sm font-medium" label={<>Enabled</>} help={
                         <>
                             <strong>Enabled</strong> — when off, this provider entry is loaded but skipped at call time. Useful for keeping a configured provider around without routing traffic to it (e.g. during A/B tests or while debugging another provider).
                         </>
-                    }
-                />
-            </div>
+                    }><span/></Field>
 
-            {mode === 'agent' && <ConnectionRecoveryFields config={config} onChange={onChange} />}
+            </div></ProviderFormSection>
+
+            {mode === 'agent' && <ProviderFormSection tab="advanced"><ConnectionRecoveryFields config={config} onChange={onChange} /></ProviderFormSection>}
         </div>
     );
 };

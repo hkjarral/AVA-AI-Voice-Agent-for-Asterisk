@@ -10,11 +10,11 @@ import {useConfirmDialog} from '../../hooks/useConfirmDialog';
 import {envString, hasEnvValue, isSecretMarker, type EnvValue} from '../../utils/envValue';
 import {ariFields, ariStorageKey, providerKeyFields} from './connectionFields';
 
-type Props = {kind:'asterisk'|'providers'; providers?:Record<string,unknown>};
+type Props = {kind:'asterisk'|'providers'; providers?:Record<string,unknown>; buttonLabel?:string};
 type Draft = {saved:Record<string,EnvValue>; storage:Record<string,string>; edits:Record<string,string>};
 export function ConnectionSettings(props:Props) {
     const [open,setOpen] = useState(false);
-    return <><Button variant="secondary" onClick={()=>setOpen(true)}>{props.kind === 'asterisk' ? 'Edit ARI connection' : 'Manage provider API keys'}</Button>
+    return <><Button variant="secondary" onClick={()=>setOpen(true)}>{props.buttonLabel ?? (props.kind === 'asterisk' ? 'Edit ARI connection' : 'Manage provider API keys')}</Button>
         {open && <ConnectionEditor {...props} close={()=>setOpen(false)}/>}</>;
 }
 

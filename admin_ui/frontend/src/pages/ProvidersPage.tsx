@@ -1,10 +1,16 @@
+import {useLocation, useNavigate, useSearchParams} from 'react-router-dom';
+import {TabStrip} from '../components/shell/TabStrip';
+import {SettingsPage} from '../components/shell/SettingsPage';
+import {ProviderOverview, type ProviderCost} from '../components/config/providers/ProviderOverview';
+import {ProviderSettingsSections, ProviderFormSection, type ProviderSettingsTab} from '../components/config/providers/ProviderSettingsSections';
+import type {ProviderSummary} from '../components/config/providers/providerSummary';
 import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import {ConnectionSettings} from '../components/config/ConnectionSettings';
 import {SetPerAgentNotice, omitUnusedText, useTextOwnership} from '../components/config/SetPerAgentNotice';
 import {useResourceConfig} from '../hooks/useResourceConfig';
 import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
 import {SaveBar} from '../components/ui/SaveBar';
-import {Button, PageHeader, Select, Skeleton, TextInput} from '../components/ui';
+import {Button, Field, PageHeader, Select, Skeleton, TextInput} from '../components/ui';
 import AssistantSettings from '../components/assistant/AssistantSettings';
 import { providerDefault } from '../config/providerCatalog';
 import { connectionRecoveryError } from '../utils/connectionRecovery';
@@ -55,7 +61,50 @@ const testErrorMessage = (error: any): string => {
     return 'Connection failed';
 };
 
+const providerTabs=[{id:'connection',label:'Connection'},{id:'models',label:'Models & voice'},{id:'audio',label:'Audio'},{id:'advanced',label:'Advanced'}] as const;
+function ProviderEditor({page,name,pills,backTo,children,...props}:React.ComponentProps<typeof Modal>&{page:boolean;name:string;pills:React.ReactNode;backTo:string}) {
+ if(!props.isOpen)return null;
+ if(!page)return <Modal {...props}>{children}</Modal>;
+ return <section aria-label={String(props.title)}><SettingsPage back={{to:backTo,label:'Back to Providers'}} eyebrow="Provider settings" name={name} pills={pills} actions={<>{props.headerActions}<Button variant="secondary" disabled={props.busy} onClick={()=>props.onClose()}>Close settings</Button></>} onSave={()=>{}} tabs={providerTabs}>
+  {props.footer}{children}
+ </SettingsPage></section>;
+}
+function referenceErrorMessage(error: unknown, fallback: string): string {
+    const data = (error as {response?: {data?: {detail?: unknown; agents?: unknown}}})?.response?.data;
+    if (typeof data?.detail === 'string') {
+        const agents = Array.isArray(data.agents) ? data.agents.filter((name): name is string => typeof name === 'string') : [];
+        return data.detail + (agents.length ? ': ' + agents.join(', ') : '');
+    }
+    return error instanceof Error && !axios.isAxiosError?.(error) ? error.message : fallback;
+}
+
 const ProvidersPage: React.FC = () => {
+    const [deleteError, setDeleteError] = useState<string | null>(null);
+    const navigate=useNavigate();
+    const location=useLocation();
+    const [params]=useSearchParams();
+    const rawProviderKey=location.pathname.startsWith('/providers/')?location.pathname.slice('/providers/'.length):null;
+    let routeProviderKey:string|null=null;
+    try {routeProviderKey=rawProviderKey?decodeURIComponent(rawProviderKey):null;}catch {routeProviderKey=rawProviderKey;}
+    const activeTab=params.get('tab')==='modular'?'modular':'full';
+    const settingsTab:ProviderSettingsTab=providerTabs.find(tab=>tab.id===params.get('tab'))?.id??'connection';
+    const [period,setPeriod]=useState('all');
+    const [typeFilter,setTypeFilter]=useState('all');
+    const [statusFilter,setStatusFilter]=useState('all');
+    const [summary,setSummary]=useState<ProviderSummary|null>(null);
+    const [summaryUnavailable,setSummaryUnavailable]=useState(false);
+    const [cost,setCost]=useState<ProviderCost|null>(null);
+    const [costUnavailable,setCostUnavailable]=useState(false);
+    const [healthChecked,setHealthChecked]=useState<number|null>(null);
+    const [clock,setClock]=useState(Date.now());
+    useEffect(()=>{const tick=setInterval(()=>setClock(Date.now()),1000);return ()=>clearInterval(tick);},[]);
+    useEffect(()=>{
+      let current=true;
+      setSummary(null);setCost(null);setSummaryUnavailable(false);setCostUnavailable(false);
+      axios.get('/api/calls/summary/by-provider',{params:{period:period==='today'?'all':period,...(period==='today'?{start_date:new Date().toISOString().slice(0,10)}:{})}}).then(({data})=>{if(current)setSummary(data);}).catch(()=>{if(current)setSummaryUnavailable(true);});
+      axios.get('/api/providers/cost-estimate',{params:{period,tab:activeTab}}).then(({data})=>{if(current)setCost(data);}).catch(()=>{if(current)setCostUnavailable(true);});
+      return ()=>{current=false;};
+    },[period,activeTab]);
     const { confirm } = useConfirmDialog();
     const directory = useResourceConfig('providers');
     const ownership = useTextOwnership();
@@ -69,7 +118,7 @@ const ProvidersPage: React.FC = () => {
     const editingProviderRef = useRef<string | null>(null);
     const editorGenerationRef = useRef(0);
     const form = useSettingsForm<any>({
-        initial: () => ({}), load: async () => ({}), active: !!editingProvider, save: handleSaveProvider,
+        initial: () => ({}), load: async () => ({}), active: !!editingProvider, preservesSectionNavigation: true, save: handleSaveProvider,
     });
     const providerForm = form.value ?? {};
     const setProviderForm = form.setValue;
@@ -79,6 +128,7 @@ const ProvidersPage: React.FC = () => {
         if (form.dirty && !await confirm({title:'Discard changes?',description:'Your unsaved provider settings will be discarded.',confirmText:'Discard changes',variant:'destructive'})) return;
         form.begin({});
         updateEditingProvider(null);
+        if(routeProviderKey)navigate(`/providers?tab=${isFullAgentProvider(config.providers?.[routeProviderKey],routeProviderKey)?'full':'modular'}`);
     }
 
     const deletedProviderFieldsRef = useRef<Set<string>>(new Set());
@@ -155,6 +205,7 @@ const ProvidersPage: React.FC = () => {
             const res = await axios.get('/api/providers/health');
             setProviderHealth(res.data?.providers || {});
             setProviderHealthUnavailable(false);
+            setHealthChecked(Date.now());
         } catch {
             setProviderHealth({});
             setProviderHealthUnavailable(true);
@@ -261,6 +312,17 @@ const ProvidersPage: React.FC = () => {
         form.begin({ ...providerData, name });
         setIsNewProvider(false);
     };
+
+    useEffect(()=>{
+        if(!directory.query.data || !routeProviderKey)return;
+        if(config.providers?.[routeProviderKey] && editingProviderRef.current!==routeProviderKey)handleEditProvider(routeProviderKey);
+    },[routeProviderKey,directory.query.data]);
+
+    const previousRoute=useRef(routeProviderKey);
+    useEffect(()=>{
+      if(previousRoute.current && !routeProviderKey) {form.begin({});updateEditingProvider(null);}
+      previousRoute.current=routeProviderKey;
+    },[routeProviderKey]);
 
     const handleAddProvider = () => {
         editorDocument.current = config;
@@ -571,7 +633,11 @@ const ProvidersPage: React.FC = () => {
 
         const newProviders = { ...(config.providers || {}) };
         delete newProviders[name];
-        await saveConfig({ ...config, providers: newProviders });
+        try {
+            await writeSettings({ ...config, providers: newProviders }, config);
+        } catch (error) {
+            setDeleteError(referenceErrorMessage(error, 'Failed to delete provider.'));
+        }
     };
 
     const handleToggleProvider = async (name: string, providerData: any, newEnabled: boolean) => {
@@ -598,10 +664,15 @@ const ProvidersPage: React.FC = () => {
 
         const newProviders = { ...config.providers };
         newProviders[name] = { ...providerData, enabled: newEnabled };
-        await saveConfig({ ...config, providers: newProviders });
+        try {
+            await writeSettings({ ...config, providers: newProviders }, config);
+        } catch (error) {
+            setDeleteError(referenceErrorMessage(error, 'Failed to delete provider.'));
+        }
     };
 
     async function handleSaveProvider(): Promise<SaveResult> {
+        if(routeProviderKey && !config.providers?.[routeProviderKey])throw new Error('Provider no longer exists. Refresh the provider list.');
         if (!providerForm.name) {
             toast.error('Provider name is required.');
             throw new Error('Provider name is required.');
@@ -780,10 +851,12 @@ const ProvidersPage: React.FC = () => {
 
         try {
             const result = await writeSettings(newConfig,editorDocument.current);
-            updateEditingProvider(null);
+            if(routeProviderKey && !isNewProvider) {
+                editorDocument.current=newConfig;
+            } else updateEditingProvider(null);
             return result;
         } catch (err) {
-            const message = err instanceof Error && !axios.isAxiosError?.(err) ? err.message : 'Failed to save configuration';
+            const message = referenceErrorMessage(err, 'Failed to save configuration');
             toast.error('Failed to save configuration', {description:message});
             throw new Error(message);
         }
@@ -944,12 +1017,19 @@ const ProvidersPage: React.FC = () => {
         }
     };
 
+    const entries=Object.entries(config.providers||{}) as [string,any][];
+    const scopedEntries=entries.filter(([key,p])=>isFullAgentProvider(p,key)===(activeTab==='full'));
+    const shownEntries=scopedEntries.filter(([key,p])=>{
+      const kind=isFullAgentProvider(p,key)?'full':(p.capabilities?.[0]||capabilityFromKey(key));
+      const status=providerHealth[key.toLowerCase()]?.status;
+      return (typeFilter==='all'||kind===typeFilter) && (statusFilter==='all'||statusFilter==='enabled'&&p.enabled!==false||statusFilter==='disabled'&&p.enabled===false||statusFilter==='failing'&&(status==='error'||status==='degraded')||statusFilter==='attention'&&(status==='error'||status==='degraded'||!Object.values(config.contexts||{}).some((a:any)=>a.provider===key)&&activeTab==='full'));
+    });
     if (directory.query.loading) return <Skeleton label="Loading configuration…"/>;
     if (!directory.query.data) return <div role="alert" className="p-6">Could not load configuration. <button onClick={()=>void directory.query.refetch()}>Retry</button></div>;
     if (yamlError) {
         return (
             <div className="space-y-4 p-6">
-                <YamlErrorBanner error={yamlError} />
+            <YamlErrorBanner error={yamlError} />
                 <div className="flex items-center justify-between rounded-md border border-red-500/30 bg-red-500/10 p-4 text-red-700 dark:text-red-400">
                     <div className="flex items-center">
                         <AlertCircle className="mr-2 h-5 w-5" />
@@ -966,8 +1046,14 @@ const ProvidersPage: React.FC = () => {
         );
     }
 
+    if(routeProviderKey && !config.providers?.[routeProviderKey])return <div role="alert" className="space-y-4"><p>Provider not found. It may have been deleted.</p><Button onClick={()=>void closeEditor()}>Back to Providers</Button></div>;
+
     return (
         <fieldset className="min-w-0 space-y-6" disabled={directory.writing || form.saving}>
+                <Modal isOpen={deleteError !== null} onClose={() => setDeleteError(null)} title="Cannot delete provider"
+                footer={<Button onClick={() => setDeleteError(null)}>Close</Button>}>
+                <p role="alert">{deleteError}</p>
+            </Modal>
             {restartRequired && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
@@ -1004,13 +1090,11 @@ const ProvidersPage: React.FC = () => {
                 </div>
             )}
 
+            {!routeProviderKey && <div className="space-y-6">
             <AudioEnvironmentOverrideWarning />
 
-            <PageHeader title="Providers" description={<>Manage connections to external AI services (STT, LLM, TTS).
-                        <span className="block text-xs mt-1">
-                            Modular providers are auto-suffixed (e.g., <code>_stt</code>) to match engine factories. Full agents stay unsuffixed.
-                        </span></>}
-                actions={<div className="flex gap-2">
+            <PageHeader title="Providers" description={`${entries.length} providers · ${entries.filter(([,p])=>p.enabled!==false).length} enabled · ${healthChecked&&!providerHealthUnavailable?`Health checked ${Math.max(0,Math.floor((clock-healthChecked)/1000))}s ago`:'Health unavailable'} · ${providerHealthUnavailable?'Unknown':entries.filter(([key])=>['error','degraded'].includes(providerHealth[key.toLowerCase()]?.status)).length} failing`}
+                actions={<div className="flex flex-wrap gap-2"><ConnectionSettings kind="providers" providers={config.providers} buttonLabel="Manage API keys"/><Button variant="secondary" onClick={()=>setAssistantDocument(config)}>Ask AVA settings</Button>
                     <button
                         onClick={handleOpenAddProvidersModal}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
@@ -1028,12 +1112,14 @@ const ProvidersPage: React.FC = () => {
                 </div>}/>
             {!editingProvider && !assistantDocument && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
 
-            <ConfigCard title="Shared provider credentials" action={<ConnectionSettings kind="providers" providers={config.providers}/>}>
-                <p className="text-sm text-muted-foreground">These environment keys are available to providers that use shared credentials.</p>
-            </ConfigCard>
-            <ConfigCard title="Ask AVA" action={<Button variant="secondary" onClick={()=>setAssistantDocument(config)}>Configure Ask AVA</Button>}>
-                <p className="text-sm text-muted-foreground">Choose a text provider for operator questions and call explanations.</p>
-            </ConfigCard>
+            <TabStrip tabs={[{id:'full',label:'Full agents'},{id:'modular',label:'Modular'}]}/>
+            <div className="flex flex-wrap items-center gap-2"><Field className="flex items-center gap-2 text-sm" label="Period" help="Call and latency totals use this period. Today starts at midnight UTC. Health always describes the last 24 hours."><Select aria-label="Period" value={period} onChange={event=>setPeriod(event.target.value)}><option value="all">All</option><option value="today">Today</option><option value="7d">7d</option><option value="30d">30d</option></Select></Field></div>
+            <ProviderOverview tab={activeTab} entries={scopedEntries} config={config} health={providerHealth} healthUnavailable={providerHealthUnavailable} summary={summary} summaryUnavailable={summaryUnavailable} cost={cost} costUnavailable={costUnavailable} onAttention={()=>setStatusFilter('attention')}/>
+            <div className="flex flex-wrap items-center gap-3">
+             <Field className="flex items-center gap-2 text-sm" label="Type" help="Filter the selected tab by full agents or component capability."><Select aria-label="Type" value={typeFilter} onChange={event=>setTypeFilter(event.target.value)}><option value="all">All</option><option value="full">Full agents</option><option value="stt">STT</option><option value="llm">LLM</option><option value="tts">TTS</option></Select></Field>
+             <Field className="flex items-center gap-2 text-sm" label="Status" help="Enabled and disabled come from configuration. Failing includes degraded and error health in the last 24 hours."><Select aria-label="Status" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}><option value="all">All</option><option value="enabled">Enabled</option><option value="failing">Failing</option><option value="disabled">Disabled</option><option value="attention">Needs attention</option></Select></Field>
+             <span className="text-sm text-muted-foreground">{shownEntries.length} providers<HelpTooltip content="Providers matching the current tab and filters."/></span>
+            </div>
             {assistantDocument && <AssistantSettings onClose={()=>setAssistantDocument(null)} onSave={async selection=>{
                 const next = {...assistantDocument, operator_assistant: {...assistantDocument.operator_assistant, ...selection}};
                 const result = await directory.write(next, assistantDocument, {preserveLegacyPipelineTools:true});
@@ -1044,28 +1130,28 @@ const ProvidersPage: React.FC = () => {
                 return result;
             }}/>}
 
-            <ConfigSection title="Full Agents" description="End-to-end agents (STT+LLM+TTS) that bypass pipelines.">
+            {activeTab==='full' && <ConfigSection title="Full Agents" description="End-to-end agents (STT+LLM+TTS) that bypass pipelines.">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {Object.entries(config.providers || {}).filter(([name, p]) => isFullAgentProvider(p, name)).map(([name, providerData]: [string, any]) => (
+                    {shownEntries.filter(([name, p]) => isFullAgentProvider(p, name)).map(([name, providerData]: [string, any]) => (
                         <ConfigCard key={name} className="group relative hover:border-primary/50 transition-colors">
                             {/* Row 1: Provider info */}
                             <div className="flex items-start gap-3">
-                                <div className={`p-2 rounded-md flex-shrink-0 ${providerData.enabled ? 'bg-secondary' : 'bg-muted'}`}>
-                                    <Server className={`w-5 h-5 ${providerData.enabled ? 'text-primary' : 'text-muted-foreground'}`} />
+                                <div className={`p-2 rounded-md flex-shrink-0 ${providerData.enabled !== false ? 'bg-secondary' : 'bg-muted'}`}>
+                                    <Server className={`w-5 h-5 ${providerData.enabled !== false ? 'text-primary' : 'text-muted-foreground'}`} />
                                 </div>
                                 <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-2 flex-wrap">
-                                        <h4 className={`font-semibold text-lg truncate ${!providerData.enabled ? 'text-muted-foreground' : ''}`}>{providerLabel(name, providerData)}</h4>
+                                        <h4 className={`font-semibold text-lg truncate ${providerData.enabled === false ? 'text-muted-foreground' : ''}`}>{providerLabel(name, providerData)}</h4>
                                         {config.default_provider === name && (
                                             <span className="text-xs bg-green-500/10 text-green-600 dark:text-green-400 px-2 py-0.5 rounded-full flex items-center gap-1 flex-shrink-0">
                                                 <span className="w-1.5 h-1.5 bg-green-500 rounded-full"></span>
                                                 Default
                                             </span>
                                         )}
-                                        {!providerData.enabled && (
+                                        {providerData.enabled === false && (
                                             <span className="text-xs bg-muted text-muted-foreground px-2 py-0.5 rounded flex-shrink-0">Disabled</span>
                                         )}
-                                        <HealthDot name={name} />
+                                        <HealthDot name={name} /><span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><button type="button" className="rounded-full border px-2 py-0.5" disabled={providerHealthUnavailable} onClick={()=>setStatusFilter(['error','degraded'].includes(providerHealth[name.toLowerCase()]?.status)?'failing':'all')}>{providerHealthUnavailable?'Health unavailable':providerHealth[name.toLowerCase()]?.status||'No recent calls'}</button><HelpTooltip content={providerHealth[name.toLowerCase()]?.summary||'Based on calls in the last 24 hours. No recent calls means AVA has no evidence yet.'}/></span>
                                     </div>
                                     <div className="text-xs text-muted-foreground mt-0.5">
                                         {name} · {providerData.type || name}{providerData.customer ? ` · ${providerData.customer}` : ''}
@@ -1142,28 +1228,16 @@ const ProvidersPage: React.FC = () => {
                             {/* Row 2: Actions */}
                             <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/50">
                                 <div className="flex items-center gap-2">
-                                    <label className="relative inline-flex items-center cursor-pointer">
-                                        <TextInput
+                                    <Field className="relative inline-flex items-center cursor-pointer" label={<></>} help="Enable this provider for new calls. Existing calls continue with their current settings."><TextInput
                                             type="checkbox"
                                             className="sr-only peer"
-                                            checked={providerData.enabled ?? true}
+                                            checked={providerData.enabled !== false}
                                             onChange={(e) => handleToggleProvider(name, providerData, e.target.checked)}
-                                        />
-                                        <div className="w-9 h-5 bg-input peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
-                                    </label>
+                                        /><div className="w-9 h-5 bg-input peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div></Field>
                                     <span className="text-xs text-muted-foreground">{providerData.enabled !== false ? 'Enabled' : 'Disabled'}</span>
                                 </div>
                                 <div className="flex items-center gap-1">
-                                    {config.default_provider !== name && (
-                                        <button
-                                            onClick={() => handleSetAsDefault(name)}
-                                            className="p-1.5 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
-                                            aria-label={`Set as default for ${name}`}
-                                            title={`Set as default for ${name}`}
-                                        >
-                                            <Star className="w-4 h-4" />
-                                        </button>
-                                    )}
+
                                     <button
                                         onClick={() => handleTestConnection(name, providerData)}
                                         disabled={testingProviders.has(name)}
@@ -1182,21 +1256,30 @@ const ProvidersPage: React.FC = () => {
                                         )}
                                     </button>
                                     <button
-                                        onClick={() => handleEditProvider(name)}
+                                        onClick={() => navigate(`/providers/${encodeURIComponent(name)}`)}
                                         className="p-1.5 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
                                         aria-label={`Settings for ${name}`}
                                         title={`Settings for ${name}`}
                                     >
                                         <Settings className="w-4 h-4" />
                                     </button>
-                                    <button
+                                    <details className="relative"><summary aria-label={`More actions for ${name}`} className="cursor-pointer list-none rounded-md px-2 py-1 hover:bg-accent">⋯</summary><div className="absolute right-0 z-10 flex min-w-40 flex-col gap-2 rounded-md border bg-card p-2 shadow-md">{config.default_provider !== name && (
+                                        <button
+                                            onClick={() => handleSetAsDefault(name)}
+                                            className="p-1.5 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
+                                            aria-label={`Set as default for ${name}`}
+                                            title={`Set as default for ${name}`}
+                                        >
+                                            <Star className="w-4 h-4" />
+                                        </button>
+                                    )}<button
                                         onClick={() => handleDeleteProvider(name)}
                                         className="p-1.5 hover:bg-destructive/10 rounded-md text-destructive transition-colors"
                                         aria-label={`Delete provider ${name}`}
                                         title={`Delete provider ${name}`}
                                     >
                                         <Trash2 className="w-4 h-4" />
-                                    </button>
+                                    </button><HelpTooltip content="Set a full agent as the default, or delete a provider that is no longer used."/></div></details>
                                 </div>
                             </div>
                             {getTestResult(name, providerData) && (
@@ -1209,30 +1292,30 @@ const ProvidersPage: React.FC = () => {
                             )}
                         </ConfigCard>
                     ))}
-                    {Object.entries(config.providers || {}).filter(([name, p]) => isFullAgentProvider(p, name)).length === 0 && (
+                    {shownEntries.filter(([name, p]) => isFullAgentProvider(p, name)).length === 0 && (
                         <div className="col-span-full p-8 border border-dashed rounded-lg text-center text-muted-foreground">
                             No full agents configured. Click "Add Provider" to get started.
                         </div>
                     )}
                 </div>
-            </ConfigSection>
+            </ConfigSection>}
 
-            <ConfigSection title="Modular Providers" description="Providers you can mix in pipelines (STT/LLM/TTS) based on their capabilities.">
+            {activeTab==='modular' && <ConfigSection title="Modular Providers" description="Providers you can mix in pipelines (STT/LLM/TTS) based on their capabilities.">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {Object.entries(config.providers || {}).filter(([name, p]) => !isFullAgentProvider(p, name)).map(([name, providerData]: [string, any]) => (
+                    {shownEntries.filter(([name, p]) => !isFullAgentProvider(p, name)).map(([name, providerData]: [string, any]) => (
                         <ConfigCard key={name} className="group relative hover:border-primary/50 transition-colors">
                             {/* Row 1: Provider info */}
                             <div className="flex items-start gap-3">
-                                <div className={`p-2 rounded-md flex-shrink-0 ${providerData.enabled ? 'bg-secondary' : 'bg-muted'}`}>
-                                    <Server className={`w-5 h-5 ${providerData.enabled ? 'text-primary' : 'text-muted-foreground'}`} />
+                                <div className={`p-2 rounded-md flex-shrink-0 ${providerData.enabled !== false ? 'bg-secondary' : 'bg-muted'}`}>
+                                    <Server className={`w-5 h-5 ${providerData.enabled !== false ? 'text-primary' : 'text-muted-foreground'}`} />
                                 </div>
                                 <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-2 flex-wrap">
-                                        <h4 className={`font-semibold text-lg truncate ${!providerData.enabled ? 'text-muted-foreground' : ''}`}>{name}</h4>
-                                        {!providerData.enabled && (
+                                        <h4 className={`font-semibold text-lg truncate ${providerData.enabled === false ? 'text-muted-foreground' : ''}`}>{name}</h4>
+                                        {providerData.enabled === false && (
                                             <span className="text-xs bg-muted text-muted-foreground px-2 py-0.5 rounded flex-shrink-0">Disabled</span>
                                         )}
-                                        <HealthDot name={name} />
+                                        <HealthDot name={name} /><span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><button type="button" className="rounded-full border px-2 py-0.5" disabled={providerHealthUnavailable} onClick={()=>setStatusFilter(['error','degraded'].includes(providerHealth[name.toLowerCase()]?.status)?'failing':'all')}>{providerHealthUnavailable?'Health unavailable':providerHealth[name.toLowerCase()]?.status||'No recent calls'}</button><HelpTooltip content={providerHealth[name.toLowerCase()]?.summary||'Based on calls in the last 24 hours. No recent calls means AVA has no evidence yet.'}/></span>
                                     </div>
                                     <div className="flex flex-wrap gap-1.5 mt-1.5">
                                         {(providerData.capabilities || []).map((cap: string) => (
@@ -1246,15 +1329,12 @@ const ProvidersPage: React.FC = () => {
                             {/* Row 2: Actions */}
                             <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/50">
                                 <div className="flex items-center gap-2">
-                                    <label className="relative inline-flex items-center cursor-pointer">
-                                        <TextInput
+                                    <Field className="relative inline-flex items-center cursor-pointer" label={<></>} help="Enable this provider for new calls. Existing calls continue with their current settings."><TextInput
                                             type="checkbox"
                                             className="sr-only peer"
-                                            checked={providerData.enabled ?? true}
+                                            checked={providerData.enabled !== false}
                                             onChange={(e) => handleToggleProvider(name, providerData, e.target.checked)}
-                                        />
-                                        <div className="w-9 h-5 bg-input peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
-                                    </label>
+                                        /><div className="w-9 h-5 bg-input peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div></Field>
                                     <span className="text-xs text-muted-foreground">{providerData.enabled !== false ? 'Enabled' : 'Disabled'}</span>
                                 </div>
                                 <div className="flex items-center gap-1">
@@ -1276,21 +1356,21 @@ const ProvidersPage: React.FC = () => {
                                         )}
                                     </button>
                                     <button
-                                        onClick={() => handleEditProvider(name)}
+                                        onClick={() => navigate(`/providers/${encodeURIComponent(name)}`)}
                                         className="p-1.5 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
                                         aria-label={`Settings for ${name}`}
                                         title={`Settings for ${name}`}
                                     >
                                         <Settings className="w-4 h-4" />
                                     </button>
-                                    <button
+                                    <details className="relative"><summary aria-label={`More actions for ${name}`} className="cursor-pointer list-none rounded-md px-2 py-1 hover:bg-accent">⋯</summary><div className="absolute right-0 z-10 flex min-w-40 flex-col gap-2 rounded-md border bg-card p-2 shadow-md"><button
                                         onClick={() => handleDeleteProvider(name)}
                                         className="p-1.5 hover:bg-destructive/10 rounded-md text-destructive transition-colors"
                                         aria-label={`Delete provider ${name}`}
                                         title={`Delete provider ${name}`}
                                     >
                                         <Trash2 className="w-4 h-4" />
-                                    </button>
+                                    </button><HelpTooltip content="Set a full agent as the default, or delete a provider that is no longer used."/></div></details>
                                 </div>
                             </div>
                             {getTestResult(name, providerData) && (
@@ -1303,15 +1383,17 @@ const ProvidersPage: React.FC = () => {
                             )}
                         </ConfigCard>
                     ))}
-                    {Object.entries(config.providers || {}).filter(([name, p]) => !isFullAgentProvider(p, name)).length === 0 && (
+                    {shownEntries.filter(([name, p]) => !isFullAgentProvider(p, name)).length === 0 && (
                         <div className="col-span-full p-8 border border-dashed rounded-lg text-center text-muted-foreground">
                             No composable providers configured. Click "Add Provider" to get started.
                         </div>
                     )}
                 </div>
-            </ConfigSection>
+            </ConfigSection>}
 
-            <Modal
+            </div>}
+            <ProviderEditor
+                backTo={`/providers?tab=${isFullAgentProvider(config.providers?.[editingProvider||''],editingProvider||'')?'full':'modular'}`} page={!!routeProviderKey} name={providerLabel(editingProvider||'',providerForm)} pills={<><span className="rounded bg-muted px-2 py-1 text-xs">{providerForm.type||'Provider'}</span>{config.default_provider===editingProvider&&<span className="rounded bg-muted px-2 py-1 text-xs">Default</span>}</>}
                 isOpen={!!editingProvider}
                 headerActions={isNewProvider ? <div className="flex flex-wrap items-center gap-2">
                     {form.error instanceof Error && <p role="alert">{form.error.message}</p>}
@@ -1330,7 +1412,7 @@ const ProvidersPage: React.FC = () => {
                         <div className="flex items-center gap-2">
                             <button
                                 onClick={() => handleTestConnection(providerForm.name || 'new_provider', providerForm)}
-                                disabled={testingProviders.has(providerForm.name) || !providerForm.name}
+                                disabled={form.saving || testingProviders.has(providerForm.name) || !providerForm.name}
                                 className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
                             >
                                 {testingProviders.has(providerForm.name || 'new_provider') ? (
@@ -1353,19 +1435,17 @@ const ProvidersPage: React.FC = () => {
                     </div>
                 }
             >
-                <div className="space-y-4">
+                <ProviderSettingsSections settingsTab={routeProviderKey?settingsTab:'all'}><fieldset disabled={form.saving} className="space-y-4">
                     {getTestResult(providerForm.name || 'new_provider', providerForm) && (
                         <div role="status" aria-label="Connection test result" className={`rounded-lg border p-3 text-sm break-words ${getTestResult(providerForm.name || 'new_provider', providerForm)?.success ? 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400' : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'}`}>
                             {getTestResult(providerForm.name || 'new_provider', providerForm)?.message}
                         </div>
                     )}
-                    <div className="rounded-lg border border-border bg-card/40 p-4 space-y-3">
+<ProviderFormSection tab="connection">                    <div className="rounded-lg border border-border bg-card/40 p-4 space-y-3">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">
                                 <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Provider Key</label>
-                                    <HelpTooltip
-                                        content={
+                                    <Field className="text-sm font-medium" label={<>Provider Key</>} help={
                                             <>
                                                 <strong>Provider Key</strong> — the unique YAML identifier for this provider instance.
                                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1375,8 +1455,8 @@ const ProvidersPage: React.FC = () => {
                                                     <li>For multi-tenant, prefix with the tenant: <code>acme_grok</code>, <code>globex_grok</code></li>
                                                 </ul>
                                             </>
-                                        }
-                                    />
+                                        }><span/></Field>
+
                                 </div>
                                 <TextInput
                                     className="w-full p-2 rounded border border-input bg-background"
@@ -1391,9 +1471,7 @@ const ProvidersPage: React.FC = () => {
                             {isFullAgentProvider(providerForm) && (
                                 <div className="space-y-2">
                                     <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Provider Type</label>
-                                        <HelpTooltip
-                                            content={
+                                        <Field className="text-sm font-medium" label={<>Provider Type</>} help={
                                                 <>
                                                     <strong>Provider Type</strong> — which engine adapter handles calls for this instance.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1403,8 +1481,8 @@ const ProvidersPage: React.FC = () => {
                                                         <li><code>local</code> = full-agent mode for the on-premises Local AI Server</li>
                                                     </ul>
                                                 </>
-                                            }
-                                        />
+                                            }><span/></Field>
+
                                     </div>
                                     <Select
                                         className="w-full p-2 rounded border border-input bg-background"
@@ -1426,9 +1504,7 @@ const ProvidersPage: React.FC = () => {
                             )}
                             <div className="space-y-2">
                                 <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Display Name</label>
-                                    <HelpTooltip
-                                        content={
+                                    <Field className="text-sm font-medium" label={<>Display Name</>} help={
                                             <>
                                                 <strong>Display Name</strong> — friendly label shown in the dashboard topology and Providers list.
                                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1437,8 +1513,8 @@ const ProvidersPage: React.FC = () => {
                                                     <li>Doesn't affect routing — pure cosmetic</li>
                                                 </ul>
                                             </>
-                                        }
-                                    />
+                                        }><span/></Field>
+
                                 </div>
                                 <TextInput
                                     className="w-full p-2 rounded border border-input bg-background"
@@ -1466,9 +1542,7 @@ const ProvidersPage: React.FC = () => {
                             </div>
                             <div className="space-y-2">
                                 <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Customer</label>
-                                    <HelpTooltip
-                                        content={
+                                    <Field className="text-sm font-medium" label={<>Customer</>} help={
                                             <>
                                                 <strong>Customer</strong> — optional tenant identifier for multi-instance deployments.
                                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1477,8 +1551,8 @@ const ProvidersPage: React.FC = () => {
                                                     <li>Doesn't affect routing or billing — purely a label</li>
                                                 </ul>
                                             </>
-                                        }
-                                    />
+                                        }><span/></Field>
+
                                 </div>
                                 <TextInput
                                     className="w-full p-2 rounded border border-input bg-background"
@@ -1497,9 +1571,7 @@ const ProvidersPage: React.FC = () => {
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div className="space-y-2">
                                     <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Capability (required)</label>
-                                        <HelpTooltip
-                                            content={
+                                        <Field className="text-sm font-medium" label={<>Capability (required)</>} help={
                                                 <>
                                                     <strong>Capability</strong> — which pipeline slot this modular provider fills.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1511,8 +1583,8 @@ const ProvidersPage: React.FC = () => {
                                                         <li><strong>Immutable</strong> after first save</li>
                                                     </ul>
                                                 </>
-                                            }
-                                        />
+                                            }><span/></Field>
+
                                     </div>
                                     <Select
                                         className="w-full p-2 rounded border border-input bg-background"
@@ -1554,7 +1626,8 @@ const ProvidersPage: React.FC = () => {
                         </div>
                     )}
 
-                    {!isNewProvider && editingProvider && (
+</ProviderFormSection>
+<ProviderFormSection tab="audio">                    {!isNewProvider && editingProvider && (
                         <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
                             <div>
                                 <div className="text-sm font-semibold">Audio recovery</div>
@@ -1570,11 +1643,12 @@ const ProvidersPage: React.FC = () => {
                         </div>
                     )}
 
+</ProviderFormSection>
                     <SetPerAgentNotice prefix={'providers.'+editingProvider} existing={!isNewProvider} report={report} providerDisabled={providerForm.enabled===false}>
                         {renderProviderForm()}
                     </SetPerAgentNotice>
-                </div>
-            </Modal>
+                </fieldset></ProviderSettingsSections>
+            </ProviderEditor>
 
             {/* Add Provider Templates Modal */}
             <Modal

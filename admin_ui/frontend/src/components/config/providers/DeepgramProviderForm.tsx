@@ -1,10 +1,10 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { modelOptions, modelIds, providerDefault, providerVoices, providerModels } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
 import React, { useEffect, useState } from 'react';
 import ProviderCredentialsCard, { applyCredentialPatch } from './ProviderCredentialsCard';
-import HelpTooltip from '../../ui/HelpTooltip';
 import OutputResamplerField from './OutputResamplerField';
 
 interface DeepgramProviderFormProps {
@@ -71,7 +71,7 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
 
     return (
         <div className="space-y-6">
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Credentials</h4>
                 <ProviderCredentialsCard
                     providerKey={providerKey}
@@ -96,10 +96,10 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         </>
                     }
                 />
-            </div>
+            </div></ProviderFormSection>
 
             {/* Base URL Section */}
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">API Endpoints</h4>
                 <div className="grid grid-cols-1 gap-4">
                     <div className="space-y-2">
@@ -185,13 +185,13 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         </p>
                     </div>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             {/* Models Section */}
             <div>
-                <h4 className="font-semibold mb-3">Models & Voice</h4>
+                <ProviderFormSection tab="models"><h4 className="font-semibold mb-3">Models & Voice</h4></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label="STT Model"
                             help={
@@ -276,9 +276,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                 {selectedModel} does not support the selected listen language ({agentLanguage}). Select a language supported by both recognition and synthesis, or change the listen model before placing a call.
                             </p>
                         )}
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label={<>STT Language
                             <span className="text-xs text-muted-foreground ml-2">
@@ -313,9 +313,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                             Default language for STT in pipeline mode (can be overridden per
                             pipeline or agent).
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label={<>Agent Language
                             <span className="text-xs text-muted-foreground ml-2">
@@ -369,31 +369,31 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                 AAVA Deepgram Voice Agent surface.
                             </p>
                         )}
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
-                        <Field label="Managed Reasoning Model" htmlFor="deepgram-think-model">
+                    <ProviderFormSection tab="models"><div className="space-y-2">
+                        <Field label="Managed Reasoning Model" htmlFor="deepgram-think-model" help="Choose how much reasoning this model performs. Higher effort can increase response time; unsupported settings remain disabled.">
                             <Select id="deepgram-think-model" value={config.think_model ?? providerDefault('deepgram', 'think_model')} onChange={event => handleChange('think_model', event.target.value)}>
                                 {config.think_model && !modelIds('deepgram', 'llm').includes(config.think_model) && <option value={config.think_model}>{config.think_model} (configured)</option>}
                                 {modelOptions('deepgram', 'llm').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
                             </Select>
                         </Field>
                         <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. New calls use this setting; test tool calls before rollout.</p>
-                    </div>
+                    </div></ProviderFormSection>
                     <div className="space-y-2">
-                        <Field label="TTS API Version" htmlFor="deepgram-tts-version">
+                        <ProviderFormSection tab="connection"><Field label="TTS API Version" htmlFor="deepgram-tts-version" help="Choose the synthesis API workflow. Available voices and tuning fields depend on this selection.">
                             <Select id="deepgram-tts-version" value={selectedVersion} onChange={event => onChange({ ...config, tts_version: event.target.value,
                                 ...(event.target.value === 'v1' && config.tts_expressivity != null ? { tts_expressivity: null } : {}) })}>
                                 <option value="v1">Aura (v1)</option><option value="v2">Flux (v2, opt-in)</option>
                             </Select>
-                        </Field>
-                        <p className="text-xs text-muted-foreground">Select a matching voice and language after changing versions. Flux supports raw audio and requires a real-call acceptance test. Early Access languages need numbers and dates written out; non-English voices are unavailable on the Australia endpoint.</p>
-                        <Field label="Speaking Rate" htmlFor="deepgram-tts-speed">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="models"><p className="text-xs text-muted-foreground">Select a matching voice and language after changing versions. Flux supports raw audio and requires a real-call acceptance test. Early Access languages need numbers and dates written out; non-English voices are unavailable on the Australia endpoint.</p></ProviderFormSection>
+                        <ProviderFormSection tab="models"><Field label="Speaking Rate" htmlFor="deepgram-tts-speed" help="Adjust speech speed within the selected API version’s supported range.">
                             <TextInput id="deepgram-tts-speed" type="number" min={selectedVersion === 'v2' ? 0.5 : 0.7} max={1.5} step={0.05} value={config.tts_speed ?? ''} onChange={event => handleChange('tts_speed', event.target.value === '' ? null : Number(event.target.value))} />
-                        </Field>
-                        {selectedVersion === 'v2' && <><label htmlFor="deepgram-tts-expressivity" className="text-sm font-medium">Flux Expressivity (-2 to 2)</label><TextInput id="deepgram-tts-expressivity" type="number" min={-2} max={2} step={1} value={config.tts_expressivity ?? ''} onChange={event => handleChange('tts_expressivity', event.target.value === '' ? null : Number(event.target.value))} /></>}
+                        </Field></ProviderFormSection>
+                        {selectedVersion === 'v2' && <><ProviderFormSection tab="models"><Field htmlFor="deepgram-tts-expressivity" className="text-sm font-medium" label={<>Flux Expressivity (-2 to 2)</>} help="Adjust Flux voice expressivity from -2 to 2; available only for the v2 API."><span/></Field></ProviderFormSection><ProviderFormSection tab="models"><TextInput id="deepgram-tts-expressivity" type="number" min={-2} max={2} step={1} value={config.tts_expressivity ?? ''} onChange={event => handleChange('tts_expressivity', event.target.value === '' ? null : Number(event.target.value))} /></ProviderFormSection></>}
                     </div>
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label={<>Default Voice Model
                             <span className="text-xs text-muted-foreground ml-2">
@@ -462,9 +462,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                 placing a call; AAVA will not silently replace it.
                             </p>
                         )}
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
                         <Field
                             label="Input Encoding"
                             help={
@@ -501,9 +501,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         <p className="text-xs text-muted-foreground">
                             Audio format from Asterisk. Use μ-law for standard telephony.
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
                         <Field
                             label="Input Sample Rate (Hz)"
                             help={
@@ -533,9 +533,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         <p className="text-xs text-muted-foreground">
                             Sample rate from Asterisk. Standard telephony uses 8000 Hz.
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
                         <Field
                             label="Output Encoding"
                             help={
@@ -568,9 +568,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         <p className="text-xs text-muted-foreground">
                             Audio format from Deepgram TTS. μ-law matches telephony directly.
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
                         <Field
                             label="Output Sample Rate (Hz)"
                             help={
@@ -601,9 +601,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                             Sample rate from Deepgram. 8000 Hz for telephony, 16000 Hz for higher
                             quality.
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
                         <Field
                             label="Target Encoding"
                             help={
@@ -631,9 +631,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         <p className="text-xs text-muted-foreground">
                             Final format for playback to caller. Match your Asterisk codec.
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
 
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
                         <Field
                             label="Target Sample Rate (Hz)"
                             help={
@@ -662,18 +662,18 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         <p className="text-xs text-muted-foreground">
                             Final sample rate for playback. 8000 Hz for standard telephony.
                         </p>
-                    </div>
-                    <div className="md:col-span-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="md:col-span-2">
                         <OutputResamplerField
                             value={config.output_resampler}
                             sourceRate={config.output_sample_rate_hz || 8000}
                             targetRate={config.target_sample_rate_hz || 8000}
                             onChange={value => handleChange('output_resampler', value)}
                         />
-                    </div>
+                    </div></ProviderFormSection>
                 </div>
 
-                <InheritedField name="instructions"><Field
+                <ProviderFormSection tab="models"><InheritedField name="instructions"><Field
                     label="System Instructions"
                     help={
                         <>
@@ -701,9 +701,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         onChange={e => handleChange('instructions', e.target.value)}
                         placeholder="You are a helpful assistant..."
                     />
-                </Field></InheritedField>
+                </Field></InheritedField></ProviderFormSection>
 
-                <InheritedField name="greeting"><Field
+                <ProviderFormSection tab="models"><InheritedField name="greeting"><Field
                     label="Greeting"
                     help={
                         <>
@@ -729,42 +729,34 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         onChange={e => handleChange('greeting', e.target.value)}
                         placeholder="Hello, how can I help you?"
                     />
-                </Field></InheritedField>
+                </Field></InheritedField></ProviderFormSection>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="flex items-center space-x-2">
+                    <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                         <Toggle
                             role="checkbox"
                             id="enabled"
                             checked={config.enabled ?? true}
                             onChange={e => handleChange('enabled', e.target.checked)}
                         />
-                        <label htmlFor="enabled" className="text-sm font-medium">
-                            Enabled
-                        </label>
-                        <HelpTooltip
-                            content={
+                        <Field htmlFor="enabled" className="text-sm font-medium" label={<>Enabled</>} help={
                                 <>
                                     <strong>Enabled</strong> — when off, this provider instance is
                                     skipped during pipeline selection and the engine falls back to
                                     another configured provider.
                                 </>
-                            }
-                        />
-                    </div>
+                            }><span/></Field>
 
-                    <div className="flex items-center space-x-2">
+                    </div></ProviderFormSection>
+
+                    <ProviderFormSection tab="audio"><div className="flex items-center space-x-2">
                         <Toggle
                             role="checkbox"
                             id="continuous_input"
                             checked={config.continuous_input ?? true}
                             onChange={e => handleChange('continuous_input', e.target.checked)}
                         />
-                        <label htmlFor="continuous_input" className="text-sm font-medium">
-                            Continuous Input
-                        </label>
-                        <HelpTooltip
-                            content={
+                        <Field htmlFor="continuous_input" className="text-sm font-medium" label={<>Continuous Input</>} help={
                                 <>
                                     <strong>Continuous Input</strong> — keep streaming Asterisk
                                     audio to Deepgram even while the agent is speaking, enabling
@@ -774,22 +766,18 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                         <li>Off: input is paused while TTS plays</li>
                                     </ul>
                                 </>
-                            }
-                        />
-                    </div>
+                            }><span/></Field>
 
-                    <div className="flex items-center space-x-2">
+                    </div></ProviderFormSection>
+
+                    <ProviderFormSection tab="advanced"><div className="flex items-center space-x-2">
                         <Toggle
                             role="checkbox"
                             id="vad_turn_detection"
                             checked={config.vad_turn_detection ?? true}
                             onChange={e => handleChange('vad_turn_detection', e.target.checked)}
                         />
-                        <label htmlFor="vad_turn_detection" className="text-sm font-medium">
-                            VAD Turn Detection
-                        </label>
-                        <HelpTooltip
-                            content={
+                        <Field htmlFor="vad_turn_detection" className="text-sm font-medium" label={<>VAD Turn Detection</>} help={
                                 <>
                                     <strong>VAD Turn Detection</strong> — use Deepgram's server-side
                                     Voice Activity Detection / endpointing to decide when the caller
@@ -809,19 +797,17 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                         </li>
                                     </ul>
                                 </>
-                            }
-                            link="https://developers.deepgram.com/docs/endpointing"
-                            linkText="Endpointing docs"
-                        />
-                    </div>
+                            } helpLink="https://developers.deepgram.com/docs/endpointing" helpLinkText="Endpointing docs"><span/></Field>
+
+                    </div></ProviderFormSection>
                 </div>
 
 
                 {/* Flux tuning — only when a flux-* model is selected */}
                 {(config.model || '').startsWith('flux-') && (
                     <div className="space-y-3 border border-blue-300/40 rounded-lg p-3 bg-blue-500/5">
-                        <h5 className="text-sm font-semibold">Flux Turn-Detection Tuning</h5>
-                        <p className="text-xs text-muted-foreground">
+                        <ProviderFormSection tab="models"><h5 className="text-sm font-semibold">Flux Turn-Detection Tuning</h5></ProviderFormSection>
+                        <ProviderFormSection tab="models"><p className="text-xs text-muted-foreground">
                             Flux ships its own EndOfTurn / EagerEndOfTurn detection. Defaults work
                             for most voice-agent deployments; tune only if you observe early
                             cut-offs or sluggish turn taking. See{' '}
@@ -834,8 +820,8 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                 Configure Voice Agent ↗
                             </a>
                             .
-                        </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        </p></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">
                                 <Field
                                     label="EndOfTurn Threshold (eot_threshold)"
@@ -932,8 +918,8 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                     Empty = disabled.
                                 </p>
                             </div>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label="Keyterms (comma-separated)"
                                 help={
@@ -977,28 +963,24 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                             <p className="text-xs text-muted-foreground">
                                 Domain vocabulary to bias Flux STT toward. Leave empty to skip.
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
                     </div>
                 )}
 
                 <div className="space-y-2 border border-amber-300/40 rounded-lg p-3 bg-amber-500/5">
-                    <label className="flex items-center gap-2 text-sm font-medium">
-                        <Toggle
+                    <ProviderFormSection tab="advanced"><Field className="flex items-center gap-2 text-sm font-medium" label={<>Expert Settings</>} help="Unlock advanced output detection settings. These can change runtime audio interpretation."><Toggle
                             role="checkbox"
                             checked={showOutputAutodetectExpert}
                             onChange={e => setShowOutputAutodetectExpert(e.target.checked)}
-                        />
-                        Expert Settings
-                    </label>
-                    <p
+                        /></Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><p
                         className={`text-xs ${showOutputAutodetectExpert ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}
                     >
                         {showOutputAutodetectExpert
                             ? 'Warning: output auto-detect can alter runtime audio interpretation and should be used only for provider mismatch scenarios.'
                             : 'Advanced output-detection value is shown and locked until expert mode is enabled.'}
-                    </p>
-                    <label className="flex items-center gap-2 text-sm font-medium">
-                        <Toggle
+                    </p></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field className="flex items-center gap-2 text-sm font-medium" label={<>Allow Output Auto-Detect</>} help="Allow runtime output format detection only when needed for provider mismatches. Expert mode must be enabled first."><Toggle
                             role="checkbox"
                             className="disabled:cursor-not-allowed disabled:opacity-50"
                             checked={config.allow_output_autodetect ?? false}
@@ -1006,12 +988,10 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                 handleChange('allow_output_autodetect', e.target.checked)
                             }
                             disabled={!showOutputAutodetectExpert}
-                        />
-                        Allow Output Auto-Detect
-                    </label>
+                        /></Field></ProviderFormSection>
                 </div>
             </div>
-            <ConnectionRecoveryFields config={config} onChange={onChange} />
+            <ProviderFormSection tab="advanced"><ConnectionRecoveryFields config={config} onChange={onChange} /></ProviderFormSection>
         </div>
     );
 };

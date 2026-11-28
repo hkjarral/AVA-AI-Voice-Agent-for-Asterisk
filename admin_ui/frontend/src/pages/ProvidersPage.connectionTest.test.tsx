@@ -19,9 +19,9 @@ const originalUrl = 'http://127.0.0.1:8088/custom/v2';
 const editedUrl = 'http://192.168.10.10:9090/custom/v3';
 
 async function openEditor() {
-    render(<MemoryRouter><ProvidersPage /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/providers?tab=modular']}><ProvidersPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Settings for custom_llm' }));
-    return screen.findByRole('dialog', { name: 'Edit Provider: custom_llm' });
+    return screen.findByRole('region', { name: 'Edit Provider: custom_llm' });
 }
 
 describe('provider connection results', () => {
@@ -37,8 +37,8 @@ describe('provider connection results', () => {
         mocks.config.providers.custom_llm.enabled = true;
         vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/assistant/status'
             ? {enabled:false,provider:null,providers:['custom_llm']} : {} }));
-        render(<MemoryRouter><ProvidersPage /></MemoryRouter>);
-        fireEvent.click(await screen.findByRole('button',{name:'Configure Ask AVA'}));
+        render(<MemoryRouter initialEntries={['/providers?tab=modular']}><ProvidersPage /></MemoryRouter>);
+        fireEvent.click(await screen.findByRole('button',{name:'Ask AVA settings'}));
         fireEvent.click(await screen.findByRole('checkbox', {name:'Enable Ask AVA'}));
         fireEvent.change(screen.getByRole('combobox',{name:'Text provider'}),{target:{value:'custom_llm'}});
         fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
@@ -90,7 +90,7 @@ describe('provider connection results', () => {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
         fireEvent.click(screen.getByRole('button', { name: 'Settings for custom_llm' }));
-        const reopened = await screen.findByRole('dialog', { name: 'Edit Provider: custom_llm' });
+        const reopened = await screen.findByRole('region', { name: 'Edit Provider: custom_llm' });
         await act(async () => resolve({ data: { success: true, message: 'Obsolete reopened success' } }));
         expect(within(reopened).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
         expect(screen.queryByText('Obsolete reopened success')).not.toBeInTheDocument();
@@ -104,7 +104,7 @@ describe('provider connection results', () => {
         vi.mocked(axios.post)
             .mockReturnValueOnce(new Promise(r => { resolveFirst = r; }))
             .mockReturnValueOnce(new Promise((_resolve, reject) => { rejectSecond = reject; }));
-        render(<MemoryRouter><ProvidersPage /></MemoryRouter>);
+        render(<MemoryRouter initialEntries={['/providers?tab=modular']}><ProvidersPage /></MemoryRouter>);
         const first = await screen.findByRole('button', { name: 'Test connection for custom_llm' });
         const second = screen.getByRole('button', { name: 'Test connection for other_llm' });
         fireEvent.click(first);
@@ -125,10 +125,10 @@ describe('provider connection results', () => {
         mocks.config.providers.other_llm = { ...mocks.config.providers.custom_llm, chat_base_url: editedUrl };
         let resolve: (value: unknown) => void = () => undefined;
         vi.mocked(axios.post).mockReturnValueOnce(new Promise(r => { resolve = r; }));
-        render(<MemoryRouter><ProvidersPage /></MemoryRouter>);
+        render(<MemoryRouter initialEntries={['/providers?tab=modular']}><ProvidersPage /></MemoryRouter>);
         fireEvent.click(await screen.findByRole('button', { name: 'Test connection for custom_llm' }));
         fireEvent.click(screen.getByRole('button', { name: 'Settings for other_llm' }));
-        const dialog = await screen.findByRole('dialog', { name: 'Edit Provider: other_llm' });
+        const dialog = await screen.findByRole('region', { name: 'Edit Provider: other_llm' });
         expect(within(dialog).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
         await act(async () => resolve({ data: { success: true, message: 'Card connected independently' } }));
         expect(within(dialog).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
@@ -151,10 +151,12 @@ describe('provider connection results', () => {
             return { data: {} };
         });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
-        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(screen.getByRole('button',{name:'Close settings'})).toBeEnabled());
+        fireEvent.click(screen.getByRole('button',{name:'Close settings'}));
+        await waitFor(() => expect(screen.queryByRole('region',{name:/Edit Provider:/})).not.toBeInTheDocument());
         expect(mocks.config.providers.custom_llm.chat_base_url).toBe(editedUrl);
         fireEvent.click(screen.getByRole('button', { name: 'Settings for custom_llm' }));
-        const reopened = await screen.findByRole('dialog', { name: 'Edit Provider: custom_llm' });
+        const reopened = await screen.findByRole('region', { name: 'Edit Provider: custom_llm' });
         expect(within(reopened).getByDisplayValue(editedUrl)).toBeInTheDocument();
     });
 });

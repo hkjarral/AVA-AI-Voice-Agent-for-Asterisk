@@ -190,6 +190,7 @@ export function ApplicationRoutes() {
 
                                 {/* Core Configuration */}
                                 <Route path="/providers" element={isAdmin ? <ProvidersPage /> : <ViewerOverview page="Providers" />} />
+                                <Route path="/providers/:providerKey" element={isAdmin ? <ProvidersPage /> : <ViewerOverview page="Providers" />} />
                                 <Route path="/pipelines" element={<PipelinesPage />} />
                                 <Route path="/pipelines/:name" element={<PipelinesPage />} />
                                 <Route path="/knowledge" element={<KnowledgePage isAdmin={isAdmin} />} />

@@ -70,11 +70,12 @@ describe('ProvidersPage provider save contracts', () => {
         render(<MemoryRouter><ProvidersPage /></MemoryRouter>);
         const open = async () => {
             fireEvent.click(await screen.findByRole('button', { name: 'Settings for sales_realtime' }));
-            return within(await screen.findByRole('dialog', { name: 'Edit Provider: sales_realtime' }));
+            return within(await screen.findByRole('region', { name: 'Edit Provider: sales_realtime' }));
         };
         let dialog = await open();
+        fireEvent.click(dialog.getByRole('tab',{name:'Models & voice'}));
         const edit = (label: RegExp, value: string) =>
-            fireEvent.change(dialog.getByLabelText(label), { target: { value } });
+            fireEvent.change(dialog.getByLabelText(label,{selector:'input,select,textarea'}), { target: { value } });
         const save = () => fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
         const saved = () => (mocks.config.providers as Record<string, Record<string, unknown>>).sales_realtime;
 
@@ -88,12 +89,13 @@ describe('ProvidersPage provider save contracts', () => {
             'transcription keyterms (one per line)', 'pronunciation replacements (json object)',
             'threshold', 'silence (ms)', 'prefix padding (ms)',
         ]) {
-            const help = dialog.getByRole('button', { name: `Help for ${field}` });
+            fireEvent.click(dialog.getByRole('tab',{name:['threshold','silence (ms)','prefix padding (ms)'].includes(field)?'Advanced':'Models & voice'}));
+            const help = dialog.getByRole('button', { name: name => name.toLowerCase() === `Help for ${field}`.toLowerCase() });
             fireEvent.focus(help);
             expect(help).toHaveAttribute('aria-describedby', dialog.getByRole('tooltip').id);
             fireEvent.keyDown(help, { key: 'Escape' });
             expect(dialog.queryByRole('tooltip')).not.toBeInTheDocument();
-            expect(screen.getByRole('dialog')).toBeInTheDocument();
+            expect(screen.getByRole('region',{name:'Edit Provider: sales_realtime'})).toBeInTheDocument();
         }
         edit(/Prefix Padding/, '450');
         edit(/^Provider Output Encoding/, 'ulaw');
@@ -111,23 +113,28 @@ describe('ProvidersPage provider save contracts', () => {
         vi.mocked(axios.post).mockRejectedValueOnce(new Error('Save rejected'));
         save();
         await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('Failed to save configuration', expect.anything()));
-        expect(dialog.getByLabelText(/Transcription keyterms/)).toHaveValue('Acme\nSan José');
+        expect(dialog.getByLabelText(/Transcription keyterms/,{selector:'input,select,textarea'})).toHaveValue('Acme\nSan José');
         expect(saved()).not.toHaveProperty('keyterms');
         save();
-        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(screen.getByRole('button',{name:'Close settings'})).toBeEnabled());
+        fireEvent.click(screen.getByRole('button',{name:'Close settings'}));
+        await waitFor(() => expect(screen.queryByRole('region',{name:/Edit Provider:/})).not.toBeInTheDocument());
         expect(saved()).toMatchObject({
             speed: 1.25, reasoning_effort: 'none', language_hint: 'es-MX',
             keyterms: ['Acme', 'San José'], pronunciation_replacements: { Acme: 'Ack-mee' }, voice: 'ara',
         });
         dialog = await open();
-        expect(dialog.getByLabelText(/Transcription keyterms/)).toHaveValue('Acme\nSan José');
+        fireEvent.click(dialog.getByRole('tab',{name:'Models & voice'}));
+        expect(dialog.getByLabelText(/Transcription keyterms/,{selector:'input,select,textarea'})).toHaveValue('Acme\nSan José');
         fireEvent.click(dialog.getByRole('button', { name: 'Reset speed' }));
         edit(/Reasoning effort/, '');
         edit(/Transcription language hint/, '');
         edit(/Transcription keyterms/, '');
         edit(/Pronunciation replacements/, '');
         save();
-        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(screen.getByRole('button',{name:'Close settings'})).toBeEnabled());
+        fireEvent.click(screen.getByRole('button',{name:'Close settings'}));
+        await waitFor(() => expect(screen.queryByRole('region',{name:/Edit Provider:/})).not.toBeInTheDocument());
         for (const field of ['speed', 'reasoning_effort', 'language_hint', 'keyterms', 'pronunciation_replacements']) {
             expect(saved()).not.toHaveProperty(field);
         }
@@ -135,7 +142,7 @@ describe('ProvidersPage provider save contracts', () => {
             voice: 'ara', model: 'grok-voice-think-fast-1.0', response_modalities: ['audio'],
             turn_detection: { silence_duration_ms: 900, threshold: 0.7, prefix_padding_ms: 450 },
         });
-    });
+    }, 15000);
 
     it.each([
         { field: 'connect_total_timeout_sec', label: 'Maximum connection wait (sec)', fallback: null },
@@ -164,7 +171,7 @@ describe('ProvidersPage provider save contracts', () => {
         });
         render(<MemoryRouter><ProvidersPage /></MemoryRouter>);
         fireEvent.click(await screen.findByRole('button', { name: 'Settings for openai_realtime' }));
-        const dialog = await screen.findByRole('dialog', { name: 'Edit Provider: openai_realtime' });
+        const dialog = await screen.findByRole('region', { name: 'Edit Provider: openai_realtime' });
         fireEvent.change(within(dialog).getByLabelText(label), { target: { value: '' } });
         expect(within(dialog).getByLabelText(label)).toHaveValue(fallback);
         // A later edit must not restore the deleted field from the original config.
@@ -181,9 +188,11 @@ describe('ProvidersPage provider save contracts', () => {
         })) {
             if (otherField !== field) expect(providers.openai_realtime[otherField]).toBe(value);
         }
-        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(screen.getByRole('button',{name:'Close settings'})).toBeEnabled());
+        fireEvent.click(screen.getByRole('button',{name:'Close settings'}));
+        await waitFor(() => expect(screen.queryByRole('region',{name:/Edit Provider:/})).not.toBeInTheDocument());
         fireEvent.click(screen.getByRole('button', { name: 'Settings for openai_realtime' }));
-        const reopened = await screen.findByRole('dialog', { name: 'Edit Provider: openai_realtime' });
+        const reopened = await screen.findByRole('region', { name: 'Edit Provider: openai_realtime' });
         expect(within(reopened).getByLabelText(label)).toHaveValue(fallback);
     });
 
@@ -234,7 +243,7 @@ describe('ProvidersPage provider save contracts', () => {
         );
 
         fireEvent.click(await screen.findByRole('button', { name: 'Settings for openai_realtime' }));
-        const dialog = await screen.findByRole('dialog', {
+        const dialog = await screen.findByRole('region', {
             name: 'Edit Provider: openai_realtime',
         });
         fireEvent.change(within(dialog).getByPlaceholderText(/^Acme /), {target:{value:'Synthetic desk'}});
@@ -288,9 +297,10 @@ describe('ProvidersPage provider save contracts', () => {
         );
 
         fireEvent.click(await screen.findByRole('button', { name: 'Settings for provider_a' }));
-        const providerADialog = await screen.findByRole('dialog', {
+        const providerADialog = await screen.findByRole('region', {
             name: 'Edit Provider: provider_a',
         });
+        fireEvent.click(within(providerADialog).getByRole('tab',{name:'Audio'}));
         mocks.loadConfigYaml.mockReturnValueOnce(resetFetch);
         fireEvent.click(within(providerADialog).getByRole('button', {
             name: 'Restore audio defaults',
@@ -299,7 +309,7 @@ describe('ProvidersPage provider save contracts', () => {
 
         fireEvent.click(within(providerADialog).getByRole('button', { name: 'Cancel' }));
         fireEvent.click(screen.getByRole('button', { name: 'Settings for provider_b' }));
-        const providerBDialog = await screen.findByRole('dialog', {
+        const providerBDialog = await screen.findByRole('region', {
             name: 'Edit Provider: provider_b',
         });
         expect(within(providerBDialog).getByDisplayValue('provider_b')).toBeInTheDocument();
@@ -373,7 +383,7 @@ describe('ProvidersPage provider save contracts', () => {
         );
 
         fireEvent.click(await screen.findByRole('button', { name: 'Settings for google_live' }));
-        const dialog = await screen.findByRole('dialog', {
+        const dialog = await screen.findByRole('region', {
             name: 'Edit Provider: google_live',
         });
         fireEvent.click(await within(dialog).findByTitle('Delete credentials'));
@@ -423,7 +433,7 @@ describe('ProvidersPage provider save contracts', () => {
         );
 
         fireEvent.click(await screen.findByRole('button', { name: 'Settings for deepgram' }));
-        const dialog = await screen.findByRole('dialog', {
+        const dialog = await screen.findByRole('region', {
             name: 'Edit Provider: deepgram',
         });
         fireEvent.change(within(dialog).getByPlaceholderText(/^Acme /), {target:{value:'Synthetic desk'}});
@@ -473,7 +483,7 @@ describe('ProvidersPage provider save contracts', () => {
         );
 
         fireEvent.click(await screen.findByRole('button', { name: 'Settings for deepgram' }));
-        const dialog = await screen.findByRole('dialog', {
+        const dialog = await screen.findByRole('region', {
             name: 'Edit Provider: deepgram',
         });
         fireEvent.change(within(dialog).getByPlaceholderText(/^Acme /), {target:{value:'Synthetic desk'}});

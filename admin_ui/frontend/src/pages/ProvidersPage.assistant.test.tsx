@@ -23,8 +23,8 @@ beforeEach(()=>{
     vi.mocked(axios.post).mockResolvedValue({data:{save_receipt:{revisions:[{rev:82,target:'yaml',apply_plan:{steps:[{method:'restart',service:'ai_engine',waits_for_calls:true}]}}]}}});
 });
 async function open() {
-    render(<MemoryRouter><ProvidersPage/></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button',{name:'Configure Ask AVA'}));
+    render(<MemoryRouter initialEntries={['/providers?tab=modular']}><ProvidersPage/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Ask AVA settings'}));
     const d=await screen.findByRole('dialog',{name:'Ask AVA settings'});
     const checkbox=await within(d).findByRole('checkbox',{name:'Enable Ask AVA'});
     return {d,checkbox,field:within(d).getByRole('combobox',{name:'Text provider'}),save:within(d).getByRole('button',{name:'Save Changes'})};

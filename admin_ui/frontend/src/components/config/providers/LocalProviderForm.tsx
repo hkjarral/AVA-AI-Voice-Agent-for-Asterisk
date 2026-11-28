@@ -1,3 +1,4 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
@@ -5,7 +6,6 @@ import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import HelpTooltip from '../../ui/HelpTooltip';
 import { localAIStatusFromLiveSnapshot } from '../../../utils/liveStatus';
 import { KOKORO_LANGUAGE_OPTIONS, KOKORO_VOICES } from '../../../config/kokoroVoices';
 
@@ -148,14 +148,14 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
         <div className="space-y-6">
             {/* Full Agent Notice */}
             {isFullAgent && (
-                <div className="bg-green-50/50 dark:bg-green-900/10 p-3 rounded-md border border-green-200 dark:border-green-900/30 text-sm text-green-800 dark:text-green-300">
+                <ProviderFormSection tab="models"><div className="bg-green-50/50 dark:bg-green-900/10 p-3 rounded-md border border-green-200 dark:border-green-900/30 text-sm text-green-800 dark:text-green-300">
                     <strong>Full Agent Mode:</strong> This provider handles STT, LLM, and TTS together via Local AI Server.
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* Currently Loaded Models - Live Status */}
             {currentStatus && (
-                <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-md border border-blue-200 dark:border-blue-900/30">
+                <ProviderFormSection tab="models"><div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-md border border-blue-200 dark:border-blue-900/30">
                     <div className="flex items-center justify-between mb-3">
                         <h4 className="font-semibold text-sm text-blue-800 dark:text-blue-300">📊 Currently Loaded</h4>
                         <button
@@ -282,26 +282,26 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             </div>
                         </div>
                     </div>
-                </div>
+                </div></ProviderFormSection>
             )}
             {statusLoading && !currentStatus && (
-                <div className="bg-muted/50 p-4 rounded-md animate-pulse">
+                <ProviderFormSection tab="models"><div className="bg-muted/50 p-4 rounded-md animate-pulse">
                     <div className="h-4 bg-muted rounded w-1/3 mb-2"></div>
                     <div className="h-3 bg-muted rounded w-full"></div>
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* Error Banner */}
             {fetchError && (
-                <div className="bg-red-50 dark:bg-red-900/10 p-3 rounded-md border border-red-200 dark:border-red-900/30 text-sm text-red-600 dark:text-red-400 flex items-center gap-2">
+                <ProviderFormSection tab="models"><div className="bg-red-50 dark:bg-red-900/10 p-3 rounded-md border border-red-200 dark:border-red-900/30 text-sm text-red-600 dark:text-red-400 flex items-center gap-2">
                     <AlertCircle className="w-4 h-4" />
                     {fetchError}
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* Greeting (for full agents) */}
             {isFullAgent && (
-                <div>
+                <ProviderFormSection tab="models"><div>
                     <InheritedField name="greeting"><h4 className="font-semibold mb-3">Greeting</h4>
                     <div className="space-y-2">
                         <TextInput
@@ -340,11 +340,11 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             System prompt that defines the AI's behavior and personality.
                         </p>
                     </div></InheritedField>
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* Connection Settings */}
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Connection Settings</h4>
                 <div className="space-y-2">
                     <Field
@@ -401,13 +401,13 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         </p>
                     </div>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             {/* Connection Parameters */}
             <div>
-                <h4 className="font-semibold mb-3">Connection Parameters</h4>
+                <ProviderFormSection tab="connection"><h4 className="font-semibold mb-3">Connection Parameters</h4></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <Field
+                    <ProviderFormSection tab="advanced"><Field
                         label="Connect Timeout (s)"
                         help={
                             <>
@@ -426,8 +426,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             value={numericInputValue(config.connect_timeout_sec, 5.0)}
                             onChange={(e) => handleChange('connect_timeout_sec', parseFloat(e.target.value))}
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><Field
                         label="Response Timeout (s)"
                         help={
                             <>
@@ -447,8 +447,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             value={numericInputValue(config.response_timeout_sec, 5.0)}
                             onChange={(e) => handleChange('response_timeout_sec', parseFloat(e.target.value))}
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><Field
                         label="Mid-Call Reconnect Timeout (sec)"
                         help={
                             <>
@@ -463,8 +463,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             value={numericInputValue(config.mid_call_reconnect_timeout_sec, 20)}
                             onChange={(e) => handleChange('mid_call_reconnect_timeout_sec', parseInt(e.target.value))}
                         />
-                    </Field>
-                    <div className="space-y-2">
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label="Farewell Mode"
                             help={
@@ -488,8 +488,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         <p className="text-xs text-muted-foreground">
                             "asterisk" for slow hardware, "tts" for fast hardware (&lt;5s LLM response).
                         </p>
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><div className="space-y-2">
                         <Field
                             label="Farewell TTS Timeout (s)"
                             help={
@@ -514,8 +514,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         <p className="text-xs text-muted-foreground">
                             Only for TTS mode. Set based on LLM warmup time in logs.
                         </p>
-                    </div>
-                    <Field
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="audio"><Field
                         label="Chunk Size (ms)"
                         help={
                             <>
@@ -534,28 +534,28 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             value={numericInputValue(config.chunk_ms, 200)}
                             onChange={(e) => handleChange('chunk_ms', parseInt(e.target.value))}
                         />
-                    </Field>
+                    </Field></ProviderFormSection>
                 </div>
-                <div className="flex items-center space-x-2 mt-2">
+                <ProviderFormSection tab="models"><div className="flex items-center space-x-2 mt-2">
                     <Toggle
                         role="checkbox"
                         id="local_continuous_input"
                         checked={config.continuous_input ?? true}
                         onChange={(e) => handleChange('continuous_input', e.target.checked)}
                     />
-                    <label htmlFor="local_continuous_input" className="text-sm font-medium">Continuous Input</label>
+                    <Field htmlFor="local_continuous_input" className="text-sm font-medium" label={<>Continuous Input</>} help="Stream caller audio continuously to the provider instead of gating input locally."><span/></Field>
                     <span className="text-xs text-muted-foreground">
                         — Keeps STT listening while AI speaks, enabling natural interruptions.
                     </span>
-                </div>
+                </div></ProviderFormSection>
             </div>
 
             {/* STT Backend Settings */}
             {isSTT && (
                 <div className="space-y-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">STT (Speech-to-Text)</h4>
+                    <ProviderFormSection tab="models"><h4 className="font-semibold text-sm border-b pb-2">STT (Speech-to-Text)</h4></ProviderFormSection>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <Field
+                        <ProviderFormSection tab="models"><Field
                             label="STT Backend"
                             help={
                                 <>
@@ -598,15 +598,13 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                     </>
                                 )}
                             </Select>
-                        </Field>
+                        </Field></ProviderFormSection>
 
                         {/* Vosk settings */}
                         {config.stt_backend === 'vosk' && (
-                            <div className="space-y-2">
+                            <ProviderFormSection tab="models"><div className="space-y-2">
                                 <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Vosk Model Path</label>
-                                    <HelpTooltip
-                                        content={
+                                    <Field className="text-sm font-medium" label={<>Vosk Model Path</>} help={
                                             <>
                                                 <strong>Vosk Model Path</strong> — local filesystem path to the Vosk model directory.
                                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -615,10 +613,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                                     <li>Must be downloaded manually into <code>/app/models/stt/</code></li>
                                                 </ul>
                                             </>
-                                        }
-                                        link="https://alphacephei.com/vosk/models"
-                                        linkText="Vosk model catalog"
-                                    />
+                                        } helpLink="https://alphacephei.com/vosk/models" helpLinkText="Vosk model catalog"><span/></Field>
+
                                 </div>
                                 <div className="relative">
                                     <TextInput
@@ -643,13 +639,13 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         </div>
                                     )}
                                 </div>
-                            </div>
+                            </div></ProviderFormSection>
                         )}
 
                         {/* Sherpa settings */}
                         {config.stt_backend === 'sherpa' && (
                             <>
-                                <div className="space-y-2">
+                                <ProviderFormSection tab="models"><div className="space-y-2">
                                     <Field
                                         label="Sherpa Model Path"
                                         help={
@@ -686,8 +682,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                             ))}
                                         </div>
                                     )}
-                                </div>
-                                <Field
+                                </div></ProviderFormSection>
+                                <ProviderFormSection tab="models"><Field
                                     label="Model Type"
                                     help={
                                         <>
@@ -707,9 +703,9 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         <option value="online">Online (Streaming)</option>
                                         <option value="offline">Offline (VAD-gated, e.g. GigaAM)</option>
                                     </Select>
-                                </Field>
+                                </Field></ProviderFormSection>
                                 {config.sherpa_model_type === 'offline' && (
-                                    <div className="space-y-2">
+                                    <ProviderFormSection tab="advanced"><div className="space-y-2">
                                         <Field
                                             label="Silero VAD Model Path"
                                             help={
@@ -735,22 +731,22 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         <p className="text-xs text-muted-foreground">
                                             Required for offline mode. Download from sherpa-onnx releases.
                                         </p>
-                                    </div>
+                                    </div></ProviderFormSection>
                                 )}
                                 {config.sherpa_model_type === 'offline' && (
-                                    <p className="text-sm text-muted-foreground">
+                                    <ProviderFormSection tab="models"><p className="text-sm text-muted-foreground">
                                         SenseVoice language and punctuation are global Local AI settings.
                                         Configure and apply them on the <Link className="text-primary underline" to="/models">Models page</Link> or{' '}
                                         <Link className="text-primary underline" to="/env#local-ai">Environment page</Link>.
                                         Saving this provider does not apply these settings.
-                                    </p>
+                                    </p></ProviderFormSection>
                                 )}
                             </>
                         )}
 
                         {config.stt_backend === 'tone' && (
                             <>
-                                <div className="space-y-2">
+                                <ProviderFormSection tab="models"><div className="space-y-2">
                                     <Field
                                         label="T-one Model Path"
                                         help={
@@ -784,8 +780,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                             ))}
                                         </div>
                                     )}
-                                </div>
-                                <Field
+                                </div></ProviderFormSection>
+                                <ProviderFormSection tab="models"><Field
                                     label="Decoder"
                                     help={
                                         <>
@@ -805,9 +801,9 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         <option value="beam_search">Beam Search</option>
                                         <option value="greedy">Greedy</option>
                                     </Select>
-                                </Field>
+                                </Field></ProviderFormSection>
                                 {(config.tone_decoder_type || 'beam_search') === 'beam_search' && (
-                                    <Field
+                                    <ProviderFormSection tab="models"><Field
                                         label="KenLM Path"
                                         help={
                                             <>
@@ -826,13 +822,13 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                             onChange={(e) => handleChange('tone_kenlm_path', e.target.value)}
                                             placeholder="/app/models/stt/t-one/kenlm.bin"
                                         />
-                                    </Field>
+                                    </Field></ProviderFormSection>
                                 )}
                             </>
                         )}
 
                         {config.stt_backend === 'faster_whisper' && (
-                            <div className="space-y-2">
+                            <ProviderFormSection tab="models"><div className="space-y-2">
                                 <Field
                                     label="Language"
                                     help={
@@ -858,11 +854,11 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                 <p className="text-xs text-muted-foreground">
                                     ISO 639-1 code (e.g. en, ru, es). Leave as &quot;en&quot; for English.
                                 </p>
-                            </div>
+                            </div></ProviderFormSection>
                         )}
 
                         {config.stt_backend === 'whisper_cpp' && (
-                            <div className="space-y-2">
+                            <ProviderFormSection tab="models"><div className="space-y-2">
                                 <Field
                                     label="Language"
                                     help={
@@ -887,17 +883,15 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                 <p className="text-xs text-muted-foreground">
                                     ISO 639-1 code (e.g. en, ru, es). Leave as &quot;en&quot; for English.
                                 </p>
-                            </div>
+                            </div></ProviderFormSection>
                         )}
 
                         {/* Kroko settings - Cloud or Local */}
                         {config.stt_backend === 'kroko' && (
                             <>
-                                <div className="space-y-2">
+                                <ProviderFormSection tab="connection"><div className="space-y-2">
                                     <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Kroko Model</label>
-                                        <HelpTooltip
-                                            content={
+                                        <Field className="text-sm font-medium" label={<>Kroko Model</>} help={
                                                 <>
                                                     <strong>Kroko Model</strong> — selects Cloud vs Embedded Kroko ASR.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -905,10 +899,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                                         <li>Set a local path → <strong>Embedded mode</strong> (runs Kroko inside local_ai_server, no egress)</li>
                                                     </ul>
                                                 </>
-                                            }
-                                            link="https://docs.kroko.ai/"
-                                            linkText="Kroko docs"
-                                        />
+                                            } helpLink="https://docs.kroko.ai/" helpLinkText="Kroko docs"><span/></Field>
+
                                     </div>
                                     <div className="relative">
                                         <TextInput
@@ -942,12 +934,12 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                             </div>
                                         )}
                                     </div>
-                                </div>
+                                </div></ProviderFormSection>
 
                                 {/* Only show URL/Key if NO local model path is set (Cloud Mode) */}
                                 {!config.stt_model && (
                                     <>
-                                        <Field
+                                        <ProviderFormSection tab="models"><Field
                                             label="Kroko URL"
                                             help={
                                                 <>
@@ -965,9 +957,9 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                                 value={config.kroko_url || 'wss://app.kroko.ai/api/v1/transcripts/streaming'}
                                                 onChange={(e) => handleChange('kroko_url', e.target.value)}
                                             />
-                                        </Field>
-                                        <ProviderCredentialGuide field="KROKO_API_KEY"/>
-                                        <Field
+                                        </Field></ProviderFormSection>
+                                        <ProviderFormSection tab="connection"><ProviderCredentialGuide field="KROKO_API_KEY"/></ProviderFormSection>
+                                        <ProviderFormSection tab="connection"><Field
                                             label="Kroko API Key"
                                             help={
                                                 <>
@@ -986,11 +978,11 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                                 onChange={(e) => handleChange('kroko_api_key', e.target.value)}
                                                 placeholder="Your Kroko API key"
                                             />
-                                        </Field>
+                                        </Field></ProviderFormSection>
                                     </>
                                 )}
 
-                                <Field
+                                <ProviderFormSection tab="models"><Field
                                     label="Language"
                                     help={
                                         <>
@@ -1013,7 +1005,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         <option value="fr-FR">French</option>
                                         <option value="de-DE">German</option>
                                     </Select>
-                                </Field>
+                                </Field></ProviderFormSection>
                             </>
                         )}
                     </div>
@@ -1022,7 +1014,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
             {/* TTS Backend Settings */}
             {isTTS && (
-                <div className="space-y-4">
+                <ProviderFormSection tab="models"><div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">TTS (Text-to-Speech)</h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <Field
@@ -1142,7 +1134,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                 </Field>
 
                                 <div className="space-y-2">
-                                    <Field label="Kokoro Language" htmlFor="kokoro-language">
+                                    <Field label="Kokoro Language" htmlFor="kokoro-language" help="Select the language code used for Kokoro speech synthesis.">
                                         <Select id="kokoro-language" value={kokoroDisplayedLanguage} disabled>
                                             {!KOKORO_LANGUAGE_OPTIONS.some(option => option.value === kokoroDisplayedLanguage) && <option value={kokoroDisplayedLanguage}>{kokoroDisplayedLanguage} (current)</option>}
                                             {KOKORO_LANGUAGE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -1261,12 +1253,12 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             </>
                         )}
                     </div>
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* LLM Settings */}
             {isLLM && (
-                <div className="space-y-4">
+                <ProviderFormSection tab="models"><div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">LLM (Large Language Model)</h4>
                     <div className="space-y-2">
                         <Field
@@ -1294,18 +1286,18 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             Uses local model configured via Environment variables.
                         </p>
                     </div>
-                </div>
+                </div></ProviderFormSection>
             )}
 
-            <div className="flex items-center space-x-2">
+            <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                 <Toggle
                     role="checkbox"
                     id="enabled"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}
                 />
-                <label htmlFor="enabled" className="text-sm font-medium">Enabled</label>
-            </div>
+                <Field htmlFor="enabled" className="text-sm font-medium" label={<>Enabled</>} help="Enable this provider for new calls. Existing calls continue with their current settings."><span/></Field>
+            </div></ProviderFormSection>
         </div>
     );
 };

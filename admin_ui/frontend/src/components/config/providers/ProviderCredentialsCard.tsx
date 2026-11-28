@@ -378,7 +378,7 @@ const UploadField: React.FC<UploadFieldProps> = ({
     helpText,
 }) => (
     <div className="mt-3 border-t border-input pt-3 space-y-2">
-        <Field label={<>Paste {label}</>}>
+        <Field label={<>Paste {label}</>} help="Store this provider-specific credential in an owner-only file. It overrides the shared environment credential for this instance.">
             <TextInput
                 type="password"
                 autoComplete="off"

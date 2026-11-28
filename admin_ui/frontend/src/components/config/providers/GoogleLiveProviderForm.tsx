@@ -1,3 +1,4 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
@@ -259,9 +260,9 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
         <div className="space-y-6">
             {/* API Mode Section - Top of form like OpenAI Realtime */}
             <div>
-                <h4 className="font-semibold mb-3">API Mode</h4>
+                <ProviderFormSection tab="connection"><h4 className="font-semibold mb-3">API Mode</h4></ProviderFormSection>
                 <div className="space-y-4">
-                    <div className="flex items-start gap-3 p-3 rounded-md border border-input bg-muted/30">
+                    <ProviderFormSection tab="models"><div className="flex items-start gap-3 p-3 rounded-md border border-input bg-muted/30">
                         <Toggle
                             role="checkbox"
                             id="use_vertex_ai"
@@ -274,11 +275,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                         />
                         <div>
                             <div className="flex items-center gap-1.5">
-                                <label htmlFor="use_vertex_ai" className="text-sm font-medium cursor-pointer">
-                                    Use Vertex AI (Enterprise / GCP)
-                                </label>
-                                <HelpTooltip
-                                    content={
+                                <Field htmlFor="use_vertex_ai" className="text-sm font-medium cursor-pointer" label={<>Use Vertex AI (Enterprise / GCP)</>} help={
                                         <>
                                             <strong>API Mode toggle</strong> — choose between Google's two Live API surfaces.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -288,20 +285,18 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                             </ul>
                                             Toggling preserves models available on both APIs; surface-specific models switch to a compatible default.
                                         </>
-                                    }
-                                    link="https://ai.google.dev/gemini-api/docs/live"
-                                    linkText="Gemini Live docs"
-                                />
+                                    } helpLink="https://ai.google.dev/gemini-api/docs/live" helpLinkText="Gemini Live docs"><span/></Field>
+
                             </div>
                             <p className="text-xs text-muted-foreground mt-0.5">
                                 Connects to <code>aiplatform.googleapis.com</code> using OAuth2/ADC instead of an API key.
                                 Supports GA models and enterprise authentication.
                             </p>
                         </div>
-                    </div>
+                    </div></ProviderFormSection>
 
                     {!config.use_vertex_ai && (
-                        <div className="flex items-start gap-3 p-3 rounded-md border border-input bg-muted/30">
+                        <ProviderFormSection tab="connection"><div className="flex items-start gap-3 p-3 rounded-md border border-input bg-muted/30">
                             <Toggle
                                 role="checkbox"
                                 id="long_audio_playback_enabled"
@@ -310,28 +305,24 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 onChange={(e) => handleChange('long_audio_playback_enabled', e.target.checked)}
                             />
                             <div>
-                                <label htmlFor="long_audio_playback_enabled" className="text-sm font-medium cursor-pointer">
-                                    Enable long-response playback
-                                </label>
+                                <Field htmlFor="long_audio_playback_enabled" className="text-sm font-medium cursor-pointer" label={<>Enable long-response playback</>} help="Opt in to improved playback and interruption handling for long Developer API answers. Off by default. Save, then restart the AI Engine to apply."><span/></Field>
                                 <p className="text-xs text-muted-foreground mt-0.5">
                                     Opt in to improved playback and interruption handling for long answers on the Developer API.
                                     Off by default. Save, then restart the AI Engine for the change to take effect.
                                 </p>
                             </div>
-                        </div>
+                        </div></ProviderFormSection>
                     )}
 
                     {/* Vertex AI project + location — shown when Vertex AI is ON */}
                     {config.use_vertex_ai && (
                         <div className="space-y-4 p-3 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-900/10">
                             {/* Service Account JSON Upload */}
-                            <ProviderCredentialGuide field="GOOGLE_APPLICATION_CREDENTIALS"/>
+                            <ProviderFormSection tab="connection"><ProviderCredentialGuide field="GOOGLE_APPLICATION_CREDENTIALS"/></ProviderFormSection>
                             <div className="space-y-3">
-                                <div className="flex items-center justify-between">
+                                <ProviderFormSection tab="connection"><div className="flex items-center justify-between">
                                     <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Service Account JSON</label>
-                                        <HelpTooltip
-                                            content={
+                                        <Field className="text-sm font-medium" label={<>Service Account JSON</>} help={
                                                 <>
                                                     <strong>GCP Service Account key</strong> — required when Use Vertex AI is enabled. Stored per-instance as <code>GOOGLE_APPLICATION_CREDENTIALS</code>.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -340,10 +331,8 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                                         <li>Use the Verify button after upload to confirm Vertex AI access</li>
                                                     </ul>
                                                 </>
-                                            }
-                                            link="https://cloud.google.com/iam/docs/service-account-overview"
-                                            linkText="Service accounts"
-                                        />
+                                            } helpLink="https://cloud.google.com/iam/docs/service-account-overview" helpLinkText="Service accounts"><span/></Field>
+
                                     </div>
                                     {credentials?.uploaded && credentials?.configured && (
                                         <button
@@ -356,10 +345,10 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                             {verifying ? 'Verifying...' : 'Verify Credentials'}
                                         </button>
                                     )}
-                                </div>
+                                </div></ProviderFormSection>
 
                                 {credentials?.uploaded && credentials?.configured ? (
-                                    <div className="flex items-center gap-3 p-2 rounded border border-green-200 dark:border-green-800 bg-green-50/40 dark:bg-green-900/10">
+                                    <ProviderFormSection tab="connection"><div className="flex items-center gap-3 p-2 rounded border border-green-200 dark:border-green-800 bg-green-50/40 dark:bg-green-900/10">
                                         <FileJson className="w-8 h-8 text-green-600" />
                                         <div className="flex-1 min-w-0">
                                             <p className="text-sm font-medium truncate">{credentials.filename}</p>
@@ -376,9 +365,9 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                         >
                                             <Trash2 className="w-4 h-4" />
                                         </button>
-                                    </div>
+                                    </div></ProviderFormSection>
                                 ) : (
-                                    <div className="space-y-2">
+                                    <ProviderFormSection tab="models"><div className="space-y-2">
                                         {credentials?.configured && (
                                             <div className="flex items-start gap-2 p-2 rounded border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-900/10 text-xs text-blue-800 dark:text-blue-300">
                                                 <CheckCircle className="w-4 h-4 mt-0.5 shrink-0" />
@@ -406,37 +395,31 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                                 className="hidden"
                                                 id="vertex-json-upload"
                                             />
-                                            <label
-                                                htmlFor="vertex-json-upload"
-                                                className={`flex items-center gap-2 px-3 py-2 rounded border border-dashed border-input cursor-pointer hover:bg-muted/50 ${uploading ? 'opacity-50 pointer-events-none' : ''}`}
-                                            >
-                                                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                                                <span className="text-sm">{vertexUploadLabel}</span>
-                                            </label>
+                                            <Field htmlFor="vertex-json-upload" className={`flex items-center gap-2 px-3 py-2 rounded border border-dashed border-input cursor-pointer hover:bg-muted/50 ${uploading ? 'opacity-50 pointer-events-none' : ''}`} label={<>{uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}<span className="text-sm">{vertexUploadLabel}</span></>} help="Upload a service-account JSON file for this provider instance. This credential override takes precedence over shared Vertex credentials."><span/></Field>
                                         </div>
-                                    </div>
+                                    </div></ProviderFormSection>
                                 )}
 
                                 {uploadError && (
-                                    <p className="text-xs text-red-600 flex items-center gap-1">
+                                    <ProviderFormSection tab="connection"><p className="text-xs text-red-600 flex items-center gap-1">
                                         <XCircle className="w-3 h-3" /> {uploadError}
-                                    </p>
+                                    </p></ProviderFormSection>
                                 )}
 
                                 {verifyResult && (
-                                    <p className={`text-xs flex items-center gap-1 ${verifyResult.status === 'success' ? 'text-green-600' : 'text-red-600'}`}>
+                                    <ProviderFormSection tab="connection"><p className={`text-xs flex items-center gap-1 ${verifyResult.status === 'success' ? 'text-green-600' : 'text-red-600'}`}>
                                         {verifyResult.status === 'success' ? <CheckCircle className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
                                         {verifyResult.message}
-                                    </p>
+                                    </p></ProviderFormSection>
                                 )}
 
-                                <p className="text-xs text-muted-foreground">
+                                <ProviderFormSection tab="connection"><p className="text-xs text-muted-foreground">
                                     Upload your GCP service account JSON key. Required IAM role: <code>roles/aiplatform.user</code>
-                                </p>
+                                </p></ProviderFormSection>
                             </div>
 
                             {/* Project ID and Region */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <ProviderFormSection tab="connection"><div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div className="space-y-2">
                                     <Field
                                         label="GCP Project ID"
@@ -522,13 +505,13 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                         <p className="text-xs text-muted-foreground">Region for Vertex AI endpoint</p>
                                     )}
                                 </div>
-                            </div>
+                            </div></ProviderFormSection>
                         </div>
                     )}
 
                     {/* Developer API key — shown when Vertex AI is OFF */}
                     {!config.use_vertex_ai && (
-                        <div className="space-y-3">
+                        <ProviderFormSection tab="connection"><div className="space-y-3">
                             <ProviderCredentialsCard
                                 providerKey={providerKey}
                                 credentialType="api-key"
@@ -552,14 +535,14 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                     </>
                                 }
                             />
-                        </div>
+                        </div></ProviderFormSection>
                     )}
                 </div>
             </div>
 
             {/* Base URL Section - only shown for Developer API */}
             {!config.use_vertex_ai && (
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">API Endpoint</h4>
                 <div className="space-y-2">
                     <Field
@@ -589,13 +572,13 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                         Google Live bidirectional endpoint. Keep `v1beta` unless Google publishes a stable `v1` Live WS path.
                     </p>
                 </div>
-            </div>
+            </div></ProviderFormSection>
             )}
 
             {/* Models & Voice Section */}
             <div>
-                <h4 className="font-semibold mb-3">Models & Voice</h4>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <ProviderFormSection tab="models"><h4 className="font-semibold mb-3">Models & Voice</h4></ProviderFormSection>
+                <ProviderFormSection tab="models"><div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
                         <Field
                             label="LLM Model"
@@ -652,7 +635,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                         {selectedModel === 'gemini-3.8-live-extended-thinking' && (
                             <div className="space-y-2">
                                 <p className="text-xs text-amber-600" role="alert">Extended Thinking is opt-in. Use a tool-free agent or approved non-blocking read-only tools. Agents with blocking telephony or write tools are rejected before session setup. Test a real call before rollout.</p>
-                                <Field label="Thinking Level" htmlFor="google-live-thinking-level">
+                                <Field label="Thinking Level" htmlFor="google-live-thinking-level" help="Choose how much reasoning this model performs. Higher effort can increase response time; unsupported settings remain disabled.">
                                     <Select id="google-live-thinking-level" value={config.thinking_level ?? ''} onChange={event => handleChange('thinking_level', event.target.value || null)}>
                                         <option value="">Provider default</option>
                                         {['low', 'medium', 'high'].map(value => <option key={value} value={value}>{value}</option>)}
@@ -747,9 +730,9 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             Maximum tokens in response. Higher allows longer answers but increases latency.
                         </p>
                     </div>
-                </div>
+                </div></ProviderFormSection>
 
-                <div className="space-y-4">
+                <ProviderFormSection tab="models"><div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">Advanced Sampling</h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="space-y-2">
@@ -801,9 +784,9 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             </p>
                         </div>
                     </div>
-                </div>
+                </div></ProviderFormSection>
 
-                <div className="space-y-4">
+                <ProviderFormSection tab="audio"><div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">Audio Configuration</h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="space-y-2">
@@ -1012,12 +995,12 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             </p>
                         </div>
                     </div>
-                </div>
+                </div></ProviderFormSection>
 
                 <div className="space-y-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">Transcription & Modalities</h4>
+                    <ProviderFormSection tab="models"><h4 className="font-semibold text-sm border-b pb-2">Transcription & Modalities</h4></ProviderFormSection>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <InheritedField name="greeting"><Field
+                        <ProviderFormSection tab="models"><InheritedField name="greeting"><Field
                             label="Greeting"
                             help={
                                 <>
@@ -1037,8 +1020,8 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 onChange={(e) => handleChange('greeting', e.target.value)}
                                 placeholder="Hi! I'm powered by Google Gemini Live API."
                             />
-                        </Field></InheritedField>
-                        <div className="space-y-2">
+                        </Field></InheritedField></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label="Response Modalities"
                                 htmlFor="google_live_response_modalities"
@@ -1072,8 +1055,8 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                     Gemini 3.8 Live requires Audio Only. Enable output transcription below for text.
                                 </p>
                             )}
-                        </div>
-                        <div className="flex items-center space-x-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="flex items-center space-x-2">
                             <Toggle
                                 role="checkbox"
                                 id="enable_input_transcription"
@@ -1081,9 +1064,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 onChange={(e) => handleChange('enable_input_transcription', e.target.checked)}
                             />
                             <div className="flex items-center gap-1.5">
-                                <label htmlFor="enable_input_transcription" className="text-sm font-medium">Enable Input Transcription</label>
-                                <HelpTooltip
-                                    content={
+                                <Field htmlFor="enable_input_transcription" className="text-sm font-medium" label={<>Enable Input Transcription</>} help={
                                         <>
                                             <strong>Caller-side STT transcription</strong> — when on, Gemini returns a text transcript of what the user said.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1092,11 +1073,11 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                                 <li>Recommended <strong>on</strong> for production</li>
                                             </ul>
                                         </>
-                                    }
-                                />
+                                    }><span/></Field>
+
                             </div>
-                        </div>
-                        <div className="flex items-center space-x-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="models"><div className="flex items-center space-x-2">
                             <Toggle
                                 role="checkbox"
                                 id="enable_output_transcription"
@@ -1104,9 +1085,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 onChange={(e) => handleChange('enable_output_transcription', e.target.checked)}
                             />
                             <div className="flex items-center gap-1.5">
-                                <label htmlFor="enable_output_transcription" className="text-sm font-medium">Enable Output Transcription</label>
-                                <HelpTooltip
-                                    content={
+                                <Field htmlFor="enable_output_transcription" className="text-sm font-medium" label={<>Enable Output Transcription</>} help={
                                         <>
                                             <strong>Assistant-side TTS transcription</strong> — text of what the model just spoke.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1114,11 +1093,11 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                                 <li>Recommended <strong>on</strong> — required by some downstream tool-call heuristics</li>
                                             </ul>
                                         </>
-                                    }
-                                />
+                                    }><span/></Field>
+
                             </div>
-                        </div>
-                        <div className="flex items-center space-x-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                             <Toggle
                                 role="checkbox"
                                 id="enabled"
@@ -1126,9 +1105,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 onChange={(e) => handleChange('enabled', e.target.checked)}
                             />
                             <div className="flex items-center gap-1.5">
-                                <label htmlFor="enabled" className="text-sm font-medium">Enabled</label>
-                                <HelpTooltip
-                                    content={
+                                <Field htmlFor="enabled" className="text-sm font-medium" label={<>Enabled</>} help={
                                         <>
                                             <strong>Provider enabled flag</strong> — gates whether this provider instance can be selected as the active AI engine.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1136,11 +1113,11 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                                 <li>Does not delete config — toggle back on at any time</li>
                                             </ul>
                                         </>
-                                    }
-                                />
+                                    }><span/></Field>
+
                             </div>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Input Gain Target RMS"
                                 help={
@@ -1161,8 +1138,8 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 />
                             </Field>
                             <p className="text-xs text-muted-foreground">Smoothed target for inbound PCM audio; quiet gaps do not drive gain upward.</p>
-                        </div>
-                        <div className="space-y-2">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Input Gain Max dB"
                                 help={
@@ -1183,9 +1160,9 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 />
                             </Field>
                             <p className="text-xs text-muted-foreground">Optional max gain applied during normalization.</p>
-                        </div>
-                        <div className="space-y-2">
-                            <Field label="Input Gain Noise Floor RMS" htmlFor="input-gain-noise-floor">
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
+                            <Field label="Input Gain Noise Floor RMS" htmlFor="input-gain-noise-floor" help="At or below this input RMS level, gain returns to unity. Applies only when input gain is enabled.">
                                 <TextInput
                                     id="input-gain-noise-floor"
                                     type="number"
@@ -1197,16 +1174,16 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 />
                             </Field>
                             <p className="text-xs text-muted-foreground">At or below this level, gain returns to unity. Default: 200. Applies only when input gain is enabled. Restart the AI Engine after saving.</p>
-                        </div>
+                        </div></ProviderFormSection>
                     </div>
                 </div>
 
                 <div className="space-y-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">Hangup Fallback Tuning</h4>
-                    <p className="text-xs text-muted-foreground">
+                    <ProviderFormSection tab="advanced"><h4 className="font-semibold text-sm border-b pb-2">Hangup Fallback Tuning</h4></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><p className="text-xs text-muted-foreground">
                         Used when Google Live does not emit a reliable turn-complete event after a hangup farewell.
-                    </p>
-                    <div className="space-y-3 border border-amber-300/40 rounded-lg p-3 bg-amber-500/5">
+                    </p></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><div className="space-y-3 border border-amber-300/40 rounded-lg p-3 bg-amber-500/5">
                         <div className="flex items-center space-x-2">
                             <Toggle
                                 role="checkbox"
@@ -1215,9 +1192,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 onChange={(e) => handleChange('hangup_markers_enabled', e.target.checked)}
                             />
                             <div className="flex items-center gap-1.5">
-                                <label htmlFor="hangup_markers_enabled" className="text-sm font-medium">Enable Marker-Based Hangup Heuristics</label>
-                                <HelpTooltip
-                                    content={
+                                <Field htmlFor="hangup_markers_enabled" className="text-sm font-medium" label={<>Enable Marker-Based Hangup Heuristics</>} help={
                                         <>
                                             <strong>Transcript-marker fallback</strong> — scans the output transcript for farewell phrases (e.g. "end_call", "assistant_farewell") to arm <code>cleanup_after_tts</code> when no <code>hangup_call</code> tool fires.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1228,52 +1203,52 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                                 <li>Can still produce false-positive hangups when the caller and bot use closing phrases mid-call</li>
                                             </ul>
                                         </>
-                                    }
-                                />
+                                    }><span/></Field>
+
                             </div>
                         </div>
                         <p className="text-xs text-muted-foreground">
                             Advanced: uses transcript marker matching (end_call / assistant_farewell) to arm <code>cleanup_after_tts</code> when a toolCall is missing.
                             Recommended off for production; rely on <code>hangup_call</code> to end calls gracefully.
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <Field label="Audio Idle Timeout (sec)" help="How long to wait after the last audio output before triggering hangup. If the model stops producing audio for this duration after a farewell, the call is ended. Default: 1.25s." className="space-y-2">
+                        <ProviderFormSection tab="advanced"><Field label="Audio Idle Timeout (sec)" help="How long to wait after the last audio output before triggering hangup. If the model stops producing audio for this duration after a farewell, the call is ended. Default: 1.25s." className="space-y-2">
                             <TextInput
                                 type="number"
                                 step="0.05"
                                 value={config.hangup_fallback_audio_idle_sec ?? 1.25}
                                 onChange={(e) => handleChange('hangup_fallback_audio_idle_sec', e.target.value ? parseFloat(e.target.value) : null)}
                             />
-                        </Field>
-                        <Field label="Minimum Armed Time (sec)" help="Minimum time the hangup fallback must be armed before it can fire. Prevents premature hangup if the model is still processing. Default: 0.8s." className="space-y-2">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="models"><Field label="Minimum Armed Time (sec)" help="Minimum time the hangup fallback must be armed before it can fire. Prevents premature hangup if the model is still processing. Default: 0.8s." className="space-y-2">
                             <TextInput
                                 type="number"
                                 step="0.05"
                                 value={config.hangup_fallback_min_armed_sec ?? 0.8}
                                 onChange={(e) => handleChange('hangup_fallback_min_armed_sec', e.target.value ? parseFloat(e.target.value) : null)}
                             />
-                        </Field>
-                        <Field label="No Audio Timeout (sec)" help="If the model produces NO audio at all after hangup_call, wait this long before forcing a farewell and disconnect. Covers cases where the model goes silent. Default: 4.0s." className="space-y-2">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><Field label="No Audio Timeout (sec)" help="If the model produces NO audio at all after hangup_call, wait this long before forcing a farewell and disconnect. Covers cases where the model goes silent. Default: 4.0s." className="space-y-2">
                             <TextInput
                                 type="number"
                                 step="0.1"
                                 value={config.hangup_fallback_no_audio_timeout_sec ?? 4.0}
                                 onChange={(e) => handleChange('hangup_fallback_no_audio_timeout_sec', e.target.value ? parseFloat(e.target.value) : null)}
                             />
-                        </Field>
-                        <Field label="Turn Complete Timeout (sec)" help="After the model's farewell audio finishes, wait this long for a turnComplete event before proceeding with hangup. Default: 2.5s." className="space-y-2">
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><Field label="Turn Complete Timeout (sec)" help="After the model's farewell audio finishes, wait this long for a turnComplete event before proceeding with hangup. Default: 2.5s." className="space-y-2">
                             <TextInput
                                 type="number"
                                 step="0.1"
                                 value={config.hangup_fallback_turn_complete_timeout_sec ?? 2.5}
                                 onChange={(e) => handleChange('hangup_fallback_turn_complete_timeout_sec', e.target.value ? parseFloat(e.target.value) : null)}
                             />
-                        </Field>
+                        </Field></ProviderFormSection>
                     </div>
                 </div>
 
-                <div className="space-y-4">
+                <ProviderFormSection tab="advanced"><div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">Voice Activity Detection (VAD)</h4>
                     <p className="text-xs text-muted-foreground">
                         Controls Google's server-side speech detection. Higher sensitivity catches shorter utterances but may trigger on background noise.
@@ -1316,12 +1291,12 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             />
                         </Field>
                     </div>
-                </div>
+                </div></ProviderFormSection>
 
                 <div className="space-y-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">Expert Settings</h4>
+                    <ProviderFormSection tab="advanced"><h4 className="font-semibold text-sm border-b pb-2">Expert Settings</h4></ProviderFormSection>
                     <div className="space-y-3 border border-amber-300/40 rounded-lg p-3 bg-amber-500/5">
-                        <div className="flex items-center justify-between gap-3">
+                        <ProviderFormSection tab="advanced"><div className="flex items-center justify-between gap-3">
                             <div className="flex items-start gap-2">
                                 <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5" />
                                 <div>
@@ -1342,10 +1317,10 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                     setExpertEnabled(e.target.checked);
                                 }}
                             />
-                        </div>
+                        </div></ProviderFormSection>
 
                         <div className={`grid grid-cols-1 md:grid-cols-3 gap-4 ${expertEnabled ? '' : 'opacity-60 pointer-events-none'}`}>
-                            <div className="space-y-2">
+                            <ProviderFormSection tab="advanced"><div className="space-y-2">
                                 <Field label="Keepalive Enabled" help="Sends protocol-level WebSocket ping frames when the connection is idle. If disabled, the provider only relies on normal audio traffic to keep the session alive.">
                                     <Toggle
                                         role="checkbox"
@@ -1357,9 +1332,9 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 <p className="text-xs text-muted-foreground">
                                     Default: off. Turn on only if you see idle disconnects.
                                 </p>
-                            </div>
+                            </div></ProviderFormSection>
 
-                            <Field label="Keepalive Interval (sec)" help="How often to send ping frames (when idle). Lower values increase ping traffic; higher values reduce traffic but may not prevent idle timeouts." className="space-y-2">
+                            <ProviderFormSection tab="advanced"><Field label="Keepalive Interval (sec)" help="How often to send ping frames (when idle). Lower values increase ping traffic; higher values reduce traffic but may not prevent idle timeouts." className="space-y-2">
                                 <TextInput
                                     type="number"
                                     step="0.5"
@@ -1367,9 +1342,9 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                     onChange={(e) => handleChange('ws_keepalive_interval_sec', e.target.value ? parseFloat(e.target.value) : null)}
                                     disabled={!expertEnabled}
                                 />
-                            </Field>
+                            </Field></ProviderFormSection>
 
-                            <Field label="Idle Threshold (sec)" help="Only send keepalive pings if we haven't sent any realtime audio to Google in the last N seconds. Prevents pinging while audio is actively flowing." className="space-y-2">
+                            <ProviderFormSection tab="advanced"><Field label="Idle Threshold (sec)" help="Only send keepalive pings if we haven't sent any realtime audio to Google in the last N seconds. Prevents pinging while audio is actively flowing." className="space-y-2">
                                 <TextInput
                                     type="number"
                                     step="0.5"
@@ -1377,13 +1352,13 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                     onChange={(e) => handleChange('ws_keepalive_idle_sec', e.target.value ? parseFloat(e.target.value) : null)}
                                     disabled={!expertEnabled}
                                 />
-                            </Field>
+                            </Field></ProviderFormSection>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <ConnectionRecoveryFields config={config} onChange={onChange} />
+            <ProviderFormSection tab="advanced"><ConnectionRecoveryFields config={config} onChange={onChange} /></ProviderFormSection>
         </div>
     );
 };

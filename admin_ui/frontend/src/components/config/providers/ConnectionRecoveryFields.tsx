@@ -32,7 +32,7 @@ export default function ConnectionRecoveryFields({ config, onChange }: Props) {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {fields.map(field => (
                     <div className="space-y-2" key={field.key}>
-                        <Field label={field.label} htmlFor={`${id}-${field.key}`}>
+                        <Field label={field.label} htmlFor={`${id}-${field.key}`} help="Set the startup connection deadline or retry count. Retries delay failure routing; leave blank to retain the existing deadline.">
                             <TextInput
                                 id={`${id}-${field.key}`}
                                 type="number"

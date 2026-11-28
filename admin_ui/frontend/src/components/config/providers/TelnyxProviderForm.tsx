@@ -1,3 +1,4 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { Field, TextInput } from '@/components/ui';
 import { modelOptions, providerDefault } from '../../../config/providerCatalog';
 import React from 'react';
@@ -32,9 +33,9 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
     return (
         <div className="space-y-6">
             <div className="space-y-4">
-                <h4 className="font-semibold text-sm border-b pb-2">Authentication</h4>
+                <ProviderFormSection tab="connection"><h4 className="font-semibold text-sm border-b pb-2">Authentication</h4></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="connection"><div className="space-y-2">
                         <Field
                             label="Telnyx API Key (env or literal)"
                             help={
@@ -58,8 +59,8 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                         <p className="text-xs text-muted-foreground">
                             Recommended: leave as <code>${'{TELNYX_API_KEY}'}</code>. The AI Engine will inject this at runtime.
                         </p>
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label="External Model Key Ref (optional)"
                             help={
@@ -84,14 +85,14 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                             Required only for external models like <code>openai/*</code>. Create an Integration Secret in the Telnyx portal and
                             paste its identifier here (not the raw API key).
                         </p>
-                    </div>
+                    </div></ProviderFormSection>
                 </div>
             </div>
 
             <div className="space-y-4">
-                <h4 className="font-semibold text-sm border-b pb-2">LLM (Chat Completions)</h4>
+                <ProviderFormSection tab="models"><h4 className="font-semibold text-sm border-b pb-2">LLM (Chat Completions)</h4></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <Field
+                    <ProviderFormSection tab="connection"><Field
                         label={<>Chat API Base URL <span className="text-xs text-muted-foreground ml-2">(chat_base_url)</span></>}
                         help={
                             <>
@@ -110,8 +111,8 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                             onChange={(e) => handleChange('chat_base_url', e.target.value)}
                             placeholder="https://api.telnyx.com/v2/ai"
                         />
-                    </Field>
-                    <div className="space-y-2">
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label={<>Chat Model <span className="text-xs text-muted-foreground ml-2">(chat_model)</span></>}
                             help={
@@ -144,8 +145,8 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                                 Not set in YAML. Recommended default: <code>{providerDefault('telnyx', 'chat_model')}</code>.
                             </p>
                         )}
-                    </div>
-                    <Field
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field
                         label={<>Temperature <span className="text-xs text-muted-foreground ml-2">(temperature)</span></>}
                         help={
                             <>
@@ -166,8 +167,8 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                             value={config.temperature ?? 0.7}
                             onChange={(e) => handleChange('temperature', parseFloat(e.target.value || '0.7'))}
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field
                         label={<>Max Tokens (optional) <span className="text-xs text-muted-foreground ml-2">(max_tokens)</span></>}
                         help={
                             <>
@@ -196,8 +197,8 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                             }}
                             placeholder="150"
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><Field
                         label={<>Response Timeout (sec) <span className="text-xs text-muted-foreground ml-2">(response_timeout_sec)</span></>}
                         help={
                             <>
@@ -217,7 +218,7 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                             value={config.response_timeout_sec ?? 30.0}
                             onChange={(e) => handleChange('response_timeout_sec', parseFloat(e.target.value || '30'))}
                         />
-                    </Field>
+                    </Field></ProviderFormSection>
                 </div>
             </div>
         </div>

@@ -1,3 +1,4 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextArea, TextInput } from '@/components/ui';
 import { modelOptions, providerDefault } from '../../../config/providerCatalog';
@@ -6,7 +7,6 @@ import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import type { VoiceOption } from '../../../utils/agentVoice';
 import ProviderCredentialsCard, { applyCredentialPatch } from './ProviderCredentialsCard';
-import HelpTooltip from '../../ui/HelpTooltip';
 import OutputResamplerField from './OutputResamplerField';
 
 interface GrokProviderFormProps {
@@ -26,8 +26,8 @@ const GROK_MODELS = modelOptions('grok', 'realtime');
 function GrokFieldLabel({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
     return (
         <div className="flex items-center gap-1.5">
-            <label htmlFor={id} className="text-sm font-medium">{label}</label>
-            <HelpTooltip ariaLabel={`Help for ${label.toLowerCase()}`} content={children} />
+            <Field htmlFor={id} className="text-sm font-medium" label={label} help={children}><span/></Field>
+
         </div>
     );
 }
@@ -70,7 +70,7 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
 
     return (
         <div className="space-y-6">
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Connection</h4>
                 <div className="space-y-2">
                     <Field
@@ -98,9 +98,9 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         xAI Grok Voice Agent WebSocket endpoint. Override only for proxy / regional routes.
                     </p>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Credentials</h4>
                 <ProviderCredentialsCard
                     providerKey={providerKey}
@@ -125,12 +125,12 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         </>
                     }
                 />
-            </div>
+            </div></ProviderFormSection>
 
             <div>
-                <h4 className="font-semibold mb-3">Model & Voice</h4>
+                <ProviderFormSection tab="models"><h4 className="font-semibold mb-3">Model & Voice</h4></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <Field
                             label="Model"
                             htmlFor="grok-model"
@@ -161,22 +161,18 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         <p className="text-xs text-muted-foreground">
                             Sent as <code>?model=</code> query param on the WebSocket URL.
                         </p>
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
                         <div className="flex items-center gap-1.5">
-                            <label htmlFor="grok-default-voice" className="text-sm font-medium">Default Voice</label>
-                            <HelpTooltip
-                                content={
+                            <Field htmlFor="grok-default-voice" className="text-sm font-medium" label={<>Default Voice</>} help={
                                     <>
                                         An explicit per-call voice takes priority over the Agent voice.
                                         Grok uses this default when the Agent voice is empty or a routed call
                                         inherits a recognized voice from another provider. Choose a built-in
                                         voice or paste a cloned voice ID from your xAI workspace.
                                     </>
-                                }
-                                link="https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech"
-                                linkText="xAI voice options"
-                            />
+                                } helpLink="https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech" helpLinkText="xAI voice options"><span/></Field>
+
                         </div>
                         {voices?.length ? (
                             <Select
@@ -211,8 +207,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         {voices?.length === 0 && (
                             <p className="text-xs text-muted-foreground">Voice catalog unavailable. Enter a built-in or cloned voice ID.</p>
                         )}
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <GrokFieldLabel id="grok-speed" label="Playback speed">
                             Set how fast Grok speaks. The range is 0.7× to 1.5×. At 0.8×, the same greeting takes about 25%
                             longer than at 1×. Reset speed uses the base Grok setting or xAI’s default of 1×.
@@ -227,8 +223,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                             {config.speed !== undefined && <button type="button" className="text-sm underline"
                                 onClick={() => handleChange('speed', undefined)}>Reset speed</button>}
                         </div>
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <GrokFieldLabel id="grok-reasoning" label="Reasoning effort">
                             High lets Grok reason before answering. None skips that step. Leave the default selected to use the
                             base Grok setting, or High when no base setting exists.
@@ -240,8 +236,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                             <option value="high">High</option>
                             <option value="none">None</option>
                         </Select>
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <GrokFieldLabel id="grok-language" label="Transcription language hint">
                             Suggest the language callers will speak. Use a language tag such as ja, es-MX or pt-BR. Spanish and
                             Portuguese need a region. With no hint set or inherited, xAI detects the language.
@@ -249,8 +245,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         <TextInput id="grok-language"
                             placeholder="e.g. ja, es-MX, pt-BR" value={config.language_hint ?? ''}
                             onChange={(e) => handleChange('language_hint', e.target.value || undefined)} />
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <GrokFieldLabel id="grok-keyterms" label="Transcription keyterms (one per line)">
                             Help Grok recognize names and specialized terms in caller speech. Enter one term per line, up to 100
                             terms of 50 characters each. For example, add a company name callers often mention.
@@ -259,8 +255,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                             placeholder="Up to 100 terms, 50 characters each"
                             value={Array.isArray(config.keyterms) ? config.keyterms.join('\n') : config.keyterms ?? ''}
                             onChange={(e) => handleChange('keyterms', e.target.value || undefined)} />
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="models"><div className="space-y-2">
                         <GrokFieldLabel id="grok-replacements" label="Pronunciation replacements (JSON object)">
                             Control how Grok says a phrase while keeping its original spelling in the transcript.
                             Enter a JSON object mapping each phrase to its spoken form, for example
@@ -271,11 +267,11 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                             value={typeof config.pronunciation_replacements === 'string'
                                 ? config.pronunciation_replacements : JSON.stringify(config.pronunciation_replacements ?? undefined, null, 2) ?? ''}
                             onChange={(e) => handleChange('pronunciation_replacements', e.target.value || undefined)} />
-                    </div>
+                    </div></ProviderFormSection>
                 </div>
             </div>
 
-            <div>
+            <ProviderFormSection tab="audio"><div>
                 <h4 className="font-semibold mb-3">Audio Format — Inbound (Asterisk → xAI)</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
@@ -388,9 +384,9 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         </p>
                     </div>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
-            <div>
+            <ProviderFormSection tab="audio"><div>
                 <h4 className="font-semibold mb-3">Audio Format — Outbound (xAI → AudioSocket)</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
@@ -502,9 +498,9 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         />
                     </div>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
-            <div>
+            <ProviderFormSection tab="models"><div>
                 <div className="space-y-3">
                     <InheritedField name="instructions"><div>
                         <Field
@@ -551,15 +547,15 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         </Field>
                     </div></InheritedField>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             <div>
-                <h4 className="font-semibold mb-3">Turn Detection (server VAD)</h4>
-                <p className="text-xs text-muted-foreground mb-3">
+                <ProviderFormSection tab="advanced"><h4 className="font-semibold mb-3">Turn Detection (server VAD)</h4></ProviderFormSection>
+                <ProviderFormSection tab="advanced"><p className="text-xs text-muted-foreground mb-3">
                     AVA forwards these legacy VAD settings. xAI does not document their effect for Grok.
-                </p>
+                </p></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="space-y-2">
+                    <ProviderFormSection tab="advanced"><div className="space-y-2">
                         <GrokFieldLabel id="grok-threshold" label="Threshold">
                             The speech detector’s sensitivity setting. Higher thresholds typically require a stronger signal to
                             count as speech. AVA forwards this legacy setting to xAI.
@@ -572,8 +568,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                             value={effectiveVad?.threshold ?? 0.5}
                             onChange={(e) => setVad('threshold', parseFloat(e.target.value) || 0.5)}
                         />
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><div className="space-y-2">
                         <GrokFieldLabel id="grok-silence" label="Silence (ms)">
                             The requested pause in milliseconds before the detector treats a caller’s turn as finished. xAI does
                             not document how Grok applies this legacy setting.
@@ -583,8 +579,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                             value={effectiveVad?.silence_duration_ms ?? 600}
                             onChange={(e) => setVad('silence_duration_ms', e.target.value === '' ? 600 : e.target.valueAsNumber)}
                         />
-                    </div>
-                    <div className="space-y-2">
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><div className="space-y-2">
                         <GrokFieldLabel id="grok-prefix" label="Prefix Padding (ms)">
                             The requested amount of audio to keep from just before speech is detected, in milliseconds. It helps
                             capture the start of a word when supported.
@@ -594,11 +590,11 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                             value={effectiveVad?.prefix_padding_ms ?? 300}
                             onChange={(e) => setVad('prefix_padding_ms', e.target.value === '' ? 300 : e.target.valueAsNumber)}
                         />
-                    </div>
+                    </div></ProviderFormSection>
                 </div>
             </div>
 
-            <div>
+            <ProviderFormSection tab="advanced"><div>
                 <h4 className="font-semibold mb-3">Long-session warning</h4>
                 <div className="space-y-2">
                     <Field
@@ -621,8 +617,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         AVA defaults to 1680 seconds (28 minutes). Set to 0 to disable the warning.
                     </p>
                 </div>
-            </div>
-            <ConnectionRecoveryFields config={config} onChange={onChange} />
+            </div></ProviderFormSection>
+            <ProviderFormSection tab="advanced"><ConnectionRecoveryFields config={config} onChange={onChange} /></ProviderFormSection>
         </div>
     );
 };

@@ -1,3 +1,4 @@
+import {ProviderFormSection, type ProviderSettingsTab} from './ProviderSettingsSections';
 import React from 'react';
 import { endpointCredentialProcedure, ProviderCredentialGuide } from './ProviderCredentialGuide';
 import ProviderCatalogNotice from './ProviderCatalogNotice';
@@ -195,7 +196,11 @@ const ModularSubtypeForm: React.FC<ModularSubtypeFormProps> = ({ subtype, config
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {subtype.fields.map(renderField)}
+        {subtype.fields.map(field => {
+          const key=field.key;
+          const tab:ProviderSettingsTab=/(?:url|endpoint|api_key|auth_token|region|project|credential)/.test(key)?'connection':/(?:encoding|sample_rate|audio_format|gain|rms|downsampl)/.test(key)?'audio':/(?:timeout|vad|keepalive|recovery|retry|eot|silence|padding)/.test(key)?'advanced':'models';
+          return <ProviderFormSection key={key} tab={tab}>{renderField(field)}</ProviderFormSection>;
+        })}
       </div>
       {subtype.id === 'openai' && String(config.chat_model ?? '').startsWith('gpt-6.2-') && <p className="text-xs text-amber-600" role="alert">GPT-6.2 supports conversation-only Chat Completions here. Agents or pipelines with tools are rejected because tool calling requires the Responses API. Reasoning effort none is unsupported; leave it empty or select a supported effort.</p>}
       {subtype.id === 'elevenlabs' && String(config.model_id ?? '').startsWith('eleven_v4') && <p className="text-xs text-muted-foreground">Eleven v4 uses stability and similarity. Style, speed, speaker boost and SSML do not apply. Test the selected voice on a real call.</p>}

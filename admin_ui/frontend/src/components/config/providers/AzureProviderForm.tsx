@@ -1,8 +1,8 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import React from 'react';
 import { ExternalLink, Info } from 'lucide-react';
-import HelpTooltip from '../../ui/HelpTooltip';
 import OutputResamplerField from './OutputResamplerField';
 
 interface AzureProviderFormProps {
@@ -46,8 +46,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
         <div className="space-y-6">
 
             {/* Info Banner */}
-            <ProviderCredentialGuide field="AZURE_SPEECH_KEY"/>
-            <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-md border border-blue-100 dark:border-blue-900/20">
+            <ProviderFormSection tab="connection"><ProviderCredentialGuide field="AZURE_SPEECH_KEY"/></ProviderFormSection>
+            <ProviderFormSection tab="models"><div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-md border border-blue-100 dark:border-blue-900/20">
                 <div className="flex items-start gap-3">
                     <Info className="w-5 h-5 text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" />
                     <div className="text-sm text-blue-800 dark:text-blue-300">
@@ -66,10 +66,10 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                         </a>
                     </div>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             {/* Authentication */}
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Authentication</h4>
                 <div className="bg-amber-50/30 dark:bg-amber-900/10 p-3 rounded-md border border-amber-200 dark:border-amber-900/30 mb-3">
                     <p className="text-sm text-amber-800 dark:text-amber-300">
@@ -77,16 +77,12 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                         Never put your API key directly in YAML.
                     </p>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             {/* Region */}
-            <div className="space-y-2">
+            <ProviderFormSection tab="connection"><div className="space-y-2">
                 <div className="flex items-center gap-1.5">
-                    <label className="text-sm font-medium">
-                        Azure Region <span className="text-destructive ml-1">*</span>
-                    </label>
-                    <HelpTooltip
-                        content={
+                    <Field className="text-sm font-medium" label={<>Azure Region <span className="text-destructive ml-1">*</span></>} help={
                             <>
                                 <strong>Azure Region</strong> — the Azure region your Speech resource is deployed in.
                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -95,10 +91,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                     <li>Must match the region of the resource that owns your <code>AZURE_SPEECH_KEY</code></li>
                                 </ul>
                             </>
-                        }
-                        link="https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions"
-                        linkText="Azure regions"
-                    />
+                        } helpLink="https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions" helpLinkText="Azure regions"><span/></Field>
+
                 </div>
                 <div className="flex gap-2">
                     <Select
@@ -128,20 +122,18 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                 <p className="text-xs text-muted-foreground">
                     The region your Azure Speech resource is deployed in. Both the dropdown and text field are synced — use whichever is convenient.
                 </p>
-            </div>
+            </div></ProviderFormSection>
 
             {/* STT-specific settings */}
             {isStt && (
                 <div>
-                    <h4 className="font-semibold mb-3">Speech-to-Text Settings</h4>
+                    <ProviderFormSection tab="models"><h4 className="font-semibold mb-3">Speech-to-Text Settings</h4></ProviderFormSection>
                     <div className="space-y-4">
 
                         {/* STT Variant */}
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Recognition Variant</label>
-                                <HelpTooltip
-                                    content={
+                            <ProviderFormSection tab="connection"><div className="flex items-center gap-1.5">
+                                <Field className="text-sm font-medium" label={<>Recognition Variant</>} help={
                                         <>
                                             <strong>Recognition Variant</strong> — pick how Azure transcribes audio.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -150,49 +142,41 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                             </ul>
                                             Pricing: realtime ~$1/hour.
                                         </>
-                                    }
-                                    link="https://learn.microsoft.com/en-us/azure/ai-services/speech-service/fast-transcription-create"
-                                    linkText="Fast vs Real-Time"
-                                />
-                            </div>
-                            <div className="flex gap-3">
-                                <label className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary flex-1">
-                                    <TextInput
+                                    } helpLink="https://learn.microsoft.com/en-us/azure/ai-services/speech-service/fast-transcription-create" helpLinkText="Fast vs Real-Time"><span/></Field>
+
+                            </div></ProviderFormSection>
+                            <ProviderFormSection tab="models"><div className="flex gap-3">
+                                <Field className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary flex-1" label="Real-Time" help="Stream speech continuously through Azure Speech SDK for low latency recognition."><TextInput
                                         type="radio"
                                         name="azure_stt_variant"
                                         value="realtime"
                                         checked={variant === 'realtime'}
                                         onChange={() => handleChange('variant', 'realtime')}
                                         className="w-4 h-4"
-                                    />
-                                    <div>
-                                        <span className="block font-medium text-sm">Real-Time</span>
+                                    /><div>
+
                                         <span className="block text-xs text-muted-foreground">Low-latency continuous Speech SDK stream</span>
-                                    </div>
-                                </label>
-                                <label className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary flex-1">
-                                    <TextInput
+                                    </div></Field>
+                                <Field className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary flex-1" label="Fast Transcription" help="Send recorded audio using Azure Fast Transcription multipart uploads."><TextInput
                                         type="radio"
                                         name="azure_stt_variant"
                                         value="fast"
                                         checked={variant === 'fast'}
                                         onChange={() => handleChange('variant', 'fast')}
                                         className="w-4 h-4"
-                                    />
-                                    <div>
-                                        <span className="block font-medium text-sm">Fast Transcription</span>
+                                    /><div>
+
                                         <span className="block text-xs text-muted-foreground">Higher accuracy, multipart upload</span>
-                                    </div>
-                                </label>
-                            </div>
-                            <p className="text-xs text-muted-foreground">
+                                    </div></Field>
+                            </div></ProviderFormSection>
+                            <ProviderFormSection tab="models"><p className="text-xs text-muted-foreground">
                                 The <code>azure_stt</code> pipeline alias will route to <code>azure_stt_{variant}</code>.
                                 You can also directly reference <code>azure_stt_fast</code> or <code>azure_stt_realtime</code> in pipelines.
-                            </p>
+                            </p></ProviderFormSection>
                         </div>
 
                         {/* Language */}
-                        <div className="space-y-2">
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label="Recognition Language"
                                 help={
@@ -225,13 +209,13 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                     Supported languages
                                 </a>
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
 
                         {/* Advanced: Custom endpoints */}
                         <details className="border border-border rounded-md">
-                            <summary className="p-3 text-sm font-medium cursor-pointer hover:bg-accent">Advanced: Custom Endpoints</summary>
+                            <ProviderFormSection tab="models"><summary className="p-3 text-sm font-medium cursor-pointer hover:bg-accent">Advanced: Custom Endpoints</summary></ProviderFormSection>
                             <div className="p-3 space-y-3 border-t border-border">
-                                <div className="space-y-2">
+                                <ProviderFormSection tab="connection"><div className="space-y-2">
                                     <Field
                                         label="Real-Time STT Endpoint URL (optional)"
                                         help={
@@ -256,8 +240,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         />
                                     </Field>
                                     <p className="text-xs text-muted-foreground">Leave empty to auto-generate from region.</p>
-                                </div>
-                                <Field
+                                </div></ProviderFormSection>
+                                <ProviderFormSection tab="connection"><Field
                                     label="Fast Transcription Endpoint URL (optional)"
                                     help={
                                         <>
@@ -279,8 +263,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         onChange={(e) => handleChange('fast_stt_base_url', e.target.value || null)}
                                         placeholder={`https://${config.region || 'eastus'}.api.cognitive.microsoft.com/...`}
                                     />
-                                </Field>
-                                <div className="space-y-2">
+                                </Field></ProviderFormSection>
+                                <ProviderFormSection tab="connection"><div className="space-y-2">
                                     <Field
                                         label="Fast Transcription API Version (optional)"
                                         help={
@@ -304,8 +288,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         />
                                     </Field>
                                     <p className="text-xs text-muted-foreground">The API version for the fast transcription endpoint.</p>
-                                </div>
-                                <div className="space-y-2">
+                                </div></ProviderFormSection>
+                                <ProviderFormSection tab="advanced"><div className="space-y-2">
                                     <Field
                                         label="Real-Time VAD End Silence Timeout (ms)"
                                         help={
@@ -330,8 +314,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         />
                                     </Field>
                                     <p className="text-xs text-muted-foreground">Azure SDK end silence timeout. Default is 300ms since Asterisk handles primary TalkDetect.</p>
-                                </div>
-                                <div className="space-y-2">
+                                </div></ProviderFormSection>
+                                <ProviderFormSection tab="advanced"><div className="space-y-2">
                                     <Field
                                         label="Real-Time VAD Initial Silence Timeout (ms)"
                                         help={
@@ -356,8 +340,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         />
                                     </Field>
                                     <p className="text-xs text-muted-foreground">How long Azure waits for speech to begin before stopping. Default is 5000ms.</p>
-                                </div>
-                                <Field
+                                </div></ProviderFormSection>
+                                <ProviderFormSection tab="advanced"><Field
                                     label="Request Timeout (seconds)"
                                     help={
                                         <>
@@ -377,7 +361,7 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         value={config.request_timeout_sec ?? 15.0}
                                         onChange={(e) => handleChange('request_timeout_sec', parseFloat(e.target.value))}
                                     />
-                                </Field>
+                                </Field></ProviderFormSection>
                             </div>
                         </details>
                     </div>
@@ -387,11 +371,11 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
             {/* TTS-specific settings */}
             {isTts && (
                 <div>
-                    <h4 className="font-semibold mb-3">Text-to-Speech Settings</h4>
+                    <ProviderFormSection tab="models"><h4 className="font-semibold mb-3">Text-to-Speech Settings</h4></ProviderFormSection>
                     <div className="space-y-4">
 
                         {/* Voice Name */}
-                        <div className="space-y-2">
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label={<>Neural Voice Name <span className="text-destructive ml-1">*</span></>}
                                 help={
@@ -426,10 +410,10 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                 </a>
                                 {' '}— e.g., <code>es-ES-AlvaroNeural</code>, <code>fr-FR-DeniseNeural</code>.
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
 
                         {/* Base language (xml:lang on <speak>) */}
-                        <div className="space-y-2">
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label={<>Base Language <span className="text-muted-foreground text-xs font-normal">(optional)</span></>}
                                 help={
@@ -455,10 +439,10 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                 BCP-47 locale for the SSML <code>xml:lang</code> attribute on <code>&lt;speak&gt;</code>.
                                 Leave empty to auto-derive from the voice name (e.g. <code>zh-CN-XiaochenMultilingualNeural</code> → <code>zh-CN</code>).
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
 
                         {/* Multilingual lang tag (<lang xml:lang="...">) */}
-                        <div className="space-y-2">
+                        <ProviderFormSection tab="models"><div className="space-y-2">
                             <Field
                                 label={<>Multilingual Target Language <span className="text-muted-foreground text-xs font-normal">(optional)</span></>}
                                 help={
@@ -495,10 +479,10 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                     Learn more
                                 </a>
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
 
                         {/* Output Format */}
-                        <div className="space-y-2">
+                        <ProviderFormSection tab="audio"><div className="space-y-2">
                             <Field
                                 label="Output Audio Format"
                                 help={
@@ -526,10 +510,10 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                             <p className="text-xs text-muted-foreground">
                                 This is the format Azure returns. The engine will decode and resample to the target encoding below.
                             </p>
-                        </div>
+                        </div></ProviderFormSection>
 
                         {/* Target Encoding + Sample Rate */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <ProviderFormSection tab="audio"><div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">
                                 <Field
                                     label="Target Encoding"
@@ -581,16 +565,16 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                     <option value={24000}>24000 Hz</option>
                                 </Select>
                             </Field>
-                        </div>
-                        <OutputResamplerField
+                        </div></ProviderFormSection>
+                        <ProviderFormSection tab="models"><OutputResamplerField
                             value={config.output_resampler}
                             sourceRate={Number((config.output_format || '').match(/(8|16|24)khz/i)?.[1] || 8) * 1000}
                             targetRate={config.target_sample_rate_hz || 8000}
                             onChange={(value) => handleChange('output_resampler', value)}
-                        />
+                        /></ProviderFormSection>
 
                         {/* Streaming */}
-                        <div className="flex items-start gap-3 p-3 border rounded-md">
+                        <ProviderFormSection tab="models"><div className="flex items-start gap-3 p-3 border rounded-md">
                             <Toggle
                                 role="checkbox"
                                 id="azure_tts_streaming"
@@ -599,9 +583,7 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                 onChange={(e) => handleChange('streaming', e.target.checked)}
                             />
                             <div>
-                                <label htmlFor="azure_tts_streaming" className="text-sm font-medium cursor-pointer">
-                                    Streaming (chunked response)
-                                </label>
+                                <Field htmlFor="azure_tts_streaming" className="text-sm font-medium cursor-pointer" label={<>Streaming (chunked response)</>} help="Receive synthesized audio in chunks to begin playback before the full response completes."><span/></Field>
                                 <p className="text-xs text-muted-foreground mt-0.5">
                                     Yield audio chunks as they arrive instead of waiting for the full synthesis.
                                     Significantly reduces time-to-first-audio.{' '}
@@ -614,10 +596,10 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                     </a>
                                 </p>
                             </div>
-                        </div>
+                        </div></ProviderFormSection>
 
                         {/* Prosody (SSML) */}
-                        <details className="border border-border rounded-md">
+                        <ProviderFormSection tab="models"><details className="border border-border rounded-md">
                             <summary className="p-3 text-sm font-medium cursor-pointer hover:bg-accent">Voice Prosody (pitch &amp; rate)</summary>
                             <div className="p-3 space-y-3 border-t border-border">
                                 <p className="text-xs text-muted-foreground">
@@ -706,14 +688,14 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                     </div>
                                 </div>
                             </div>
-                        </details>
+                        </details></ProviderFormSection>
 
                         {/* Advanced: Chunk + Timeout + Custom URL */}
                         <details className="border border-border rounded-md">
-                            <summary className="p-3 text-sm font-medium cursor-pointer hover:bg-accent">Advanced: Streaming &amp; Timeouts</summary>
+                            <ProviderFormSection tab="models"><summary className="p-3 text-sm font-medium cursor-pointer hover:bg-accent">Advanced: Streaming &amp; Timeouts</summary></ProviderFormSection>
                             <div className="p-3 space-y-3 border-t border-border">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div className="space-y-2">
+                                    <ProviderFormSection tab="audio"><div className="space-y-2">
                                         <Field
                                             label="Chunk Size (ms)"
                                             help={
@@ -737,8 +719,8 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         <p className="text-xs text-muted-foreground">
                                             Audio chunk size yielded per frame. 20ms is the standard for telephony.
                                         </p>
-                                    </div>
-                                    <Field
+                                    </div></ProviderFormSection>
+                                    <ProviderFormSection tab="advanced"><Field
                                         label="Request Timeout (seconds)"
                                         help={
                                             <>
@@ -758,9 +740,9 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                             value={config.request_timeout_sec ?? 15.0}
                                             onChange={(e) => handleChange('request_timeout_sec', parseFloat(e.target.value))}
                                         />
-                                    </Field>
+                                    </Field></ProviderFormSection>
                                 </div>
-                                <div className="space-y-2">
+                                <ProviderFormSection tab="connection"><div className="space-y-2">
                                     <Field
                                         label="Custom TTS Endpoint URL (optional)"
                                         help={
@@ -784,7 +766,7 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                                         />
                                     </Field>
                                     <p className="text-xs text-muted-foreground">Leave empty to auto-generate from region.</p>
-                                </div>
+                                </div></ProviderFormSection>
                             </div>
                         </details>
                     </div>
@@ -792,15 +774,15 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
             )}
 
             {/* Enabled toggle */}
-            <div className="flex items-center space-x-2 pt-2">
+            <ProviderFormSection tab="connection"><div className="flex items-center space-x-2 pt-2">
                 <Toggle
                     role="checkbox"
                     id="azure_enabled"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}
                 />
-                <label htmlFor="azure_enabled" className="text-sm font-medium">Enabled</label>
-            </div>
+                <Field htmlFor="azure_enabled" className="text-sm font-medium" label={<>Enabled</>} help="Enable this provider for new calls. Existing calls continue with their current settings."><span/></Field>
+            </div></ProviderFormSection>
         </div>
     );
 };

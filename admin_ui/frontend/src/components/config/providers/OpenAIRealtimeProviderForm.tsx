@@ -1,3 +1,4 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import ProviderCatalogNotice from './ProviderCatalogNotice';
@@ -5,7 +6,6 @@ import { modelOptions, modelIds, providerDefault, providerVoices } from '../../.
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
 import React from 'react';
 import ProviderCredentialsCard, { applyCredentialPatch } from './ProviderCredentialsCard';
-import HelpTooltip from '../../ui/HelpTooltip';
 import OutputResamplerField from './OutputResamplerField';
 import { enforceOpenAIRealtimeGaAudioContract } from '../../../utils/providerAudioContracts';
 
@@ -60,7 +60,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
 
     return (
         <div className="space-y-6">
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">Credentials</h4>
                 <ProviderCredentialsCard
                     providerKey={providerKey}
@@ -85,9 +85,9 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                         </>
                     }
                 />
-            </div>
+            </div></ProviderFormSection>
 
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">API Endpoint</h4>
                 <div className="space-y-2">
                     <Field
@@ -117,9 +117,9 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                         WebSocket endpoint for OpenAI Realtime API. Change for Azure OpenAI or compatible services.
                     </p>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
-            <div>
+            <ProviderFormSection tab="connection"><div>
                 <h4 className="font-semibold mb-3">API Version & Project</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
@@ -206,22 +206,22 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                         </p>
                     </div>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             <div>
-                <h4 className="font-semibold mb-3">Model & Voice</h4>
+                <ProviderFormSection tab="models"><h4 className="font-semibold mb-3">Model & Voice</h4></ProviderFormSection>
                 {/* Diagnostic banner for operators with a YAML-pinned legacy preview
                     model. We do NOT auto-rewrite their YAML — that's too invasive —
                     but we make the broken state highly visible above the form so the
                     cause of the call failure isn't a mystery. Banner only renders
                     when config.model is set to a value not in the GA catalog. */}
                 {isSunsetPreviewModel(config.model) && (
-                    <div className="mb-3 p-3 rounded border border-yellow-500/40 bg-yellow-500/10 text-sm">
+                    <ProviderFormSection tab="models"><div className="mb-3 p-3 rounded border border-yellow-500/40 bg-yellow-500/10 text-sm">
                         <strong className="text-yellow-700 dark:text-yellow-300">⚠ Legacy preview model pinned.</strong>
                         {' '}This provider's <code>model</code> field is set to <code>{config.model}</code>, which OpenAI removed on 2026-05-07. Calls using this configuration will fail with <code>model_not_found</code>. Select a current GA model from the dropdown below to migrate. See <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/MIGRATION.md" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">MIGRATION.md</a> for context.
-                    </div>
+                    </div></ProviderFormSection>
                 )}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <ProviderFormSection tab="models"><div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
                         <Field
                             label="Model"
@@ -261,7 +261,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                        <Field label="Reasoning Effort" htmlFor="openai-realtime-reasoning">
+                        <Field label="Reasoning Effort" htmlFor="openai-realtime-reasoning" help="Choose how much reasoning this model performs. Higher effort can increase response time; unsupported settings remain disabled.">
                             <Select id="openai-realtime-reasoning" disabled={!String(config.model ?? providerDefault('openai_realtime', 'model')).startsWith('gpt-realtime-2')} value={config.reasoning_effort ?? ''} onChange={event => handleChange('reasoning_effort', event.target.value || null)}>
                                 <option value="">Provider default</option>
                                 {['minimal', 'low', 'medium', 'high', 'xhigh'].map(value => <option key={value} value={value}>{value}</option>)}
@@ -270,7 +270,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                         <p className="text-xs text-muted-foreground">GPT Realtime 2 family only. Higher effort can increase latency. An existing value is preserved and omitted for older models.</p>
                     </div>
                     <div className="space-y-2">
-                        <Field label="Input Transcription Model" htmlFor="openai-realtime-input-transcription">
+                        <Field label="Input Transcription Model" htmlFor="openai-realtime-input-transcription" help="Select the model used to transcribe caller speech. This does not change the reply model.">
                             <Select id="openai-realtime-input-transcription" value={config.input_transcription_model ?? providerDefault('openai_realtime', 'input_transcription_model')} onChange={event => handleChange('input_transcription_model', event.target.value)}>
                                 {config.input_transcription_model && !modelIds('openai_realtime', 'stt').includes(config.input_transcription_model) && <option value={config.input_transcription_model}>{config.input_transcription_model} (configured)</option>}
                                 {modelOptions('openai_realtime', 'stt').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
@@ -359,9 +359,9 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             onChange={(e) => handleChange('max_response_output_tokens', parseInt(e.target.value))}
                         />
                     </Field>
-                </div>
+                </div></ProviderFormSection>
 
-                <InheritedField name="instructions"><div className="space-y-2 mt-4">
+                <ProviderFormSection tab="models"><InheritedField name="instructions"><div className="space-y-2 mt-4">
                     <Field
                         label="System Instructions"
                         help={
@@ -385,12 +385,12 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             placeholder="You are a helpful assistant..."
                         />
                     </Field>
-                </div></InheritedField>
+                </div></InheritedField></ProviderFormSection>
 
                 <div className="space-y-4 mt-4">
-                    <h4 className="font-semibold text-sm border-b pb-2">Turn Detection (VAD)</h4>
+                    <ProviderFormSection tab="advanced"><h4 className="font-semibold text-sm border-b pb-2">Turn Detection (VAD)</h4></ProviderFormSection>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <Field
+                        <ProviderFormSection tab="models"><Field
                             label="Type"
                             help={
                                 <>
@@ -412,8 +412,8 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 <option value="server_vad">Server VAD</option>
                                 <option value="none">None (Push to Talk)</option>
                             </Select>
-                        </Field>
-                        <Field
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><Field
                             label="Threshold (0.0 - 1.0)"
                             help={
                                 <>
@@ -436,8 +436,8 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 value={config.turn_detection?.threshold || 0.6}
                                 onChange={(e) => handleNestedChange('turn_detection', 'threshold', parseFloat(e.target.value))}
                             />
-                        </Field>
-                        <Field
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><Field
                             label="Silence Duration (ms)"
                             help={
                                 <>
@@ -459,8 +459,8 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 value={config.turn_detection?.silence_duration_ms || 1000}
                                 onChange={(e) => handleNestedChange('turn_detection', 'silence_duration_ms', parseInt(e.target.value))}
                             />
-                        </Field>
-                        <Field
+                        </Field></ProviderFormSection>
+                        <ProviderFormSection tab="advanced"><Field
                             label="Prefix Padding (ms)"
                             help={
                                 <>
@@ -481,15 +481,15 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 value={config.turn_detection?.prefix_padding_ms || 300}
                                 onChange={(e) => handleNestedChange('turn_detection', 'prefix_padding_ms', parseInt(e.target.value))}
                             />
-                        </Field>
+                        </Field></ProviderFormSection>
                     </div>
-                    <p className="text-xs text-muted-foreground">
+                    <ProviderFormSection tab="advanced"><p className="text-xs text-muted-foreground">
                         <code>create_response</code> and <code>interrupt_response</code> are managed internally in GA mode.
-                    </p>
+                    </p></ProviderFormSection>
                 </div>
             </div>
 
-            <div className="space-y-4">
+            <ProviderFormSection tab="audio"><div className="space-y-4">
                 <h4 className="font-semibold text-sm border-b pb-2">Audio Configuration</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <Field
@@ -696,21 +696,19 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                         />
                     </Field>
                 </div>
-            </div>
+            </div></ProviderFormSection>
 
             <div className="space-y-4">
-                <h4 className="font-semibold text-sm border-b pb-2">Behavior</h4>
+                <ProviderFormSection tab="advanced"><h4 className="font-semibold text-sm border-b pb-2">Behavior</h4></ProviderFormSection>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="flex items-center space-x-2">
+                    <ProviderFormSection tab="advanced"><div className="flex items-center space-x-2">
                         <Toggle
                             role="checkbox"
                             id="openai_realtime_egress_pacer_enabled"
                             checked={config.egress_pacer_enabled ?? true}
                             onChange={(e) => handleChange('egress_pacer_enabled', e.target.checked)}
                         />
-                        <label htmlFor="openai_realtime_egress_pacer_enabled" className="text-sm font-medium">Egress Pacer</label>
-                        <HelpTooltip
-                            content={
+                        <Field htmlFor="openai_realtime_egress_pacer_enabled" className="text-sm font-medium" label={<>Egress Pacer</>} help={
                                 <>
                                     <strong>Egress Pacer</strong> — paces audio frames out to Asterisk at real-time rate instead of bursting.
                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -718,10 +716,10 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                         <li>Disable only for debugging or non-realtime sinks</li>
                                     </ul>
                                 </>
-                            }
-                        />
-                    </div>
-                    <Field
+                            }><span/></Field>
+
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="advanced"><Field
                         label="Egress Pacer Warmup (ms)"
                         help={
                             <>
@@ -740,8 +738,8 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             value={config.egress_pacer_warmup_ms || 320}
                             onChange={(e) => handleChange('egress_pacer_warmup_ms', parseInt(e.target.value))}
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><Field
                         label="Response Modalities"
                         help={
                             <>
@@ -765,8 +763,8 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             <option value="audio,text">Audio & Text</option>
                             <option value="text">Text</option>
                         </Select>
-                    </Field>
-                    <InheritedField name="greeting"><Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="models"><InheritedField name="greeting"><Field
                         label="Greeting"
                         help={
                             <>
@@ -786,17 +784,15 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             onChange={(e) => handleChange('greeting', e.target.value)}
                             placeholder="Hello, how can I help you?"
                         />
-                    </Field></InheritedField>
-                    <div className="flex items-center space-x-2">
+                    </Field></InheritedField></ProviderFormSection>
+                    <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                         <Toggle
                             role="checkbox"
                             id="openai_realtime_enabled"
                             checked={config.enabled ?? true}
                             onChange={(e) => handleChange('enabled', e.target.checked)}
                         />
-                        <label htmlFor="openai_realtime_enabled" className="text-sm font-medium">Enabled</label>
-                        <HelpTooltip
-                            content={
+                        <Field htmlFor="openai_realtime_enabled" className="text-sm font-medium" label={<>Enabled</>} help={
                                 <>
                                     <strong>Enabled</strong> — whether this provider is available for routing.
                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -804,10 +800,10 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                         <li>Useful for staging credentials before flipping live, or temporary takedowns</li>
                                     </ul>
                                 </>
-                            }
-                        />
-                    </div>
-                    <Field
+                            }><span/></Field>
+
+                    </div></ProviderFormSection>
+                    <ProviderFormSection tab="audio"><Field
                         label="Input Gain Target RMS"
                         help={
                             <>
@@ -826,8 +822,8 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             value={config.input_gain_target_rms || 0}
                             onChange={(e) => handleChange('input_gain_target_rms', parseFloat(e.target.value))}
                         />
-                    </Field>
-                    <Field
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="audio"><Field
                         label="Input Gain Max dB"
                         help={
                             <>
@@ -846,9 +842,9 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             value={config.input_gain_max_db || 0}
                             onChange={(e) => handleChange('input_gain_max_db', parseFloat(e.target.value))}
                         />
-                    </Field>
-                    <div className="space-y-2">
-                        <Field label="Input Gain Noise Floor RMS" htmlFor="input-gain-noise-floor">
+                    </Field></ProviderFormSection>
+                    <ProviderFormSection tab="audio"><div className="space-y-2">
+                        <Field label="Input Gain Noise Floor RMS" htmlFor="input-gain-noise-floor" help="At or below this input RMS level, gain returns to unity. Applies only when input gain is enabled.">
                             <TextInput
                                 id="input-gain-noise-floor"
                                 type="number"
@@ -860,10 +856,10 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             />
                         </Field>
                         <p className="text-xs text-muted-foreground">At or below this level, gain returns to unity. Default: 200. Applies only when input gain is enabled. Restart the AI Engine after saving.</p>
-                    </div>
+                    </div></ProviderFormSection>
                 </div>
             </div>
-            <ConnectionRecoveryFields config={config} onChange={onChange} />
+            <ProviderFormSection tab="advanced"><ConnectionRecoveryFields config={config} onChange={onChange} /></ProviderFormSection>
         </div>
     );
 };
