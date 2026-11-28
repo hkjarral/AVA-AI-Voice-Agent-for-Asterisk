@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { Brain, Download, ExternalLink, Loader2, Mic, Play, Trash2, Volume2, Wrench } from 'lucide-react';
@@ -113,6 +113,12 @@ export function ModelLibrary(props: Props) {
     const [region, setRegion] = useState('all');
     const [search, setSearch] = useState('');
     const [pinned, setPinned] = useState<string | null>(null);
+    // Hover (after a short delay) or keyboard focus previews the details card; click pins it.
+    const [preview, setPreview] = useState<string | null>(null);
+    const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const startPreview = (id: string) => { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => setPreview(id), 300); };
+    const endPreview = () => { clearTimeout(hoverTimer.current); setPreview(null); };
+    useEffect(() => () => clearTimeout(hoverTimer.current), []);
     const [whyOpen, setWhyOpen] = useState<string | null>(null);
     const [sample, setSample] = useState<{ id: string; state: 'playing' | 'error'; message?: string } | null>(null);
 
@@ -248,13 +254,16 @@ export function ModelLibrary(props: Props) {
                 {rows.map(row => {
                     const model = row.catalog;
                     const download = downloadFor(row.id);
-                    const open = pinned === row.id;
+                    const pinnedOpen = pinned === row.id;
+                    const open = pinnedOpen || preview === row.id;
                     const voice = [row.fit?.speaker, row.fit?.gender ?? model?.gender].filter(Boolean).join(' · ');
-                    return <li key={row.id} className="cursor-pointer px-4 py-3 hover:bg-accent/40" onClick={() => setPinned(open ? null : row.id)}>
+                    return <li key={row.id} className="cursor-pointer px-4 py-3 hover:bg-accent/40" onClick={() => setPinned(pinnedOpen ? null : row.id)}
+                            onMouseEnter={() => startPreview(row.id)} onMouseLeave={endPreview}>
                             <div className="flex flex-wrap items-center justify-between gap-3">
                                 <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <button type="button" aria-expanded={open} onClick={e => { e.stopPropagation(); setPinned(open ? null : row.id); }} className="text-left font-medium hover:underline">{row.name}</button>
+                                        <button type="button" aria-expanded={pinnedOpen} onClick={e => { e.stopPropagation(); setPinned(pinnedOpen ? null : row.id); }}
+                                            onFocus={() => setPreview(row.id)} onBlur={endPreview} className="text-left font-medium hover:underline">{row.name}</button>
                                         {row.recommended && <Pill tone="brand">Recommended</Pill>}
                                         {row.fit?.quality_label && <Pill>{row.fit.quality_label}</Pill>}
                                         {model?.source === 'user' && <Pill tone="info">Community</Pill>}

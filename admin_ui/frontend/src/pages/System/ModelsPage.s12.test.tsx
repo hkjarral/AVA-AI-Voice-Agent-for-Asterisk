@@ -221,3 +221,19 @@ it('local scope of the LLM form shows only local fields and writes the same keys
     expect(yamlBody.content).toContain('initial_greeting: Hello');
     expect(axios.post).toHaveBeenCalledWith('/api/config/env', expect.objectContaining({ LOCAL_LLM_CHAT_FORMAT: 'chatml' }));
 });
+
+it('previews the details card on hover after a short delay and on keyboard focus', async () => {
+    mockApi();
+    mount('/models?tab=library&type=stt');
+    const name = await screen.findByRole('button', { name: 'Vosk French' });
+    fireEvent.mouseEnter(name.closest('li')!);
+    expect(screen.queryByLabelText('Vosk French details')).toBeNull();
+    expect(await screen.findByLabelText('Vosk French details')).toBeVisible();
+    fireEvent.mouseLeave(name.closest('li')!);
+    expect(screen.queryByLabelText('Vosk French details')).toBeNull();
+    fireEvent.focus(name);
+    expect(screen.getByLabelText('Vosk French details')).toBeVisible();
+    fireEvent.blur(name);
+    expect(screen.queryByLabelText('Vosk French details')).toBeNull();
+    expect(name).toHaveAttribute('aria-expanded', 'false');
+});
