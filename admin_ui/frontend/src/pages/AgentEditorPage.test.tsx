@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -38,8 +38,10 @@ it('protects browser Back with keep-editing and discard flows', async () => {
 
 it('opens the canonical edit route after creating and records a subsequent edit with PATCH', async () => {
     const row = {slug: 'front_desk', display_name: 'Front desk', provider: 'managed', prompt: 'Keep', is_active: 1};
-    vi.mocked(axios.get).mockImplementation(async url => ({data: String(url).endsWith('/front_desk') ? row :
-        String(url).endsWith('/yaml') ? {content: 'providers:\n  managed:\n    type: elevenlabs_agent\n'} : {tools:[], providers:[]}}));
+    let finishCanonical!: (response: {data: typeof row}) => void;
+    const canonical = new Promise<{data: typeof row}>(resolve => {finishCanonical=resolve;});
+    vi.mocked(axios.get).mockImplementation(async url => String(url).endsWith('/front_desk') ? canonical : {data:
+        String(url).endsWith('/yaml') ? {content: 'providers:\n  managed:\n    type: elevenlabs_agent\n'} : {tools:[], providers:[]}});
     const receipt = (rev: number) => ({revisions: [{rev, target: 'agent:front_desk'}]});
     vi.mocked(axios.post).mockResolvedValue({data:{...row,save_receipt:receipt(31)}});
     vi.mocked(axios.patch).mockResolvedValue({data:{...row,avatar_preset:'female',save_receipt:receipt(32)}});
@@ -53,10 +55,17 @@ it('opens the canonical edit route after creating and records a subsequent edit 
     await waitFor(()=>expect(router.state.location.pathname).toBe('/agents/front_desk/edit'));
     await waitFor(()=>expect(toast.custom).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('link',{name:'Recorded in Change History'})).toBeNull();
+    expect(await screen.findByRole('status')).toHaveTextContent('Loading agent settings');
+    expect(screen.queryByRole('button',{name:'Save Changes'})).toBeNull();
+    await act(async()=>{finishCanonical({data:row});});
+    await screen.findByRole('heading',{name:/^Front desk\b/});
     await userEvent.click(screen.getByRole('button',{name:'Female'}));
-    await userEvent.click(screen.getByRole('button',{name:'Reset'}));
-    expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
+    await waitFor(()=>expect(screen.getByRole('button',{name:'Female'})).toHaveAttribute('aria-pressed','true'));
+    await userEvent.click(await screen.findByRole('button',{name:'Reset'}));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled());
+    expect(screen.getByRole('button',{name:'Female'})).toHaveAttribute('aria-pressed','false');
     await userEvent.click(screen.getByRole('button',{name:'Female'}));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'Save Changes'})).toBeEnabled());
     await userEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     await waitFor(()=>expect(toast.custom).toHaveBeenCalledTimes(2));
     expect(axios.post).toHaveBeenCalledTimes(1);

@@ -55,17 +55,58 @@ it('shows exact check evidence, attention count and existing controls on Status'
     expect(screen.getAllByRole('button',{name:'Run checks again'})).toHaveLength(1);
     expect(screen.queryByRole('button',{name:'Run detection again'})).toBeNull();
 });
-it('runs detection before checks with inline progress and no writes',async()=>{
-    open();await screen.findByText('2 need attention');
-    let finish!: (value:{data:typeof detection})=>void;
-    vi.mocked(axios.get).mockClear();
-    vi.mocked(axios.get).mockImplementationOnce(() => new Promise(resolve=>{finish=resolve;})).mockResolvedValueOnce({data:{checks,ports:[]}});
-    fireEvent.click(screen.getByRole('button',{name:'Run checks again'}));
-    expect(screen.getAllByText('Detecting Asterisk…',{exact:true}).some(node => node.closest('[hidden]') === null)).toBe(true);
-    expect(axios.get).toHaveBeenCalledTimes(1);expect(axios.get).toHaveBeenCalledWith('/api/pbx/detect');
-    await act(async()=>{finish({data:detection});});
-    await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/system/connection-check'));
-    expect(axios.post).not.toHaveBeenCalled();
+it.each(['ordinary','yielding'] as const)('runs detection before checks with inline progress and no writes (%s scheduler)',async scheduler=>{
+    // A busy runner can yield after the initial check report commits, before the
+    // Agent route's passive mount effect issues its independent GET.
+    const nativeNow=performance.now.bind(performance);
+    let schedulerTick=0;
+    const clock=scheduler==='yielding'
+        ? vi.spyOn(performance,'now').mockImplementation(()=>nativeNow()+(schedulerTick+=6))
+        : null;
+    try {
+        const initialRead=vi.mocked(axios.get).getMockImplementation()!;
+        const requests:string[]=[];
+        let detectionReads=0;
+        let finish!: (value:{data:typeof detection})=>void;
+        vi.mocked(axios.get).mockImplementation((url,options)=>{
+            requests.push(String(url));
+            if(url==='/api/pbx/detect' && ++detectionReads===2) {
+                return new Promise(resolve=>{finish=resolve;});
+            }
+            // Keep this ordinary read real in the mounted component, with an
+            // explicit settled UI state rather than an unrelated invalid payload.
+            if(url==='/api/agents')return Promise.resolve({data:[]});
+            return initialRead(url,options);
+        });
+        open();
+        await screen.findByText('2 need attention');
+        await screen.findByText('Activate an Agent to test its route.');
+        await act(async()=>{});
+        expect(requests).toEqual([
+            '/api/pbx/detect','/api/system/connection-check','/api/system/asterisk-status',
+            '/api/wizard/status','/api/home/checklist','/api/agents',
+        ]);
+        const start=requests.length;
+        const rerun=screen.getByRole('button',{name:'Run checks again'});
+        expect(rerun).toBeEnabled();
+        fireEvent.click(rerun);
+        expect(screen.getAllByText('Detecting Asterisk…',{exact:true}).some(node=>node.closest('[hidden]')===null)).toBe(true);
+        expect(requests.slice(start)).toEqual(['/api/pbx/detect']);
+        expect(rerun).toBeDisabled();
+        await act(async()=>{finish({data:detection});});
+        await waitFor(()=>expect(rerun).toBeEnabled());
+        const rerunRequests=requests.slice(start);
+        expect(rerunRequests.filter(url=>url!=='/api/agents')).toEqual([
+            '/api/pbx/detect','/api/system/connection-check',
+        ]);
+        // The independent route read may run on either side of the checks.
+        expect(rerunRequests.filter(url=>url==='/api/agents')).toEqual(['/api/agents']);
+        expect(screen.getByText('2 need attention')).toBeVisible();
+        expect(axios.post).not.toHaveBeenCalled();
+        expect(axios.put).not.toHaveBeenCalled();
+        expect(axios.patch).not.toHaveBeenCalled();
+        expect(axios.delete).not.toHaveBeenCalled();
+    } finally {clock?.mockRestore();}
 });
 it('keeps hidden checklist visible here and preserves the mounted Status draft',async()=>{
     const router=open();await screen.findByText('2 need attention');
