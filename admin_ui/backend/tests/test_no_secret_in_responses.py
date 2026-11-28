@@ -984,7 +984,7 @@ async def _scan(root, report):
             credential = {"/v1/models": os.environ["AAVA_SPEECH_API_KEY"],
                           "/api/assistant/tools": assistant_token}.get(path, token)
             query = {key: query_samples[key] for key in required}
-            boundary = patch("docker.from_env", return_value=docker_client) if path == "/api/config/env/status" else nullcontext()
+            boundary = patch("docker.from_env", return_value=docker_client) if path in {"/api/config/env/status", "/api/config/env/pending"} else nullcontext()
             if path == "/api/config/state":
                 # The scanner already runs with its own synthetic dotenv, stores, and network
                 # guard. Execute the real read projection here because the guard forbids children.

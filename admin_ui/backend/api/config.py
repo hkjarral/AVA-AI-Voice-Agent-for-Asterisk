@@ -2220,6 +2220,73 @@ async def get_env_status():
         },
     }
 
+
+@router.get("/env/pending")
+async def get_env_pending():
+    """Name the saved .env variables each running container was not started with. Never returns values."""
+    return await asyncio.to_thread(_env_pending)
+
+
+def _env_pending():
+    import hashlib
+    from datetime import datetime, timezone
+    from dotenv import dotenv_values
+    from api.system import _find_compose_service_container
+
+    try:
+        raw = dotenv_values(settings.ENV_PATH, interpolate=False)
+        saved = {k: str(v) for k, v in dotenv_values(settings.ENV_PATH).items() if k and v is not None}
+    except Exception:
+        raise HTTPException(503, "Saved environment could not be read")
+    references = _credential_env_references()
+    monitored = saved.keys() if references is None else references
+    consumes = {
+        "ai_engine": lambda key: key in monitored or _ai_engine_env_key(key),
+        "local_ai_server": _local_ai_env_key,
+        "admin_ui": _admin_ui_env_key,
+    }
+    digest = lambda value: hashlib.sha256(value.encode()).digest()
+    found, unknown, restart = {}, [], []
+    try:
+        import docker  # type: ignore
+        client = docker.from_env()
+    except Exception:
+        client = None
+    for service, predicate in consumes.items():
+        container = _find_compose_service_container(client, service) if client else None
+        if container is None or getattr(container, "status", None) != "running":
+            unknown.append(service)
+            continue
+        running = dict(item.split("=", 1) for item in (container.attrs.get("Config") or {}).get("Env") or []
+                       if isinstance(item, str) and "=" in item)
+        for key in sorted(k for k in saved.keys() | running.keys() if predicate(k)):
+            if key not in running:
+                change = "added"
+            elif key not in saved:
+                change = "removed"
+            elif digest(saved[key]) != digest(running[key]):
+                change = "changed"
+            else:
+                continue
+            entry = found.setdefault(key, {
+                "name": key, "containers": [], "change": change,
+                "secret": is_secret_env_value(key, raw.get(key) or "", references),
+            })
+            entry["containers"].append(service)
+            if entry["change"] != change:
+                entry["change"] = "changed"
+            if service not in restart:
+                restart.append(service)
+    variables = [found[key] for key in sorted(found)]
+    return {
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "pending": bool(variables),
+        "count": len(variables),
+        "variables": variables,
+        "containers_to_restart": restart,
+        "unknown_containers": unknown,
+    }
+
 class ProviderTestRequest(BaseModel):
     name: str
     config: Dict[str, Any]
