@@ -219,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Knowledge summary counts and saved test measurements now appear with accurate empty-state help; Recovery preserves private-backup guidance and index rebuild controls are covered by focused tests.
+
 - Messaging connection tests now use reserved fictional phone numbers.
 
 - Call details now explain every overview metric and combine recorded errors into the outcome reason; history test callers use reserved synthetic numbers.

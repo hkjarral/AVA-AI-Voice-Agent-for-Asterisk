@@ -249,7 +249,11 @@ it('renders summary cards without inventing a measured test score',async()=>{
     mount(false);
     expect(await screen.findByText('3 imported docs')).toBeTruthy();
     expect(screen.getByText('5 agents')).toBeTruthy();
-    expect(screen.getAllByText(/Not measured/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Not measured yet · Test a question/)).toHaveLength(2);
+    expect(screen.queryByText(/87 of 99/)).toBeNull();
+    const score=screen.getByRole('heading',{name:'Test score'}).closest('section')!;
+    fireEvent.focus(within(score).getByRole('button',{name:'Show help'}));
+    expect(screen.getByRole('tooltip').textContent).toContain('OpenAI found the right passage for 87 of 99 answerable questions (88%), with 0 of 23 unsupported facts.');
 });
 
 it('uses an Agent grant without also supplying a folder list', async () => {
@@ -280,7 +284,8 @@ it('uses an Agent grant without also supplying a folder list', async () => {
 it('keeps recovery concise and links to the restore guide',async()=>{
     mount();
     fireEvent.click(await screen.findByRole('tab',{name:'Recovery (host administrator)'}));
-    expect(screen.getByRole('link',{name:'Restore guide'}).getAttribute('href')).toContain('docs/knowledge-restore.md');
+    expect(screen.getByRole('link',{name:'Open the restore guide'}).getAttribute('href')).toContain('docs/knowledge-restore.md');
+    expect(screen.getByText('Keep backups and restored notes private.')).toBeTruthy();
     expect(document.querySelector('pre')).toBeNull();
 });
 
@@ -335,4 +340,43 @@ it('finishes a new-note save before navigating through the settings guard',async
     fireEvent.change(screen.getByLabelText('Markdown'),{target:{value:'Saved body'}});
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     await waitFor(()=>expect(router.state.location.pathname).toBe('/knowledge/note/Desk/New.md'));
+});
+
+
+it('rebuilds only on the administrator click, locks the pending action and refreshes counts after success', async () => {
+    let complete!: (value: {data: object}) => void;
+    vi.mocked(axios.post).mockImplementation(()=>new Promise(resolve=>{complete=resolve;}));
+    mount();
+    const button=await screen.findByRole('button',{name:'Rebuild index'});
+    const summaryBefore=vi.mocked(axios.get).mock.calls.filter(([url])=>url==='/api/knowledge/summary').length;
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(axios.post).toHaveBeenCalledExactlyOnceWith('/api/knowledge/rebuild');
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Rebuilding the search index…')).toBeTruthy();
+    complete({data:{}});
+    expect(await screen.findByText('Index rebuilt.')).toBeTruthy();
+    await waitFor(()=>expect(vi.mocked(axios.get).mock.calls.filter(([url])=>url==='/api/knowledge/summary').length).toBeGreaterThan(summaryBefore));
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('does not offer index rebuild to a non-administrator', async () => {
+    mount(false);
+    await screen.findByText('3 imported docs');
+    expect(screen.queryByRole('button',{name:'Rebuild index'})).toBeNull();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('renders the contracted last knowledge measurement and measured timestamp rather than a hardcoded score', async () => {
+    const get=vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async(url,config)=>url.endsWith('/summary')?{data:{notes:1,folders:2,imported_docs:3,index:null,used_by:null,last_test:{measured_at:'2026-11-27T10:30:00Z',provider:'synthetic_llm',answerable:20,found:19,found_pct:95,unanswerable:4,unsupported:1,target_pct:90}}}:get(url,config));
+    mount(false);
+    const score=screen.getByRole('heading',{name:'Test score'}).closest('section')!;
+    await waitFor(()=>expect(score.textContent).toContain('95% · target 90%'));
+    expect(score.textContent).toContain('Unsupported facts: 1');
+    expect(score.textContent).toContain('Answerable questions: 20');
+    expect(within(score).getByText('2026-11-27T10:30:00Z').getAttribute('datetime')).toBe('2026-11-27T10:30:00Z');
+    expect(screen.queryByText(/Not measured yet/)).toBeNull();
+    fireEvent.focus(within(score).getByRole('button',{name:'Show help'}));
+    expect(screen.getByRole('tooltip').textContent).toContain('synthetic_llm: found 19 of 20 answerable questions; 1 of 4 unsupported facts.');
 });

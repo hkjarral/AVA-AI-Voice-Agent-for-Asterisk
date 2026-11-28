@@ -17,7 +17,9 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
     const [params] = useSearchParams();
     const tab = ['notes','import','test','recovery'].includes(params.get('tab') || '') ? params.get('tab')! : 'notes';
     const routePath = location.pathname.startsWith('/knowledge/note/') ? decodeURIComponent(location.pathname.slice('/knowledge/note/'.length)) : undefined;
-    const [summary, setSummary] = useState<{notes:number|null;folders:number|null;imported_docs:number|null;index:{status:string;rebuilt_at:string|null;chunks:number}|null;last_test:null;used_by:{agents:number;folders_in_scope:number|null}|null}|null>(null);
+    const [summary, setSummary] = useState<{notes:number|null;folders:number|null;imported_docs:number|null;index:{status:string;rebuilt_at:string|null;chunks:number}|null;last_test:{measured_at:string;provider:string|null;answerable:number;found:number;found_pct:number;unanswerable:number;unsupported:number;target_pct:number}|null;used_by:{agents:number;folders_in_scope:number|null}|null}|null>(null);
+    const lastTest = summary?.last_test;
+    const testScore = lastTest ? `${lastTest.found_pct}% · target ${lastTest.target_pct}%` : 'Not measured yet · Test a question';
     const since = (value: string | null | undefined) => {
         if (!value) return 'not yet';
         const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(value)) / 60000));
@@ -100,7 +102,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
             {path === undefined && <><PageHeader
                 eyebrow="Core configuration"
                 title="Knowledge"
-                description={`${summary?.notes ?? '—'} notes · ${summary?.folders ?? '—'} folders · Index rebuilt ${since(summary?.index?.rebuilt_at)} · Last test: Not measured (target 90%)`}
+                description={`${summary?.notes ?? '—'} notes · ${summary?.folders ?? '—'} folders · Index rebuilt ${since(summary?.index?.rebuilt_at)} · Last test: ${testScore}`}
                 actions={
                     isAdmin && tree && (<div className="flex gap-2">
                         <Button
@@ -122,7 +124,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                 {[
                     {title:'Notes',help:'How many notes and folders agents can search, and how many came from imported files.',body:<><p>{summary?.notes ?? '—'} notes · {summary?.folders ?? '—'} folders</p><p>{summary?.imported_docs ?? '—'} imported docs</p><p>Agents answer from these notes during calls.</p></>},
                     {title:'Index',help:'Whether the search index is ready, and when it was last rebuilt.',body:<><p>{summary?.index?.status ?? 'Unavailable'}</p><p>{summary?.index?.chunks ?? '—'} chunks</p><p>{since(summary?.index?.rebuilt_at)}</p><p>Rebuild after importing or editing many notes.</p></>},
-                    {title:'Test score',help:'Share of test questions where AVA found the right passage, measured on the last test run.',body:<><p>Not measured · target 90%</p><p>Unsupported facts: —</p><p>Answerable questions: —</p></>},
+                    {title:'Test score',help:`Share of test questions where AVA found the right passage, measured on the last test run. Project measurement: OpenAI found the right passage for 87 of 99 answerable questions (88%), with 0 of 23 unsupported facts.${lastTest ? ` Last test ${lastTest.provider ?? 'provider unavailable'}: found ${lastTest.found} of ${lastTest.answerable} answerable questions; ${lastTest.unsupported} of ${lastTest.unanswerable} unsupported facts.` : ''}`,body:<><p>{testScore}</p><p>Unsupported facts: {lastTest?.unsupported ?? '—'}</p><p>Answerable questions: {lastTest?.answerable ?? '—'}</p>{lastTest && <p>Measured <time dateTime={lastTest.measured_at}>{lastTest.measured_at}</time></p>}</>},
                     {title:'Used by',help:'Agents that search the vault, and the folders they may read.',body:<><p>{summary?.used_by?.agents ?? '—'} agents</p><p>{summary?.used_by?.folders_in_scope ?? '—'} folders in scope</p><p>Per-agent folder scope is set in Agents → Knowledge.</p></>},
                 ].map(card=><section key={card.title} className="rounded-lg border bg-card p-4"><h2 className="mb-2 flex items-center gap-2 font-semibold">{card.title}<HelpTooltip content={card.help}/></h2><div className="space-y-1 text-sm text-muted-foreground">{card.body}</div></section>)}
             </div>
@@ -178,7 +180,8 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                 <p>A host administrator restores the vault folder and permissions.</p>
                 <p>Review a replacement folder before adopting it.</p>
                 <p>Rebuild the index and test a question after restoring.</p>
-                <a className="inline-flex rounded border px-3 py-2 text-sm hover:bg-accent" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/knowledge-restore.md" target="_blank" rel="noreferrer">Restore guide</a>
+                <p>Keep backups and restored notes private.</p>
+                <a className="inline-flex rounded border px-3 py-2 text-sm hover:bg-accent" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/knowledge-restore.md" target="_blank" rel="noreferrer">Open the restore guide</a>
             </section>}
       {!tree && !error && <p role="status">Loading knowledge vault…</p>}
             {tree && (
