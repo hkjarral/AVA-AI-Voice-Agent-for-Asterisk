@@ -85,7 +85,7 @@ def test_notices_assemble_every_source_with_stable_ids(client):
     assert update['severity'] == whats_new['severity'] == 'info'
     assert agent['href'] == '/agents/sales/edit' and 'credential' in agent['detail']
     assert provider['href'] == '/providers/deepgram' and 'API key rejected' in provider['detail']
-    assert whats_new['href'] == '/updates'
+    assert whats_new['href'] == '/setup?tab=whats-new'
     assert update['href'] == '/updates' and 'v8.0.1' in update['title'] and 'rollback' in update['detail'].lower()
 
 
