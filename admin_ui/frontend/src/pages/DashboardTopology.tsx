@@ -8,7 +8,6 @@ import {useSystemRecovery} from '../hooks/useSystemRecovery';
 import {buildDockerAccessHints} from '../utils/apiErrors';
 import {localRuntimeHealth,MODEL_NAMES} from '../utils/topologyPresentation';
 import {CardRow} from '../components/shell/CardRow';
-import HelpTooltip from '../components/ui/HelpTooltip';
 import {TopologyAlerts} from './home/TopologyAlerts';
 import {SystemTopology} from '../components/SystemTopology';
 import type {LiveStatusComponent, LiveStatusSnapshot} from '../hooks/useLiveStatus';
@@ -41,11 +40,11 @@ export function TopologyTechnicalCards({catalog,snapshot,isStale,isAdmin=false,r
     return <>
         <CardRow cards={[
             {id:'Host resources',label:'Host resources',help:'AVA service readings · storage disk',subLabel:'AVA service readings · storage disk',figures:[],content:<>
-                <div className="space-y-3">{([['CPU',metrics?.cpu?.percent],['Memory',metrics?.memory?.percent],['Disk',metrics?.disk?.percent]] as const).map(([label,value])=><div key={label} className="flex items-center justify-between gap-2 text-xs"><span className="text-muted-foreground">{label}</span><strong className="tabular-nums">{pct(value)} <HelpTooltip ariaLabel={`${label} help`} content={`${label} usage from the most recent host resource sample; stale samples are labelled last known.`}/></strong></div>)}</div>
+                <div className="space-y-3">{([['CPU',metrics?.cpu?.percent],['Memory',metrics?.memory?.percent],['Disk',metrics?.disk?.percent]] as const).map(([label,value])=><div key={label} className="flex items-center justify-between gap-2 text-xs"><span className="text-muted-foreground">{label}</span><strong className="tabular-nums">{pct(value)}</strong></div>)}</div>
                 <p className="mt-auto pt-2 text-[11px] text-muted-foreground">{components.metrics?`${isStale||components.metrics.freshness!=='fresh'?'Last known · ':''}${components.metrics.age_seconds==null?'Last check time unavailable':`${Math.floor(components.metrics.age_seconds)}s since last check`}`:'Resource readings unavailable'}</p>
             </>},
             {id:'Connectivity',label:'Connectivity',help:'Connection status',subLabel:'Connection status',figures:[],content:<>
-                <div className="space-y-3">{([['Asterisk ARI','asterisk'],['AI Engine','ai_engine'],['Audio directories','directories']] as const).map(([label,key])=><div key={key} className="flex items-center justify-between gap-2 text-xs"><span className="text-muted-foreground">{label}</span><strong>{state(components[key])} <HelpTooltip ariaLabel={`${label} help`} content={`${label} connection status from the most recent live sample; no sample means not checked.`}/></strong></div>)}</div>
+                <div className="space-y-3">{([['Asterisk ARI','asterisk'],['AI Engine','ai_engine'],['Audio directories','directories']] as const).map(([label,key])=><div key={key} className="flex items-center justify-between gap-2 text-xs"><span className="text-muted-foreground">{label}</span><strong>{state(components[key])}</strong></div>)}</div>
                 {isAdmin&&recovery&&<div className="mt-2 flex flex-wrap gap-2">
                     {fault('asterisk')&&<Button size="sm" variant="secondary" loading={recovery.reconnectingAri} onClick={recovery.handleReconnectAri}>Reconnect ARI</Button>}
                     {fault('directories')&&<Button size="sm" variant="secondary" loading={recovery.fixingDirectories} onClick={recovery.handleFixDirectories}>Fix directories</Button>}
@@ -54,13 +53,13 @@ export function TopologyTechnicalCards({catalog,snapshot,isStale,isAdmin=false,r
             </>},
             {id:'Cloud providers',label:'Cloud providers',help:'Configured voice providers',subLabel:'Configured voice providers',figures:[],content:<>
                 <strong className="text-3xl font-semibold tabular-nums">{catalog.state!=='ready'||(!readiness.some(value=>typeof value==='boolean')&&providers.length>0)?'Not checked':`${ready} / ${providers.length}`}</strong>
-                <p className="flex items-center gap-1 text-xs text-muted-foreground"><HelpTooltip ariaLabel="Cloud provider count help" content="Providers observed ready out of configured full-agent cloud providers. Unknown checks are counted separately."/>{cloudFresh?'Ready / configured':'Last known ready / configured'}</p>
+                <p className="flex items-center gap-1 text-xs text-muted-foreground">{cloudFresh?'Ready / configured':'Last known ready / configured'}</p>
                 <p className="mt-2 text-xs">{catalog.state==='ready'?`${issues} issue${issues===1?'':'s'} · ${unknown} not checked`:'Provider settings unavailable'}</p>
                 <Link className="mt-auto pt-2 text-xs underline" to="/providers">Review providers</Link>
             </>},
             {id:'Local runtime',label:'Local runtime',help:'Local speech and responses',subLabel:'Local speech and responses',figures:[],content:<>
-                <strong className="text-xl font-semibold">{localHealth.required.length&&!localFresh?'Last known: ':''}{localHealth.label} <HelpTooltip ariaLabel="Local runtime status help" content="Readiness of the local models actually required by configured routes. Optional unused models do not block cloud calls."/></strong>
-                <div className="mt-2 space-y-1">{(['stt','llm','tts'] as const).map(role=><div key={role} className="flex justify-between gap-2 text-xs"><span className="text-muted-foreground">{MODEL_NAMES[role]} <HelpTooltip ariaLabel={`${MODEL_NAMES[role]} help`} content={`Whether the ${MODEL_NAMES[role]} model is needed and loaded for the selected runtime mode.`}/></span><span>{!localHealth.required.includes(role)?!localHealth.usageKnown?'Not checked':localHealth.runtimeMode==='minimal'&&role==='llm'?'Not needed in this mode':'Not needed':`${!localFresh?'Last known: ':''}${localHealth.missing.includes(role)?'Unavailable':models?.[role]?.loaded===true?'Loaded':'Status unavailable'}`}</span></div>)}</div>
+                <strong className="text-xl font-semibold">{localHealth.required.length&&!localFresh?'Last known: ':''}{localHealth.label}</strong>
+                <div className="mt-2 space-y-1">{(['stt','llm','tts'] as const).map(role=><div key={role} className="flex justify-between gap-2 text-xs"><span className="text-muted-foreground">{MODEL_NAMES[role]}</span><span>{!localHealth.required.includes(role)?!localHealth.usageKnown?'Not checked':localHealth.runtimeMode==='minimal'&&role==='llm'?'Not needed in this mode':'Not needed':`${!localFresh?'Last known: ':''}${localHealth.missing.includes(role)?'Unavailable':models?.[role]?.loaded===true?'Loaded':'Status unavailable'}`}</span></div>)}</div>
                 <Link className="mt-auto pt-2 text-xs underline" to="/models">Review local models</Link>
             </>},
         ]}/>

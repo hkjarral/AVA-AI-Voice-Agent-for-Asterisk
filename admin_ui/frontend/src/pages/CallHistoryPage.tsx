@@ -277,7 +277,7 @@ export function dashboardHistoryFilters(search: string): CallHistoryFilters {
     const params = new URLSearchParams(search);
     const outcomes = (params.get('outcome') ?? '')
         .split(',')
-        .filter(outcome => ['failed', 'error', 'abandoned'].includes(outcome));
+        .filter(outcome => ['completed', 'transferred', 'no_input_timeout', 'failed', 'error', 'abandoned'].includes(outcome));
     const date = (name: string) => {
         const value = params.get(name) ?? '';
         return value && Number.isFinite(Date.parse(value)) ? value : '';

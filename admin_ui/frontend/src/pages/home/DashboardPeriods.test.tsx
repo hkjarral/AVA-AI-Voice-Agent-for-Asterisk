@@ -137,23 +137,23 @@ it('opens Calls on 24h and auto-selects the shortest nonempty period for each ne
     page();
     await waitFor(() =>
         expect(
-            within(screen.getByRole('group', { name: 'Call outcomes period' })).getByRole(
-                'button',
+            within(screen.getByRole('radiogroup', { name: 'Call outcomes period' })).getByRole(
+                'radio',
                 { name: '7d' }
             )
-        ).toHaveAttribute('aria-pressed', 'true')
+        ).toHaveAttribute('aria-checked', 'true')
     );
     expect(
-        within(screen.getByRole('group', { name: 'Calls window' })).getByRole('button', {
+        within(screen.getByRole('radiogroup', { name: 'Calls window' })).getByRole('radio', {
             name: '24h',
         })
-    ).toHaveAttribute('aria-pressed', 'true');
+    ).toHaveAttribute('aria-checked', 'true');
     expect(
-        within(screen.getByRole('group', { name: 'Conversation quality period' })).getByRole(
-            'button',
+        within(screen.getByRole('radiogroup', { name: 'Conversation quality period' })).getByRole(
+            'radio',
             { name: '7d' }
         )
-    ).toHaveAttribute('aria-pressed', 'true');
+    ).toHaveAttribute('aria-checked', 'true');
     expect(screen.getAllByText('No calls in the last 24 h · showing last 7 days')).toHaveLength(2);
     expect(prefs.save).not.toHaveBeenCalled();
     expect(screen.queryByText("What's new in 8.0")).toBeNull();
@@ -175,7 +175,7 @@ it('respects a saved empty 24h choice and changes each card independently', asyn
         )
     );
     fireEvent.click(
-        within(screen.getByRole('group', { name: 'Calls window' })).getByRole('button', {
+        within(screen.getByRole('radiogroup', { name: 'Calls window' })).getByRole('radio', {
             name: '30m',
         })
     );
@@ -187,16 +187,16 @@ it('respects a saved empty 24h choice and changes each card independently', asyn
     );
     expect(prefs.save).toHaveBeenCalledWith({ dashboard: { calls_window: '30m' } });
     expect(
-        within(screen.getByRole('group', { name: 'Call outcomes period' })).getByRole('button', {
+        within(screen.getByRole('radiogroup', { name: 'Call outcomes period' })).getByRole('radio', {
             name: '24h',
         })
-    ).toHaveAttribute('aria-pressed', 'true');
+    ).toHaveAttribute('aria-checked', 'true');
     expect(
-        within(screen.getByRole('group', { name: 'Conversation quality period' })).getByRole(
-            'button',
+        within(screen.getByRole('radiogroup', { name: 'Conversation quality period' })).getByRole(
+            'radio',
             { name: '30d' }
         )
-    ).toHaveAttribute('aria-pressed', 'true');
+    ).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByText('No calls in the last 24 h · showing last 7 days')).toBeNull();
 });
 it('does not use an auto-fallback until preference absence has been verified', async () => {
@@ -209,10 +209,10 @@ it('does not use an auto-fallback until preference absence has been verified', a
         )
     );
     expect(
-        within(screen.getByRole('group', { name: 'Call outcomes period' })).getByRole('button', {
+        within(screen.getByRole('radiogroup', { name: 'Call outcomes period' })).getByRole('radio', {
             name: '24h',
         })
-    ).toHaveAttribute('aria-pressed', 'true');
+    ).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByText('No calls in the last 24 h · showing last 7 days')).toBeNull();
 });
 it('keeps quality unavailable rather than displaying a different period when its read fails', async () => {
@@ -229,26 +229,29 @@ it('keeps quality unavailable rather than displaying a different period when its
     expect(quality.getAllByText('Unavailable').length).toBeGreaterThan(0);
     expect(quality.queryByText('Not measured for this agent type')).toBeNull();
 });
-it('maps the window hangup counts and actual bucket duration into shared quality and chart help', async () => {
+it('maps the window hangup counts into the shared split without chart help glyphs', async () => {
     prefs.preferences = { dashboard: { outcomes_period: '24h', quality_period: '24h' } };
     page();
     expect(await screen.findByText('Caller hung up 25%')).toBeVisible();
     expect(screen.getByText('75% AVA hung up')).toBeVisible();
-    fireEvent.focus(screen.getByRole('button', { name: 'Call starts help' }));
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Each bar covers 24 minutes');
+    expect(screen.getByRole('img', { name: /^Caller 25%, AVA 75%/ })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Call starts help' })).toBeNull();
 });
 it('renders the accepted all-time window for independent outcome and quality choices', async () => {
     prefs.preferences = { dashboard: { outcomes_period: 'all', quality_period: 'all' } };
     page();
     expect(await screen.findByText('Caller hung up 25%')).toBeVisible();
     expect(
-        within(screen.getByRole('region', { name: 'Call outcomes' })).getByText('All time · UTC')
-    ).toBeVisible();
-    expect(
-        within(screen.getByRole('region', { name: 'Conversation quality' })).getByText(
-            'All time · UTC'
+        within(screen.getByRole('region', { name: 'Call outcomes' })).getByText(
+            'Recorded calls · all time · UTC'
         )
     ).toBeVisible();
+    expect(
+        within(screen.getByRole('radiogroup', { name: 'Conversation quality period' })).getByRole(
+            'radio',
+            { name: 'All' }
+        )
+    ).toHaveAttribute('aria-checked', 'true');
     expect(axios.get).toHaveBeenCalledWith(
         '/api/home/overview?window=all&calls_window=24h&section=history',
         { timeout: 10000 }
@@ -279,10 +282,10 @@ it('keeps null period counts unavailable without treating them as zero or reject
     page();
     await screen.findByText('You do not have access to recent calls.');
     expect(
-        within(screen.getByRole('group', { name: 'Call outcomes period' })).getByRole('button', {
+        within(screen.getByRole('radiogroup', { name: 'Call outcomes period' })).getByRole('radio', {
             name: '24h',
         })
-    ).toHaveAttribute('aria-pressed', 'true');
+    ).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.queryByText('No calls in the last 24 h · showing last 7 days')).toBeNull();
 });

@@ -167,7 +167,7 @@ export default function Home() {
                 qualityHistory={qualitySummary.error ? null : qualitySummary.data?.history ?? null}
                 loading={outcomeSummary.loading && !outcomeSummary.data} qualityLoading={qualitySummary.loading && !qualitySummary.data}
                 agentsLoading={agentOverview.loading && !agentOverview.data} activeLoading={live.loading && !live.snapshot} activeCalls={active}
-                observedAt={session?.updated_at} callsWindow={callsWindow} setCallsWindow={value=>select('calls_window',value)}
+                observedAt={session?.updated_at} outcomesWindow={outcomeSummary.error ? undefined : outcomeSummary.data?.window} callsWindow={callsWindow} setCallsWindow={value=>select('calls_window',value)}
                 outcomesPeriod={outcomesPeriod} setOutcomesPeriod={value=>select('outcomes_period',value)}
                 qualityPeriod={qualityPeriod} setQualityPeriod={value=>select('quality_period',value)}
                 outcomesFallback={!outcomesChoice && fallback!=='24h'} qualityFallback={!qualityChoice && fallback!=='24h'}
@@ -216,8 +216,8 @@ export default function Home() {
                 </p>
             )}
             {config && <OverviewAttentionBanner alerts={alerts.data?.alerts} calls={overview.error ? [] : overview.data?.history.attention_calls} total={overview.error ? 0 : overview.data?.history.attention_total} window={overview.data?.window}/>}
-            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
-                <div className="min-w-0">{calls && <RecentCallsCard calls={overview.data?.history.state === 'ready' ? overview.data.history.recent_calls : []}
+            <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+                <div className="flex min-w-0 flex-col">{calls && <RecentCallsCard calls={overview.data?.history.state === 'ready' ? overview.data.history.recent_calls : []}
                     loading={overview.loading && !overview.data} forbidden={overview.data?.history.state === 'forbidden'}
                     unavailable={!!overview.error || overview.data?.history.state === 'unavailable'} total={overview.data?.history.total} observedAt={overview.data?.observed_at} canContent={isAdmin || capabilities.includes('calls.content')}/>}</div>
                 <AvaBotSummary />

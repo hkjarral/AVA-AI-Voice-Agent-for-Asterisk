@@ -12,7 +12,7 @@ const page=(canContent=true)=>render(<MemoryRouter><QueryContext.Provider value=
 beforeEach(()=>{vi.resetAllMocks();vi.mocked(axios.get).mockResolvedValue({data:{has_recording:true,filename:'synthetic.wav',file_size_bytes:100,duration_hint:'available'}});});
 it('shows Audio only after a positive authorized metadata check and uses the existing authenticated player',async()=>{
  page();expect(screen.queryByRole('button',{name:'Audio'})).toBeNull();fireEvent.click(await screen.findByRole('button',{name:'Audio'}));expect(await screen.findByRole('button',{name:'Play recording'})).toBeVisible();
- expect(vi.mocked(axios.get).mock.calls.every(([url])=>String(url).endsWith('/recording'))).toBe(true);expect(screen.getByText(/Showing 1 of 42 recorded calls · Last 24 hours · UTC/)).toBeVisible();
+ expect(vi.mocked(axios.get).mock.calls.every(([url])=>String(url).endsWith('/recording'))).toBe(true);expect(screen.getByText('Showing 1 of 42 recorded calls · last 24 hours')).toBeVisible();
  fireEvent.click(screen.getByRole('button',{name:'Close recording'}));expect(screen.queryByRole('button',{name:'Play recording'})).toBeNull();
 });
 it('never probes or offers audio without the content grant',()=>{page(false);expect(axios.get).not.toHaveBeenCalled();expect(screen.queryByRole('button',{name:'Audio'})).toBeNull();});

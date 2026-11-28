@@ -58,7 +58,7 @@ describe('Dashboard readiness header', () => {
         mount();
         expect(screen.getByText('Ready to take calls')).toBeVisible();
         expect(screen.getByText('Sample checked 10s ago')).toBeVisible();
-        expect(screen.getByRole('link', { name: 'View checks' })).toHaveAttribute('href', '/asterisk');
+        expect(screen.getByRole('link', { name: 'View checks ↗' })).toHaveAttribute('href', '/asterisk');
     });
 
     it.each(required)('does not claim readiness when %s is missing', name => {

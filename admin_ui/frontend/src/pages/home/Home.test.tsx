@@ -363,9 +363,9 @@ it('renders independent notices while the Overview aggregate is stalled, then re
     expect(within(screen.getByRole('region',{name:'Call outcomes'})).getAllByText('Loading…').length).toBeGreaterThan(0);
     await act(async()=>finish({data:overview}));expect(await screen.findByText('••••0149')).toBeVisible();
     data['/api/home/overview?window=24h&calls_window=30m&section=history']={...overview,arrivals:{...overview.arrivals,minutes:30}};
-    fireEvent.click(screen.getByRole('button',{name:'30m'}));
+    fireEvent.click(screen.getByRole('radio',{name:'30m'}));
     await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?window=24h&calls_window=30m&section=history',{timeout:10_000}));
-    expect(screen.getByRole('button',{name:'30m'})).toHaveAttribute('aria-pressed','true');
+    expect(screen.getByRole('radio',{name:'30m'})).toHaveAttribute('aria-checked','true');
     expect(vi.mocked(axios.get).mock.calls.some(([url])=>String(url).includes('/home/activity'))).toBe(false);
 });
 it('moves detailed routing attention off Dashboard and keeps the Issues link',async()=>{
@@ -405,7 +405,7 @@ it('keeps all summary cards and recent calls while a different arrival window lo
  const original=vi.mocked(axios.get).getMockImplementation()!;
  let reject!:(error:Error)=>void;
  vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?window=24h&calls_window=30m&section=history'?new Promise((_resolve,no)=>{reject=no;}):original(url,options));
- page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('button',{name:'30m'}));
+ page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('radio',{name:'30m'}));
  await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?window=24h&calls_window=30m&section=history',{timeout:10_000}));
  expect(screen.getByText('Not measured for this agent type')).toBeVisible();expect(screen.getByText('••••0149')).toBeVisible();
  expect(within(screen.getByRole('region',{name:'Agents'})).getAllByText('1')).toHaveLength(2);expect(screen.getByText('Loading call starts…')).toBeVisible();
@@ -420,10 +420,10 @@ it('keeps the selected 24-hour chart when a late thirty-minute read finishes',as
  const original=vi.mocked(axios.get).getMockImplementation()!;
  let finish!:(value:{data:unknown})=>void;
  vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?window=24h&calls_window=30m&section=history'?new Promise(resolve=>{finish=resolve;}):original(url,options));
- page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('button',{name:'30m'}));
+ page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('radio',{name:'30m'}));
  await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?window=24h&calls_window=30m&section=history',{timeout:10_000}));
- fireEvent.click(within(screen.getByRole('group',{name:'Calls window'})).getByRole('button',{name:'24h'}));
+ fireEvent.click(within(screen.getByRole('radiogroup',{name:'Calls window'})).getByRole('radio',{name:'24h'}));
  await act(async()=>finish({data:{...overview,arrivals:{...overview.arrivals,minutes:30,buckets:[{since:'2026-01-01T23:59:00Z',calls:99}]}}}));
- expect(within(screen.getByRole('group',{name:'Calls window'})).getByRole('button',{name:'24h'})).toHaveAttribute('aria-pressed','true');expect(screen.getByRole('img',{name:/^Call starts:$/})).toBeVisible();expect(screen.queryByRole('img',{name:'Call starts: 99'})).toBeNull();
+ expect(within(screen.getByRole('radiogroup',{name:'Calls window'})).getByRole('radio',{name:'24h'})).toHaveAttribute('aria-checked','true');expect(screen.getByRole('img',{name:/^Call starts:$/})).toBeVisible();expect(screen.queryByRole('img',{name:'Call starts: 99'})).toBeNull();
  expect(screen.getByText('••••0149')).toBeVisible();
 });

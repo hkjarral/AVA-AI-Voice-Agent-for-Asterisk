@@ -1,14 +1,16 @@
 import {useState} from 'react';
 import axios from 'axios';
 import {Link} from 'react-router-dom';
-import {Card,DataTable,Pill,Button} from '../../components/ui';
-import HelpTooltip from '../../components/ui/HelpTooltip';
+import {AlignLeft, ArrowUpRight, Play} from 'lucide-react';
+import {DataTable,Button} from '../../components/ui';
+import {OutcomeBadge} from '../../components/ui/StatusBadge';
+import {focusRing} from '../../components/ui/fieldControl';
 import {CallRecordingPlayer} from '../../components/calls/CallRecordingPlayer';
 import {useQuery} from '../../lib/query';
+import {formatAgo, formatClockDuration} from '../../utils/formatDate';
 import type {OverviewCall} from './types';
-const outcomeBadges={completed:{label:'Completed',tone:'success'},transferred:{label:'Transferred',tone:'info'},abandoned:{label:'Abandoned',tone:'brand'},no_response:{label:'No response',tone:'neutral'},failed:{label:'Failed',tone:'danger'},unknown:{label:'Unknown',tone:'neutral'}} as const;
-const header=(label:string,help:string)=><span className="inline-flex items-center gap-1">{label}<HelpTooltip ariaLabel={`${label} column help`} content={help}/></span>;
-function OutcomeBadge({outcome}:{outcome:string}){const badge=outcomeBadges[outcome as keyof typeof outcomeBadges]??outcomeBadges.unknown;return <Pill tone={badge.tone}>{badge.label}</Pill>;}
+const reviewButton=`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground ${focusRing}`;
+const plural=(total:number|null|undefined)=>total===1?'call':'calls';
 function RecordingAction({id,open}:{id:string;open:()=>void}){
  const info=useQuery<{has_recording:boolean;duration_hint?:string}>(`home/recording/${id}`,async()=>{
   const {data}=await axios.get(`/api/calls/${encodeURIComponent(id)}/recording`,{timeout:10_000});
@@ -16,24 +18,29 @@ function RecordingAction({id,open}:{id:string;open:()=>void}){
   return data;
  },{staleMs:15_000});
  if(info.error||info.data?.has_recording!==true||info.data.duration_hint==='empty')return null;
- return <span className="inline-flex items-center gap-1"><button type="button" className="text-brand-text underline" onClick={open}>Audio</button><HelpTooltip ariaLabel="Audio help" content="Plays the call recording. Shown only when the call was recorded."/></span>;
+ return <button type="button" aria-label="Audio" className={reviewButton} onClick={open}><Play aria-hidden size={12}/>Audio</button>;
 }
 export function RecentCallsCard({calls,unavailable=false,canContent=false,loading=false,forbidden=false,total,observedAt}:{calls:OverviewCall[];loading?:boolean;forbidden?:boolean;unavailable?:boolean;canContent?:boolean;total?:number|null;observedAt?:string}){
  const [recording,setRecording]=useState<string|null>(null);
  const shown=calls.slice(0,5);
  const available=!loading&&!forbidden&&!unavailable;
  const activeRecording=available&&canContent&&shown.some(call=>call.record_id===recording)?recording:null;
- const age=observedAt?Math.max(0,Math.floor((Date.now()-Date.parse(observedAt))/1000)):null;
- return <Card title="Latest calls" actions={<Link className="text-sm text-brand-text underline" to="/history">Call history</Link>}>
-  {loading?<p role="status" className="text-sm text-muted-foreground">Loading recent calls…</p>:forbidden?<p className="text-sm text-muted-foreground">You do not have access to recent calls.</p>:unavailable?<p className="text-sm text-muted-foreground">Recent calls unavailable.</p>:<DataTable rows={shown} rowKey={r=>r.record_id||`${r.start_time}-${r.agent_name}`} caption="Five most recent recorded calls · last 24 hours · UTC" empty="No recorded calls." columns={[
-   {key:'start',header:header('Started','Recorded call start time in your browser time zone.'),render:r=>r.start_time?<time dateTime={r.start_time}>{new Date(r.start_time).toLocaleTimeString(undefined,{timeZoneName:'short'})}</time>:'Unknown'},
-   {key:'caller',header:header('Caller','Full caller number requires call content access; otherwise only the last four digits are shown.'),render:r=>!r.caller_label||/^\[.*\]$/.test(r.caller_label)?'Unknown caller':r.caller_label},
-   {key:'agent',header:header('Agent','The matched agent, or an unmatched or removed agent label.'),render:r=>r.agent_name},
-   {key:'duration',header:header('Duration','Recorded call duration, rounded to the nearest second.'),render:r=>r.duration_seconds==null?'Unavailable':`${Math.floor(Math.round(r.duration_seconds)/60)}m ${Math.round(r.duration_seconds)%60}s`},
-   {key:'outcome',header:header('Outcome','The recorded call outcome; missing or unrecognized outcomes remain unknown.'),render:r=><OutcomeBadge outcome={r.outcome}/>},
-   {key:'details',header:header('Details','Open protected call details, transcript or recording when available to your account.'),render:r=>r.record_id?<div className="flex flex-wrap items-center gap-3"><Link className="text-brand-text underline" to={'/history?id='+encodeURIComponent(r.record_id)+'&tab=details'}>Details</Link>{canContent&&r.has_transcript===true&&<Link className="text-brand-text underline" aria-label="Transcript in call details" to={'/history?id='+encodeURIComponent(r.record_id)+'&tab=transcript'}>Transcript</Link>}{canContent&&r.has_recording!==false&&<RecordingAction id={r.record_id} open={()=>setRecording(r.record_id)}/>}</div>:'Unavailable'},
+ const age=formatAgo(observedAt);
+ return <section aria-label="Latest calls" className="flex h-full min-w-0 flex-col rounded-xl border bg-surface-1 text-foreground">
+  <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+   <div className="min-w-0"><h2 className="text-sm font-medium">Latest calls</h2><p className="mt-1 text-xs text-muted-foreground">The 5 most recent recorded calls · last 24 hours</p></div>
+   <Link className={`text-xs text-brand-text ${focusRing}`} to="/history">All call history →</Link>
+  </div>
+  <div className="flex-1">
+  {loading?<p role="status" className="p-4 text-sm text-muted-foreground">Loading recent calls…</p>:forbidden?<p className="p-4 text-sm text-muted-foreground">You do not have access to recent calls.</p>:unavailable?<p className="p-4 text-sm text-muted-foreground">Recent calls unavailable.</p>:<DataTable rows={shown} rowKey={r=>r.record_id||`${r.start_time}-${r.agent_name}`} caption="Five most recent recorded calls · last 24 hours · UTC" empty="No recorded calls." columns={[
+   {key:'caller',header:'Time / caller',render:r=><><span className="block font-medium">{r.start_time?<time dateTime={r.start_time}>{new Date(r.start_time).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}</time>:'Time unavailable'}</span><span className="mt-1 block text-xs text-muted-foreground">{!r.caller_label||/^\[.*\]$/.test(r.caller_label)?'Unknown caller':r.caller_label}</span></>},
+   {key:'agent',header:'Agent',render:r=>r.agent_name},
+   {key:'duration',header:'Duration',render:r=>r.duration_seconds==null?'Unavailable':formatClockDuration(r.duration_seconds)},
+   {key:'outcome',header:'Outcome',render:r=><OutcomeBadge outcome={r.outcome}/>},
+   {key:'review',header:'Review',render:r=>r.record_id?<div className="flex flex-wrap items-center gap-2"><Link className={reviewButton} to={'/history?id='+encodeURIComponent(r.record_id)+'&tab=details'}><ArrowUpRight aria-hidden size={12}/>Details</Link>{canContent&&r.has_transcript===true&&<Link className={reviewButton} aria-label="Transcript in call details" to={'/history?id='+encodeURIComponent(r.record_id)+'&tab=transcript'}><AlignLeft aria-hidden size={12}/>Transcript</Link>}{canContent&&r.has_recording!==false&&<RecordingAction id={r.record_id} open={()=>setRecording(r.record_id)}/>}</div>:'Unavailable'},
   ]}/>}
-  {activeRecording&&<div className="mt-3"><Button variant="ghost" size="sm" onClick={()=>setRecording(null)}>Close recording</Button><CallRecordingPlayer key={activeRecording} recordId={activeRecording}/></div>}
-  {available&&<div className="mt-3 flex flex-wrap items-center gap-1 text-xs text-muted-foreground"><span>Showing {shown.length} of {total??'unavailable'} recorded calls · Last 24 hours · UTC · {age!==null&&Number.isFinite(age)?`Last updated ${age}s ago`:'Refresh time unavailable'}</span><HelpTooltip ariaLabel="Latest calls footer help" content="How many recorded calls in the last 24 hours are listed, and when this list last refreshed."/></div>}
- </Card>;
+  {activeRecording&&<div className="p-4"><Button variant="ghost" size="sm" onClick={()=>setRecording(null)}>Close recording</Button><CallRecordingPlayer key={activeRecording} recordId={activeRecording}/></div>}
+  </div>
+  {available&&<div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-xs text-muted-foreground tabular-nums"><span>Showing {shown.length} of {total==null?'unavailable':total.toLocaleString()} recorded {plural(total)} · last 24 hours</span><span>{age?`Last updated · ${age}`:'Refresh time unavailable'}</span></div>}
+ </section>;
 }
