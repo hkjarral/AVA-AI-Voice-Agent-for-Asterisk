@@ -159,6 +159,18 @@ Recommendation:
 - Phase 1: implement slow-response announcements for pipeline mode first.
 - Phase 2: add provider-specific support (or disable for monolithic providers by default).
 
+## Google Live tool schemas
+
+Raw MCP `inputSchema` definitions are sent as `parametersJsonSchema` in Google
+Live function declarations. Google's typed `parameters` field rejects JSON Schema
+keywords such as `$schema` and `additionalProperties` with WebSocket close code
+1007 during setup. The JSON Schema field preserves these keywords, including
+nested constraints. Both adapter entry points copy the schema so provider
+formatting leaves the MCP execution schema intact. Built-in tools continue to
+use the typed `parameters` field.
+
+See Google's [function declaration reference](https://ai.google.dev/api/generate-content#Tool).
+
 ## Google Live: 1011 Internal Errors (Practical Mitigation)
 
 In some cases Google Live can close the WebSocket with `1011 Internal error` shortly after receiving `toolResponse` payloads. This appears to be a provider-side issue, but it is often correlated with tool responses that are large or deeply nested.
