@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import referenceErrors from '../../pages/__payloads__/referenceErrors.json';
 import {MemoryRouter} from 'react-router-dom';
 import type {ReactElement} from 'react';
 import { StrictMode } from 'react';
@@ -149,13 +150,17 @@ describe('Agent settings', () => {
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { prompt: 'Updated instructions' }));
     });
 
-    it('keeps a failed save editable and does not dismiss the editor', async () => {
-        vi.mocked(axios.patch).mockRejectedValue({ response: { data: { detail: 'Image could not be saved' } } });
+    it.each([
+        {detail: 'Image could not be saved'},
+        referenceErrors.unknownPipeline.data,
+        referenceErrors.unknownProvider.data,
+    ])('keeps a rejected save editable and displays $detail without dismissing the editor', async data => {
+        vi.mocked(axios.patch).mockRejectedValue({ response: {status: 422, data} });
         const saved = vi.fn();
         render(<AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={saved} />);
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
         await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
-        expect(await screen.findByRole('alert')).toHaveTextContent('Image could not be saved');
+        expect(await screen.findByRole('alert')).toHaveTextContent(data.detail);
         expect(saved).not.toHaveBeenCalled();
         expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
     });

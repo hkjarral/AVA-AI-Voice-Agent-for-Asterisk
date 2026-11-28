@@ -20,6 +20,7 @@ interface PipelineFormProps {
     providers: any;
     onChange: (newConfig: any) => void;
     isNew?: boolean;
+    section?: string;
 }
 
 const parseMarkerList = (value: string) =>
@@ -31,7 +32,7 @@ const parseMarkerList = (value: string) =>
 const renderMarkerList = (value: any) =>
     (Array.isArray(value) ? value : []).join('\n');
 
-const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange, isNew }) => {
+const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange, isNew, section = 'all' }) => {
     const [localConfig, setLocalConfig] = useState<any>({ ...config });
     const [localAIStatus, setLocalAIStatus] = useState<LocalAIStatus | null>(null);
     const [statusLoading, setStatusLoading] = useState(false);
@@ -266,7 +267,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
 
     return (
         <div className="space-y-6">
-            <div className="space-y-4 border-b border-border pb-6">
+            <div hidden={!['all','general'].includes(section)} className="space-y-4 border-b border-border pb-6">
                 <h4 className="font-semibold">Pipeline Identity</h4>
                 <FormInput
                     label="Pipeline Name"
@@ -278,11 +279,11 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 />
             </div>
 
-            <div className="space-y-4">
+            <div hidden={!['all','general'].includes(section)} className="space-y-4">
                 <h4 className="font-semibold">Components</h4>
 
                 <div className="space-y-2">
-                    <Field label="Speech-to-Text (STT)">
+                    <Field label="Speech-to-Text (STT)" help="Provider that transcribes engine audio.">
                         <Select
                             className="h-10"
                             value={localConfig.stt || ''}
@@ -367,7 +368,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                             />
                             {sttStreamingEnabled && (
                                 <div className="space-y-2">
-                                    <FormLabel>Streaming audio format</FormLabel>
+                                    <FormLabel tooltip="Engine-managed PCM16 mono audio at 16 kHz.">Streaming audio format</FormLabel>
                                     <div className="rounded-md border border-input bg-muted/40 px-3 py-2 text-sm font-mono">
                                         pcm16_16k · linear16 · mono
                                     </div>
@@ -381,7 +382,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 </div>
 
                 <div className="space-y-2">
-                    <Field label="Large Language Model (LLM)">
+                    <Field label="Large Language Model (LLM)" help="Provider that generates pipeline replies.">
                         <Select
                             className="h-10"
                             value={localConfig.llm || ''}
@@ -401,7 +402,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 </div>
 
                 <div className="space-y-2">
-                    <Field label="Text-to-Speech (TTS)">
+                    <Field label="Text-to-Speech (TTS)" help="Provider that synthesizes pipeline playback.">
                         <Select
                             className="h-10"
                             value={localConfig.tts || ''}
@@ -439,9 +440,9 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
 
             <div className="space-y-4 border-t border-border pt-6">
                 {(isOpenAILlm || isOllamaLlm) && (
-                    <div className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
+                    <div hidden={!['all','language-model'].includes(section)} className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
                         <FormSwitch
-                            label="LLM Expert Settings"
+                            label="LLM Expert Settings" tooltip="Enable editing of advanced language model overrides."
                             description="Expose high-impact LLM adapter overrides."
                             checked={showLlmExpert}
                             onChange={(e) => setShowLlmExpert(e.target.checked)}
@@ -454,7 +455,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                         </p>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <FormSwitch
-                                label="LLM Tools Enabled"
+                                label="LLM Tools Enabled" tooltip="Allow the language model to invoke tools configured on the agent."
                                 description="Allow tool calls at the pipeline adapter level."
                                 checked={localConfig.options?.llm?.tools_enabled ?? true}
                                 onChange={(e) => updateRoleOptions('llm', { tools_enabled: e.target.checked })}
@@ -595,9 +596,9 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 )}
 
                 {(isOpenAIStt || isGroqStt || isAzureStt || isLocalStt) && (
-                    <div className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
+                    <div hidden={!['all','speech-playback'].includes(section)} className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
                         <FormSwitch
-                            label="STT Expert Settings"
+                            label="STT Expert Settings" tooltip="Enable editing of advanced transcription overrides."
                             description="Expose advanced STT adapter options."
                             checked={showSttExpert}
                             onChange={(e) => setShowSttExpert(e.target.checked)}
@@ -629,7 +630,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                             {isAzureStt && (
                                 <>
                                     <div className="space-y-1">
-                                        <Field label="Azure STT Variant Override">
+                                        <Field label="Azure STT Variant Override" help="Override the transcription variant for this pipeline.">
                                             <Select
                                                 value={localConfig.options?.stt?.variant || ''}
                                                 onChange={(e) => updateRoleOptions('stt', { variant: e.target.value || undefined })}
@@ -693,7 +694,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 )}
 
                 {localConfig.tts && (
-                    <div className="space-y-3 border border-border rounded-lg p-4">
+                    <div hidden={!['all','speech-playback'].includes(section)} className="space-y-3 border border-border rounded-lg p-4">
                         <h4 className="font-semibold">TTS Playback Policy</h4>
                         <FormSelect
                             label="Streaming Overlap"
@@ -722,9 +723,9 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 )}
 
                 {(isOpenAITts || isGroqTts || isAzureTts) && (
-                    <div className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
+                    <div hidden={!['all','speech-playback'].includes(section)} className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
                         <FormSwitch
-                            label="TTS Expert Settings"
+                            label="TTS Expert Settings" tooltip="Enable editing of advanced speech synthesis overrides."
                             description="Expose provider-specific TTS adapter overrides."
                             checked={showTtsExpert}
                             onChange={(e) => setShowTtsExpert(e.target.checked)}

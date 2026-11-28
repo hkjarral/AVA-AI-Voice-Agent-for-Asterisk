@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
-import {MemoryRouter} from 'react-router-dom';
+import {createMemoryRouter, MemoryRouter, RouterProvider} from 'react-router-dom';
 import {beforeEach,expect,it,vi} from 'vitest';
 import axios from 'axios';
 import {QueryContext, QueryStore} from '../lib/query';
 import Page from './PipelinesPage';
+import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
 import golden from './__payloads__/PipelinesPage.json';
+import referenceErrors from './__payloads__/referenceErrors.json';
 const mock=vi.hoisted(()=>({config:{} as Record<string,any>,read:vi.fn(), confirm:vi.fn()}));
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:mock.confirm})}));
@@ -20,7 +22,7 @@ beforeEach(()=>{
 async function edit() {
     render(<MemoryRouter><Page/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button',{name:'Edit pipeline fixture'}));
-    const dialog=await screen.findByRole('dialog');
+    const dialog=await screen.findByTestId('pipeline-settings');
     fireEvent.change(within(dialog).getByLabelText('Draft'),{target:{value:'Front desk'}});
     return dialog;
 }
@@ -43,7 +45,7 @@ it('keeps the draft and declines a stale whole-document write',async()=>{
 it('retains an independent create action and a labelled dialog',async()=>{
     render(<MemoryRouter><Page/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button',{name:'Add Pipeline'}));
-    const dialog=await screen.findByRole('dialog',{name:'Add Pipeline'});
+    const dialog=await screen.findByTestId('pipeline-settings');
     expect(within(dialog).getByRole('button',{name:'Create pipeline'})).toBeTruthy();
     expect(within(dialog).queryByRole('button',{name:'Save Changes'})).toBeNull();
 });
@@ -93,10 +95,10 @@ it('asks before discarding the staged active pipeline when opening a resource ed
     const edit=screen.getByRole('button',{name:'Edit pipeline fixture'});
     fireEvent.click(edit);
     await waitFor(()=>expect(mock.confirm).toHaveBeenCalled());
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByTestId('pipeline-settings')).toBeNull();
     expect((select as HTMLSelectElement).value).toBe('fixture');
     fireEvent.click(edit);
-    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(await screen.findByTestId('pipeline-settings')).toBeTruthy();
     expect(screen.getAllByRole('button',{name:'Save Changes'})).toHaveLength(1);
     expect(axios.post).not.toHaveBeenCalled();
 });
@@ -112,4 +114,71 @@ it('saves the live pipeline prompt alongside its existing options and identifies
     await waitFor(()=>expect(axios.post).toHaveBeenCalled());
     const body=vi.mocked(axios.post).mock.calls[0][1] as {content:string};
     expect(body.content).toContain('system_prompt: Edited pipeline fallback');expect(body.content).toContain('temperature: 0.4');
+});
+
+it('blocks deletion when agent usage is unavailable',async()=>{
+    vi.mocked(axios.get).mockRejectedValue(new Error('offline'));
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    const button=await screen.findByRole('button',{name:'Delete pipeline fixture'});
+    await waitFor(()=>expect(button.hasAttribute('disabled')).toBe(true));
+    fireEvent.click(button);
+    expect(mock.confirm).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+it('blocks deletion for pipeline users from the agent store',async()=>{
+    vi.mocked(axios.get).mockImplementation(async url=>({data:String(url)==='/api/agents'?[{slug:'desk',display_name:'Front desk',extra_json:JSON.stringify({pipeline:'fixture'})}]:{}}));
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    await screen.findByRole('link',{name:'Front desk'});
+    expect(screen.getByRole('button',{name:'Delete pipeline fixture'}).hasAttribute('disabled')).toBe(true);
+});
+
+it('reports the worst component health without testing providers',async()=>{
+    vi.mocked(axios.get).mockImplementation(async url=>({data:String(url)==='/api/agents'?[]:String(url)==='/api/providers/health'?{providers:{local_stt:{status:'healthy'},local_llm:{status:'error'},local_tts:{status:'degraded'}}}:{}}));
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    expect(await screen.findByText('error')).toBeTruthy();
+    expect(screen.getByRole('link',{name:'Open local_llm in Providers →'})).toBeTruthy();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+it('asks before leaving a dirty pipeline settings page',async()=>{
+    await edit();
+    mock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('link',{name:'Back to pipelines'}));
+    await waitFor(()=>expect(mock.confirm).toHaveBeenCalled());
+    expect(screen.getByDisplayValue('Front desk')).toBeTruthy();
+    mock.confirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole('link',{name:'Back to pipelines'}));
+    await waitFor(()=>expect(screen.queryByTestId('pipeline-settings')).toBeNull());
+});
+
+
+it('shows exact reference validation save refusal and preserves the editable draft', async () => {
+    const dialog = await edit();
+    vi.mocked(axios.post).mockRejectedValueOnce({isAxiosError: true, response: referenceErrors.unknownProvider});
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Save Changes'}));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('Unknown provider'));
+    expect(screen.getByDisplayValue('Front desk')).toBeTruthy();
+    expect(within(dialog).getByRole('button', {name: 'Save Changes'}).hasAttribute('disabled')).toBe(false);
+});
+
+it('keeps the pipeline and shows agents when the server refuses a raced deletion', async () => {
+    vi.mocked(axios.get).mockImplementation(async url => ({data: url === '/api/agents' ? [] : {}}));
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    vi.mocked(axios.post).mockRejectedValueOnce({response: referenceErrors.pipelineDelete});
+    const button = await screen.findByRole('button', {name: 'Delete pipeline fixture'});
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(button);
+    const error = await screen.findByRole('dialog', {name: 'Cannot delete pipeline'});
+    expect(within(error).getByRole('alert').textContent).toBe('In use by agents: Front Desk');
+    expect(screen.getByRole('button', {name: 'Edit pipeline fixture'})).toBeTruthy();
+});
+
+it('returns to the directory after a successful save with the real navigation guard mounted', async () => {
+    const router = createMemoryRouter([{path: '/pipelines/:name?', element: <><SettingsNavigationGuard/><Page/></>}], {initialEntries: ['/pipelines/fixture']});
+    render(<RouterProvider router={router}/>);
+    const dialog = await screen.findByTestId('pipeline-settings');
+    fireEvent.change(within(dialog).getByLabelText('Draft'), {target: {value: 'Front desk'}});
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Save Changes'}));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'));
+    expect(screen.queryByTestId('pipeline-settings')).toBeNull();
+    expect(mock.confirm).not.toHaveBeenCalled();
 });

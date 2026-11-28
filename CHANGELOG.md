@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Pipeline directories and settings now show agent usage guards and retain failed drafts; successful saves return to the directory after the save completes.
+
 - Configuration writes now reject unknown agent provider or pipeline references and refuse deletion of resources still used by agents under the shared write lock.
 
 - Knowledge now has notes, document import, question testing and recovery tabs, summary cards and dedicated note pages, preserving version checks, metadata, Agent search scope and reviewed imports.
