@@ -379,10 +379,20 @@ async def test_scope_narrows_configured_requests_and_invocation_and_subject_caps
         config=scoped,
         tool_call_id="first",
     )
-    result = await LiveAgentTransferTool().execute({}, context)
+    from uuid import UUID
+
+    opaque_request_id = UUID("00000100-0000-4000-8000-000000000001")
+    with monkeypatch.context() as request_ids:
+        request_ids.setattr("uuid.uuid4", lambda: opaque_request_id)
+        result = await LiveAgentTransferTool().execute({}, context)
+    assert s.human_request["id"] == opaque_request_id.hex
     assert result["status"] == "failed"
     assert s.human_request["phase"] == "no_destination_configured"
-    assert "100" not in str(s.human_request)
+    # Destination privacy concerns routing fields, not coincidental digits in the opaque identity.
+    assert {key: value for key, value in s.human_request.items() if key != "id"} == {
+        "phase": "no_destination_configured",
+        "target": None,
+    }
     for i in range(40):
         await store.begin_human_request(s, s.caller_channel_id, str(i))
     assert len(s.human_invocations) == 32 and s.human_request is None

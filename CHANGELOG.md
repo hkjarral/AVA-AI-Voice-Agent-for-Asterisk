@@ -219,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Transfer-scope privacy tests now check routing fields independently of opaque request IDs, retaining destination restrictions and invocation limits.
+
 - AVA Bot clearly labels installations with no channel configured; integration tests preserve routed settings, deletion guards, read-only permissions and shared form controls.
 
 - Agent Defaults now keeps fallback greeting and prompt editable even when no agents inherit them, saves those edits without dropping unused fallback keys, and shows one usage line per field; agent filters share one desktop toolbar row.
