@@ -257,6 +257,7 @@ async def test_acknowledged_linked_reply_updates_only_its_own_operator_once(site
     assert (await gateway.handle_message(ack)) == {'accepted':True}
     assert (await gateway.handle_message(ack)) == {'accepted':False}
     assert bot_control.public()['exchange_count'] == 1
+    assert bot_control.summary()['replies_delivered_today'] == 1
 
 
 @pytest.mark.asyncio

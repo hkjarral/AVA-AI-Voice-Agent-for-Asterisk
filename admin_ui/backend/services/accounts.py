@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 40
+_SCHEMA_VERSION = 42
 
 
 class AccountStore:
@@ -388,6 +388,13 @@ class AccountStore:
             from services import ui_preferences
             ui_preferences.migrate(db)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(40,?)", (self._now(),))
+            from services import pipeline_edits
+            pipeline_edits.migrate(db)
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(41,?)", (self._now(),))
+            # Delivered replies per installation and UTC day, beside the lifetime counts.
+            db.execute("""CREATE TABLE IF NOT EXISTS bot_exchange_daily(installation_binding TEXT NOT NULL,
+                day TEXT NOT NULL, delivered INTEGER NOT NULL, PRIMARY KEY(installation_binding,day))""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(42,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

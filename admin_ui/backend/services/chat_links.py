@@ -63,6 +63,7 @@ def bind_verified(db, channel, identity, generation):
             db.execute(f"DELETE FROM {table} WHERE channel=?", (channel,))
         if prior:
             db.execute("DELETE FROM bot_exchange_counts WHERE installation_binding=?", (prior["binding"],))
+            db.execute("DELETE FROM bot_exchange_daily WHERE installation_binding=?", (prior["binding"],))
         db.execute("INSERT OR REPLACE INTO chat_installations(channel,identity,binding,generation,epoch) "
                    "VALUES(?,?,?,?,?)", (channel,identity,binding,generation,epoch))
     return binding

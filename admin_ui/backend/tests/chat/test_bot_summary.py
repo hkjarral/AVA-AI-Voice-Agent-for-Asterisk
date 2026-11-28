@@ -108,6 +108,25 @@ def test_lifetime_present_while_today_is_zero(site):
     assert body["today"] == {"requests": 0, "replies_delivered": None}
 
 
+def test_replies_delivered_today_counts_the_utc_day_for_the_current_install(site):
+    client, store, admin, clock = site
+    activate(store)
+    binding = source()["installation_binding"]
+    write(store, "INSERT INTO bot_exchange_daily VALUES(?,?,4)", (binding, "2026-11-27"))
+    write(store, "INSERT INTO bot_exchange_daily VALUES(?,?,3)", (binding, "2026-11-28"))
+    write(store, "INSERT INTO bot_exchange_daily VALUES(?,?,9)", ("f" * 32, "2026-11-28"))
+    body = client.get("/api/ava-bot/summary").json()
+    assert body["replies_delivered_today"] == 3
+    assert body["today"] == {"requests": 0, "replies_delivered": None}
+    clock[0] = datetime(2026, 11, 29, 0, 1, tzinfo=timezone.utc).timestamp()
+    assert client.get("/api/ava-bot/summary").json()["replies_delivered_today"] == 0
+
+
+def test_replies_delivered_today_is_zero_when_not_installed(site):
+    client, *_ = site
+    assert client.get("/api/ava-bot/summary").json()["replies_delivered_today"] == 0
+
+
 def test_no_chat_content_or_identifiers(site):
     client, store, admin, _ = site
     activate(store)

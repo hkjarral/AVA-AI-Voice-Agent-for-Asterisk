@@ -11,12 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard and call history now remember each account’s periods, with a populated-period fallback on the Dashboard, aligned summary cards, a shared hang-up quality view, retained custom filters and a compact privacy strip. Provider cards show measured reply latency and explicit rate availability, scheduling clocks keep a stable header, and a notifications bell surfaces notices and updates. Settings saves use dismissible Change History toasts; wider pages and consistent shared typography preserve editing guards and existing controls. Regression checks cover viewer permissions, pending-save receipts, canonical editor readiness and setup-check request ordering. Conversation quality figures now stay aligned in fixed columns at compact card widths.
 - Dashboard overview accepts a history period (24 hours, 7 days, 30 days or all time) and a Calls card window (30 minutes to 24 hours, 60 buckets), and reports call counts per period and who hung up.
+- Overview agent rows (`GET /api/home/overview?section=agents&window=24h|7d|30d|all`) include `calls` per agent for the chosen window, counted like the Overview history (system-phone calls excluded; null without call-history access).
 - Admin UI display choices are remembered per account through a small preferences store in the account database.
 - A notification feed lists agents and providers that need attention, available updates and release notes, with per-account read state; release notes can be dismissed.
+- Pipelines record when they were last saved through the Admin UI; `GET /api/config/pipelines` lists each pipeline with its UTC `updated_at` (null when never saved there).
 
 - Nested operator controls now provide contextual help while preserving existing styling, label associations and permissions.
 
 - AVA Bot exposes a read-only UTC-day summary of chat activity, approval usage, connection and license state without account identifiers or message content.
+- The AVA Bot summary adds `replies_delivered_today`: replies acknowledged as delivered for the current installation during the UTC day.
+- `GET /api/setup/summary` returns the Setup page's Asterisk, Engine, Providers and Readiness cards from the existing checks; a card is null when its check fails or times out.
 
 - Setup now combines Asterisk detection and checks with status and release checklist tabs, preserving existing connection, PBX and handset controls and legacy links.
 - AVA Bot now groups connection, UTC-day chat activity, approval usage and license status into four Overview cards while preserving its nine tabs, existing controls, grants and phone-line links.
