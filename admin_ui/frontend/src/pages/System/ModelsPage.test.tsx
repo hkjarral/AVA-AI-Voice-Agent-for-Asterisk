@@ -26,8 +26,9 @@ vi.mock('../../hooks/useLiveStatus', () => ({
     useLiveStatus: () => liveStatusState.current,
 }));
 
+const confirmMock = vi.hoisted(() => vi.fn().mockResolvedValue(false));
 vi.mock('../../hooks/useConfirmDialog', () => ({
-    useConfirmDialog: () => ({ confirm: vi.fn().mockResolvedValue(false) }),
+    useConfirmDialog: () => ({ confirm: confirmMock }),
 }));
 
 const localAIComponent = {
@@ -317,6 +318,21 @@ describe('ModelsPage Local AI status', () => {
             sherpa_sense_voice_language: 'zh', sherpa_sense_voice_use_itn: false,
         })));
         expect({ endpoint:'/api/local-ai/switch', body:vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/local-ai/switch')![1] }).toEqual(savedPayload);
+    });
+
+    it.each([[3, true], [null, false]])('states %s calls in progress in the Delete model confirm', async (calls, known) => {
+        mockModelsPageApis('connected', {}, { ...installedModelsPayload, stt: { vosk: [...installedModelsPayload.stt.vosk, { name: 'spare-stt', path: '/app/models/stt/spare-stt', size_mb: 0 }] } });
+        const baseGet = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url, config) => url === '/api/system/docker/overview'
+            ? Promise.resolve({ data: { containers: [], host: {}, calls_in_progress: 3, calls_in_progress_known: known } })
+            : baseGet(url, config));
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/system/docker/overview', expect.anything()));
+        fireEvent.click(await screen.findByRole('tab', { name: 'Model library' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete model spare-stt' }));
+        await waitFor(() => expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({
+            title: 'Delete Model?', impact: expect.objectContaining({ callsInProgress: calls }),
+        })));
     });
 
 });
