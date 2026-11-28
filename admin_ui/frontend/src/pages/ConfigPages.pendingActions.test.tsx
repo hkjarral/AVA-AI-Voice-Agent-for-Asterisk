@@ -17,9 +17,9 @@ type TestConfig = {
     contexts: Record<string, { profile?: string }>;
 };
 
-const mocks = vi.hoisted(() => ({ config: {} as TestConfig, confirm: vi.fn(), error: vi.fn() }));
+const mocks = vi.hoisted(() => ({ config: {} as TestConfig, confirm: vi.fn(), error: vi.fn(), custom: vi.fn() }));
 vi.mock('axios');
-vi.mock('sonner', () => ({ toast: { error: mocks.error, success: vi.fn(), warning: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: mocks.error, success: vi.fn(), warning: vi.fn(), custom: mocks.custom } }));
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('../hooks/useRestartRequired', () => ({ useRestartRequired: () => ({ restartRequired: false, refetch: vi.fn().mockResolvedValue(undefined) }) }));
 vi.mock('../utils/configCache', () => ({
@@ -85,6 +85,7 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             // Same event turn: a state-only guard would allow both submissions.
             act(() => { fireEvent.click(save); fireEvent.click(save); });
             await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
+            expect(mocks.custom).not.toHaveBeenCalled();
             expect(save).toBeDisabled();
             expect(save.querySelector('[class*=animate-spin]')).not.toBeNull();
             expect(input).toBeDisabled();
@@ -101,9 +102,11 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             expect(input).toHaveValue(kind === 'pipeline' ? 'Keep this draft' : 24000);
             expect(mocks.config.pipelines.spare.description).toBeUndefined();
             expect(mocks.config.profiles.spare?.internal_rate_hz).toBe(16000);
+            expect(mocks.custom).not.toHaveBeenCalled();
             fireEvent.click(save);
             await waitFor(() => expect(queryEditor(kind)).not.toBeInTheDocument());
             expect(axios.post).toHaveBeenCalledTimes(2);
+            if (kind==='pipeline') expect(mocks.custom).toHaveBeenCalledWith(expect.any(Function),{duration:6000,position:'bottom-right'});
             consoleError.mockRestore();
         });
 
@@ -125,11 +128,13 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             fireEvent.click(screen.getByRole('button', { name: `Edit ${kind} spare` }));
             await act(async () => request.resolve({ data: {} }));
             expect(editor(kind)).toBeInTheDocument();
+            expect(mocks.custom).not.toHaveBeenCalled();
             if (kind==='pipeline') fireEvent.change(screen.getByLabelText('Pipeline draft'),{target:{value:'Another edit'}});
             else fireEvent.change(screen.getByRole('spinbutton', {name:/Internal Sample Rate/}), {target:{value:'24000'}});
             expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
             fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
             await waitFor(() => expect(queryEditor(kind)).not.toBeInTheDocument());
+            if (kind==='pipeline') expect(mocks.custom).toHaveBeenCalledTimes(1);
         });
 
         it('holds the deletion guard through confirmation, releases on cancellation, then deletes once', async () => {

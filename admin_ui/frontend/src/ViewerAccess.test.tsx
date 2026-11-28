@@ -26,7 +26,9 @@ beforeEach(() => {
     viewer.capabilities = ['calls.read','config.read'];
 });
 
+const noticeReads = {'/api/notices': {items:[],unread:0}};
 const configReads = {
+    ...noticeReads,
     '/api/alerts?limit=6': {alerts:[],attention:null},
     '/api/home/checklist': {items:[],dismissed:true},
     '/api/v1/health': {state:'ready',components:[{name:'Fixture engine',state:'ready'}]},
@@ -52,6 +54,7 @@ const reads = () => vi.mocked(axios.get).mock.calls.map(([url]) => url).sort();
 it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard'])(
     'refuses %s before a page or setup probe loads',
     async path => {
+        fixtures(noticeReads);
         render(
             <MemoryRouter initialEntries={[path]}>
                 <TestRoutes />
@@ -61,7 +64,9 @@ it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard'])(
         expect(screen.queryByRole('link', { name: 'Environment' })).toBeNull();
         expect(screen.queryByRole('link', { name: 'Users & Roles' })).toBeNull();
         expect(screen.getByRole('link', { name: 'Call history' })).toBeTruthy();
-        expect(axios.get).not.toHaveBeenCalled();
+        // The config.read shell may read notices; the denied page and setup
+        // probe must issue no requests of their own.
+        expect(reads()).toEqual(Object.keys(noticeReads));
     }
 );
 it.each([
@@ -91,7 +96,7 @@ it('preserves viewer topology through its dedicated Home link and Back to Home',
     expect(axios.post).not.toHaveBeenCalled();
 });
 it('opens a viewer Ask question from the header and keyboard palette without submitting it',async()=>{
-    fixtures({'/api/assistant/status':{enabled:true}});
+    fixtures({...noticeReads,'/api/assistant/status':{enabled:true}});
     render(<MemoryRouter initialEntries={['/users']}><TestRoutes/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button',{name:'Ask AVA'}));
     expect(screen.getByRole('dialog',{name:'Ask AVA'})).toBeTruthy();
