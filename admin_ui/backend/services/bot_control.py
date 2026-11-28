@@ -176,6 +176,46 @@ def public(account_id=None):
     return {**_public(row, total, mine, tests, today, install), "channels":channels}
 
 
+_LICENSE = {"idle": "awaiting", "trial": "trial", "licensed": "licensed", "grace": "grace", "lapsed": "expired"}
+
+
+def _iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts is not None else None
+
+
+def summary():
+    """UTC-day counts and status for the AVA Bot page, without chat content or identifiers."""
+    from services import chat_approval, chat_approval_settings
+    status = public()
+    now = _now()
+    day = datetime.fromtimestamp(now, timezone.utc).date()
+    with closing(chat_links._store()._connect()) as db:
+        requests = db.execute("SELECT count(*) FROM assistant_actions WHERE kind='message' AND substr(at,1,10)=?",
+                              (day.isoformat(),)).fetchone()[0]
+        used = db.execute("SELECT count FROM chat_apply_usage WHERE day=?", (int(now) // 86400,)).fetchone()
+        undo = db.execute("SELECT max(expires) FROM chat_decision_cards WHERE action='undo' AND native IS NOT NULL "
+                          "AND used=0 AND expires>?", (int(now),)).fetchone()[0]
+        approvals_on = chat_approval_settings.enabled(db)
+    views = [("telegram", status)] + list(status["channels"].items())
+    channel, view = next(((c, v) for c, v in views if v["installation_epoch"] is not None), (None, None))
+    license_state = _LICENSE.get(status["license_state"], "awaiting")
+    expires = None
+    if license_state in ("trial", "licensed", "grace") and status["days_remaining"] is not None and status["last_seen_at"]:
+        expires = _iso(status["last_seen_at"] + status["days_remaining"] * 86400)
+    return {
+        "generated_at": _iso(now), "day": day.isoformat(), "day_basis": "UTC",
+        "connection": {"channel": channel,
+                       "status": "not_installed" if view is None else "online" if view["channel_state"] == "ready" else "offline",
+                       "last_report_at": _iso(view["last_seen_at"]) if view else None},
+        # Delivered replies are counted without a timestamp, and inbound requests are pruned after ten minutes.
+        "today": {"requests": requests, "replies_delivered": None},
+        "lifetime": {"requests": None, "replies_delivered": status["exchange_count"]},
+        "approvals": {"enabled": approvals_on, "used_today": used[0] if used else 0, "limit": chat_approval.DAILY_APPLIES,
+                      "undo_available": undo is not None, "undo_expires_at": _iso(undo)},
+        "license": {"state": license_state, "expires_at": expires},
+    }
+
+
 def configure(payload, *, actor, account_id=None):
     body = Settings.model_validate(payload)
     store = chat_links._store()

@@ -358,6 +358,7 @@ include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"
 include_admin_router(chat_gateway.router, tags=["chat"])
 include_admin_router(proposals.chat_router,tags=["chat"])
 include_admin_router(chat.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(chat.summary_router, prefix="/api/ava-bot", tags=["chat"])
 include_admin_router(chat_actions.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(chat_calling.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(chat_alerts.router, prefix="/api/chat", tags=["chat"])
