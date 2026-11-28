@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 ACTIVITY_SUMMARY_MAX_ROWS = 5000
 CONNECTION_VERIFICATION_MAX_SECONDS = 30.0
 MAPPING_VERIFICATION_MAX_SECONDS = 30.0
+LOGGED_IN_CHECK_MAX_SECONDS = 5.0
 
 
 class VicidialConnectionRequest(BaseModel):
@@ -446,9 +447,114 @@ async def verify_connection(connection_id: str):
     return result
 
 
+def _verified(record: Optional[Dict[str, Any]]) -> bool:
+    verification = (record or {}).get("last_verification")
+    return isinstance(verification, dict) and verification.get("ready") is True
+
+
+async def _logged_in_users(connection: Optional[Dict[str, Any]]) -> Optional[set]:
+    """VICIdial users currently logged in, or None when the connection cannot answer."""
+    if not connection or not connection.get("enabled") or not _verified(connection):
+        return None
+    try:
+        result = await asyncio.wait_for(
+            VicidialApiClient(connection).logged_in_agents(),
+            timeout=LOGGED_IN_CHECK_MAX_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "VICIdial logged-in check unavailable for connection %s (%s)",
+            connection.get("id"), type(exc).__name__,
+        )
+        return None
+    if not getattr(result, "success", False):
+        return None
+    return {str(row.get("user") or "").strip() for row in (result.rows or [])} - {""}
+
+
+async def _mappings_with_logged_in() -> List[Dict[str, Any]]:
+    rows = await asyncio.to_thread(
+        lambda: [_mapping_with_connection(mapping) for mapping in _store().list_mappings()]
+    )
+    connections = {
+        str(row.get("connection_id") or ""): row.get("connection") for row in rows
+    }
+    answers = await asyncio.gather(*(_logged_in_users(conn) for conn in connections.values()))
+    users_by_connection = dict(zip(connections, answers))
+    checked_at = datetime.now(timezone.utc).isoformat()
+    for row in rows:
+        users = users_by_connection.get(str(row.get("connection_id") or ""))
+        try:
+            mapped_users = set(remote_agent_user_range(row))
+        except (TypeError, ValueError):
+            users = None
+        available = users is not None
+        row["logged_in_available"] = available
+        row["logged_in_now"] = bool(mapped_users & users) if available else None
+        row["logged_in_checked_at"] = checked_at if available else None
+    return rows
+
+
 @router.get("/mappings")
 async def list_mappings():
-    return [_mapping_with_connection(mapping) for mapping in _store().list_mappings()]
+    return await _mappings_with_logged_in()
+
+
+@router.get("/summary")
+async def vicidial_summary(
+    range_name: str = Query("today", alias="range", pattern="^(today|7d|30d)$"),
+):
+    """Remote agents card: connections, mappings, activity and attention counts."""
+    now = datetime.now(timezone.utc)
+    connections = await asyncio.to_thread(lambda: _store().list_connections())
+    mappings = await _mappings_with_logged_in()
+    activity = await _activity_result(range_name, None, now)
+    durations = sorted(
+        float(row["duration_seconds"] or 0) for row in activity["recent_calls"]
+    )
+    middle = len(durations) // 2
+    median = None
+    if durations:
+        median = durations[middle] if len(durations) % 2 else (durations[middle - 1] + durations[middle]) / 2
+    verified = [row for row in connections if _verified(row)]
+    available = all(row["logged_in_available"] for row in mappings)
+
+    def last_verification(row: Dict[str, Any]) -> Dict[str, Any]:
+        value = row.get("last_verification")
+        return value if isinstance(value, dict) else {}
+
+    return {
+        "generated_at": now.isoformat(),
+        "connections": {
+            "total": len(connections),
+            "verified": len(verified),
+            "last_verified_at": max(
+                (str(row["last_verified_at"]) for row in verified if row.get("last_verified_at")),
+                default=None,
+            ),
+        },
+        "mappings": {
+            "total": len(mappings),
+            "valid": sum(1 for row in mappings if last_verification(row).get("configuration_ready") is True),
+            "logged_in_now": sum(1 for row in mappings if row["logged_in_now"]) if available else None,
+            "logged_in_available": available,
+            "extensions_reachable": sum(1 for row in mappings if last_verification(row).get("pbx_ready") is True),
+        },
+        "activity": {
+            "range": range_name,
+            "handled": activity["summary"]["handled"],
+            "finalized": activity["summary"]["finalized"],
+            "median_duration_s": median,
+        },
+        "attention": {
+            "unconfirmed_or_errors": activity["summary"]["unconfirmed_errors"],
+            "confirmed_failures": activity["summary"]["confirmed_failures"],
+            "needs_real_call_test": sum(
+                1 for row in mappings
+                if (last_verification(row).get("real_call") or {}).get("verified") is not True
+            ),
+        },
+    }
 
 
 @router.get("/retired-routes")
@@ -483,6 +589,28 @@ async def vicidial_activity(
 ):
     """Summarize only VICIdial calls that reached AAVA and entered Call History."""
     now = datetime.now(timezone.utc)
+    result = await _activity_result(range_name, mapping_id, now)
+    result["recent_calls"] = result["recent_calls"][:limit]
+    result.update(
+        {
+            "range": range_name,
+            "mapping_id": mapping_id,
+            "generated_at": now.isoformat(),
+            "scope_note": (
+                "Only calls delivered to AAVA are counted. VICIdial dial attempts that never "
+                "reached an AAVA Remote Agent are not included."
+                + (
+                    f" This range exceeded {ACTIVITY_SUMMARY_MAX_ROWS:,} calls; metrics use the most recent records."
+                    if result["truncated"]
+                    else ""
+                )
+            ),
+        }
+    )
+    return result
+
+
+async def _activity_result(range_name: str, mapping_id: Optional[str], now: datetime) -> Dict[str, Any]:
     history = await asyncio.to_thread(_call_history_store)
     records = await history.list_external_activity(
         "vicidial",
@@ -496,24 +624,7 @@ async def vicidial_activity(
         records = records[:ACTIVITY_SUMMARY_MAX_ROWS]
     mappings = _store().list_mappings()
     result = _summarize_activity(records, mapping_id, mappings)
-    result["recent_calls"] = result["recent_calls"][:limit]
-    result.update(
-        {
-            "range": range_name,
-            "mapping_id": mapping_id,
-            "generated_at": now.isoformat(),
-            "truncated": truncated,
-            "scope_note": (
-                "Only calls delivered to AAVA are counted. VICIdial dial attempts that never "
-                "reached an AAVA Remote Agent are not included."
-                + (
-                    f" This range exceeded {ACTIVITY_SUMMARY_MAX_ROWS:,} calls; metrics use the most recent records."
-                    if truncated
-                    else ""
-                )
-            ),
-        }
-    )
+    result["truncated"] = truncated
     return result
 
 

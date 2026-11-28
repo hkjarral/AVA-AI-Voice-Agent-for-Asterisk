@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import structlog
 
@@ -40,6 +40,14 @@ try:
     from zoneinfo import ZoneInfo
 except Exception:  # pragma: no cover
     ZoneInfo = None  # type: ignore
+
+
+# "Needs attention" (Call scheduling): failed leads, and leads the consent gate
+# canceled. Expects alias ``l``. Keep in step with the B7 contract.
+LEAD_ATTENTION_SQL = (
+    "(l.state = 'failed' OR (l.state = 'canceled'"
+    " AND l.last_outcome IN ('consent_denied','consent_timeout')))"
+)
 
 
 def _utcnow_iso() -> str:
@@ -1327,8 +1335,10 @@ class OutboundStore:
         *,
         page: int = 1,
         page_size: int = 50,
-        state: Optional[str] = None,
+        state: Optional[Union[str, Sequence[str]]] = None,
         q: Optional[str] = None,
+        last_outcome: Optional[Sequence[str]] = None,
+        attention: bool = False,
     ) -> Dict[str, Any]:
         if not self._enabled:
             return {"leads": [], "total": 0, "page": page, "page_size": page_size, "total_pages": 0}
@@ -1341,9 +1351,16 @@ class OutboundStore:
             clauses = ["l.campaign_id = ?"]
             args: List[Any] = [campaign_id]
 
-            if state:
-                clauses.append("l.state = ?")
-                args.append(state)
+            states = [state] if isinstance(state, str) else [str(v) for v in (state or []) if v]
+            if states:
+                clauses.append(f"l.state IN ({','.join('?' * len(states))})")
+                args.extend(states)
+            outcomes = [str(v) for v in (last_outcome or []) if v]
+            if outcomes:
+                clauses.append(f"l.last_outcome IN ({','.join('?' * len(outcomes))})")
+                args.extend(outcomes)
+            if attention:
+                clauses.append(LEAD_ATTENTION_SQL)
             if q:
                 clauses.append("(l.phone_number LIKE ? OR COALESCE(l.name,'') LIKE ?)")
                 args.append(f"%{q}%")
@@ -1564,6 +1581,63 @@ class OutboundStore:
                         "lead_states": {str(r["state"]): int(r["c"]) for r in lead_rows},
                         "attempt_outcomes": {str(r["outcome"]): int(r["c"]) for r in attempt_rows if r["outcome"] is not None},
                     }
+                finally:
+                    conn.close()
+
+        return await self._run(_sync)
+
+    async def scheduling_counts(
+        self,
+        days: Sequence[Tuple[str, str, str]],
+        *,
+        since_utc: str,
+    ) -> Dict[str, Any]:
+        """Read-only aggregates for the Call scheduling summaries.
+
+        ``days`` holds ``(campaign_id, day_start_utc, day_end_utc)`` so each
+        campaign's "today" uses its own timezone day; results are summed.
+        """
+        result: Dict[str, Any] = {"lead_groups": [], "today_outcomes": {}, "recent_attempts": 0,
+                                  "last_started_at_utc": None}
+        if not self._enabled or not days:
+            return result
+
+        def _sync():
+            ids = [day[0] for day in days]
+            marks = ",".join("?" * len(ids))
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    result["lead_groups"] = [
+                        (str(r["state"]), r["last_outcome"], int(r["c"]))
+                        for r in conn.execute(
+                            f"SELECT state, last_outcome, COUNT(*) AS c FROM outbound_leads"
+                            f" WHERE campaign_id IN ({marks}) GROUP BY state, last_outcome",
+                            ids,
+                        ).fetchall()
+                    ]
+                    today: Dict[str, int] = {}
+                    for campaign_id, day_start, day_end in days:
+                        for r in conn.execute(
+                            "SELECT outcome, COUNT(*) AS c FROM outbound_attempts"
+                            " WHERE campaign_id=? AND started_at_utc>=? AND started_at_utc<? GROUP BY outcome",
+                            (campaign_id, day_start, day_end),
+                        ).fetchall():
+                            key = str(r["outcome"] or "")
+                            today[key] = today.get(key, 0) + int(r["c"])
+                    result["today_outcomes"] = today
+                    recent = conn.execute(
+                        f"SELECT COUNT(*) AS c FROM outbound_attempts"
+                        f" WHERE campaign_id IN ({marks}) AND started_at_utc>=?",
+                        [*ids, since_utc],
+                    ).fetchone()
+                    result["recent_attempts"] = int(recent["c"] or 0)
+                    last = conn.execute(
+                        f"SELECT MAX(started_at_utc) AS last FROM outbound_attempts WHERE campaign_id IN ({marks})",
+                        ids,
+                    ).fetchone()
+                    result["last_started_at_utc"] = last["last"]
+                    return result
                 finally:
                     conn.close()
 
