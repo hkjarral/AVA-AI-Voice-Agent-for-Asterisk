@@ -1028,21 +1028,27 @@ const CallHistoryPage = () => {
                                 ),
                                 content: (
                                     <div
-                                        className="mt-3 flex h-16 items-end gap-1"
+                                        className="mt-3 grid h-16 w-full min-w-0 max-w-full auto-cols-fr grid-flow-col items-end gap-px"
                                         aria-label="Recorded call buckets"
                                     >
                                         {summary?.total.buckets.map(bucket => (
                                             <div
                                                 key={bucket.start}
-                                                className="min-w-1 flex-1 bg-primary/60"
-                                                style={{
-                                                    height: `${Math.max(2, (100 * bucket.count) / Math.max(1, ...summary.total.buckets.map(item => item.count)))}%`,
-                                                }}
+                                                className="relative h-full min-w-0"
                                             >
-                                                <HelpTooltip
-                                                    content={`${bucket.start}: ${bucket.count} calls`}
-                                                    ariaLabel={`${bucket.start} bucket help`}
+                                                <div
+                                                    aria-hidden="true"
+                                                    className="absolute inset-x-0 bottom-0 bg-primary/60"
+                                                    style={{
+                                                        height: `${Math.max(2, (100 * bucket.count) / Math.max(1, ...summary.total.buckets.map(item => item.count)))}%`,
+                                                    }}
                                                 />
+                                                <div className="absolute inset-0 [&>div]:h-full [&>div]:w-full [&>div>button]:h-full [&>div>button]:w-full [&>div>button]:focus-visible:ring-2 [&>div>button]:focus-visible:ring-ring [&>div>button>svg]:sr-only">
+                                                    <HelpTooltip
+                                                        content={`${bucket.start}: ${bucket.count} calls`}
+                                                        ariaLabel={`${bucket.start} bucket help`}
+                                                    />
+                                                </div>
                                             </div>
                                         ))}
                                     </div>
@@ -1131,8 +1137,8 @@ const CallHistoryPage = () => {
                                 figures: [
                                     {
                                         value: summary?.quality.median_turns ?? '—',
-                                        caption: 'Median turns',
-                                        help: 'Typical number of times the caller and AVA took turns speaking (median).',
+                                        caption: 'Exchanges (median)',
+                                        help: 'Number of AVA replies in the call, counted from reply timings.',
                                     },
                                     {
                                         value:
@@ -1153,7 +1159,7 @@ const CallHistoryPage = () => {
                                 content: (
                                     <div className="mt-3 text-xs">
                                         <span>
-                                            Caller hung up: {summary?.quality.caller_hangups ?? '—'}{' '}
+                                            Caller or network hung up: {summary?.quality.caller_hangups ?? '—'}{' '}
                                             · AVA hung up: {summary?.quality.agent_hangups ?? '—'} ·
                                             Unknown: {summary?.quality.unknown_hangups ?? '—'}
                                         </span>

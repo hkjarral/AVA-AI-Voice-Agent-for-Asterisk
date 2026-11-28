@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -114,6 +114,36 @@ const FullLocationProbe = () => {
 };
 
 describe('CallHistoryPage deep links', () => {
+    it('contains 52 weekly bars without tooltip icons contributing intrinsic width and keeps bucket help accessible',async()=>{
+        const get=vi.mocked(axios.get).getMockImplementation()!;
+        const buckets=Array.from({length:52},(_,i)=>({start:new Date(Date.UTC(2025,0,6+i*7)).toISOString(),count:i+1}));
+        vi.mocked(axios.get).mockImplementation(async(url,config)=>url==='/api/calls/summary'?{data:{...summaryFixture,total:{count:1378,bucket:'week',buckets}}}:get(url,config));
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        await screen.findByText('0.93s');
+        const chart=screen.getByLabelText('Recorded call buckets');
+        expect(chart).toHaveClass('grid','w-full','min-w-0','max-w-full');
+        expect(chart.children).toHaveLength(52);
+        const first=within(chart).getByRole('button',{name:`${buckets[0].start} bucket help`});
+        const last=within(chart).getByRole('button',{name:`${buckets[51].start} bucket help`});
+        for(const bar of Array.from(chart.children)){
+            expect(bar).toHaveClass('relative','min-w-0');
+            expect(bar.querySelector('.absolute.inset-0')).toHaveClass('[&>div>button>svg]:sr-only');
+        }
+        fireEvent.focus(first);expect(screen.getByRole('tooltip')).toHaveTextContent(`${buckets[0].start}: 1 calls`);
+        fireEvent.keyDown(first,{key:'Escape'});expect(screen.queryByRole('tooltip')).toBeNull();
+        fireEvent.blur(first);fireEvent.focus(last);expect(screen.getByRole('tooltip')).toHaveTextContent(`${buckets[51].start}: 52 calls`);
+    });
+    it('uses the accepted hang-up and median exchange copy without changing the metric',async()=>{
+        const get=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async(url,config)=>url==='/api/calls/summary'?{data:summaryFixture}:get(url,config));
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        expect(await screen.findByText(/Caller or network hung up:/)).toHaveTextContent('AVA hung up: 5');
+        const quality=screen.getByLabelText('Conversation quality');
+        expect(within(quality).getByText('Exchanges (median)')).toBeVisible();expect(within(quality).getByText('4')).toBeVisible();
+        fireEvent.focus(within(quality).getByRole('button',{name:'Exchanges (median) help'}));
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Number of AVA replies in the call, counted from reply timings.');
+    });
+
     it('drives the summary and list with one period and preserves other filters', async () => {
         const get = vi.mocked(axios.get).getMockImplementation()!;
         vi.mocked(axios.get).mockImplementation(async (url, config) =>
