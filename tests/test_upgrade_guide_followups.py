@@ -52,7 +52,10 @@ def test_saved_counts_point_to_actual_unfiltered_ui_totals():
         "All statuses",
         "All engines",
         "Clear all",
-        "of N calls",
+        "All time",
+        "all active filters",
+        "transcript search",
+        "Showing a–b of N",
     ]:
         assert phrase in text, phrase
     agents = (ROOT / "admin_ui/frontend/src/pages/AgentsPage.tsx").read_text()
@@ -62,7 +65,8 @@ def test_saved_counts_point_to_actual_unfiltered_ui_totals():
         and "All engines" in agents
         and "{agents.length} agents" in agents
     )
-    assert "Clear all" in calls and "of {total} calls" in calls
+    assert "Clear all" in calls and "Showing {(page - 1) * pageSize + 1}" in calls
+    assert "of {total}" in calls and "Math.min(page * pageSize, total)" in calls
 
 
 def test_engine_only_command_saved_result_and_published_origin_are_explicit():
