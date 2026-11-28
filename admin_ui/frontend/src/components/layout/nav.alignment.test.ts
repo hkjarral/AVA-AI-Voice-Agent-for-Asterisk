@@ -4,8 +4,8 @@ it('uses the approved sidebar order without old captions',()=>{
  const groups=NAV.filter(group=>['Overview','Configuration','System','Developer'].includes(group.title));
  expect(groups.map(group=>[group.title,group.items.map(item=>item.label)])).toEqual([
  ['Overview',['Dashboard','Call history','Call scheduling','Setup']],
- ['Configuration',['Agents','Providers','Pipelines','Tools','Knowledge','AVA Bot','Models','Audio transport','Audio profiles','Call recording','Voice activity detection','Streaming']],
- ['System',['Environment','Docker','Updates','Logs','Users','Change history']],
+ ['Configuration',['Agents','Providers','Pipelines','Tools','Knowledge','AVA Bot','Models','Audio transport','Audio profiles','Voice activity detection','Streaming']],
+ ['System',['Environment','Docker','Updates','Logs','Users & Roles','Change history']],
  ['Developer',['Raw configuration','Terminal']],
  ]);
  expect(NAV.some(group=>['Core Configuration','Advanced Settings'].includes(group.title))).toBe(false);

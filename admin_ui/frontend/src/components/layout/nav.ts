@@ -69,7 +69,6 @@ export const NAV: NavGroup[] = [
   {label:'Models',path:'/models',icon:HardDrive,required:'admin'},
   {label:'Audio transport',path:'/transport',icon:Radio,required:'admin'},
   {label:'Audio profiles',path:'/profiles',icon:Sliders,required:'admin'},
-  {label:'Call recording',path:'/call-recording',icon:Phone,required:'admin'},
   {label:'Voice activity detection',path:'/vad',icon:Activity,required:'admin'},
   {label:'Streaming',path:'/streaming',icon:Zap,required:'admin'},
  ]},
@@ -78,7 +77,7 @@ export const NAV: NavGroup[] = [
   {label:'Docker',path:'/docker',icon:Container,required:'admin'},
   {label:'Updates',path:'/updates',icon:ArrowUpCircle,required:'admin'},
   {label:'Logs',path:'/logs',icon:FileText,required:'admin'},
-  {label:'Users',path:'/users',icon:Users,required:'admin'},
+  {label:'Users & Roles',path:'/users',icon:Users,required:'admin'},
   {label:'Change history',path:'/changes',icon:History,required:'config.read'},
  ]},
  {title:'Developer',collapsible:true,items:[
