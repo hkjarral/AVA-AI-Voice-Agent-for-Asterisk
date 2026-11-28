@@ -219,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Credential captions now target only their password editors, with distinct action and editor IDs that preserve masked Add/Replace and save behavior.
+
 - Transfer-scope privacy tests now check routing fields independently of opaque request IDs, retaining destination restrictions and invocation limits.
 
 - AVA Bot clearly labels installations with no channel configured; integration tests preserve routed settings, deletion guards, read-only permissions and shared form controls.

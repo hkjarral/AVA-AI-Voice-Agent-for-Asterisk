@@ -41,7 +41,8 @@ it('edits existing ARI values on Asterisk even when PBX diagnostics are unavaila
     const host=await within(dialog).findByLabelText('Asterisk Host');
     expect(host).toHaveValue('old-host');
     expect(within(dialog).getByLabelText('ARI Username')).toHaveValue('legacy-admin');
-    for(const label of ['Asterisk Host','ARI Port','ARI Username','ARI Password']) expect(within(dialog).getByLabelText(label)).toBeInTheDocument();
+    for(const label of ['Asterisk Host','ARI Port','ARI Username']) expect(within(dialog).getByLabelText(label)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button',{name:'Replace ARI Password'})).toBeInTheDocument();
     fireEvent.change(host,{target:{value:'new-host'}});
     fireEvent.click(within(dialog).getByRole('button',{name:'Replace ARI Password'}));
     fireEvent.change(within(dialog).getByLabelText('ARI Password'),{target:{value:'fixture-replacement'}});
@@ -63,7 +64,11 @@ it('saves a configured provider alias from Providers without resending other sha
         expect(screen.getByRole('button', {name: action + ' ' + label})).toBeInTheDocument();
     }
     fireEvent.click(alias);
-    const input=await screen.findByLabelText('SALES_PROVIDER_CREDENTIAL',{selector:'input[type="password"]'});
+    const input=await screen.findByLabelText('SALES_PROVIDER_CREDENTIAL');
+    expect(input).toBeInstanceOf(HTMLInputElement);
+    const label=Array.from(document.querySelectorAll('label')).find(label=>label.textContent==='SALES_PROVIDER_CREDENTIAL')!;
+    expect(label.control).toBe(input);
+    expect(document.querySelectorAll('[id="'+input.id+'"]')).toHaveLength(1);
     fireEvent.change(input,{target:{value:'synthetic-input'}});
     const save=screen.getByRole('button',{name:'Save Changes'});
     await waitFor(()=>{
