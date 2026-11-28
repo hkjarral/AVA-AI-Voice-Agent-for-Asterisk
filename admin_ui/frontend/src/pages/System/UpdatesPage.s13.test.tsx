@@ -71,9 +71,12 @@ it('shows not-checked cards, header facts and the Check & target tab by default'
 it('has help on every card figure and every target option', async () => {
     mount();
     await screen.findByText('Running unknown version');
-    for (const label of ['About Running', 'About Available', 'About Last job', 'About Rollback point', 'Version help', 'Restores help',
-        'Stable target help', 'Main target help', 'Advanced target help', 'Update UI help', 'Update agent CLI help', 'Agent CLI install path help']) {
+    for (const label of ['Stable target help', 'Main target help', 'Advanced target help', 'Update UI help', 'Update agent CLI help', 'Agent CLI install path help']) {
         expect(screen.getAllByRole('button', { name: label }).length).toBeGreaterThan(0);
+    }
+    // Shared card titles and figures carry no help glyph (R3).
+    for (const label of ['About Running', 'About Available', 'About Last job', 'About Rollback point', 'Version help', 'Restores help']) {
+        expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
 });
 

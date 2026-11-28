@@ -119,9 +119,12 @@ it('has help text for every card figure and column', async () => {
     mockApi();
     mount();
     await screen.findByRole('button', { name: 'Restart container ai_engine' });
-    for (const label of ['Host CPU help', 'Host RAM help', 'Host disk help', 'Sample age help', 'Reclaimable help', 'Last cleanup help',
-        'CPU · memory help', 'Restarts help', 'Health help', 'Uptime help', 'Image built help', 'Logs help', 'Image older help']) {
+    for (const label of ['Sample age help', 'Last cleanup help', 'CPU · memory help', 'Restarts help', 'Health help', 'Uptime help', 'Image built help', 'Logs help', 'Image older help']) {
         expect(screen.getAllByRole('button', { name: label }).length).toBeGreaterThan(0);
+    }
+    // Shared card titles and figures carry no help glyph (R3).
+    for (const label of ['Host CPU help', 'Host RAM help', 'Host disk help', 'Reclaimable help']) {
+        expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
 });
 

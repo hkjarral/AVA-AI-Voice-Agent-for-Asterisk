@@ -12,3 +12,7 @@ export { PageHeader } from './PageHeader';
 export { StatTile } from './StatTile';
 export { Sparkline } from './Sparkline';
 export { Skeleton } from './Skeleton';
+export { PeriodChips, ChipGroup, PERIOD_OPTIONS, useStoredPeriod, type Period, type ChipOption } from './PeriodChips';
+export { StatusBadge, OutcomeBadge, OUTCOMES, outcomeBadge, type BadgeTone, type OutcomeKey } from './StatusBadge';
+export { ShareBar } from './ShareBar';
+export { SummaryCard, CardHeader, CardFootnote, Figure } from './SummaryCard';

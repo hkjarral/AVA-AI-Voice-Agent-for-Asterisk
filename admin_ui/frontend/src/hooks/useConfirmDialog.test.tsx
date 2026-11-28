@@ -36,8 +36,7 @@ it.each([3, 0, null])('explains calls in progress for a restart impact of %s', a
     await screen.findByRole('alertdialog');
     const figure = screen.getByText(callsInProgress === null ? 'Unknown' : String(callsInProgress));
     if (callsInProgress) expect(figure).toHaveClass('text-destructive');
-    fireEvent.focus(screen.getByRole('button', {name: 'Calls in progress help'}));
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Calls on this server that a restart would drop.');
+    expect(screen.queryByRole('button', {name: 'Calls in progress help'})).toBeNull();
     expect(resolved).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
     await waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith(false));

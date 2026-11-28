@@ -199,8 +199,8 @@ describe('CallHistoryPage deep links', () => {
         fireEvent.keyDown(screen.getByRole('button',{name:'Who hung up help'}),{key:'Escape'});
         const quality=screen.getByLabelText('Conversation quality');
         expect(within(quality).getByText('Exchanges (median)')).toBeVisible();expect(within(quality).getByText('4')).toBeVisible();
-        fireEvent.focus(within(quality).getByRole('button',{name:'Exchanges (median) help'}));
-        expect(screen.getByRole('tooltip')).toHaveTextContent('Number of AVA replies in the call, counted from reply timings.');
+        // Shared card figures carry no help glyph (R3).
+        expect(within(quality).queryByRole('button',{name:'Exchanges (median) help'})).toBeNull();
     });
 
     it('drives the summary and list with one period and preserves other filters', async () => {

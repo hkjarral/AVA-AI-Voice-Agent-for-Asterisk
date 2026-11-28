@@ -113,8 +113,12 @@ it('keeps the V1 header actions and help on every card figure', async () => {
     expect(screen.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', '/logs?container=local_ai_server');
     expect(screen.getByRole('button', { name: 'Restart local AI server' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeVisible();
-    for (const label of ['About Server', 'About Hardware', 'About Loaded models', 'About Model storage', 'CPU help', 'RAM help', 'STT help', 'LLM on CPU help']) {
+    for (const label of ['LLM on CPU help']) {
         expect(screen.getAllByRole('button', { name: label }).length).toBeGreaterThan(0);
+    }
+    // Shared card titles and figures carry no help glyph (R3).
+    for (const label of ['About Server', 'About Hardware', 'About Loaded models', 'About Model storage', 'CPU help', 'RAM help', 'STT help']) {
+        expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
 });
 

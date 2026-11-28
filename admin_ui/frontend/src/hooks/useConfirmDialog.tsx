@@ -1,4 +1,3 @@
-import HelpTooltip from '../components/ui/HelpTooltip';
 import React, { useState, useCallback, createContext, useContext, ReactNode, useRef } from 'react';
 import {
     AlertDialog,
@@ -92,7 +91,7 @@ export const ConfirmDialogProvider: React.FC<ConfirmDialogProviderProps> = ({ ch
                     </AlertDialogHeader>
                     {options.impact && <dl className="space-y-2 text-sm">
                         <div className="flex justify-between gap-4"><dt>Containers affected</dt><dd>{options.impact.containers.join(', ') || 'None'}</dd></div>
-                        <div className="flex justify-between gap-4"><dt>Calls in progress <HelpTooltip content="Calls on this server that a restart would drop." ariaLabel="Calls in progress help"/></dt><dd className={options.impact.callsInProgress !== null && options.impact.callsInProgress > 0 ? 'text-destructive font-semibold' : ''}>{options.impact.callsInProgress ?? 'Unknown'}</dd></div>
+                        <div className="flex justify-between gap-4"><dt>Calls in progress</dt><dd className={options.impact.callsInProgress !== null && options.impact.callsInProgress > 0 ? 'text-destructive font-semibold' : ''}>{options.impact.callsInProgress ?? 'Unknown'}</dd></div>
                         <div className="flex justify-between gap-4"><dt>Downtime</dt><dd>{options.impact.downtime}</dd></div>
                     </dl>}
 

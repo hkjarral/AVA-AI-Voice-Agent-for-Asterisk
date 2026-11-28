@@ -22,8 +22,7 @@ it('ranks the top four by call count in aligned seconds and count columns',()=>{
  expect(within(card).getByText('Median first reply')).toBeVisible();
  expect(within(card).getByText('Calls')).toBeVisible();
  expect(within(card).getAllByRole('row').map(row=>row.textContent)).toEqual(['bravo1.2 s1,025','charlie0.1 s100','deltaNo measured calls50','alpha0.8 s20']);
- expect(within(card).getAllByRole('button')).toHaveLength(1);
+ // Shared cards carry no title glyph (R3); the measured-calls definition belongs in the card footnote.
+ expect(within(card).queryAllByRole('button')).toHaveLength(0);
  expect(within(card).getByRole('link',{name:'All providers →'})).toHaveAttribute('href','#provider-list');
- fireEvent.focus(within(card).getByRole('button',{name:'About Latency by provider'}));
- expect(screen.getByRole('tooltip')).toHaveTextContent('measured calls');
 });

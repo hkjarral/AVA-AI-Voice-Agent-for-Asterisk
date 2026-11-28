@@ -26,7 +26,8 @@ it('uses moderate headings, tabular figures and a 4px spacing grid in shared con
  expect(screen.getByText('Last 7 days')).toHaveClass('tabular-nums');
  expect(screen.getByText('2 measured calls')).toHaveClass('tabular-nums');
  expect(screen.getByLabelText('Timeout').parentElement).toHaveClass('tabular-nums');
- expect(screen.getByRole('columnheader')).not.toHaveClass('uppercase', 'tracking-wide');
+ // Column headers follow the mocks' small uppercase header style (owner item 13), at a moderate weight.
+ expect(screen.getByRole('columnheader')).toHaveClass('uppercase', 'font-medium');
  expect(screen.getByRole('cell')).toHaveClass('tabular-nums', 'py-3');
  expect(screen.getByRole('button',{name:'Save'})).toHaveClass('py-2');
  expect(screen.getByRole('button',{name:'Notices'})).toHaveClass('p-1');
