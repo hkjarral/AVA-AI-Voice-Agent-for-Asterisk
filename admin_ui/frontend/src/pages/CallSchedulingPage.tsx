@@ -1313,7 +1313,7 @@ const CallSchedulingPage = () => {
 
     if (schedulingMode === 'vicidial') {
         return (
-            <div className="p-6 space-y-6">
+            <div className="p-6 space-y-6 tabular-nums">
                 <PageHeader title="Call Scheduling" description="AVA campaigns and external dialer integrations." />
                 {schedulingTabs}
                 <VicidialRemoteAgentsTab />
@@ -1322,51 +1322,47 @@ const CallSchedulingPage = () => {
     }
 
     return (
-        <div className="p-6 space-y-6">
+        <div className="p-6 space-y-6 tabular-nums">
             <datalist id="aava-iana-timezones">
                 {ianaTimezones.map(tz => (
                     <option key={tz} value={tz} />
                 ))}
             </datalist>
 
-            <PageHeader title="Call Scheduling" description={`${globalSummary?.campaigns_active ?? '—'} campaign dialing · Server time ${formatClock(serverNow, serverTz)} · ${serverTz} · Next dial ${nextDialSeconds === null ? 'unavailable' : `in ${nextDialSeconds}s`}`} actions={
-                <div className="flex flex-col items-start gap-2 sm:items-end">
-                    <div className="flex items-center gap-2">
-                        <button
-                            onClick={async () => {
-                                await refreshCampaigns();
-                                if (selectedCampaignId) await refreshCampaignDetails(selectedCampaignId);
-                            }}
-                            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                        >
-                            <RefreshCw className="w-4 h-4" />
-                            Refresh
-                        </button>
-                        <button
-                            onClick={openCreate}
-                            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-sm"
-                        >
-                            <Plus className="w-4 h-4" />
-                            New Campaign
-                        </button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                        <span className="inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            Server: <span className="font-mono text-foreground">{formatClock(serverNow, serverTz)}</span>{' '}
-                            <span className="font-mono">{serverTz}</span>
-                        </span>
-                        {selectedCampaign && (
-                            <span className="inline-flex items-center gap-1">
-                                <Clock className="w-3 h-3" />
-                                Campaign: <span className="font-mono text-foreground">{formatClock(serverNow, selectedTz)}</span>{' '}
-                                <span className="font-mono">{selectedTz}</span>
-                            </span>
-                        )}
-                    </div>
-                </div>
-            } />
-
+            <PageHeader title="Call Scheduling" description={`${globalSummary?.campaigns_active ?? '—'} campaign dialing · Next dial ${nextDialSeconds === null ? 'unavailable' : `in ${nextDialSeconds}s`}`} />
+            <div aria-label="Scheduling actions" className="flex items-center gap-2">
+                <button
+                    onClick={async () => {
+                        await refreshCampaigns();
+                        if (selectedCampaignId) await refreshCampaignDetails(selectedCampaignId);
+                    }}
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
+                >
+                    <RefreshCw className="w-4 h-4" />
+                    Refresh
+                </button>
+                <button
+                    onClick={openCreate}
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-sm"
+                >
+                    <Plus className="w-4 h-4" />
+                    New Campaign
+                </button>
+            </div>
+            <div aria-label="Scheduling clocks" className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3 h-3" />
+                    Server: <span className="inline-block min-w-[11ch] tabular-nums text-foreground">{formatClock(serverNow, serverTz)}</span>{' '}
+                    <span className="font-mono">{serverTz}</span><HelpTooltip content="Current server time in the timezone reported by the server." ariaLabel="Server clock help"/>
+                </span>
+                {selectedCampaign && (
+                    <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        Campaign: <span className="inline-block min-w-[11ch] tabular-nums text-foreground">{formatClock(serverNow, selectedTz)}</span>{' '}
+                        <span className="font-mono">{selectedTz}</span><HelpTooltip content="Current time in the selected campaign timezone." ariaLabel="Campaign clock help"/>
+                    </span>
+                )}
+            </div>
             {schedulingTabs}
             <CardRow cards={campaignCards} />
 

@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
     admin: true,
     content: false,
     recovery: false,
+    preferences: {} as {history?:{period?:'all'|'7d'|'15d'|'30d'}},
+    savePreferences: vi.fn(),
+    preferencesLoading: false,
 }));
 vi.mock('../auth/AuthContext', () => ({
     useAuth: () => ({
@@ -25,6 +28,7 @@ vi.mock('../auth/AuthContext', () => ({
     }),
 }));
 
+vi.mock('../lib/uiPreferences',()=>({useUiPreferences:()=>({preferences:mocks.preferences,loading:mocks.preferencesLoading,error:'',saving:false,save:mocks.savePreferences,retry:vi.fn()})}));
 vi.mock('axios');
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 vi.mock('../hooks/useConfirmDialog', () => ({
@@ -114,6 +118,57 @@ const FullLocationProbe = () => {
 };
 
 describe('CallHistoryPage deep links', () => {
+    it('loads the account history period and saves later choices without replacing other groups', async () => {
+        mocks.preferences={history:{period:'15d'}};
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary',expect.objectContaining({params:expect.objectContaining({period:'15d'})})));
+        fireEvent.click(within(screen.getByRole('group',{name:'History period'})).getByRole('button',{name:'7d'}));
+        expect(mocks.savePreferences).toHaveBeenCalledWith({history:{period:'7d'}});
+    });
+    it('does not replace a manually edited date with a late preference response', async () => {
+        mocks.preferencesLoading=true;
+        const view=render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
+        fireEvent.change(screen.getByLabelText('From Date'),{target:{value:'2026-01-01'}});
+        mocks.preferencesLoading=false;
+        mocks.preferences={history:{period:'7d'}};
+        view.rerender(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        await waitFor(()=>expect(screen.getByLabelText('From Date')).toHaveValue('2026-01-01'));
+        expect(screen.getByText(/recorded calls · custom range/)).toBeVisible();
+        expect(mocks.savePreferences).not.toHaveBeenCalled();
+    });
+
+    it('keeps an exact Dashboard-linked range instead of replacing it with an account preference', async () => {
+        mocks.preferences={history:{period:'30d'}};
+        const query=new URLSearchParams({outcome:'failed,error',start_date:'2026-11-27T12:00:00Z',end_date:'2026-11-28T12:00:00Z'});
+        render(<MemoryRouter initialEntries={['/history?'+query]}><CallHistoryPage/></MemoryRouter>);
+        await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary',expect.objectContaining({params:expect.objectContaining({start_date:'2026-11-27T12:00:00Z',end_date:'2026-11-28T12:00:00Z'})})));
+        expect(mocks.savePreferences).not.toHaveBeenCalled();
+    });
+
+    it('places cards before one filter row and privacy strip while preserving advanced controls', async () => {
+        const get=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async(url,config)=>url==='/api/calls/summary'?{data:summaryFixture}:get(url,config));
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        await screen.findByText('0.93s');
+        const totalCard=screen.getByLabelText('Total calls');
+        const filterRow=screen.getByLabelText('Call history filters');
+        const privacy=screen.getByLabelText('Tool history privacy');
+        expect(totalCard.compareDocumentPosition(filterRow)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(filterRow.compareDocumentPosition(privacy)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByRole('heading',{name:'Call summary'})).toBeNull();
+        expect(screen.queryByRole('button',{name:'Toggle Stats'})).toBeNull();
+        expect(within(filterRow).getByRole('combobox',{name:'Outcome'})).toBeVisible();
+        expect(within(filterRow).getByRole('combobox',{name:'Agent'})).toBeVisible();
+        expect(screen.queryByRole('combobox',{name:'Provider'})).toBeNull();
+        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
+        const advanced=screen.getByLabelText('More call history filters');
+        expect(within(advanced).getByRole('combobox',{name:'Provider'})).toBeVisible();
+        expect(within(advanced).getByRole('button',{name:'Only'})).toBeVisible();
+        expect(within(advanced).getByRole('button',{name:'Hide'})).toBeVisible();
+        expect(within(advanced).getByRole('button',{name:'Clear'})).toBeVisible();
+    });
+
     it('contains 52 weekly bars without tooltip icons contributing intrinsic width and keeps bucket help accessible',async()=>{
         const get=vi.mocked(axios.get).getMockImplementation()!;
         const buckets=Array.from({length:52},(_,i)=>({start:new Date(Date.UTC(2025,0,6+i*7)).toISOString(),count:i+1}));
@@ -137,7 +192,11 @@ describe('CallHistoryPage deep links', () => {
         const get=vi.mocked(axios.get).getMockImplementation()!;
         vi.mocked(axios.get).mockImplementation(async(url,config)=>url==='/api/calls/summary'?{data:summaryFixture}:get(url,config));
         render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
-        expect(await screen.findByText(/Caller or network hung up:/)).toHaveTextContent('AVA hung up: 5');
+        expect(await screen.findByText('Caller hung up 55%')).toBeVisible();
+        expect(screen.getByText('45% AVA hung up')).toBeVisible();
+        fireEvent.focus(screen.getByRole('button',{name:'Who hung up help'}));
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Unknown: 1 calls recorded before 8.0');
+        fireEvent.keyDown(screen.getByRole('button',{name:'Who hung up help'}),{key:'Escape'});
         const quality=screen.getByLabelText('Conversation quality');
         expect(within(quality).getByText('Exchanges (median)')).toBeVisible();expect(within(quality).getByText('4')).toBeVisible();
         fireEvent.focus(within(quality).getByRole('button',{name:'Exchanges (median) help'}));
@@ -155,7 +214,7 @@ describe('CallHistoryPage deep links', () => {
             </MemoryRouter>
         );
         await screen.findByText('0.93s');
-        fireEvent.change(screen.getByLabelText('Period'), { target: { value: '7d' } });
+        fireEvent.click(within(screen.getByRole('group',{name:'History period'})).getByRole('button',{name:'7d'}));
         await waitFor(() =>
             expect(axios.get).toHaveBeenCalledWith(
                 '/api/calls/summary',
@@ -198,8 +257,13 @@ describe('CallHistoryPage deep links', () => {
                 <CallHistoryPage />
             </MemoryRouter>
         );
-        expect(screen.getByRole('option', { name: 'Last 24h' })).toHaveValue('24h');
-        fireEvent.change(screen.getByLabelText('Period'), { target: { value: '24h' } });
+        const chips=screen.getByRole('group',{name:'History period'});
+        expect(within(chips).getAllByRole('button').map(button=>button.textContent)).toEqual(['All','7d','15d','30d']);
+        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
+        fireEvent.click(screen.getByRole('button',{name:'Last 24h'}));
+        expect(within(chips).getAllByRole('button').every(button=>button.getAttribute('aria-pressed')==='false')).toBe(true);
+        expect(screen.getByText(/recorded calls · custom range/)).toBeVisible();
+        expect(mocks.savePreferences).not.toHaveBeenCalled();
         const latest = (url: string) =>
             vi
                 .mocked(axios.get)
@@ -211,6 +275,17 @@ describe('CallHistoryPage deep links', () => {
         expect(
             Date.parse(latest('/api/calls').end_date) - Date.parse(latest('/api/calls').start_date)
         ).toBe(86400000);
+    });
+
+    it('preserves manual dates as custom without clamping summary to a main period', async () => {
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
+        fireEvent.change(screen.getByLabelText('From Date'),{target:{value:'2026-01-01'}});
+        fireEvent.change(screen.getByLabelText('To Date'),{target:{value:'2026-02-01'}});
+        await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary',expect.objectContaining({params:expect.objectContaining({period:'all',start_date:'2026-01-01',end_date:'2026-02-01'})})));
+        expect(screen.getByText(/recorded calls · custom range/)).toBeVisible();
+        expect(within(screen.getByRole('group',{name:'History period'})).getAllByRole('button').every(button=>button.getAttribute('aria-pressed')==='false')).toBe(true);
+        expect(mocks.savePreferences).not.toHaveBeenCalled();
     });
 
     it('never presents average latency as median when the median is missing', async () => {
@@ -370,6 +445,9 @@ describe('CallHistoryPage deep links', () => {
         mocks.admin = true;
         mocks.content = false;
         mocks.recovery = false;
+        mocks.preferences = {};
+        mocks.preferencesLoading = false;
+        mocks.savePreferences.mockResolvedValue(true);
         mocks.confirm.mockResolvedValue(false);
         vi.mocked(axios.get).mockImplementation(async url => {
             if (url === '/api/calls') {
@@ -929,6 +1007,8 @@ describe('CallHistoryPage deep links', () => {
         fireEvent.click(await screen.findByTitle('Filters'));
         fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
         fireEvent.click(await screen.findByLabelText('abandoned'));
+        expect(screen.getByRole('combobox',{name:'Outcome'})).toHaveValue('__advanced');
+        expect(screen.getByRole('option',{name:'Hide selected outcomes'})).toBeVisible();
 
         const lastParams = (url: string) =>
             vi

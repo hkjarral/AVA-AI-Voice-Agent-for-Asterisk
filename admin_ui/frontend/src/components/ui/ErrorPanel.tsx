@@ -58,7 +58,7 @@ const ErrorPanel: React.FC<ErrorPanelProps> = ({
     return (
         <div className={`rounded-xl border p-4 ${bgColor} ${borderColor} ${className}`}>
             <div className="flex items-start gap-3">
-                <Icon className={`w-5 h-5 ${iconColor} flex-shrink-0 mt-0.5`} />
+                <Icon className={`w-5 h-5 ${iconColor} flex-shrink-0 mt-1`} />
                 <div className="flex-1">
                     {(title || defaultTitle) && (
                         <h4 className={`font-semibold ${textColor} mb-1`}>

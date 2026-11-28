@@ -20,7 +20,7 @@ let data:any;
 const page=()=>render(<QueryContext.Provider value={new QueryStore()}><MemoryRouter><Home/></MemoryRouter></QueryContext.Provider>);
 beforeEach(()=>{
  vi.resetAllMocks();auth.isAdmin=true;
- data={window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:40,outcomes:{completed:27,transferred:0,abandoned:0,no_response:0,failed:13,unknown:0},duration:{average_seconds:3,median_seconds:3,sample_calls:40},latency:{median_ms:null,sample_calls:0,sample_turns:0},recent_calls:[],attention_calls:[call],attention_total:13},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[]},agents:{state:'ready',enabled:1,issues:0,disabled:1,total:2,rows:[{slug:'disabled',name:'Disabled desk',enabled:false,issues:[{code:'bad',detail:'Disabled issue',href:'/agents'}]}]}};
+ data={window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:40,outcomes:{completed:27,transferred:0,abandoned:0,no_response:0,failed:13,unknown:0},duration:{average_seconds:3,median_seconds:3,sample_calls:40},latency:{median_ms:null,sample_calls:0,sample_turns:0},recent_calls:[],attention_calls:[call],attention_total:13},arrivals:{state:'ready',minutes:1440,bucket_seconds:1440,buckets:[]},agents:{state:'ready',enabled:1,issues:0,disabled:1,total:2,rows:[{slug:'disabled',name:'Disabled desk',enabled:false,issues:[{code:'bad',detail:'Disabled issue',href:'/agents'}]}]}};
  vi.mocked(axios.get).mockImplementation(async url=>{
   if(String(url).startsWith('/api/home/overview'))return {data};
   if(url==='/api/alerts?limit=6')return {data:{alerts:[info,warning],attention:info}};
@@ -32,9 +32,9 @@ beforeEach(()=>{
   throw Error('Unexpected synthetic request');
  });
 });
-it('places release checklist above cards; folds bot setup and removes only specified loose sections',async()=>{
- page();await screen.findByText("What's new in 8.0");
- expect(screen.getByText("What's new in 8.0").compareDocumentPosition(screen.getByRole('region',{name:'Calls'}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+it('removes release block while retaining bot setup and authorized Issues link',async()=>{
+ page();await screen.findByRole('link',{name:'0 issues'});
+ expect(screen.queryByText("What's new in 8.0")).toBeNull();
  expect(screen.queryByRole('heading',{name:'Alerts'})).toBeNull();expect(screen.queryByRole('textbox',{name:'Ask AVA'})).toBeNull();expect(screen.queryByRole('link',{name:'Phone lines'})).toBeNull();
  expect(await screen.findByText('Put AVA in your chat app')).toBeVisible();expect(screen.getByRole('link',{name:'Set up AVA Bot'})).toHaveAttribute('href','/ava-bot');
  expect(screen.getAllByText('Put AVA in your chat app')).toHaveLength(1);expect(screen.queryByText('Agents need attention')).toBeNull();
@@ -52,7 +52,7 @@ it('uses whole-window failed calls before service warnings and never promotes re
 it('shows no attention banner for info-only alerts and no failed calls',async()=>{
  data.history.attention_calls=[];data.history.attention_total=0;
  const get=vi.mocked(axios.get).getMockImplementation()!;vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/alerts?limit=6'?Promise.resolve({data:{alerts:[info],attention:info}}):get(url,options));
- page();await screen.findByText("What's new in 8.0");await waitFor(()=>expect(screen.queryByRole('region',{name:'Needs attention'})).toBeNull());
+ page();await screen.findByRole('link',{name:'0 issues'});await waitFor(()=>expect(screen.queryByRole('region',{name:'Needs attention'})).toBeNull());
 });
 it('preserves Describe an agent for authorized administrators when the loose Ask form is removed',async()=>{
  auth.capabilities.push('config.approve');page();expect(await screen.findByRole('link',{name:'Describe an agent'})).toHaveAttribute('href','/agents/new/describe');expect(screen.queryByRole('textbox',{name:'Ask AVA'})).toBeNull();

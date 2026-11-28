@@ -17,8 +17,8 @@ const access = vi.hoisted(() => ({ isAdmin: false, capabilities: ['calls.read', 
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => access }));
 const ask = vi.hoisted(() => vi.fn());
 vi.mock('../../components/assistant/AskAvaDrawer', () => ({ openAskAva: ask }));
-const paths = ['/api/alerts?limit=6','/api/home/checklist','/api/home/overview?minutes=5&section=history','/api/v1/health','/api/wizard/status','/api/home/overview?section=agents'];
-const overview = {window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:0,outcomes:{completed:0,transferred:0,abandoned:0,no_response:0,failed:0,unknown:0},duration:{average_seconds:null,median_seconds:null,sample_calls:0,denominator:'Recorded durations'},latency:{median_ms:null,sample_calls:0,sample_turns:0,coverage:'pipeline_calls_only',definition:'Processing start to first audio'},recent_calls:[{record_id:'fixture-call',start_time:'2026-01-01T12:00:00Z',duration_seconds:4,outcome:'completed',caller_label:'••••0149',agent_name:'Desk',agent_slug:'desk',agent_join_state:'matched'}]},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[]},agents:{state:'ready',enabled:1,disabled:0,total:1,issues:0,rows:[]}};
+const paths = ['/api/alerts?limit=6','/api/home/checklist','/api/home/overview?window=24h&calls_window=24h&section=history','/api/v1/health','/api/wizard/status','/api/home/overview?section=agents'];
+const overview = {window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:0,outcomes:{completed:0,transferred:0,abandoned:0,no_response:0,failed:0,unknown:0},duration:{average_seconds:null,median_seconds:null,sample_calls:0,denominator:'Recorded durations'},latency:{median_ms:null,sample_calls:0,sample_turns:0,coverage:'pipeline_calls_only',definition:'Processing start to first audio'},recent_calls:[{record_id:'fixture-call',start_time:'2026-01-01T12:00:00Z',duration_seconds:4,outcome:'completed',caller_label:'••••0149',agent_name:'Desk',agent_slug:'desk',agent_join_state:'matched'}]},arrivals:{state:'ready',minutes:1440,bucket_seconds:1440,buckets:[]},agents:{state:'ready',enabled:1,disabled:0,total:1,issues:0,rows:[]}};
 const episode = {
     id: 'fixture',
     kind: 'agent_failing',
@@ -211,69 +211,14 @@ it('removes the separate dismissible chat card without posting a chat dismissal'
  expect(screen.queryByRole('button',{name:'Dismiss chat card'})).toBeNull();expect(axios.post).not.toHaveBeenCalled();
 });
 
-it('keeps the neutral 8.0 card separate from prior Home dismissals and persists its own explicit dismissal', async () => {
-    access.isAdmin = true;
-    access.user = {is_recovery: false};
-    data[paths[1]] = {items: [], dismissed: true, show_chat_card: false, whats_new: {available: true, dismissed: false, pending: {agents: true, asterisk: true, chat: true}}};
-    vi.mocked(axios.post).mockImplementation(async url => {
-        expect(url).toBe('/api/home/checklist/dismiss?item=whats-new-8.0');
-        data[paths[1]] = {items: [], dismissed: true, whats_new: {available: true, dismissed: true}};
-        return {data: {dismissed: true}};
-    });
-    page();
-    await screen.findByText("What's new in 8.0");
-    expect(screen.getByText("What's new in 8.0").compareDocumentPosition(screen.getByRole('region',{name:'Calls'})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByText('Getting started')).toBeNull();
-    expect(screen.getByRole('link', {name: 'Link your own chat'})).toHaveAttribute('href', '/my-chat');
-    expect(axios.post).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', {name: "Hide for all administrators"}));
-    fireEvent.click(await screen.findByRole('button',{name:'Hide for everyone'}));
-    await waitFor(() => expect(screen.queryByText("What's new in 8.0")).toBeNull());
-    expect(axios.post).toHaveBeenCalledTimes(1);
-});
-
-it('keeps failed release dismissal visible and never replaces the existing fresh checklist', async () => {
+it('removes the release block and its mutations while preserving an unfinished checklist', async () => {
     access.isAdmin = true;
     data[paths[1]] = {items: [{...item, state: 'todo'}], dismissed: false, whats_new: {available: true, dismissed: false, pending: {agents: true, asterisk: true, chat: true}}};
-    vi.mocked(axios.post).mockRejectedValue(new Error('private response'));
     page();
-    await screen.findByText("What's new in 8.0");
-    fireEvent.click(screen.getByRole('button', {name: "Hide for all administrators"}));
-    fireEvent.click(await screen.findByRole('button',{name:'Hide for everyone'}));
-    await screen.findByText('Could not dismiss the 8.0 card. Try again.');
-    expect(screen.getByText("What's new in 8.0")).toBeVisible();
-    expect(screen.getByText('Getting started')).toBeVisible();
-    expect(screen.queryByText('private response')).toBeNull();
-});
-
-it('keeps agent review pending until the server confirms acknowledgment and refreshes the checklist', async () => {
-    access.isAdmin = true;
-    const value = {available: true, dismissed: false, pending: {agents: true, asterisk: false, chat: false}};
-    data[paths[1]] = {items: [], dismissed: true, whats_new: value};
-    let finish!: () => void;
-    vi.mocked(axios.post).mockImplementation(() => new Promise(resolve => {
-        finish = () => {
-            data[paths[1]] = {items: [], dismissed: true, whats_new: {...value, pending: {...value.pending, agents: false}}};
-            resolve({data: {dismissed: true}});
-        };
-    }));
-    page();
-    fireEvent.click(await screen.findByRole('button', {name: 'I have reviewed the agent settings'}));
-    expect(axios.post).toHaveBeenCalledWith('/api/home/checklist/dismiss?item=agents-reviewed-8.0');
-    expect(screen.getByRole('link', {name: 'Review your agents'})).toBeVisible();
-    expect(screen.getByRole('button', {name: 'I have reviewed the agent settings'})).toBeDisabled();
-    await act(async () => finish());
-    await screen.findByText("What's new in 8.0 · all done");
-});
-it('retains the agent review row when acknowledgment fails', async () => {
-    access.isAdmin = true;
-    data[paths[1]] = {items: [], dismissed: true, whats_new: {available: true, dismissed: false, pending: {agents: true, asterisk: false, chat: false}}};
-    vi.mocked(axios.post).mockRejectedValue(new Error('private error'));
-    page();
-    fireEvent.click(await screen.findByRole('button', {name: 'I have reviewed the agent settings'}));
-    await screen.findByText('Could not save the agent review acknowledgment. Try again.');
-    expect(screen.getByRole('link', {name: 'Review your agents'})).toBeVisible();
-    expect(screen.queryByText('private error')).toBeNull();
+    await screen.findByText('Getting started');
+    expect(screen.queryByText("What's new in 8.0")).toBeNull();
+    expect(screen.queryByRole('button', {name:'I have reviewed the agent settings'})).toBeNull();
+    expect(axios.post).not.toHaveBeenCalled();
 });
 
 it.each([[true,false,false],[true,true,false],[false,false,false]])('removes the loose Phone lines shortcut for every account',async(admin,recovery,visible)=>{
@@ -413,20 +358,22 @@ it('reuses fresh Home data on visibility return and refreshes stale data only on
 it('renders independent notices while the Overview aggregate is stalled, then reads only the selected arrival window', async()=>{
     const original=vi.mocked(axios.get).getMockImplementation()!;
     let finish!:(value:{data:unknown})=>void;
-    vi.mocked(axios.get).mockImplementation((url,options)=>String(url)==='/api/home/overview?minutes=5&section=history' ? new Promise(resolve=>{finish=resolve;}) : original(url,options));
+    vi.mocked(axios.get).mockImplementation((url,options)=>String(url)==='/api/home/overview?window=24h&calls_window=24h&section=history' ? new Promise(resolve=>{finish=resolve;}) : original(url,options));
     page();expect(await screen.findByText('Needs attention')).toBeVisible();
     expect(within(screen.getByRole('region',{name:'Call outcomes'})).getAllByText('Loading…').length).toBeGreaterThan(0);
     await act(async()=>finish({data:overview}));expect(await screen.findByText('••••0149')).toBeVisible();
-    data['/api/home/overview?minutes=30&section=history']={...overview,arrivals:{...overview.arrivals,minutes:30}};
+    data['/api/home/overview?window=24h&calls_window=30m&section=history']={...overview,arrivals:{...overview.arrivals,minutes:30}};
     fireEvent.click(screen.getByRole('button',{name:'30m'}));
-    await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?minutes=30&section=history',{timeout:10_000}));
+    await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?window=24h&calls_window=30m&section=history',{timeout:10_000}));
     expect(screen.getByRole('button',{name:'30m'})).toHaveAttribute('aria-pressed','true');
     expect(vi.mocked(axios.get).mock.calls.some(([url])=>String(url).includes('/home/activity'))).toBe(false);
 });
-it('shows actionable routing reasons while preserving unrelated historical cards',async()=>{
-    data[paths[5]]={...overview,agents:{...overview.agents,issues:1,rows:[{slug:'desk',name:'Desk',enabled:true,issues:[{code:'missing_pipeline',detail:'Pipeline is missing.',href:'/pipelines'},{code:'missing_voice',detail:'Voice is not configured.',href:'/providers'}]}]}};
-    page();expect(await screen.findByText('Pipeline is missing.')).toBeVisible();expect(screen.getByText('Voice is not configured.')).toBeVisible();
-    const links=within(screen.getByRole('region',{name:'Agent routing attention'})).getAllByRole('link',{name:'Review settings'});expect(links[0]).toHaveAttribute('href','/pipelines');expect(links[1]).toHaveAttribute('href','/providers');expect(screen.getByText('••••0149')).toBeVisible();
+it('moves detailed routing attention off Dashboard and keeps the Issues link',async()=>{
+    data[paths[5]]={...overview,agents:{...overview.agents,issues:1,rows:[{slug:'desk',name:'Desk',enabled:true,issues:[{code:'missing_pipeline',detail:'Pipeline is missing.',href:'/pipelines'}]}]}};
+    page();await screen.findByText('••••0149');
+    expect(screen.queryByRole('region',{name:'Agent routing attention'})).toBeNull();
+    expect(screen.queryByText('Pipeline is missing.')).toBeNull();
+    expect(screen.getByRole('link',{name:'1 issues'})).toHaveAttribute('href','/agents?status=attention');
 });
 it('does not call legacy all-session counts ordinary calls',async()=>{
     live.snapshot={components:{sessions:{state:'ready',freshness:'fresh',details:{active_calls:9,count_scope:'all_sessions_legacy'}}}};live.isStale=false;
@@ -457,9 +404,9 @@ it('shows recent-call loading while the first aggregate is still in flight',asyn
 it('keeps all summary cards and recent calls while a different arrival window loads or fails',async()=>{
  const original=vi.mocked(axios.get).getMockImplementation()!;
  let reject!:(error:Error)=>void;
- vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?minutes=30&section=history'?new Promise((_resolve,no)=>{reject=no;}):original(url,options));
+ vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?window=24h&calls_window=30m&section=history'?new Promise((_resolve,no)=>{reject=no;}):original(url,options));
  page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('button',{name:'30m'}));
- await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?minutes=30&section=history',{timeout:10_000}));
+ await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?window=24h&calls_window=30m&section=history',{timeout:10_000}));
  expect(screen.getByText('Not measured for this agent type')).toBeVisible();expect(screen.getByText('••••0149')).toBeVisible();
  expect(within(screen.getByRole('region',{name:'Agents'})).getAllByText('1')).toHaveLength(2);expect(screen.getByText('Loading call starts…')).toBeVisible();
  await act(async()=>reject(new Error('arrival read failed')));
@@ -469,14 +416,14 @@ it('distinguishes forbidden call history from a failed read without hiding the a
  data[paths[2]]={...overview,history:{...overview.history,state:'forbidden',total:null,outcomes:null,recent_calls:[]},arrivals:{...overview.arrivals,state:'forbidden',buckets:[]}};
  page();expect(await screen.findByText('You do not have access to recent calls.')).toBeVisible();expect(within(screen.getByRole('region',{name:'Call outcomes'})).getAllByText('No access').length).toBeGreaterThan(0);expect(within(screen.getByRole('region',{name:'Agents'})).getAllByText('1')).toHaveLength(2);
 });
-it('keeps the selected five-minute chart when a late thirty-minute read finishes',async()=>{
+it('keeps the selected 24-hour chart when a late thirty-minute read finishes',async()=>{
  const original=vi.mocked(axios.get).getMockImplementation()!;
  let finish!:(value:{data:unknown})=>void;
- vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?minutes=30&section=history'?new Promise(resolve=>{finish=resolve;}):original(url,options));
+ vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?window=24h&calls_window=30m&section=history'?new Promise(resolve=>{finish=resolve;}):original(url,options));
  page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('button',{name:'30m'}));
- await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?minutes=30&section=history',{timeout:10_000}));
- fireEvent.click(screen.getByRole('button',{name:'5m'}));
+ await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?window=24h&calls_window=30m&section=history',{timeout:10_000}));
+ fireEvent.click(within(screen.getByRole('group',{name:'Calls window'})).getByRole('button',{name:'24h'}));
  await act(async()=>finish({data:{...overview,arrivals:{...overview.arrivals,minutes:30,buckets:[{since:'2026-01-01T23:59:00Z',calls:99}]}}}));
- expect(screen.getByRole('button',{name:'5m'})).toHaveAttribute('aria-pressed','true');expect(screen.getByRole('img',{name:/^Call starts per minute:$/})).toBeVisible();expect(screen.queryByRole('img',{name:'Call starts per minute: 99'})).toBeNull();
+ expect(within(screen.getByRole('group',{name:'Calls window'})).getByRole('button',{name:'24h'})).toHaveAttribute('aria-pressed','true');expect(screen.getByRole('img',{name:/^Call starts:$/})).toBeVisible();expect(screen.queryByRole('img',{name:'Call starts: 99'})).toBeNull();
  expect(screen.getByText('••••0149')).toBeVisible();
 });

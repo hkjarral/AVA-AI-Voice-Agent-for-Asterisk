@@ -7,7 +7,7 @@ import axios from 'axios';
 import AgentForm from '../components/agents/AgentForm';
 import payloads from './__payloads__/AgentEditorPage.json';
 vi.mock('axios');
-vi.mock('sonner',()=>({toast:{error:vi.fn(),success:vi.fn()}}));
+vi.mock('sonner',()=>({toast:{error:vi.fn(),success:vi.fn(),custom:vi.fn()}}));
 beforeEach(()=>{
     vi.clearAllMocks();
     vi.mocked(axios.get).mockImplementation(async path=>({data:String(path).endsWith('/yaml')?{content:'providers:\n  managed:\n    type: elevenlabs_agent\n    enabled: true\n'}:{tools:[],providers:[]}}));

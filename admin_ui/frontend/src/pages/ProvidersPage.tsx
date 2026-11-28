@@ -65,7 +65,7 @@ const providerTabs=[{id:'connection',label:'Connection'},{id:'models',label:'Mod
 function ProviderEditor({page,name,pills,backTo,children,...props}:React.ComponentProps<typeof Modal>&{page:boolean;name:string;pills:React.ReactNode;backTo:string}) {
  if(!props.isOpen)return null;
  if(!page)return <Modal {...props}>{children}</Modal>;
- return <section aria-label={String(props.title)}><SettingsPage back={{to:backTo,label:'Back to Providers'}} eyebrow="Provider settings" name={name} pills={pills} actions={<>{props.headerActions}<Button variant="secondary" disabled={props.busy} onClick={()=>props.onClose()}>Close settings</Button></>} onSave={()=>{}} tabs={providerTabs}>
+ return <section aria-label={String(props.title)}><SettingsPage back={{to:backTo,label:'Back to Providers'}} eyebrow="Provider settings" name={name} pills={pills} actions={props.headerActions} secondaryActions={<Button variant="secondary" disabled={props.busy} onClick={()=>props.onClose()}>Close settings</Button>} onSave={()=>{}} tabs={providerTabs}>
   {props.footer}{children}
  </SettingsPage></section>;
 }
@@ -1115,7 +1115,7 @@ const ProvidersPage: React.FC = () => {
             <TabStrip tabs={[{id:'full',label:'Full agents'},{id:'modular',label:'Modular providers'}]}/>
             <div className="flex flex-wrap items-center gap-2"><Field className="flex items-center gap-2 text-sm" label="Period" help="Call and latency totals use this period. Health always describes the last 24 hours."><Select aria-label="Period" value={period} onChange={event=>setPeriod(event.target.value)}><option value="7d">7d</option><option value="15d">15d</option><option value="30d">30d</option><option value="all">All</option></Select></Field></div>
             <ProviderOverview tab={activeTab} entries={scopedEntries} config={config} health={providerHealth} healthUnavailable={providerHealthUnavailable} summary={summary} summaryUnavailable={summaryUnavailable} cost={cost} costUnavailable={costUnavailable} onAttention={()=>setStatusFilter('attention')}/>
-            <div className="flex flex-wrap items-center gap-3">
+            <div id="provider-list" className="flex flex-wrap items-center gap-3 scroll-mt-4">
              <Field className="flex items-center gap-2 text-sm" label="Type" help="Filter the selected tab by full agents or component capability."><Select aria-label="Type" value={typeFilter} onChange={event=>setTypeFilter(event.target.value)}><option value="all">All</option><option value="full">Full agents</option><option value="stt">STT</option><option value="llm">LLM</option><option value="tts">TTS</option></Select></Field>
              <Field className="flex items-center gap-2 text-sm" label="Status" help="Enabled and disabled come from configuration. Failing includes degraded and error health in the last 24 hours."><Select aria-label="Status" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}><option value="all">All</option><option value="enabled">Enabled</option><option value="failing">Failing</option><option value="disabled">Disabled</option><option value="attention">Needs attention</option></Select></Field>
              <span className="text-sm text-muted-foreground">{shownEntries.length} providers<HelpTooltip content="Providers matching the current tab and filters."/></span>

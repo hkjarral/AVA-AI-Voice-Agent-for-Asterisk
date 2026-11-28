@@ -19,8 +19,8 @@ export function Field({ label, htmlFor, help, helpLink, helpLinkText, hint, erro
     const id = htmlFor ?? (isValidElement<ComponentProps<'input'>>(children) ? children.props.id : undefined) ?? generated;
     const hintId = hint ? id + '-hint' : undefined;
     const errorId = error ? id + '-error' : undefined;
-    return <div className={className ?? 'space-y-1.5'}>
-        <div className="flex items-center gap-1.5">
+    return <div className={className ?? 'space-y-2'}>
+        <div className="flex items-center gap-2">
             <label htmlFor={id} className="text-sm font-medium">{label}</label>
             {help && <HelpTooltip content={help} link={helpLink} linkText={helpLinkText}
                 ariaLabel={typeof label === 'string' ? 'Help for ' + label : 'Help for this field'} />}

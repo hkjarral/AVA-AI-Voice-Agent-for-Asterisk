@@ -98,7 +98,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
         });
     }
     return (
-        <div className="mx-auto max-w-7xl space-y-5">
+        <div className="space-y-5">
             {path === undefined && <><PageHeader
                 eyebrow="Core configuration"
                 title="Knowledge"

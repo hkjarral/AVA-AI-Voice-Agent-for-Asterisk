@@ -5,12 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import {toast} from 'sonner';
 import { ConfirmDialogProvider } from '../hooks/useConfirmDialog';
 import AgentEditorPage from './AgentEditorPage';
 import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
 
 vi.mock('axios');
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), custom: vi.fn() } }));
 beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/agents/sales'
@@ -50,13 +51,14 @@ it('opens the canonical edit route after creating and records a subsequent edit 
     fireEvent.change(provider.parentElement!,{target:{value:'provider:managed'}});
     fireEvent.keyDown(window,{key:'s',ctrlKey:true});
     await waitFor(()=>expect(router.state.location.pathname).toBe('/agents/front_desk/edit'));
-    expect(await screen.findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=31');
+    await waitFor(()=>expect(toast.custom).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('link',{name:'Recorded in Change History'})).toBeNull();
     await userEvent.click(screen.getByRole('button',{name:'Female'}));
     await userEvent.click(screen.getByRole('button',{name:'Reset'}));
     expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
     await userEvent.click(screen.getByRole('button',{name:'Female'}));
     await userEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    await waitFor(()=>expect(screen.getByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=32'));
+    await waitFor(()=>expect(toast.custom).toHaveBeenCalledTimes(2));
     expect(axios.post).toHaveBeenCalledTimes(1);
     expect(axios.patch).toHaveBeenCalledWith('/api/agents/front_desk',{avatar_preset:'female'});
 });

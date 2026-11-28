@@ -5,6 +5,7 @@ import { useTheme } from '../../hooks/useTheme';
 
 import { useAuth } from '../../auth/AuthContext';
 import { openAskAva } from '../assistant/AskAvaDrawer';
+import { NotificationsBell } from './NotificationsBell';
 
 const Header = ({onOpenNavigation, navigationOpen}: {onOpenNavigation?: () => void; navigationOpen?: boolean} = {}) => {
     const {capabilities,isAdmin} = useAuth();
@@ -48,7 +49,8 @@ const Header = ({onOpenNavigation, navigationOpen}: {onOpenNavigation?: () => vo
             </div>
 
             <div className="flex items-center gap-2">
-                {capabilities.includes('calls.read') && <button onClick={() => openAskAva()} className="rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-accent">Ask AVA</button>}
+                {capabilities.includes('config.read') && <NotificationsBell/>}
+                {capabilities.includes('calls.read') && <button onClick={() => openAskAva()} className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent">Ask AVA</button>}
                 <button
                     type="button"
                     onClick={cycleTheme}

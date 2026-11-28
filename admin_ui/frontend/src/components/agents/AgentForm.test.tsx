@@ -12,7 +12,7 @@ import AgentForm, { type Agent } from './AgentForm';
 
 const render = (ui: ReactElement) => testingRender(ui,{wrapper:MemoryRouter});
 vi.mock('axios');
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), custom: vi.fn() } }));
 const agent: Agent = {
     slug: 'sales', display_name: 'Sales', provider: 'managed', voice: 'keep-this-voice',
     prompt: 'Keep the prompt', is_active: 1, is_default: 1, is_operator_managed: 0,

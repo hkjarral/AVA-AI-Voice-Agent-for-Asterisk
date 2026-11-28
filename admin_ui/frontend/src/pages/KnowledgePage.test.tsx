@@ -43,6 +43,11 @@ beforeEach(() => {
     });
 });
 describe('Knowledge workspace', () => {
+    it('uses the shared shell width without a nested page maximum', async () => {
+        const view = mount();
+        await screen.findByRole('heading', {name:'Knowledge'});
+        expect(view.container.querySelector('.max-w-7xl')).toBeNull();
+    });
     it('saves a reviewed note through If-Match, preserving unedited front matter', async () => {
         vi.mocked(axios.put).mockResolvedValue({ data: { revision: 7, sha256: hash } });
         mount();

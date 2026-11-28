@@ -8,6 +8,7 @@ import { MemoryRouter, Routes, Route, useNavigate, Link } from 'react-router-dom
 import axios from 'axios';
 import { SetupGuard } from '../../App';
 import { RoutedPageBoundary } from './RoutedPageBoundary';
+import AppShell from './AppShell';
 vi.mock('axios');
 vi.mock('../../auth/AuthContext', async () => ({
     ...(await vi.importActual<object>('../../auth/AuthContext')),
@@ -43,6 +44,11 @@ const view = (start = '/') =>
     );
 beforeEach(() => {
     vi.mocked(axios.get).mockReset();
+});
+it.each(['/', '/history'])('gives %s the same full-width page container', path => {
+    const view = render(<MemoryRouter initialEntries={[path]}><AppShell><p data-testid="width-fixture">Page</p></AppShell></MemoryRouter>);
+    expect(screen.getByTestId('width-fixture').parentElement).toHaveClass('mx-auto', 'w-full', 'max-w-[1800px]');
+    view.unmount();
 });
 it('keeps the same shell usable while the initial setup probe hangs, including Back', async () => {
     vi.mocked(axios.get).mockReturnValue(new Promise(() => {}));

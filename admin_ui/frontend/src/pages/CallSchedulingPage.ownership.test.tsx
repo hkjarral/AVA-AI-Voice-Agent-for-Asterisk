@@ -64,6 +64,23 @@ const select = (id: string) => fireEvent.click(screen.getByRole('button', { name
 const latestSignal = (id: string) => vi.mocked(axios.get).mock.calls.filter(([url]) => url === `/api/outbound/campaigns/${id}/leads`).slice(-1)[0]?.[1]?.signal;
 const flush = async (work: () => void) => act(async () => { work(); });
 
+describe('stable scheduling header clocks', () => {
+    it.each([[13, '01:11:43 PM'], [11, '11:11:43 AM']])('reserves clock width at hour %s without sharing the title or action rows', async (hour, clock) => {
+        vi.mocked(Date.now).mockReturnValue(Date.UTC(2026, 10, 12, Number(hour), 11, 43));
+        render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
+        await screen.findByText('Synthetic lead A');
+        const clocks=screen.getByLabelText('Scheduling clocks');
+        const values=within(clocks).getAllByText(String(clock));
+        expect(values).toHaveLength(2);
+        for(const value of values) expect(value).toHaveClass('tabular-nums','min-w-[11ch]','inline-block');
+        const title=screen.getByRole('heading',{name:'Call Scheduling'});
+        const actions=screen.getByLabelText('Scheduling actions');
+        expect(title.parentElement?.parentElement).not.toContainElement(actions);
+        expect(actions).not.toContainElement(clocks);
+        expect(title.parentElement?.parentElement).not.toContainElement(clocks);
+    });
+});
+
 describe('campaign lead query ownership', () => {
     it('hides old rows immediately and ignores a late A success after B is ready', async () => {
         const oldA = deferred<Reply>();

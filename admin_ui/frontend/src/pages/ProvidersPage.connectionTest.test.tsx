@@ -10,7 +10,7 @@ import ProvidersPage from './ProvidersPage';
 
 const mocks = vi.hoisted(() => ({ config: {} as any, load: vi.fn() }));
 vi.mock('axios');
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn().mockResolvedValue(true) }) }));
 vi.mock('../hooks/useRestartRequired', () => ({ useRestartRequired: () => ({ restartRequired: false, refetch: vi.fn() }) }));
 vi.mock('../utils/configCache', () => ({ getCachedConfig: () => ({ config: mocks.config, yamlError: null }), loadConfigYaml: mocks.load }));

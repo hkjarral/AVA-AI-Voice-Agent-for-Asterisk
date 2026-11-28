@@ -26,7 +26,7 @@ export function DataTable<T extends object>({ columns, rows, onRowClick, rowKey,
     return <div className="overflow-x-auto"><table className="w-full border-collapse text-sm">
         {caption && <caption className="sr-only">{caption}</caption>}
         <thead><tr>{columns.map(c => <th key={c.key} scope="col"
-            className={'border-b px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground ' + alignment[c.align ?? 'left']}>
+            className={'border-b px-4 py-2 text-xs font-semibold text-muted-foreground ' + alignment[c.align ?? 'left']}>
             {c.header}</th>)}</tr></thead>
         <tbody>{rows.map((row, i) => <tr key={rowKey ? rowKey(row) : i} tabIndex={onRowClick ? 0 : undefined}
             className={onRowClick ? 'cursor-pointer hover:bg-surface-2 ' + focusRing : undefined}
@@ -38,7 +38,7 @@ export function DataTable<T extends object>({ columns, rows, onRowClick, rowKey,
                     onRowClick(row);
                 }
             })}>
-            {columns.map(c => <td key={c.key} className={'border-b px-4 py-2.5 ' + alignment[c.align ?? 'left']}>
+            {columns.map(c => <td key={c.key} className={'border-b px-4 py-3 tabular-nums ' + alignment[c.align ?? 'left']}>
                 {c.render ? c.render(row) : String(row[c.key as keyof T] ?? '')}
             </td>)}
         </tr>)}</tbody>

@@ -60,7 +60,7 @@ export const FullscreenPanel = ({ title, titleNode, headerRight, children, class
                 {headerRight}
                 <button
                     onClick={() => setIsFullscreen(!isFullscreen)}
-                    className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                    className="p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
                     aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                     title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                 >

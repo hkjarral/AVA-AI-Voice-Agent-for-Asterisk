@@ -537,6 +537,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
                     )
                 }
                 onSave={() => void form.save()}
+                savedResult={isNew ? form.lastResult : undefined}
                 saving={saving || readingImage}
                 tabs={sections}
                 actions={

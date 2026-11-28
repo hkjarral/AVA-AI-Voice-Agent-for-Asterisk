@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dashboard and call history now remember each account’s periods, with a populated-period fallback on the Dashboard, aligned summary cards, a shared hang-up quality view, retained custom filters and a compact privacy strip. Provider cards show measured reply latency and explicit rate availability, scheduling clocks keep a stable header, and a notifications bell surfaces notices and updates. Settings saves use dismissible Change History toasts; wider pages and consistent shared typography preserve editing guards and existing controls.
+
 - Nested operator controls now provide contextual help while preserving existing styling, label associations and permissions.
 
 - AVA Bot exposes a read-only UTC-day summary of chat activity, approval usage, connection and license state without account identifiers or message content.

@@ -16,7 +16,6 @@ import {
     CheckCircle,
     ArrowRightLeft,
     PhoneOff,
-    BarChart3,
     Search,
     ShieldCheck,
     SlidersHorizontal,
@@ -29,12 +28,15 @@ import { CallNotesPanel } from '../components/calls/CallNotesPanel';
 import { CallRecordingPlayer } from '../components/calls/CallRecordingPlayer';
 import { PageHeader } from '../components/ui/PageHeader';
 import { CardRow } from '../components/shell/CardRow';
+import { conversationQualityCard } from '../components/calls/ConversationQualityCard';
+import { PeriodChips } from '../components/shell/PeriodChips';
+import { useUiPreferences } from '../lib/uiPreferences';
 import { TabStrip } from '../components/shell/TabStrip';
 import HelpTooltip from '../components/ui/HelpTooltip';
 import { EmptyState } from '../components/ui/EmptyState';
 
-import { IconButton } from '../components/ui/IconButton';
 import { FullscreenPanel } from '../components/ui/FullscreenPanel';
+import { IconButton } from '../components/ui/IconButton';
 import { usePendingAction } from '../hooks/usePendingAction';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -349,6 +351,9 @@ const RoutingBadge = ({ method }: { method: string | null }) => {
 
 const CallHistoryPage = () => {
     const { isAdmin, capabilities, user } = useAuth();
+    const displayPreferences = useUiPreferences();
+    const periodTouched = useRef(false);
+    const preferenceApplied = useRef<string | null>(null);
     const canContent = capabilities.includes('calls.content');
     const canConfig = capabilities.includes('config.read');
     const { confirm } = useConfirmDialog();
@@ -361,8 +366,9 @@ const CallHistoryPage = () => {
     const [selectedCall, setSelectedCall] = useState<CallRecordDetail | null>(null);
     const [selectedCallLoading, setSelectedCallLoading] = useState(false);
     const [period, setPeriod] = useState<HistoryPeriod>(() =>
-        dashboardHistoryFilters(location.search).start_date ? '24h' : 'all'
+        'all'
     );
+    const [customRange,setCustomRange] = useState(()=>Boolean(dashboardHistoryFilters(location.search).start_date || dashboardHistoryFilters(location.search).end_date));
     const [clockNow, setClockNow] = useState(Date.now());
     useEffect(() => {
         const timer = setInterval(() => setClockNow(Date.now()), 1000);
@@ -378,7 +384,6 @@ const CallHistoryPage = () => {
         transcriptAvailable && new URLSearchParams(location.search).get('tab') === 'transcript'
             ? 'transcript'
             : 'details';
-    const [showStats, setShowStats] = useState(true);
     const detailRequest = useRef<AbortController | null>(null);
     useEffect(() => () => detailRequest.current?.abort(), []);
     const callDetailsDialogRef = useRef<HTMLDivElement>(null);
@@ -399,9 +404,11 @@ const CallHistoryPage = () => {
     const incomingFilters = JSON.stringify(dashboardHistoryFilters(location.search));
     useEffect(() => {
         const next = JSON.parse(incomingFilters) as CallHistoryFilters;
-        if (next.outcomes.length) {
+        if (next.outcomes.length || next.start_date || next.end_date) {
             setFilters(next);
-            setPeriod(next.start_date ? '24h' : 'all');
+            setPeriod('all');
+            setCustomRange(Boolean(next.start_date || next.end_date));
+            if(next.start_date || next.end_date)periodTouched.current=true;
             setShowFilters(true);
             setPage(1);
         }
@@ -522,20 +529,36 @@ const CallHistoryPage = () => {
         { enabled: Boolean(modalCall) }
     );
     const callDetails = detailsQuery.data;
-    const choosePeriod = (value: HistoryPeriod) => {
+    const applyPeriod = useCallback((value: HistoryPeriod) => {
         setPeriod(value);
+        setCustomRange(value === '24h');
         const end = new Date();
-        updateFilters(
-            value === 'all'
-                ? { start_date: '', end_date: '' }
-                : {
-                      start_date: new Date(
-                          end.getTime() - (value === '24h' ? 1 : Number(value.slice(0, -1))) * 86400000
-                      ).toISOString(),
-                      end_date: end.toISOString(),
-                  }
-        );
+        updateFilters(value === 'all' ? {start_date:'',end_date:''} : {
+            start_date:new Date(end.getTime()-(value === '24h' ? 1 : Number(value.slice(0,-1)))*86400000).toISOString(),
+            end_date:end.toISOString(),
+        });
+    },[updateFilters]);
+    const choosePeriod = (value: HistoryPeriod) => {
+        periodTouched.current=true;
+        applyPeriod(value);
+        if(value!=='24h')void displayPreferences.save({history:{period:value}});
     };
+    const editDate = (patch:Pick<Partial<CallHistoryFilters>,'start_date'|'end_date'>) => {
+        periodTouched.current=true;
+        setPeriod('all'); // Explicit dates own the B6 range; no rolling-period clamp.
+        setCustomRange(true);
+        updateFilters(patch);
+    };
+    useEffect(()=>{
+        const account=user?.username??'';
+        if(displayPreferences.loading || preferenceApplied.current===account)return;
+        preferenceApplied.current=account;
+        const incoming=dashboardHistoryFilters(location.search);
+        if(periodTouched.current || incoming.start_date || incoming.end_date)return;
+        const stored=displayPreferences.preferences.history?.period;
+        if(stored)applyPeriod(stored);
+    },[displayPreferences.loading,displayPreferences.preferences.history?.period,user?.username,location.search,applyPeriod]);
+
 
     const loading = list.loading;
     const serverMessage = (list.error as { response?: { data?: { detail?: unknown } } } | undefined)
@@ -771,15 +794,22 @@ const CallHistoryPage = () => {
         clearTranscriptSearch();
         setFilters(EMPTY_FILTERS);
         setPeriod('all');
+        setCustomRange(false);
+        periodTouched.current=true;
+        void displayPreferences.save({history:{period:'all'}});
         setPage(1);
     };
 
     return (
-        <div className="space-y-6">
+        <div className="space-y-6 tabular-nums">
             {/* Header */}
             <PageHeader
                 title="Call History"
-                description={`${summary?.total.count ?? total} recorded calls · ${period === '24h' ? 'Last 24 hours' : period === 'all' ? 'All time' : 'Last ' + period} · ${summary?.generated_at ? 'Last updated ' + Math.max(0, Math.floor((clockNow - Date.parse(summary.generated_at)) / 1000)) + 's ago · ' : ''}Full numbers shown to accounts with call-content access`}
+                description={<span className="inline-flex flex-wrap items-center gap-2 tabular-nums">
+                    <span>{`${(summary?.total.count ?? total).toLocaleString()} recorded calls · ${customRange ? 'custom range' : period === 'all' ? 'All time' : 'Last ' + period} · ${summary?.generated_at ? 'Last updated ' + Math.max(0, Math.floor((clockNow - Date.parse(summary.generated_at)) / 1000)) + 's ago' : 'Last updated unavailable'}`}</span>
+                    <button type="button" onClick={()=>{fetchCalls();fetchStats();}} className="rounded p-1 hover:bg-muted" aria-label="Refresh" title="Refresh"><RefreshCw className="h-4 w-4"/></button>
+                    <span>· Full numbers shown to accounts with call-content access</span>
+                </span>}
                 actions={
                     isAdmin && (
                         <details className="relative">
@@ -794,206 +824,8 @@ const CallHistoryPage = () => {
                     )
                 }
             />
-            <div className="flex flex-wrap items-center gap-2" aria-label="Call history filters">
-                <div className="flex flex-wrap items-center gap-2">
-                    {canContent && (
-                        <>
-                            <div className="relative">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                                <HelpTooltip
-                                    content="Search recorded transcripts and call notes. Requires call-content access."
-                                    ariaLabel="Transcript and notes search help"
-                                />
-                                <TextInput
-                                    type="text"
-                                    value={transcriptSearchInput}
-                                    onChange={e => handleTranscriptSearchChange(e.target.value)}
-                                    placeholder="Search transcripts and notes..."
-                                    aria-label="Search transcripts"
-                                    className="pl-9 pr-8 w-56 focus:outline-none focus:ring-1 focus:ring-ring"
-                                />
-                                {transcriptSearchInput && (
-                                    <button
-                                        onClick={clearTranscriptSearch}
-                                        aria-label="Clear transcript search"
-                                        title="Clear transcript search"
-                                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                                    >
-                                        <X className="w-4 h-4" />
-                                    </button>
-                                )}
-                            </div>
-                        </>
-                    )}
-                    <button
-                        onClick={() => setShowStats(!showStats)}
-                        className={`p-2 rounded-lg border transition-colors ${showStats ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-                        aria-label="Toggle Stats"
-                        title="Toggle Stats"
-                    >
-                        <BarChart3 className="w-5 h-5" />
-                    </button>
-                    <button
-                        onClick={() => {
-                            fetchCalls();
-                            fetchStats();
-                        }}
-                        className="p-2 rounded-lg border hover:bg-muted"
-                        aria-label="Refresh"
-                        title="Refresh"
-                    >
-                        <RefreshCw className="w-5 h-5" />
-                    </button>
-                    <div className="relative">
-                        <button
-                            onClick={() => setShowFilters(!showFilters)}
-                            className={`p-2 rounded-lg border transition-colors ${showFilters || hasActiveFilters ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-                            aria-label="Filters"
-                            title="Filters"
-                        >
-                            <Filter className="w-4 h-4" /> More filters ▾
-                        </button>
-                        {hasActiveFilters && (
-                            <span className="absolute -top-1 -right-1 w-3 h-3 bg-red-500 rounded-full" />
-                        )}
-                    </div>
-                </div>
-            </div>
-
-            <div className="flex flex-wrap items-start gap-4">
-                {' '}
-                <div>
-                    <Field label="Agent" help="Filter recorded calls by agent.">
-                        <Select
-                            value={filters.context_name}
-                            onChange={e => updateFilters({ context_name: e.target.value })}
-                            className="mt-1"
-                        >
-                            <option value="">All</option>
-                            {filterOptions?.contexts.map(c => (
-                                <option key={c} value={c}>
-                                    {agentNames[c] || c}
-                                </option>
-                            ))}
-                        </Select>
-                    </Field>
-                </div>
-                <div className="col-span-2">
-                    <div className="flex items-center justify-between gap-2">
-                        <span id="outcome-filter-label" className="text-sm text-muted-foreground">
-                            Outcome
-                        </span>
-                        <div
-                            role="group"
-                            aria-label="Outcome filter mode"
-                            className="flex overflow-hidden rounded-md border text-xs"
-                        >
-                            {(['include', 'exclude'] as const).map(mode => (
-                                <span key={mode} className="inline-flex items-center">
-                                    <button
-                                        type="button"
-                                        aria-pressed={filters.outcome_mode === mode}
-                                        onClick={() => updateFilters({ outcome_mode: mode })}
-                                        className={`px-2 py-0.5 ${filters.outcome_mode === mode ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-                                        title={
-                                            mode === 'include'
-                                                ? 'Show only the selected outcomes'
-                                                : 'Hide the selected outcomes'
-                                        }
-                                    >
-                                        {mode === 'include' ? 'Only' : 'Hide'}
-                                    </button>
-                                    <HelpTooltip
-                                        content={
-                                            mode === 'include'
-                                                ? 'Show only the selected outcomes.'
-                                                : 'Hide the selected outcomes.'
-                                        }
-                                        ariaLabel={`${mode} outcome help`}
-                                    />
-                                </span>
-                            ))}
-                        </div>
-                    </div>
-                    <div
-                        role="group"
-                        aria-labelledby="outcome-filter-label"
-                        className="mt-1 flex flex-wrap gap-2"
-                    >
-                        {filterOptions?.outcomes.length ? (
-                            filterOptions.outcomes.map(o => (
-                                <label
-                                    key={o}
-                                    className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs capitalize ${filters.outcomes.includes(o) ? (filters.outcome_mode === 'exclude' ? 'border-red-500/50 bg-red-500/10 line-through' : 'border-primary bg-primary/10') : 'hover:bg-muted'}`}
-                                >
-                                    <Toggle
-                                        role="checkbox"
-                                        className="sr-only"
-                                        checked={filters.outcomes.includes(o)}
-                                        onChange={() => toggleOutcome(o)}
-                                    />
-                                    <OutcomeIcon outcome={o} />
-                                    {outcomeLabel(o)}
-                                    <HelpTooltip
-                                        content={`Select ${outcomeLabel(o)} calls for the outcome filter.`}
-                                        ariaLabel={`${outcomeLabel(o)} filter help`}
-                                    />
-                                </label>
-                            ))
-                        ) : (
-                            <span className="text-xs text-muted-foreground">
-                                No outcomes recorded yet
-                            </span>
-                        )}
-                    </div>
-                </div>
-                <button onClick={clearFilters} className="rounded-md border px-3 py-2 text-sm">
-                    Clear
-                </button>
-            </div>
-            {redactionPolicy && (
-                <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex gap-3">
-                        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-blue-500" />
-                        <div>
-                            <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                                <span>
-                                    Tool history privacy:{' '}
-                                    {REDACTION_MODE_LABELS[redactionPolicy.configured_mode] ||
-                                        redactionPolicy.configured_mode}
-                                </span>
-                                {redactionPolicy.pending_restart === true && (
-                                    <span className="rounded bg-amber-500/15 px-2 py-0.5 text-xs text-amber-600 dark:text-amber-400">
-                                        AI Engine restart pending
-                                    </span>
-                                )}
-                                {!redactionPolicy.configured_value_valid && (
-                                    <span className="rounded bg-red-500/15 px-2 py-0.5 text-xs text-red-600 dark:text-red-400">
-                                        Invalid setting; strict fallback
-                                    </span>
-                                )}
-                            </div>
-                            <p className="mt-1 text-xs text-muted-foreground">
-                                {redactionPolicy.modes[redactionPolicy.configured_mode]} Changes
-                                affect future tool executions only; historical redactions cannot be
-                                reversed.
-                            </p>
-                        </div>
-                    </div>
-                    <button
-                        type="button"
-                        onClick={() => navigate('/env?section=call-history#system')}
-                        className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-muted"
-                    >
-                        <SlidersHorizontal className="h-4 w-4" />
-                        Configure redaction
-                    </button>
-                </div>
-            )}
-
             {/* Summary values are supplied by the call summary API; missing measurements stay explicit. */}
-            {showStats && (
-                <FullscreenPanel title="Call summary">
+            <div aria-label="Call history summary">
                     <CardRow
                         cards={[
                             {
@@ -1007,25 +839,7 @@ const CallHistoryPage = () => {
                                         help: 'Calls in the current filtered range.',
                                     },
                                 ],
-                                action: (
-                                    <Field
-                                        label="Period"
-                                        help="Choose the time range. It changes all four cards and the call list."
-                                    >
-                                        <Select
-                                            value={period === '24h' ? '24h' : period}
-                                            onChange={event =>
-                                                choosePeriod(event.target.value as HistoryPeriod)
-                                            }
-                                        >
-                                            <option value="24h">Last 24h</option>
-                                            <option value="all">All</option>
-                                            <option value="7d">7d</option>
-                                            <option value="15d">15d</option>
-                                            <option value="30d">30d</option>
-                                        </Select>
-                                    </Field>
-                                ),
+                                action: <PeriodChips<HistoryPeriod|'custom'> label="History period" value={customRange?'custom':period} options={[{value:'all',label:'All'},{value:'7d',label:'7d'},{value:'15d',label:'15d'},{value:'30d',label:'30d'}]} onChange={value=>{if(value!=='custom')choosePeriod(value);}} help="Choose the time range for all four cards and the call list. Remembered for your account; manual dates and Last 24h are in More filters."/>,
                                 content: (
                                     <div
                                         className="mt-3 grid h-16 w-full min-w-0 max-w-full auto-cols-fr grid-flow-col items-end gap-px"
@@ -1101,7 +915,7 @@ const CallHistoryPage = () => {
                                 ].map(([label, outcome, count]) => (
                                     <span key={label} className="inline-flex items-center gap-1">
                                         <button
-                                            className="rounded-full border px-2 py-1 text-xs"
+                                            className="rounded-full border px-2 py-1 text-xs tabular-nums"
                                             onClick={() =>
                                                 updateFilters({
                                                     outcomes:
@@ -1130,10 +944,7 @@ const CallHistoryPage = () => {
                                     </span>
                                 )),
                             },
-                            {
-                                id: 'quality',
-                                label: 'Conversation quality',
-                                help: 'Measured conversation quality; unavailable measures are left blank.',
+                            conversationQualityCard({
                                 figures: [
                                     {
                                         value: summary?.quality.median_turns ?? '—',
@@ -1156,35 +967,10 @@ const CallHistoryPage = () => {
                                         help: 'Typical times per call the caller spoke over AVA (median).',
                                     },
                                 ],
-                                content: (
-                                    <div className="mt-3 text-xs">
-                                        <span>
-                                            Caller or network hung up: {summary?.quality.caller_hangups ?? '—'}{' '}
-                                            · AVA hung up: {summary?.quality.agent_hangups ?? '—'} ·
-                                            Unknown: {summary?.quality.unknown_hangups ?? '—'}
-                                        </span>
-                                        <HelpTooltip
-                                            content="Who ended the call: the caller or AVA."
-                                            ariaLabel="Hang-up split help"
-                                        />
-                                        <div className="mt-2 flex h-2 overflow-hidden rounded bg-muted">
-                                            <div
-                                                className="bg-primary"
-                                                style={{
-                                                    width: `${summary?.total.count ? (100 * summary.quality.caller_hangups) / summary.total.count : 0}%`,
-                                                }}
-                                            />
-                                            <div
-                                                className="bg-primary/40"
-                                                style={{
-                                                    width: `${summary?.total.count ? (100 * summary.quality.agent_hangups) / summary.total.count : 0}%`,
-                                                }}
-                                            />
-                                        </div>
-                                    </div>
-                                ),
-                                note: 'caller spoke over AVA',
-                            },
+                                endedBy: summary?.quality ? {caller: summary.quality.caller_hangups, ava: summary.quality.agent_hangups, unknown: summary.quality.unknown_hangups} : null,
+                                unavailable: summary?.quality ? undefined : 'Hang-up data unavailable',
+                                footnote: 'Interruptions count when the caller spoke over AVA.',
+                            }),
                             {
                                 id: 'tools',
                                 label: 'Tool usage',
@@ -1236,12 +1022,77 @@ const CallHistoryPage = () => {
                             </button>
                         </p>
                     )}
-                </FullscreenPanel>
-            )}
+            </div>
+
+            {displayPreferences.error && <p role="status" className="text-sm text-muted-foreground">{displayPreferences.error} <button type="button" className="underline" onClick={displayPreferences.retry}>Retry display preferences</button></p>}
+            <div className="flex flex-wrap items-center gap-2" aria-label="Call history filters">
+                <div className="flex flex-wrap items-center gap-2">
+                    {canContent && (
+                        <>
+                            <div className="relative">
+                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                                <HelpTooltip
+                                    content="Search recorded transcripts and call notes. Requires call-content access."
+                                    ariaLabel="Transcript and notes search help"
+                                />
+                                <TextInput
+                                    type="text"
+                                    value={transcriptSearchInput}
+                                    onChange={e => handleTranscriptSearchChange(e.target.value)}
+                                    placeholder="Search transcripts and notes..."
+                                    aria-label="Search transcripts"
+                                    className="pl-9 pr-8 w-56 focus:outline-none focus:ring-1 focus:ring-ring"
+                                />
+                                {transcriptSearchInput && (
+                                    <button
+                                        onClick={clearTranscriptSearch}
+                                        aria-label="Clear transcript search"
+                                        title="Clear transcript search"
+                                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                                    >
+                                        <X className="w-4 h-4" />
+                                    </button>
+                                )}
+                            </div>
+                        </>
+                    )}
+                    <Field label="Outcome" help="Show only one recorded outcome; More filters retains multiple outcomes and Only/Hide.">
+                        <Select aria-label="Outcome" value={filters.outcomes.length && (filters.outcome_mode === 'exclude' || filters.outcomes.length > 1) ? '__advanced' : filters.outcomes[0] ?? ''} onChange={event=>updateFilters({outcomes:event.target.value?[event.target.value]:[],outcome_mode:'include'})}>
+                            <option value="">All outcomes</option>
+                            {filters.outcomes.length>0 && (filters.outcome_mode==='exclude'||filters.outcomes.length>1) && <option value="__advanced" disabled>{filters.outcome_mode==='exclude'?'Hide selected outcomes':'Multiple outcomes'}</option>}
+                            {filterOptions?.outcomes.map(outcome=><option key={outcome} value={outcome}>{outcomeLabel(outcome)}</option>)}
+                        </Select>
+                    </Field>
+                    <Field label="Agent" help="Filter recorded calls by agent.">
+                        <Select aria-label="Agent" value={filters.context_name} onChange={event=>updateFilters({context_name:event.target.value})}>
+                            <option value="">All agents</option>
+                            {filterOptions?.contexts.map(agent=><option key={agent} value={agent}>{agentNames[agent]||agent}</option>)}
+                        </Select>
+                    </Field>
+                    <div className="relative">
+                        <button
+                            onClick={() => setShowFilters(!showFilters)}
+                            className={`p-2 rounded-lg border transition-colors ${showFilters || hasActiveFilters ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
+                            aria-label="Filters"
+                            aria-expanded={showFilters}
+                            aria-controls="call-history-more-filters"
+                            title="Filters"
+                        >
+                            <Filter className="w-4 h-4" /> More filters ▾
+                        </button>
+                        {hasActiveFilters && (
+                            <span className="absolute -top-1 -right-1 w-3 h-3 bg-red-500 rounded-full" />
+                        )}
+                    </div>
+                </div>
+            </div>
 
             {/* Filters Panel */}
             {showFilters && (
-                <div className="bg-card border rounded-lg p-4">
+                <div id="call-history-more-filters" aria-label="More call history filters" className="bg-card border rounded-lg p-4">
+                    <p className="mb-4 text-xs text-muted-foreground">Date range follows the period chosen on the Total calls card. Manual dates or Last 24h use a custom range.</p>
+                    <div className="mb-4 inline-flex items-center gap-2"><button type="button" aria-pressed={customRange&&period==='24h'} onClick={()=>choosePeriod('24h')} className="rounded-md border px-3 py-2 text-sm tabular-nums">Last 24h</button><HelpTooltip content="Use the exact rolling last 24 hours for all four cards and the list. This custom range does not replace your saved main period." ariaLabel="Last 24h help"/></div>
+
                     <div className="flex items-center justify-between mb-4">
                         <h3 className="font-semibold">Filters</h3>
                         {hasActiveFilters && (
@@ -1253,7 +1104,77 @@ const CallHistoryPage = () => {
                             </button>
                         )}
                     </div>
-                    <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                <div className="col-span-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <span id="outcome-filter-label" className="text-sm text-muted-foreground">
+                            Outcome
+                        </span>
+                        <div
+                            role="group"
+                            aria-label="Outcome filter mode"
+                            className="flex overflow-hidden rounded-md border text-xs"
+                        >
+                            {(['include', 'exclude'] as const).map(mode => (
+                                <span key={mode} className="inline-flex items-center">
+                                    <button
+                                        type="button"
+                                        aria-pressed={filters.outcome_mode === mode}
+                                        onClick={() => updateFilters({ outcome_mode: mode })}
+                                        className={`px-2 py-0.5 ${filters.outcome_mode === mode ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
+                                        title={
+                                            mode === 'include'
+                                                ? 'Show only the selected outcomes'
+                                                : 'Hide the selected outcomes'
+                                        }
+                                    >
+                                        {mode === 'include' ? 'Only' : 'Hide'}
+                                    </button>
+                                    <HelpTooltip
+                                        content={
+                                            mode === 'include'
+                                                ? 'Show only the selected outcomes.'
+                                                : 'Hide the selected outcomes.'
+                                        }
+                                        ariaLabel={`${mode} outcome help`}
+                                    />
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                    <div
+                        role="group"
+                        aria-labelledby="outcome-filter-label"
+                        className="mt-1 flex flex-wrap gap-2"
+                    >
+                        {filterOptions?.outcomes.length ? (
+                            filterOptions.outcomes.map(o => (
+                                <label
+                                    key={o}
+                                    className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs capitalize ${filters.outcomes.includes(o) ? (filters.outcome_mode === 'exclude' ? 'border-red-500/50 bg-red-500/10 line-through' : 'border-primary bg-primary/10') : 'hover:bg-muted'}`}
+                                >
+                                    <Toggle
+                                        role="checkbox"
+                                        className="sr-only"
+                                        checked={filters.outcomes.includes(o)}
+                                        onChange={() => toggleOutcome(o)}
+                                    />
+                                    <OutcomeIcon outcome={o} />
+                                    {outcomeLabel(o)}
+                                    <HelpTooltip
+                                        content={`Select ${outcomeLabel(o)} calls for the outcome filter.`}
+                                        ariaLabel={`${outcomeLabel(o)} filter help`}
+                                    />
+                                </label>
+                            ))
+                        ) : (
+                            <span className="text-xs text-muted-foreground">
+                                No outcomes recorded yet
+                            </span>
+                        )}
+                    </div>
+                </div>
+                <button onClick={clearFilters} className="mt-4 rounded-md border px-3 py-2 text-sm">Clear</button>
+                    <div className="mt-4 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
                         {canContent && (
                             <>
                                 <div>
@@ -1387,7 +1308,7 @@ const CallHistoryPage = () => {
                                 <TextInput
                                     type="date"
                                     value={filters.start_date.slice(0, 10)}
-                                    onChange={e => updateFilters({ start_date: e.target.value })}
+                                    onChange={e => editDate({ start_date: e.target.value })}
                                     className="mt-1"
                                 />
                             </Field>
@@ -1400,7 +1321,7 @@ const CallHistoryPage = () => {
                                 <TextInput
                                     type="date"
                                     value={filters.end_date.slice(0, 10)}
-                                    onChange={e => updateFilters({ end_date: e.target.value })}
+                                    onChange={e => editDate({ end_date: e.target.value })}
                                     className="mt-1"
                                 />
                             </Field>
@@ -1456,6 +1377,48 @@ const CallHistoryPage = () => {
                     </div>
                 </div>
             )}
+
+            {redactionPolicy && (
+                <div aria-label="Tool history privacy" className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-muted/20 px-4 py-3">
+                    <div className="flex flex-1 flex-wrap items-center gap-2">
+                        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-blue-500" />
+                        <div className="flex flex-1 flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                                <span>
+                                    Tool history privacy:{' '}
+                                    {REDACTION_MODE_LABELS[redactionPolicy.configured_mode] ||
+                                        redactionPolicy.configured_mode}
+                                </span>
+                                {redactionPolicy.pending_restart === true && (
+                                    <span className="rounded bg-amber-500/15 px-2 py-0.5 text-xs text-amber-600 dark:text-amber-400">
+                                        AI Engine restart pending
+                                    </span>
+                                )}
+                                {!redactionPolicy.configured_value_valid && (
+                                    <span className="rounded bg-red-500/15 px-2 py-0.5 text-xs text-red-600 dark:text-red-400">
+                                        Invalid setting; strict fallback
+                                    </span>
+                                )}
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                                {redactionPolicy.modes[redactionPolicy.configured_mode]} Changes
+                                affect future tool executions only; historical redactions cannot be
+                                reversed.
+                            </p>
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => navigate('/env?section=call-history#system')}
+                        className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-muted"
+                    >
+                        <SlidersHorizontal className="h-4 w-4" />
+                        Configure redaction
+                    </button>
+                </div>
+            )}
+
+
 
             {/* Error State */}
             {error && (
@@ -1620,7 +1583,7 @@ const CallHistoryPage = () => {
 
                     {/* Pagination */}
                     <div className="flex items-center justify-between">
-                        <div className="text-sm text-muted-foreground">
+                        <div className="text-sm text-muted-foreground tabular-nums">
                             Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)}{' '}
                             of {total}
                         </div>
@@ -1633,7 +1596,7 @@ const CallHistoryPage = () => {
                                 disabled={page === 1}
                                 className="p-2 rounded-lg border hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed"
                             />
-                            <span className="text-sm">
+                            <span className="text-sm tabular-nums">
                                 Page {page} of {totalPages}
                             </span>
                             <IconButton
@@ -1663,7 +1626,7 @@ const CallHistoryPage = () => {
                         {/* Modal Header */}
                         <div className="flex items-center justify-between p-4 border-b">
                             <div>
-                                <h2 id="call-details-title" className="text-xl font-bold">
+                                <h2 id="call-details-title" className="text-xl font-semibold">
                                     Call Details
                                 </h2>
                                 <p className="text-sm text-muted-foreground">{modalCall.call_id}</p>
@@ -2109,7 +2072,7 @@ const CallHistoryPage = () => {
                                                                             {key}
                                                                         </span>
                                                                         <span
-                                                                            className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                                                            className={`rounded px-1.5 py-0.5 text-[11px] ${
                                                                                 update
                                                                                     ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
                                                                                     : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'

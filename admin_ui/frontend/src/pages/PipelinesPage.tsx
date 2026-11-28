@@ -710,7 +710,10 @@ const PipelinesPage = () => {
             }}><SettingsPage
                 back={{to:'/pipelines',label:'Back to pipelines'}} eyebrow="Pipeline settings" name={isNewPipeline ? 'Add Pipeline' : editingPipeline}
                 onSave={()=>void form.save()} tabs={[{id:'general',label:'General'},{id:'language-model',label:'Language model'},{id:'speech-playback',label:'Speech & playback'}]}
-                actions={<div className="flex flex-wrap items-center gap-2">{isNewPipeline ? <><Button loading={form.saving} onClick={()=>void form.save()}>Create pipeline</Button>{form.error instanceof Error && <p role="alert">{form.error.message}</p>}</> : <SaveBar dirty={form.dirty} saving={form.saving} lastResult={form.lastResult} error={form.error} applyHint="Applies to new calls" onReset={()=>form.reset()} onSave={()=>void form.save()}/>}<Button variant="secondary" onClick={()=>void closeEditor()}>Cancel</Button></div>}
+                savedResult={isNewPipeline ? form.lastResult : undefined}
+                saving={form.saving}
+                actions={<div className="flex flex-wrap items-center gap-2">{isNewPipeline ? <><Button loading={form.saving} onClick={()=>void form.save()}>Create pipeline</Button>{form.error instanceof Error && <p role="alert">{form.error.message}</p>}</> : <SaveBar dirty={form.dirty} saving={form.saving} lastResult={form.lastResult} error={form.error} applyHint="Applies to new calls" onReset={()=>form.reset()} onSave={()=>void form.save()}/>}</div>}
+                secondaryActions={<Button variant="secondary" onClick={()=>void closeEditor()}>Cancel</Button>}
             >
                 <SetPerAgentNotice prefix={'pipelines.'+editingPipeline+'.options.llm'} existing={!isNewPipeline} report={report}>
                 <PipelineForm

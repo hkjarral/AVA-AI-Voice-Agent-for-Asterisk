@@ -22,7 +22,7 @@ const AppShell = ({ children }: { children: ReactNode }) => {
     }, [hadExistingSession, hadNavigationPreferences]);
     const mobile = useSyncExternalStore(subscribeViewport, isCompact, () => false);
     const [menu, setMenu] = useState(false);
-    const { key, pathname } = useLocation();
+    const { key } = useLocation();
     useEffect(() => {
         setMenu(false);
     }, [key, mobile]);
@@ -52,7 +52,7 @@ const AppShell = ({ children }: { children: ReactNode }) => {
                     tabIndex={-1}
                     className="flex-1 overflow-auto p-3 sm:p-6 focus:outline-none"
                 >
-                    <div className={pathname === '/' ? 'mx-auto w-full max-w-[1800px]' : 'max-w-6xl mx-auto'}>{children}</div>
+                    <div className="mx-auto w-full max-w-[1800px]">{children}</div>
                 </div>
             </main>
         </div>

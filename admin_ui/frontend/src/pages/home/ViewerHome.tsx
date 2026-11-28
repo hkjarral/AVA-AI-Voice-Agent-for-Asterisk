@@ -123,7 +123,7 @@ export default function ViewerHome() {
     const recoveryCommand = recoveryItem?.state === 'recovery_configuration'
         ? recoveryItem.host_command : recoveryItem?.inspection_command;
     return (
-        <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
+        <div className="space-y-4 p-4 sm:p-6">
             <PageHeader title="Dashboard" actions={config && (
                 <div className="flex flex-wrap gap-2">
                 {isAdmin && user?.is_recovery === false && capabilities.includes('config.read') &&

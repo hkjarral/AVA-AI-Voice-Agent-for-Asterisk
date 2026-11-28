@@ -105,7 +105,7 @@ const FormLabelImpl = ({ children, htmlFor, tooltip, className = '' }: LabelProp
     const helpLabel = typeof children === 'string' ? `Help for ${children}` : 'Help for this field';
 
     return (
-        <div className={`block text-sm font-medium mb-1.5 flex items-center gap-1.5 ${className}`}>
+        <div className={`block text-sm font-medium mb-2 flex items-center gap-2 ${className}`}>
             <label htmlFor={htmlFor}>{children}</label>
             {tooltip && (
                 <>
@@ -144,7 +144,7 @@ export const FormInput = React.forwardRef<HTMLInputElement, InputProps>(
         const inputId = id ?? reactId;
         const errorId = error ? `${inputId}-error` : undefined;
         return (
-            <div className="mb-4">
+            <div className={`mb-4 ${['number','time','date','datetime-local','month','week'].includes(props.type ?? '') ? 'tabular-nums' : ''}`}>
                 {label && (
                     <FormLabel htmlFor={inputId} tooltip={tooltip}>
                         {label}
@@ -210,7 +210,7 @@ export const FormSelect = React.forwardRef<HTMLSelectElement, SelectProps>(
                             </option>
                         ))}
                     </select>
-                    <div className="absolute right-3 top-2.5 pointer-events-none opacity-50">
+                    <div className="absolute right-3 top-3 pointer-events-none opacity-50">
                         <svg
                             width="10"
                             height="6"
@@ -264,9 +264,9 @@ export const FormSwitch = React.forwardRef<HTMLInputElement, SwitchProps>(
                     .filter(Boolean)
                     .join(' ')}
             >
-                <div className="space-y-0.5">
+                <div className="space-y-1">
                     {label && (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-2">
                             <label
                                 htmlFor={inputId}
                                 className={[

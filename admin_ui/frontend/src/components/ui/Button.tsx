@@ -21,7 +21,7 @@ export const Button = forwardRef<HTMLButtonElement, Props>(function Button(
 ) {
     return <button {...props} ref={ref} type={type} disabled={loading || disabled} aria-busy={loading || undefined}
         className={twMerge('inline-flex items-center justify-center gap-2 rounded-lg border font-medium disabled:cursor-not-allowed disabled:opacity-60',
-            variants[variant], size === 'sm' ? 'px-2 py-1 text-xs' : 'px-3 py-1.5 text-sm', focusRing, className)}>
+            variants[variant], size === 'sm' ? 'px-2 py-1 text-xs' : 'px-3 py-2 text-sm', focusRing, className)}>
         {loading && <LoaderCircle aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />}{children}
     </button>;
 });

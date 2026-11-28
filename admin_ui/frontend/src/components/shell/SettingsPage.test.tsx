@@ -23,6 +23,7 @@ it('renders the supplied lifecycle actions instead of its fallback Save', () => 
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(screen.getByRole('tab', { name: 'General' })).toBeVisible();
+    expect(screen.getByText('Editor fields').parentElement?.parentElement).toHaveClass('mx-auto', 'w-full', 'max-w-6xl');
 });
 it('keeps the default Save for existing settings pages', () => {
     render(

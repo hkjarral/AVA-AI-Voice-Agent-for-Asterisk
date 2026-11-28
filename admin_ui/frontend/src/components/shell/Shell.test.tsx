@@ -16,10 +16,23 @@ it('renders readiness facts and actions alongside the page title', () => {
  expect(screen.getByText('2 available')).toBeVisible();
  expect(screen.getByRole('button', {name:'Refresh'})).toBeVisible();
 });
+it('keeps shared headings in sentence case and figures aligned without heavy font weights', () => {
+ const view = render(<><PageHeader eyebrow="Voice workspace" title="Dashboard"/><CardRow cards={[{id:'calls',label:'Calls',help:'Recorded calls.',figures:[{value:12,caption:'Recorded',help:'Recorded calls.'}]}]}/></>);
+ expect(screen.getByText('Voice workspace')).not.toHaveClass('uppercase', 'tracking-wider');
+ expect(screen.getByRole('heading',{name:'Dashboard'})).toHaveClass('font-semibold');
+ expect(screen.getByText('12')).toHaveClass('tabular-nums');
+ expect(view.container.querySelector('.font-bold, .font-extrabold, .text-\\[10px\\]')).toBeNull();
+});
 it('renders four metric cards with accessible help for every figure', () => {
  render(<CardRow cards={['Calls','Outcomes','Quality','Agents'].map(label=>({id:label,label,help:`About ${label}`,figures:[{value:2,caption:'Active',help:'Currently active.'}]}))}/>);
  expect(screen.getAllByRole('article')).toHaveLength(4);
  expect(screen.getAllByRole('button', {name:/About|Active help/})).toHaveLength(8);
+});
+it('places custom summary content before figures and skips an empty figure row', () => {
+ render(<CardRow cards={[{id:'quality',label:'Quality',help:'Recorded conversations.',beforeFigures:<p>Who hung up</p>,figures:[{value:9,caption:'Exchanges',help:'Median exchanges.'}]},{id:'empty',label:'Empty',help:'No figures.',figures:[],content:<p>Not measured yet</p>}]}/>);
+ const summary=screen.getByText('Who hung up');
+ expect(summary.compareDocumentPosition(screen.getByText('9')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(screen.getByRole('region',{name:'Empty'}).querySelector('.mt-3')).toBeNull();
 });
 it('syncs tabs with the URL, preserving other parameters and browser navigation', () => {
  render(<MemoryRouter initialEntries={['/?filter=ready&tab=second']}><TabStrip tabs={[{id:'first',label:'First'},{id:'second',label:'Second'}]}/><Location/></MemoryRouter>);
