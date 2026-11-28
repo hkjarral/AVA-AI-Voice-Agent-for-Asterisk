@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Tools now uses URL-synced in-call, pre-call, post-call, MCP server and catalog tabs, with status and agent-usage details while retaining tool controls, grants and the existing save/reload behavior.
+
 - Provider directories and settings now share scoped summaries and URL tabs while retaining existing controls; rejected changes show server reference errors and keep editable drafts.
 
 - Pipeline directories and settings now show agent usage guards and retain failed drafts; successful saves return to the directory after the save completes.

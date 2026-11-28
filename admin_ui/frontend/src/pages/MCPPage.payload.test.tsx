@@ -15,7 +15,7 @@ vi.mock('../hooks/useRestartRequired',()=>({useRestartRequired:()=>({restartRequ
 it('sends the original YAML body after editing MCP enablement',async()=>{
     render(<MemoryRouter><ConfirmDialogProvider><Page/></ConfirmDialogProvider></MemoryRouter>);
     const input=await screen.findByRole('checkbox', { name: 'Enable MCP' });
-    const clientGuide=screen.getByText('Connect an MCP tool server',{selector:'summary'}).closest('details');
+    const clientGuide=screen.getByText('How to connect an MCP tool server',{selector:'summary'}).closest('details');
     expect(clientGuide?.querySelectorAll('li').length).toBeGreaterThanOrEqual(6);
     expect(clientGuide?.textContent).toContain('Streamable HTTP');
     expect(clientGuide?.textContent).toContain('Test');

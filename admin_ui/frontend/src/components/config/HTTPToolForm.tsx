@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { ToolURLInput, displayToolURL, type ToolURL } from './ToolURLInput';
 import { useEffect, useRef, useState } from 'react';
@@ -32,6 +33,7 @@ const isBodyCapableHTTPMethod = (method?: string) =>
 
 interface HTTPToolFormProps {
     presentation?: 'modal' | 'page';
+    addRequest?:number;
     onEditingChange?: (editing: boolean) => void;
     query?: string;
     config: any;
@@ -148,7 +150,7 @@ const editorSmallInputClass =
 const editorTextareaClass =
     'w-full rounded-md border border-input bg-background p-3 text-sm text-foreground caret-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
 
-const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal', onEditingChange, query = '' }: HTTPToolFormProps) => {
+const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal', addRequest=0, onEditingChange, query = '' }: HTTPToolFormProps) => {
     const addToolButtonRef = useRef<HTMLButtonElement>(null);
     const { confirm } = useConfirmDialog();
     const { token } = useAuth();
@@ -751,7 +753,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
             case 'in_call':
                 return {
                     icon: <Search className="w-4 h-4" />,
-                    title: 'In-Call Tools',
+                    title: presentation==='page'?'Custom in-call tools':'In-Call Tools',
                     desc: 'Configure HTTP, A2A and Pushover tools the AI can invoke during conversation. Agent access is managed in Agents.',
                     addLabel: 'Add Tool',
                     emptyLabel: 'in-call tools',
@@ -769,6 +771,8 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
     };
 
     const phaseConfig = getPhaseConfig();
+    const lastAddRequest=useRef(0);
+    useEffect(()=>{if(addRequest>lastAddRequest.current){lastAddRequest.current=addRequest;handleAddTool();}},[addRequest]);
     useEffect(() => { onEditingChange?.(!!editingTool); }, [editingTool, onEditingChange]);
     const filteredTools = Object.entries(httpTools).filter(([key, tool]) =>
         `${key} ${tool.description || ''} ${displayToolURL(tool.url || tool.agent_url)}`.toLowerCase().includes(query.trim().toLowerCase())
@@ -814,7 +818,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                         <span className="text-xs font-normal text-muted-foreground">{tool.enabled !== false ? 'Enabled' : 'Disabled'}</span>
                                         {tool.is_global && (
                                             <span className="text-xs bg-blue-500/20 text-blue-600 px-1.5 py-0.5 rounded flex items-center gap-1">
-                                                <Lock className="w-3 h-3" /> Global
+                                                <Lock className="w-3 h-3" /> {phase==='post_call'?'Global · every agent':'Global'}<HelpTooltip content={phase==='post_call'?'This post-call tool runs after every call, for all agents.':'Global defaults for this call phase. Agents may exclude this tool.'}/>
                                             </span>
                                         )}
                                     </div>
@@ -1103,8 +1107,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                     <span className="text-muted-foreground">←</span>{' '}
                                                     <span>{String(v)}</span>
                                                 </span>
-                                                <label className="ml-auto inline-flex items-center gap-1.5">
-                                                    <Toggle
+                                                <Field className="ml-auto inline-flex items-center gap-1.5" label={<>Persist in Call History</>} help="Store this output value in Call History, exports, and backups. Leave off to keep it out of persistent call metadata."><Toggle
                                                         role="checkbox"
                                                         checked={
                                                             toolForm.call_metadata_fields?.[k]?.persist === true
@@ -1116,17 +1119,12 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                                 e.target.checked
                                                             )
                                                         }
-                                                    />
-                                                    Persist in Call History
-                                                </label>
-                                                <label
-                                                    className={`inline-flex items-center gap-1.5 ${
+                                                    /></Field>
+                                                <Field className={`inline-flex items-center gap-1.5 ${
                                                         toolForm.call_metadata_fields?.[k]?.persist === true
                                                             ? ''
                                                             : 'opacity-50'
-                                                    }`}
-                                                >
-                                                    <Toggle
+                                                    }`} label={<>Allow Agent to correct</>} help="Allow an assigned Update Call Metadata tool to correct this stored value. The agent still needs permission to use that tool."><Toggle
                                                         role="checkbox"
                                                         disabled={
                                                             toolForm.call_metadata_fields?.[k]?.persist !== true
@@ -1141,9 +1139,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                                 e.target.checked
                                                             )
                                                         }
-                                                    />
-                                                    Allow Agent to correct
-                                                </label>
+                                                    /></Field>
                                                 <button
                                                     onClick={() => removeOutputVariable(k)}
                                                     className="text-destructive hover:text-destructive/80"
@@ -1222,7 +1218,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     <div className="mt-3 grid grid-cols-2 gap-3">
                                         {Object.entries(testValues).map(([key, value]) => (
                                             <div key={key} className="flex flex-col gap-1">
-                                                <Field label={`{${key}}`}>
+                                                <Field label={`{${key}}`} help="Enter a synthetic value for this variable to preview or test the configured request.">
                                                     <TextInput
                                                         className={editorSmallInputClass}
                                                         value={value}
@@ -1463,8 +1459,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                         }}
                                                     />
                                                 </div>
-                                                <label className="flex items-center gap-1 text-xs">
-                                                    <Toggle
+                                                <Field className="flex items-center gap-1 text-xs" label={<>Required</>} help="Require the AI to provide this parameter before the tool can run."><Toggle
                                                         role="checkbox"
                                                         checked={param.required}
                                                         onChange={e => {
@@ -1480,9 +1475,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                                 parameters: params,
                                                             });
                                                         }}
-                                                    />
-                                                    Required
-                                                </label>
+                                                    /></Field>
                                                 <button
                                                     onClick={() => {
                                                         const params = (
@@ -1716,7 +1709,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     <div className="mt-3 grid grid-cols-2 gap-3">
                                         {Object.entries(testValues).map(([key, value]) => (
                                             <div key={key} className="flex flex-col gap-1">
-                                                <Field label={`{${key}}`}>
+                                                <Field label={`{${key}}`} help="Enter a synthetic value for this variable to preview or test the configured request.">
                                                     <TextInput
                                                         className={editorSmallInputClass}
                                                         value={value}
@@ -1743,7 +1736,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                     <span className="text-blue-500">
                                                         (AI param)
                                                     </span></>}
-                                                >
+                                                 help="Enter a synthetic value for this variable to preview or test the configured request.">
                                                     <TextInput
                                                         className={editorSmallInputClass}
                                                         value={testValues[param.name] || ''}

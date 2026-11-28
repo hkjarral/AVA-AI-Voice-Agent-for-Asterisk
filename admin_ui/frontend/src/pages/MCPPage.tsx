@@ -1,3 +1,8 @@
+import {Link} from 'react-router-dom';
+import {ToolDirectoryCounts,ToolDirectoryTabs} from '../components/config/ToolDirectoryNavigation';
+import {agentsUsingServer,type ToolAgent} from '../components/config/mcpAgentUsage';
+import {displayToolURL} from '../components/config/ToolURLInput';
+import HelpTooltip from '../components/ui/HelpTooltip';
 import { ExternalToolSetupGuide } from '../components/config/ExternalToolSetupGuide';
 import { TextInput, Toggle } from '@/components/ui';
 import { useEffect, useMemo, useState } from 'react';
@@ -50,15 +55,22 @@ type ServerForm = {
     }>;
 };
 
+const readOnlyServerURL=(value:any):string=>{
+    if(typeof value!=='string')return displayToolURL(value);
+    try{const url=new URL(value);return `${url.origin}${url.pathname}`;}catch{return 'Configured URL';}
+};
 const _parseArgLine = (raw: string): string[] => {
     const s = (raw || '').trim();
     if (!s) return [];
     return s.split(/\s+/g).filter(Boolean);
 };
 
-const MCPPage = () => {
+const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
     const { confirm } = useConfirmDialog();
     const [status, setStatus] = useState<MCPStatus | null>(null);
+    const [lastChecked,setLastChecked]=useState<string|null>(null);
+    const [attempts,setAttempts]=useState<Record<string,{at:string;error?:string}>>({});
+    const [agents,setAgents]=useState<ToolAgent[]|null>(null);
     const [statusLoading, setStatusLoading] = useState(false);
     const [editing, setEditing] = useState(false);
     const [serverForm, setServerForm] = useState<ServerForm | null>(null);
@@ -66,6 +78,9 @@ const MCPPage = () => {
 
     useEffect(() => {
         void fetchStatus();
+        let current=true;
+        axios.get('/api/agents').then(({data})=>{if(current)setAgents(Array.isArray(data)?data:null);}).catch(()=>{if(current)setAgents(null);});
+        return ()=>{current=false;};
     }, []);
 
     const fetchStatus = async () => {
@@ -73,6 +88,7 @@ const MCPPage = () => {
         try {
             const res = await axios.get('/api/mcp/status');
             setStatus(res.data);
+            setLastChecked(new Date().toLocaleTimeString());
         } catch (err) {
             console.warn('Failed to load MCP status (ai-engine may be down)', err);
             setStatus(null);
@@ -224,8 +240,8 @@ const MCPPage = () => {
 
     const deleteServer = async (id: string) => {
         const confirmed = await confirm({
-            title: 'Delete MCP Server?',
-            description: `Delete MCP server '${id}' from config?`,
+            title: 'Delete this MCP server?',
+            description: 'Its tools are removed from every agent. Saving reloads the AI Engine.',
             confirmText: 'Delete',
             variant: 'destructive'
         });
@@ -237,14 +253,18 @@ const MCPPage = () => {
 
     const testServer = async (id: string) => {
         setTestRunning(prev => ({ ...prev, [id]: true }));
+        const at=new Date().toLocaleTimeString();
+        setAttempts(previous=>({...previous,[id]:{at}}));
         try {
             const res = await axios.post(`/api/mcp/servers/${id}/test`);
             if (res.data.ok) {
                 toast.success(`MCP server '${id}' OK`, { description: `Tools: ${(res.data.tools || []).join(', ')}` });
             } else {
+                setAttempts(previous=>({...previous,[id]:{at,error:String(res.data.error||'Unknown error')}}));
                 toast.error(`MCP server '${id}' failed`, { description: res.data.error || 'unknown error' });
             }
         } catch (err: any) {
+            setAttempts(previous=>({...previous,[id]:{at,error:'Test request failed. Refresh status for the latest server error.'}}));
             toast.error('MCP test failed', { description: err.response?.data?.detail || err.message });
         } finally {
             setTestRunning(prev => ({ ...prev, [id]: false }));
@@ -278,26 +298,21 @@ const MCPPage = () => {
 
     return (
         <div className="space-y-6">
-            <PageHeader title="MCP Servers" description="Configure tools that connect through Model Context Protocol. Saving reloads AI Engine." actions={
+            <div><PageHeader title={embedded?'Tools':'MCP Servers'} description={embedded?undefined:"Configure tools that connect through Model Context Protocol. Saving reloads AI Engine."} actions={
                 <div className="flex flex-wrap gap-2">
-                    <button
-                        onClick={fetchStatus}
-                        disabled={statusLoading}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
-                    >
-                        <RefreshCw className={`w-4 h-4 mr-2 ${statusLoading ? 'animate-spin' : ''}`} />
-                        Refresh Status
-                    </button>
+
                     <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
                         onSave={form.save} onReset={form.reset}/>
                 </div>
-            }/>
+            }/>{embedded&&<div className="mt-1 text-sm text-muted-foreground"><ToolDirectoryCounts config={config} status={status}/></div>}</div>
 
+            {embedded&&<ToolDirectoryTabs/>}
+            <p className="text-sm text-muted-foreground">Saving reloads the AI Engine.</p>
             <ConfigSection title="Global MCP Settings" description="Enable or disable MCP tooling globally.">
                 <ConfigCard>
                     <div className="flex items-center justify-between">
                         <div>
-                            <p className="font-medium">Enable MCP</p>
+                            <div className="flex items-center gap-1 font-medium">MCP enabled<HelpTooltip content="Enable or disable MCP tooling globally. Enabled servers can register tools for agents."/></div>
                             <p className="text-sm text-muted-foreground">When enabled, MCP servers can register tools into the agent tool registry.</p>
                         </div>
                         <Toggle role="checkbox" aria-label="Enable MCP"
@@ -308,12 +323,20 @@ const MCPPage = () => {
                 </ConfigCard>
             </ConfigSection>
 
-            <ExternalToolSetupGuide title="Connect an MCP tool server"/>
+            <ExternalToolSetupGuide title="Connect an MCP tool server" summary="How to connect an MCP tool server"/>
             <ConfigSection
-                title="Configured MCP Servers"
+                title="Configured servers"
                 description="Servers defined in YAML. Add servers and tool overrides; use Agents to enable MCP tools for each agent."
             >
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-between gap-3"><div className="text-sm text-muted-foreground">{serverEntries.length} servers · Checked at: {lastChecked||'Not checked'} (this page)<HelpTooltip content="Counts are from saved or draft configuration. Status time is the most recent successful check in this page."/></div>
+                    <button
+                        onClick={fetchStatus}
+                        disabled={statusLoading}
+                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
+                    >
+                        <RefreshCw className={`w-4 h-4 mr-2 ${statusLoading ? 'animate-spin' : ''}`} />
+                        Refresh Status
+                    </button>
                     <button
                         onClick={openAddServer}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
@@ -323,34 +346,39 @@ const MCPPage = () => {
                     </button>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 mt-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 mt-4">
                     {serverEntries.map(([id, s]) => {
                         const st = status?.servers?.[id];
                         const up = st?.up;
                         const discoveredCount = (st?.discovered_tools || []).length;
                         const registeredCount = (st?.registered_tools || []).length;
+                        const usedBy=agents?agentsUsingServer(id,status,agents):null;
                         const cmd = Array.isArray(s.command) ? s.command.join(' ') : '';
                         return (
                             <ConfigCard key={id} className="group">
-                                <div className="flex items-start justify-between gap-4">
+                                <div className="flex flex-col gap-4">
                                     <div className="min-w-0">
                                         <div className="flex items-center gap-2">
                                             <div className={`w-2.5 h-2.5 rounded-full ${up ? 'bg-green-500' : 'bg-gray-400'}`} />
-                                            <h3 className="font-semibold text-lg">{id}</h3>
+                                            <h3 className="font-semibold text-lg">{id}</h3><div className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{typeof up!=='boolean'?'Status unavailable':up?'Connected':'Not responding'}<HelpTooltip content="Result of the last check. Not responding means AVA could not reach the server."/></div>
                                             {s.enabled === false && (
                                                 <span className="text-xs px-2 py-0.5 rounded border text-muted-foreground">disabled</span>
                                             )}
                                         </div>
                                         <p className="text-sm text-muted-foreground mt-1 break-all">
-                                            Command: <span className="font-mono text-xs">{cmd || '(not set)'}</span>
+                                            {s.transport==='streamable_http'?'Streamable HTTP URL':'stdio command'}: <span className="font-mono text-xs">{s.transport==='streamable_http'?readOnlyServerURL(s.url):cmd || '(not set)'}</span>
                                         </p>
                                         <div className="flex gap-2 mt-2 text-xs text-muted-foreground">
-                                            <span>Discovered: {discoveredCount}</span>
-                                            <span>Registered: {registeredCount}</span>
-                                            {st?.last_error && <span className="text-destructive">Error: {String(st.last_error)}</span>}
+                                            <span>Discovered: {st?discoveredCount:'—'}<HelpTooltip content="Tools the server offers, and how many AVA has made available to agents."/></span>
+                                            <span>Registered: {st?registeredCount:'—'}<HelpTooltip content="Tools the server offers, and how many AVA has made available to agents."/></span>
+                                            {st?.last_error && <span className="text-destructive">Last engine attempt: unavailable · Error: {String(st.last_error)}</span>}
                                         </div>
+                                        <div className="mt-2 flex flex-wrap gap-1">{(st?.registered_tools||[]).map((name:string)=><span key={name} className="rounded border px-2 py-0.5 text-xs">{name}</span>)}</div>
+                                        <div className="mt-2 flex flex-wrap items-center gap-1 text-xs">Used by<HelpTooltip content="Agents allowed to use this server's tools."/>{!agents||!st?<span>Usage unavailable</span>:usedBy?.length?usedBy.map(agent=><Link key={agent.slug} to={`/agents/${encodeURIComponent(agent.slug)}/edit?section=tools`} className="rounded-full border px-2 py-0.5 text-primary">{agent.display_name||agent.slug}</Link>):<span>No agents</span>}</div>
+                                        <div className="mt-2 text-xs text-muted-foreground">Checked at: {lastChecked||'Not checked'} (this page)</div>
+                                        {attempts[id]&&<div className="mt-1 text-xs">Last engine attempt: unavailable{attempts[id].error&&<span className="text-destructive"> · {attempts[id].error}</span>}</div>}
                                     </div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
                                         <button
                                             onClick={() => testServer(id)}
                                             disabled={!!testRunning[id]}
@@ -367,14 +395,14 @@ const MCPPage = () => {
                                             <Settings2 className="w-4 h-4 mr-2" />
                                             Edit
                                         </button>
-                                        <button
+<details className="relative"><summary aria-label={`More actions for ${id}`} className="cursor-pointer list-none rounded-md px-2 py-1 hover:bg-accent">⋯</summary><div className="absolute right-0 z-10 rounded-md border bg-card p-2 shadow">                                        <button
                                             onClick={() => deleteServer(id)}
                                             className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring border border-input bg-background shadow-sm hover:bg-destructive/10 hover:text-destructive h-9 px-3 py-2"
                                             aria-label={`Delete server ${id} from config`}
                                             title={`Delete server ${id} from config`}
                                         >
                                             <Trash2 className="w-4 h-4" />
-                                        </button>
+                                        </button></div></details>
                                     </div>
                                 </div>
                             </ConfigCard>
@@ -414,7 +442,7 @@ const MCPPage = () => {
                     <div className="space-y-6">
                         <div className="flex items-center justify-between">
                             <div>
-                                <p className="font-medium">Enabled</p>
+                                <div className="flex items-center gap-1 font-medium">Enabled<HelpTooltip content="Disabled servers are ignored by the AI Engine after saving."/></div>
                                 <p className="text-sm text-muted-foreground">Disabled servers are ignored by the AI Engine.</p>
                             </div>
                             <Toggle role="checkbox" aria-label="Enable server"

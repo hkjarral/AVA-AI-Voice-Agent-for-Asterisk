@@ -9,11 +9,11 @@ const sections = new Map(entries.map(entry => {
     return [entry.slice(0,end), entry.slice(end).trim()];
 }));
 
-export function ExternalToolSetupGuide({title}: {title:string}) {
+export function ExternalToolSetupGuide({title,summary}: {title:string;summary?:string}) {
     const body = sections.get(title);
     if (!body) return null;
     return <details className="text-sm">
-        <summary className="cursor-pointer font-medium">{title}</summary>
+        <summary className="cursor-pointer font-medium">{summary??title}</summary>
         <div className="mt-2 space-y-3 [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-6">
             <p>{checked}</p>
             <ReactMarkdown>{body}</ReactMarkdown>

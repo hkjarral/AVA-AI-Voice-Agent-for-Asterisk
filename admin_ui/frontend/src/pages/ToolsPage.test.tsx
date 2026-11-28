@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
+import {MemoryRouter} from 'react-router-dom';
+import type {ReactNode} from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import yaml from 'js-yaml';
 import ToolsPage from './ToolsPage';
+const render=(ui:ReactNode)=>{const wrap=(node:ReactNode)=><MemoryRouter initialEntries={['/tools']}>{node}</MemoryRouter>;const result=renderBase(wrap(ui));return {...result,rerender:(node:ReactNode)=>result.rerender(wrap(node))};};
 import {TextArea} from '../components/ui/TextArea';
 
 // These integration tests intentionally mount every real tool form to verify
@@ -174,8 +177,8 @@ describe('Tools list and dedicated editors', () => {
         expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
         await editFarewell();
         fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Pre-Call' }));
-        fireEvent.click(screen.getByRole('button', { name: 'In-Call' }));
+        fireEvent.click(screen.getByRole('tab', { name: 'Pre-call' }));
+        fireEvent.click(screen.getByRole('tab', { name: 'In-call' }));
         await open('Hangup');
         expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('See you soon.');
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
@@ -202,7 +205,7 @@ describe('Tools list and dedicated editors', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Tool defaults' }));
         expect(screen.getByRole('textbox', { name: 'Agent Name' })).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Catalog' }));
+        fireEvent.click(screen.getByRole('tab', { name: 'Catalog' }));
         expect(screen.getByRole('heading', { name: 'Tool Catalog (Read-only)' })).toBeVisible();
         expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
         expect(axios.post).not.toHaveBeenCalled();
@@ -375,7 +378,7 @@ describe('Tools persistence and apply outcomes', () => {
     it.each(['Pre-Call', 'Post-Call'])('preserves the other phases when updating a %s HTTP tool', async phase => {
         render(<ToolsPage />);
         await screen.findByRole('heading', { name: 'Tools' });
-        fireEvent.click(screen.getByRole('button', { name: phase }));
+        fireEvent.click(screen.getByRole('tab', { name: phase==='Pre-Call'?'Pre-call':'Post-call' }));
         const key = phase === 'Pre-Call' ? 'before' : 'after';
         fireEvent.click(screen.getByRole('button', { name: `Configure ${key}` }));
         fireEvent.change(screen.getByLabelText('URL'), { target: { value: `https://example.com/new-${key}` } });

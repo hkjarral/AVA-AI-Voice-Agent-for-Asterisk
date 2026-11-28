@@ -2524,7 +2524,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                 {/* Core Info Row */}
                                 <div className="flex flex-col xl:flex-row gap-4 xl:items-end items-start w-full">
 	                                <div className="w-full xl:w-24 shrink-0">
-                                        <Field label="Ext">
+                                        <Field label="Ext" help="The internal extension key used to identify this destination.">
                                             <TextInput
                                                 className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
                                                 placeholder="E.g. 6000"
@@ -2543,7 +2543,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                         </Field>
 	                                </div>
 	                                <div className="w-full xl:w-64 shrink-0">
-                                        <Field label="Agent Name">
+                                        <Field label="Agent Name" help="A human-readable name for the agent or team at this internal extension.">
                                             <TextInput
                                              className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
                                              placeholder="E.g. Support Team"
@@ -2558,7 +2558,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                         </Field>
                                     </div>
 	                                <div className="w-full xl:flex-1 shrink-0">
-                                        <Field label="Dial String">
+                                        <Field label="Dial String" help="The Asterisk dial target for this destination, using the selected device technology.">
                                             <TextInput
                                                 className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
                                                 placeholder="E.g. PJSIP/6000"
@@ -2653,7 +2653,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
 
                                 {/* Full width description row */}
                                 <div className="w-full mt-2">
-                                    <Field label="Description">
+                                    <Field label="Description" help="Describe when the AI should choose this destination.">
                                         <TextInput
                                             className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
                                             placeholder="Describe this extension..."
@@ -2676,7 +2676,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                         </div>
                                         <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-start mt-1">
                                             <div>
-                                                <Field label="Device Tech">
+                                                <Field label="Device Tech" help="The Asterisk channel technology used to dial this destination.">
                                                     <Select
                                                         className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
                                                         value={ext.device_state_tech || 'auto'}
@@ -2696,7 +2696,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                 </Field>
                                             </div>
                                             <div>
-                                                <Field label="Action Type">
+                                                <Field label="Action Type" help="Choose how this destination handles a transfer or related action.">
                                                     <Select
                                                         className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
                                                         value={ext.action_type || 'transfer'}
@@ -2716,7 +2716,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                 </Field>
                                             </div>
                                             <div>
-                                                <Field label="Aliases (comma-separated)">
+                                                <Field label="Aliases (comma-separated)" help="Alternative names callers may use for this destination, separated by commas.">
                                                     <TextInput
                                                         className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
                                                         placeholder="e.g. support, agent"
@@ -2750,7 +2750,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                         {/* Availability signals (issue #577) */}
                                         <div className="mt-4 pt-4 border-t border-border/50">
                                             <div className="flex items-center gap-1.5 mb-2">
-                                                <label className="block text-[11px] font-medium text-muted-foreground uppercase tracking-wider">Availability Signals</label>
+                                                <Field className="block text-[11px] font-medium text-muted-foreground uppercase tracking-wider" label={<>Availability Signals</>} help="Configure the signals used to decide whether this internal destination is available."><span/></Field>
                                                 <HelpTooltip content="Custom Asterisk device states (e.g. DND feature codes) that report this agent's availability, in addition to auto-detection." />
                                             </div>
                                             <p className="text-xs text-muted-foreground mb-3">
@@ -3755,7 +3755,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     </summary>
                                                     <div className="mt-2 space-y-2 pl-4 border-l-2 border-border/40">
                                                         <div className="flex items-center gap-2">
-                                                            <Field label="Impersonate as:">
+                                                            <Field label="Impersonate as:" help="Choose the calendar account identity used for this operation.">
                                                                 <TextInput
                                                                     type="email"
                                                                     className="flex-1 px-2 py-1"

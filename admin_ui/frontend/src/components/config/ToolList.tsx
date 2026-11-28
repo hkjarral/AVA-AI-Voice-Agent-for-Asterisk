@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { ChevronRight } from 'lucide-react';
 import { ToolSection, toolSections } from './toolSections';
 
@@ -22,9 +23,8 @@ export function ToolList({ config, query, onSelect }: { config: Record<string, {
                                         <div className="min-w-0 flex-1">
                                             <h3 className="font-medium text-sm">{tool.title}</h3>
                                             <p className="text-xs text-muted-foreground mt-1">{tool.description}</p>
-                                            <span className="text-xs text-muted-foreground sm:hidden">{enabled ? 'Enabled' : 'Disabled'}</span>
                                         </div>
-                                        <span className="hidden sm:inline text-xs text-muted-foreground">{enabled ? 'Enabled' : 'Disabled'}</span>
+                                        <div className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">{enabled ? 'Enabled' : 'Disabled'}<HelpTooltip content="The default for every agent. An agent can override it in Agents → Tools."/></div>
                                         <button type="button" onClick={() => onSelect(tool.key)} aria-label={`Configure ${tool.title}`} className="inline-flex items-center gap-1 rounded-md px-2 py-2 text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
                                             Configure <ChevronRight className="h-4 w-4" aria-hidden="true" />
                                         </button>

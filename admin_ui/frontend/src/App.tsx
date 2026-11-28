@@ -25,6 +25,7 @@ const CallSchedulingPage = lazy(() => import('./pages/CallSchedulingPage'));
 const LoginPage = lazy(() => import('./pages/LoginPage'));
 const ProvidersPage = lazy(loadProvidersPage);
 const PipelinesPage = lazy(() => import('./pages/PipelinesPage'));
+const ToolsPage = lazy(() => import('./pages/ToolsPage'));
 const KnowledgePage = lazy(() => import('./pages/KnowledgePage'));
 const AgentsPage = lazy(() => import('./pages/AgentsPage'));
 const AgentBuildPage = lazy(() => import('./pages/AgentBuildPage'));
@@ -203,7 +204,7 @@ export function ApplicationRoutes() {
                                 <Route path="/agents/migration" element={<MigrationStatusPage />} />
                                 <Route path="/contexts" element={<LegacyContextsRedirect />} />
                                 <Route path="/profiles" element={<ProfilesPage />} />
-                                <Route path="/tools" element={<CompatibilityPage page="tools"/>} />
+                                <Route path="/tools" element={<ToolsPage/>} />
                                 <Route path="/mcp" element={<LegacySettingsRedirect to="/tools?tab=mcp"/>} />
                                 <Route path="/ava-bot" element={<AvaBotPage named={user?.is_recovery === false} capabilities={capabilities} />} />
 

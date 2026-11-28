@@ -1,10 +1,14 @@
+import {useSearchParams} from 'react-router-dom';
+import MCPPage from './MCPPage';
+import {ToolDirectoryTabs,ToolDirectoryCounts} from '../components/config/ToolDirectoryNavigation';
+import HelpTooltip from '../components/ui/HelpTooltip';
 import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import yaml from 'js-yaml';
-import { ArrowLeft, AlertCircle, RefreshCw, Loader2, Search, BookOpen, ChevronDown, ChevronRight } from 'lucide-react';
+import { ArrowLeft, AlertCircle, RefreshCw, Loader2, Search, ChevronDown, ChevronRight } from 'lucide-react';
 import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
@@ -48,6 +52,15 @@ type ToolDef = {
 };
 
 const ToolsPage = () => {
+    const [params]=useSearchParams();
+    return params.get('tab')==='mcp'?<MCPPage embedded/>:<ToolsConfiguration/>;
+};
+const ToolsConfiguration = () => {
+    const [params]=useSearchParams();
+    const tab=params.get('tab');
+    const activePhase:ToolPhase=tab==='pre-call'?'pre_call':tab==='post-call'?'post_call':tab==='catalog'?'catalog':'in_call';
+    const [addRequests,setAddRequests]=useState({pre_call:0,in_call:0,post_call:0});
+    const addCustom=()=>{const phase=activePhase==='catalog'?'in_call':activePhase;setAddRequests(previous=>({...previous,[phase]:previous[phase]+1}));};
     const { confirm } = useConfirmDialog();
     const { token } = useAuth();
     const { isMounted, beginRead, cancelRead } = useAsyncScope();
@@ -107,7 +120,6 @@ const ToolsPage = () => {
     const [checkingApplyStatus, setCheckingApplyStatus] = useState(false);
     const { restartRequired, applyRequired, recommendedApplyMethod, stateStale, refetch, refreshAndRead } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
-    const [activePhase, setActivePhase] = useState<ToolPhase>('in_call');
     const toolCatalog = catalog.data ?? [];
     const toolCatalogError = catalog.error ? 'Could not refresh the tool catalog.' : null;
     const toolCatalogLoading = catalog.loading;
@@ -581,9 +593,9 @@ const ToolsPage = () => {
             <div ref={headingRef}>
                 <PageHeader
                     title={selectedTool?.title ?? 'Tools'}
-                    description={selectedTool ? selectedTool.description + '. Agent access is managed in Agents.' : 'Manage what your agents can do.'}
-                    actions={activePhase !== 'catalog' && !httpEditing && (
-                        <SaveBar
+                    description={selectedTool ? selectedTool.description + '. Agent access is managed in Agents.' : undefined}
+                    actions={activePhase !== 'catalog' && !httpEditing && (<div className="flex flex-wrap items-center gap-2">
+                        {!selectedSection&&<Button aria-label="Add custom tool" onClick={addCustom} disabled={saving||settingsForm.saving}>+ Add custom tool</Button>}<SaveBar
                             dirty={dirty || bufferedInput}
                             saving={saving || settingsForm.saving}
                             lastResult={settingsForm.lastResult}
@@ -592,10 +604,12 @@ const ToolsPage = () => {
                             applyHint={restartRequired || recommendedApplyMethod === 'restart' ? 'Restart needed, waits for active calls' : 'Applies to new calls'}
                             onSave={() => void settingsForm.save()}
                             onReset={resetDraft}
-                        />
+                        /></div>
                     )}
                 />
+                {!selectedTool&&<div className="mt-1 text-sm text-muted-foreground"><ToolDirectoryCounts config={config}/></div>}
             </div>
+            {!selectedSection && !httpEditing && <ToolDirectoryTabs/>}
             {dirty && <p role="status" className="text-sm text-muted-foreground">Unsaved changes</p>}
             {yamlError && <YamlErrorBanner error={yamlError}/>}
             {Boolean(configRead.error) && <div role="alert">Could not refresh the configuration. Your draft is still open. <Button variant="secondary" onClick={()=>void configRead.refetch()}>Retry loading tools</Button></div>}
@@ -645,20 +659,13 @@ const ToolsPage = () => {
                 <div className="flex flex-wrap justify-between items-start gap-4">
                     <div className="flex gap-4 items-center">
                         <Button variant="secondary" type="button" onClick={() => selectSection('defaults')} className="text-sm text-muted-foreground hover:text-foreground">Tool defaults</Button>
-                        <Button variant="secondary" type="button" onClick={() => setActivePhase('catalog')} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-accent"><BookOpen className="h-4 w-4" /> Catalog</Button>
                     </div>
-                </div>
-                <div className="flex gap-6 border-b border-border" aria-label="Call phase">
-                    {(['pre_call', 'in_call', 'post_call'] as const).map(phase => (
-                        <Button variant="secondary" type="button" key={phase} aria-pressed={activePhase === phase} onClick={() => setActivePhase(phase)} className={`pb-3 text-sm border-b-2 ${activePhase === phase ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground'}`}>
-                            {{ pre_call: 'Pre-Call', in_call: 'In-Call', post_call: 'Post-Call' }[phase]}
-                        </Button>
-                    ))}
                 </div>
                 <div className="relative">
                     <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                    <TextInput aria-label="Search tools" placeholder="Search tools…" value={query} onChange={event => setQuery(event.target.value)} className="w-full rounded-md border border-input bg-background pl-9 pr-3 py-2 text-sm" />
+                    <HelpTooltip content="Find built-in and custom tools by name or description."/><TextInput aria-label="Search tools" placeholder="Search tools…" value={query} onChange={event => setQuery(event.target.value)} className="w-full rounded-md border border-input bg-background pl-9 pr-3 py-2 text-sm" />
                 </div>
+                {activePhase === 'in_call' && <p className="text-sm text-muted-foreground">Defaults for every agent · which agent may use a tool is set in Agents → Tools</p>}
                 {activePhase === 'in_call' && <ToolList config={config.tools || {}} query={query} onSelect={selectSection} />}
             </div>
 
@@ -690,6 +697,7 @@ const ToolsPage = () => {
                     <fieldset disabled={saving} className="min-w-0">
                         <HTTPToolForm
                             presentation="page"
+                            addRequest={addRequests[phase]}
                             onEditingChange={setHttpEditing}
                             query={query}
                             config={(phase === 'in_call' ? config.in_call_tools : config.tools) || {}}
@@ -701,7 +709,6 @@ const ToolsPage = () => {
                 </div>
             ))}
             {!selectedSection && !httpEditing && activePhase !== 'catalog' && <p className="text-xs text-muted-foreground">Configure tools here. Choose which tools each agent can use in Agents.</p>}
-            {activePhase === 'catalog' && <Button variant="secondary" type="button" onClick={() => setActivePhase('in_call')} className="inline-flex items-center gap-2 text-sm text-muted-foreground"><ArrowLeft className="h-4 w-4" /> Back to tools</Button>}
             {activePhase === 'catalog' && (
                 <ConfigSection
                     title="Tool Catalog (Read-only)"
@@ -715,12 +722,13 @@ const ToolsPage = () => {
                                     <TextInput
                                         type="text"
                                         className="w-full pl-10 pr-3 py-2 rounded border border-input bg-background text-sm"
+                                        aria-label="Search catalog"
                                         placeholder="Search tools (name, description, phase, source)"
                                         value={toolCatalogQuery}
                                         onChange={(e) => setToolCatalogQuery(e.target.value)}
                                     />
                                 </div>
-                                <Button variant="secondary"
+                                <HelpTooltip content="Filter the read-only catalog by tool name, description, phase, or source."/><Button variant="secondary"
                                     type="button"
                                     onClick={fetchToolCatalog}
                                     disabled={toolCatalogLoading}

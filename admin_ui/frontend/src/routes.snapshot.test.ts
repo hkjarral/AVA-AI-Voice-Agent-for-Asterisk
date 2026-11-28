@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 /// <reference types="vite/client" />
-import { createElement } from 'react';
+import { createElement, Fragment } from 'react';
 import { render, screen } from '@testing-library/react';
 import { beforeAll, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import legacyRoutes from './routes.7x.json';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(async () => ({data:{configured:true}})) } }));
@@ -26,8 +26,11 @@ beforeAll(async()=>{
     }
     ({ApplicationRoutes}=await import('./App'));
 });
+function RedirectLocation(){const location=useLocation();return createElement('output',{'aria-label':'Current route'},location.pathname+location.search);}
 it.each(Object.entries(legacyRoutes))('preserves the 7.x deep link %s',async(pattern,page)=>{
-    render(createElement(MemoryRouter,{initialEntries:[pattern.replace(':slug','fixture-agent')]},createElement(ApplicationRoutes)));
+    const view=pattern==='/mcp'?createElement(Fragment,null,createElement(RedirectLocation),createElement(ApplicationRoutes)):createElement(ApplicationRoutes);
+    render(createElement(MemoryRouter,{initialEntries:[pattern.replace(':slug','fixture-agent')]},view));
     if (page==='LegacyContextsRedirect') expect(await screen.findByRole('heading',{name:'Contexts were replaced by Agents'})).toBeTruthy();
+    else if(pattern==='/mcp'){expect(await screen.findByText('Mounted ToolsPage')).toBeTruthy();expect(screen.getByLabelText('Current route').textContent).toBe('/tools?tab=mcp');}
     else expect(await screen.findByText('Mounted '+page)).toBeTruthy();
 });

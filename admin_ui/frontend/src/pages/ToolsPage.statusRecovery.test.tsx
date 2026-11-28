@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import {MemoryRouter} from 'react-router-dom';
+import type {ReactNode} from 'react';
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render as renderBase, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import ToolsPage from './ToolsPage';
+const render=(ui:ReactNode)=>{const wrap=(node:ReactNode)=><MemoryRouter initialEntries={['/tools']}>{node}</MemoryRouter>;const result=renderBase(wrap(ui));return {...result,rerender:(node:ReactNode)=>result.rerender(wrap(node))};};
 
 vi.mock('axios');
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ token: 'synthetic-token' }) }));
