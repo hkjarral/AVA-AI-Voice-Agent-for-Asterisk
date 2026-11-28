@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import sqlite3
+import statistics
 import threading
 import time
 import uuid
@@ -501,9 +502,10 @@ class CallHistoryStore:
             conditions.append("duration_seconds <= ?")
             params.append(max_duration)
         if transcript_search:
-            escaped = self._escape_like(transcript_search)
-            conditions.append("LOWER(conversation_history) LIKE LOWER(?) ESCAPE '\\'")
-            params.append(f"%{escaped}%")
+            # Call notes and operator metadata are searched with the transcript.
+            sql, values = self._search_match(f"%{self._escape_like(transcript_search)}%")
+            conditions.append("(" + " OR ".join(sql) + ")")
+            params.extend(values)
         if call_metadata_key is not None and call_metadata_value is not None:
             if "call_metadata" not in self._columns:
                 return ["0"], []
@@ -513,6 +515,20 @@ class CallHistoryStore:
             params.extend([call_metadata_json_path(call_metadata_key), call_metadata_value])
 
         return conditions, params
+
+    _has_call_notes = False
+
+    def _search_match(self, pattern: str) -> Tuple[List[str], List[Any]]:
+        """SQL for (transcript match, notes match); notes cover call notes and metadata values."""
+        transcript = "LOWER(conversation_history) LIKE LOWER(?) ESCAPE '\\'"
+        notes = []
+        if self._has_call_notes:
+            notes.append("EXISTS (SELECT 1 FROM call_notes n WHERE n.record_id = call_records.id "
+                         "AND LOWER(n.text) LIKE LOWER(?) ESCAPE '\\')")
+        if "call_metadata" in getattr(self, "_columns", ()):
+            notes.append("(json_valid(call_metadata) AND EXISTS (SELECT 1 FROM json_each(call_metadata) m "
+                         "WHERE LOWER(m.value) LIKE LOWER(?) ESCAPE '\\'))")
+        return [transcript, *notes], [pattern] * (1 + len(notes))
 
     _CREATE_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS call_records (
@@ -629,10 +645,11 @@ class CallHistoryStore:
                     # Exhaust the catalog read before BEGIN IMMEDIATE. Leaving a
                     # PRAGMA table_info cursor half-read pins an old WAL snapshot.
                     tables = {row[0] for row in cursor.execute("""
-                        SELECT name FROM sqlite_master WHERE type='table' AND name IN ('export_keys', 'call_turns')
+                        SELECT name FROM sqlite_master WHERE type='table' AND name IN ('export_keys', 'call_turns', 'call_notes')
                     """)}
                     self._export_ready = "export_source_seq" in self._columns and "export_keys" in tables
                     self._has_call_turns = "call_turns" in tables
+                    self._has_call_notes = "call_notes" in tables
                     self._callback_ready = (
                         {"call_id", "record_id", "note_id", "created_at"}
                         <= {
@@ -1226,6 +1243,97 @@ class CallHistoryStore:
                 return [dict(row) for row in conn.execute(
                     "SELECT * FROM call_turns WHERE call_id = ? ORDER BY turn_index", (call_id,)
                 )]
+
+        return await asyncio.to_thread(read)
+
+    def _turn_medians(self, conn, where: str, params: List[Any]) -> Dict[str, float]:
+        """Per-call median of observed turn latency for the matching call records."""
+        if not self._has_call_turns:
+            return {}
+        samples: Dict[str, List[float]] = {}
+        for call_id, total in conn.execute(
+            f"SELECT call_id, total_ms FROM call_turns WHERE call_id IN (SELECT call_id FROM call_records WHERE {where})",
+            params,
+        ):
+            if type(total) in (int, float) and math.isfinite(total) and total >= 0:
+                samples.setdefault(call_id, []).append(total)
+        return {call_id: statistics.median(values) for call_id, values in samples.items()}
+
+    def _measure_rows(self, conn, where: str, params: List[Any], *, search: Optional[str] = None,
+                      include_tools: bool = False, tail: str = "") -> List[Dict[str, Any]]:
+        """Per-call measures without transcript or caller identity payloads."""
+        side = ("CASE WHEN json_valid(diagnostics_snapshot) THEN "
+                "json_extract(diagnostics_snapshot, '$.stage_events.hangup.side') END"
+                if "diagnostics_snapshot" in self._columns else "NULL")
+        cols = [
+            "id", "call_id", "call_utc(start_time) AS start_utc", "context_name", "outcome", "duration_seconds",
+            "total_turns", "barge_in_count",
+            f"{side} AS hangup_side",
+            "CASE WHEN json_valid(conversation_history) AND json_type(conversation_history) = 'array' "
+            "THEN json_array_length(conversation_history) > 0 ELSE 0 END AS has_transcript",
+        ]
+        search_params: List[Any] = []
+        if include_tools:
+            cols.append("tool_calls")
+        if search:
+            sql, search_params = self._search_match(f"%{self._escape_like(search)}%")
+            cols.append(f"{sql[0]} AS transcript_match")
+            cols.append(f"({' OR '.join(sql[1:]) or '0'}) AS notes_match")
+        rows = [dict(row) for row in conn.execute(
+            f"SELECT {', '.join(cols)} FROM call_records WHERE {where} {tail}", [*search_params, *params])]
+        medians = self._turn_medians(conn, where, params) if not tail else self._turn_medians(
+            conn, f"id IN ({', '.join('?' for _ in rows)})" if rows else "0", [r["id"] for r in rows])
+        for row in rows:
+            row["median_latency_ms"] = medians.get(row["call_id"])
+        return rows
+
+    async def call_measures(self, record_ids: Optional[List[str]] = None, *, search: Optional[str] = None,
+                            include_tools: bool = False, **filters: Any) -> List[Dict[str, Any]]:
+        """Measures for the given records, or for every ordinary call matching the history filters."""
+        if not self._enabled:
+            return []
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
+                conn.execute("BEGIN")  # One snapshot for records and their turn samples.
+                if record_ids is not None:
+                    if not record_ids:
+                        return []
+                    where = f"id IN ({', '.join('?' for _ in record_ids)})"
+                    return self._measure_rows(conn, where, list(record_ids), search=search, include_tools=include_tools)
+                conditions, params = self._build_filter_conditions(normalize_time=True, **filters)
+                conditions.append(ordinary_call_predicate(conn))
+                return self._measure_rows(conn, " AND ".join(conditions), params, include_tools=include_tools)
+
+        return await asyncio.to_thread(read)
+
+    async def detail_context(self, record: CallRecord, *, baseline_size: int = 50) -> Dict[str, Any]:
+        """This call's measures, its note kinds and its agent's recent completed-call baseline."""
+        if not self._enabled:
+            return {"measures": None, "notes": [], "baseline": []}
+        start = record.start_time
+        if start is not None:
+            start = start.astimezone(timezone.utc) if start.tzinfo else start.replace(tzinfo=timezone.utc)
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
+                conn.execute("BEGIN")
+                own = self._measure_rows(conn, "id = ?", [record.id])
+                notes = [dict(row) for row in conn.execute(
+                    "SELECT created_at, kind FROM call_notes WHERE record_id = ? ORDER BY created_at, id", (record.id,)
+                )] if self._has_call_notes else []
+                baseline: List[Dict[str, Any]] = []
+                if record.context_name and start is not None:
+                    baseline = self._measure_rows(
+                        conn,
+                        f"context_name = ? AND outcome = 'completed' AND id != ? AND call_utc(start_time) < ? "
+                        f"AND {ordinary_call_predicate(conn)}",
+                        [record.context_name, record.id, start.isoformat(timespec="microseconds")],
+                        tail=f"ORDER BY call_utc(start_time) DESC, id DESC LIMIT {int(baseline_size)}",
+                    )
+                return {"measures": own[0] if own else None, "notes": notes, "baseline": baseline}
 
         return await asyncio.to_thread(read)
 

@@ -138,6 +138,14 @@ class CallRecordSummaryResponse(BaseModel):
     external_call_id: Optional[str] = None
     external_direction: Optional[str] = None
     external_disposition: Optional[str] = None
+    # Call history page additions (8.0). Measures are null when not recorded.
+    ended_by: Optional[Literal["agent", "caller", "unknown"]] = None
+    median_latency_ms: Optional[float] = None
+    turns: Optional[int] = None
+    interruptions: Optional[int] = None
+    has_transcript: Optional[bool] = None
+    has_recording: Optional[bool] = None
+    match_in: Optional[List[Literal["transcript", "notes"]]] = None
 
 
 class CallRecordResponse(BaseModel):
@@ -242,6 +250,10 @@ class ProviderHealthStatus(BaseModel):
 class ProviderHealthResponse(BaseModel):
     """Response model for the /providers/health endpoint."""
     providers: Dict[str, ProviderHealthStatus]
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
 
 
 def _get_call_history_store():
@@ -681,11 +693,12 @@ async def list_calls(
     total_pages = (total + page_size - 1) // page_size if total > 0 else 1
 
     agent_names = await asyncio.to_thread(_agent_name_map) if principal.is_admin else {}
+    additions = await _row_additions(store, records, filters.get("transcript_search"))
     if not principal.is_admin:
-        return JSONResponse({"calls": [_public_call(principal, r, agent_names) for r in records],
+        return JSONResponse({"calls": [{**_public_call(principal, r, agent_names), **additions[r.id]} for r in records],
                              "total": total, "page": page, "page_size": page_size, "total_pages": total_pages})
     return CallListResponse(
-        calls=[_record_to_summary_response(r, agent_names) for r in records],
+        calls=[_record_to_summary_response(r, agent_names).model_copy(update=additions[r.id]) for r in records],
         total=total,
         page=page,
         page_size=page_size,
@@ -751,6 +764,103 @@ async def get_call_stats(
         ]
         stats = redact_for(principal, stats)
     return CallStatsResponse(**stats)
+
+
+def _recorded_call_ids(call_ids) -> set:
+    """One scan of the recording mount for a page of calls; ambiguity still counts as recorded."""
+    wanted = [c for c in call_ids if re.fullmatch(r"[A-Za-z0-9_:-]+(?:\.[A-Za-z0-9_:-]+)*", c or "")]
+    if not wanted or not _RECORDING_BASE.exists():
+        return set()
+    found = set()
+    try:
+        for pattern in ("*.*", "*/*/*/*.*"):
+            for match in _RECORDING_BASE.glob(pattern):
+                if match.suffix.lower() in _RECORDING_EXTENSIONS:
+                    found.update(c for c in wanted if c in match.name and _has_exact_call_id(match.name, c))
+    except OSError:
+        return set()
+    return found
+
+
+async def _row_additions(store, records, search) -> Dict[str, dict]:
+    from services.call_history_summary import row_additions
+    from api.logs import _call_log_channel_id
+
+    if not records:
+        return {}
+    read = getattr(store, "call_measures", None)  # Isolated test stores may not implement measures.
+    measures = {row["id"]: row for row in await read([r.id for r in records], search=search)} if read else {}
+    # List rows omit diagnostics, so recordings are matched by the history call identifier.
+    recorded = await asyncio.to_thread(_recorded_call_ids, [_call_log_channel_id(r) for r in records])
+    return {r.id: row_additions(measures.get(r.id), has_recording=_call_log_channel_id(r) in recorded,
+                                searched=bool(search)) for r in records}
+
+
+@router.get("/calls/summary")
+@policy(cap("calls.read"))
+async def get_call_summary(
+    principal: Principal = Depends(get_principal),
+    period: Literal["24h", "7d", "15d", "30d", "all"] = Query("all"),
+    agent: Optional[str] = Query(None, max_length=256, description="Agent (context) name, or 'all'"),
+    filters: Dict[str, Any] = Depends(call_history_filters),
+):
+    """Cards and bar chart for the Call history page; honours every list filter."""
+    from services.call_history_summary import summarize, window
+
+    if agent and agent != "all":
+        filters = {**filters, "context_name": agent}
+    _require_filter_grants(principal, filters)
+    now = _utcnow()
+    since = window(period, now)[0]
+    if since is not None and (filters["start_date"] is None or filters["start_date"] < since):
+        filters = {**filters, "start_date": since}
+    store = await asyncio.to_thread(_get_call_history_store)
+    rows = await store.call_measures(include_tools=True, **filters)
+    result = await asyncio.to_thread(summarize, rows, period, now)
+    if not principal.is_admin:
+        for tool in result["tools"]["top"]:
+            tool["name"] = display_id(tool["name"])
+    return result
+
+
+def _agent_issue_rows():
+    """Configured agents with the Dashboard's issue projection count (None when config is unreadable)."""
+    from services import dashboard
+
+    roster = dashboard._roster()
+    try:
+        return [{"slug": row["slug"], "issues": len(row["issues"])}
+                for row in dashboard.agent_catalog(roster, dashboard.effective_config())["rows"]]
+    except Exception:
+        return [{"slug": row["slug"], "issues": None}
+                for row in dashboard.agent_catalog(roster, {"providers": {}, "pipelines": {}})["rows"]]
+
+
+@router.get("/calls/summary/by-agent")
+@policy(cap("calls.read"))
+async def get_call_summary_by_agent(
+    principal: Principal = Depends(get_principal),
+    period: Literal["24h", "7d", "15d", "30d", "all"] = Query("all"),
+    filters: Dict[str, Any] = Depends(call_history_filters),
+):
+    """Per-agent cards for the Agents page; same period and filters as the summary."""
+    from services.call_history_summary import by_agent, window
+
+    _require_filter_grants(principal, filters)
+    since = window(period, _utcnow())[0]
+    if since is not None and (filters["start_date"] is None or filters["start_date"] < since):
+        filters = {**filters, "start_date": since}
+    store = await asyncio.to_thread(_get_call_history_store)
+    rows = await store.call_measures(**filters)
+    try:
+        agents = await asyncio.to_thread(_agent_issue_rows)
+    except (OSError, sqlite3.Error):
+        agents = []  # Roster unavailable: totals still describe the calls.
+    result = by_agent(rows, agents, period)
+    if not principal.is_admin:
+        for row in result["agents"]:
+            row["agent"] = display_id(row["agent"])
+    return result
 
 
 @router.get("/calls/filters", response_model=FilterOptionsResponse)
@@ -905,6 +1015,35 @@ async def get_call(record_id: str, principal: Principal = Depends(get_principal)
     if not principal.is_admin:
         return JSONResponse(_public_call(principal, record, names, detail=True))
     return await asyncio.to_thread(_record_to_response, record, names)
+
+
+@router.get("/calls/{record_id}/details")
+@policy(cap("calls.read"))
+async def get_call_details(record_id: str, principal: Principal = Depends(get_principal)):
+    """One object for the Call history Details dialog."""
+    from services.call_history_summary import details
+    from api.logs import _call_log_channel_id
+
+    store = await asyncio.to_thread(_get_call_history_store)
+    record = await store.get(record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Call record not found")
+    context = await store.detail_context(record)
+    content = principal.has("calls.content")
+    recording = None
+    if content:
+        try:
+            recording = await run_in_threadpool(_find_recording, _call_log_channel_id(record), record.start_time)
+        except HTTPException:
+            recording = None  # Unsafe or ambiguous files are not offered for playback.
+    record_ref = record.id if principal.is_admin else call_reference(record.id)
+    result = details(record, context, record_ref=record_ref, recording=recording, content=content)
+    if not principal.is_admin:
+        result["provider_or_pipeline"] = display_id(result["provider_or_pipeline"])
+        for entry in result["timeline"]:
+            if entry["tool"]:
+                entry["tool"]["name"] = entry["label"] = display_id(entry["tool"]["name"])
+    return result
 
 
 @router.get("/calls/{record_id}/transcript")
