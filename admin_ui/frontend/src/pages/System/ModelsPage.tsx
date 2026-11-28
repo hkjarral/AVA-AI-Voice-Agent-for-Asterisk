@@ -535,6 +535,7 @@ const ModelsPage = () => {
         const confirmed = await confirm({
             title: 'Delete Model?',
             description: `Are you sure you want to delete "${model.name}"? This cannot be undone.`,
+            impact: { containers: [], callsInProgress: serverStats?.calls ?? null, downtime: 'None' },
             confirmText: 'Delete',
             variant: 'destructive'
         });
