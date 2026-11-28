@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - AVA Bot exposes a read-only UTC-day summary of chat activity, approval usage, connection and license state without account identifiers or message content.
 - The AVA Bot summary adds `replies_delivered_today`: replies acknowledged as delivered for the current installation during the UTC day.
+- `GET /api/setup/summary` returns the Setup page's Asterisk, Engine, Providers and Readiness cards from the existing checks; a card is null when its check fails or times out.
 
 - Setup now combines Asterisk detection and checks with status and release checklist tabs, preserving existing connection, PBX and handset controls and legacy links.
 - AVA Bot now groups connection, UTC-day chat activity, approval usage and license status into four Overview cards while preserving its nine tabs, existing controls, grants and phone-line links.
