@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Dashboard aligns its operational and topology cards, keeps release guidance above the overview until explicitly hidden, links failed and abandoned calls across the full 24-hour window, and moves service alerts to Live Topology. Caller labels respect content permissions, recorded calls offer protected playback, and agent issues link to routing attention. The shared hide confirmation and monochrome AVA Bot navigation icon keep existing controls and theme conventions consistent.
+- Dashboard aligns its operational and topology cards, keeps release guidance above the overview until explicitly hidden, links failed and abandoned calls across the full 24-hour window, and moves service alerts to Live Topology. Caller labels respect content permissions, recorded calls offer protected playback, and agent issues open Agents for review. The shared hide confirmation and monochrome AVA Bot navigation icon keep existing controls and theme conventions consistent.
 
 - Admin document previews pin the XML parser version that preserves Word namespaces during DOCX conversion.
 

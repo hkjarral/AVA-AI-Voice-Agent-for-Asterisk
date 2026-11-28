@@ -38,7 +38,7 @@ it('places release checklist above cards; folds bot setup and removes only speci
  expect(screen.queryByRole('heading',{name:'Alerts'})).toBeNull();expect(screen.queryByRole('textbox',{name:'Ask AVA'})).toBeNull();expect(screen.queryByRole('link',{name:'Phone lines'})).toBeNull();
  expect(await screen.findByText('Put AVA in your chat app')).toBeVisible();expect(screen.getByRole('link',{name:'Set up AVA Bot'})).toHaveAttribute('href','/ava-bot');
  expect(screen.getAllByText('Put AVA in your chat app')).toHaveLength(1);expect(screen.queryByText('Agents need attention')).toBeNull();
- expect(screen.getByRole('link',{name:'0 issues'})).toHaveAttribute('href','/agents?status=attention');
+ expect(screen.getByRole('link',{name:'0 issues'})).toHaveAttribute('href','/agents');
 });
 it('uses whole-window failed calls before service warnings and never promotes restart info',async()=>{
  page();const banner=await screen.findByRole('region',{name:'Needs attention'});
