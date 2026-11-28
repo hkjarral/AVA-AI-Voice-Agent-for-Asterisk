@@ -34,7 +34,7 @@ vi.mock('../hooks/useConfirmDialog', () => ({
 const callDetail = {
     id: 'record-1',
     call_id: 'asterisk-1',
-    caller_number: '13164619284',
+    caller_number: '12025550123',
     caller_name: 'Alice',
     called_number: null,
     start_time: '2026-07-19T21:16:10+00:00',
@@ -542,7 +542,7 @@ describe('CallHistoryPage deep links', () => {
                     return {
                         data: {
                             ...callDetail,
-                            caller_number: '••••9284',
+                            caller_number: '••••0123',
                             caller_name: null,
                             conversation_history: undefined,
                         },
@@ -553,7 +553,7 @@ describe('CallHistoryPage deep links', () => {
             else
                 vi.mocked(axios.post).mockResolvedValue({
                     data: {
-                        text: 'Call from ••••9284 ended.',
+                        text: 'Call from ••••0123 ended.',
                         evidence: ['Greeting finished'],
                         not_observed: ['Caller speech'],
                         model: null,
@@ -582,7 +582,7 @@ describe('CallHistoryPage deep links', () => {
                 expect(screen.queryByText('private failure detail')).toBeNull();
             } else {
                 for (const label of [
-                    'Call from ••••9284 ended.',
+                    'Call from ••••0123 ended.',
                     'Greeting finished',
                     'What could not be observed',
                     'Caller speech',
@@ -1500,4 +1500,32 @@ describe('CallHistoryPage deep links', () => {
             'true'
         );
     });
+    it('provides contextual help for every details overview metric', async () => {
+        render(<MemoryRouter initialEntries={['/history?id=record-1&tab=details']}><CallHistoryPage/></MemoryRouter>);
+        const dialog=await screen.findByRole('dialog',{name:'Call Details'});
+        for (const name of ['Call duration help','Call outcome help','Call turns help','Call median latency help','Call maximum latency help','Call barge-ins help']) {
+            const help=within(dialog).getByRole('button',{name});
+            fireEvent.focus(help);
+            expect(screen.getByRole('tooltip')).not.toHaveTextContent(/^$/);
+            fireEvent.blur(help);
+        }
+    });
+    it.each([
+        ['Synthetic provider failure','Recorded fallback reason','Synthetic provider failure'],
+        [null,'Recorded fallback reason','Recorded fallback reason'],
+        [null,null,'No reason recorded'],
+    ])('shows one outcome reason with error precedence (%s)', async (error, reason, expected) => {
+        const get=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async(url,config)=>{
+            if(url==='/api/calls/record-1') return {data:{...callDetail,error_message:error}};
+            if(url==='/api/calls/record-1/details') return {data:{outcome_reason:reason,timeline:[],median_latency_ms:null,comparison:{available:false}}};
+            return get(url,config);
+        });
+        render(<MemoryRouter initialEntries={['/history?id=record-1&tab=details']}><CallHistoryPage/></MemoryRouter>);
+        const reasonSection=await screen.findByRole('region',{name:'Call outcome reason'});
+        await waitFor(()=>expect(reasonSection).toHaveTextContent(expected));
+        expect(screen.getAllByText(expected)).toHaveLength(1);
+        expect(screen.queryByRole('heading',{name:/^Error$/})).toBeNull();
+    });
+
 });

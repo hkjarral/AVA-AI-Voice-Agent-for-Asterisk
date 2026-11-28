@@ -1761,14 +1761,14 @@ const CallHistoryPage = () => {
                                     </div>
                                     <div>
                                         <div className="text-sm text-muted-foreground">
-                                            Duration
+                                            Duration <HelpTooltip content="Recorded length of this call." ariaLabel="Call duration help" />
                                         </div>
                                         <div className="font-medium">
                                             {formatDuration(modalCall.duration_seconds)}
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="text-sm text-muted-foreground">Outcome</div>
+                                        <div className="text-sm text-muted-foreground">Outcome <HelpTooltip content="Recorded result of this call." ariaLabel="Call outcome help" /></div>
                                         <div className="flex items-center gap-2">
                                             <OutcomeIcon outcome={modalCall.outcome} />
                                             <span className="font-medium capitalize">
@@ -1777,7 +1777,7 @@ const CallHistoryPage = () => {
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="text-sm text-muted-foreground">Turns</div>
+                                        <div className="text-sm text-muted-foreground">Turns <HelpTooltip content="Number of AVA replies recorded for this call." ariaLabel="Call turns help" /></div>
                                         <div className="font-medium">{modalCall.total_turns}</div>
                                     </div>
                                     <div>
@@ -1799,7 +1799,7 @@ const CallHistoryPage = () => {
                                     {selectedCall?.max_turn_latency_ms != null && (
                                         <div>
                                             <div className="text-sm text-muted-foreground">
-                                                Max Latency
+                                                Max Latency <HelpTooltip content="Longest recorded turn response time in this call." ariaLabel="Call maximum latency help" />
                                             </div>
                                             <div className="font-medium">
                                                 {(selectedCall.max_turn_latency_ms / 1000).toFixed(
@@ -1811,7 +1811,7 @@ const CallHistoryPage = () => {
                                     )}
                                     <div>
                                         <div className="text-sm text-muted-foreground">
-                                            Barge-ins
+                                            Barge-ins <HelpTooltip content="Times the caller spoke over AVA during this call." ariaLabel="Call barge-ins help" />
                                         </div>
                                         <div className="font-medium">
                                             {modalCall.barge_in_count}
@@ -1819,11 +1819,11 @@ const CallHistoryPage = () => {
                                     </div>
                                 </div>
 
-                                {callDetails && (
+                                {(callDetails || modalCall.error_message) && (
                                     <section aria-label="Call outcome reason">
                                         <h3 className="font-semibold">Outcome reason</h3>
                                         <p className="text-sm">
-                                            {callDetails.outcome_reason || 'No reason recorded'}
+                                            {modalCall.error_message || callDetails?.outcome_reason || 'No reason recorded'}
                                         </p>
                                     </section>
                                 )}
@@ -2352,17 +2352,6 @@ const CallHistoryPage = () => {
                                         );
                                     })()}
 
-                                {/* Error Message */}
-                                {modalCall.error_message && (
-                                    <div>
-                                        <h3 className="font-semibold mb-2 text-destructive">
-                                            Error
-                                        </h3>
-                                        <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-3 text-sm">
-                                            {modalCall.error_message}
-                                        </div>
-                                    </div>
-                                )}
                             </div>
                         </div>
                         <footer className="flex flex-wrap items-center gap-3 border-t p-4">
