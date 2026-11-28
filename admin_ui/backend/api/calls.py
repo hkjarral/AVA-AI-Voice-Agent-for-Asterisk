@@ -23,7 +23,7 @@ import sys
 import wave
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pathlib import Path
 
@@ -492,6 +492,43 @@ def _require_filter_grants(principal, filters):
         "caller_number", "caller_name", "transcript_search", "call_metadata_key", "call_metadata_value",
     )):
         raise HTTPException(403, "Caller identity, transcript and metadata filters require call content access.")
+
+
+@router.get("/providers/cost-estimate")
+@policy(cap("config.read"))
+async def get_providers_cost_estimate(
+    period: Literal["all", "today", "7d", "30d"] = "all",
+    tab: Literal["full", "modular"] = "full",
+):
+    """Narrow cost estimate. No dated rate table ships yet, so every provider is `no_rate`."""
+    return await asyncio.to_thread(_cost_estimate, tab)
+
+
+def _cost_estimate(tab: str) -> dict:
+    from api.config import _read_merged_config_dict
+    from src.config.provider_instances import is_full_agent_provider, is_modular_provider_key
+
+    body = {"rate_table_date": None, "currency": "USD", "total_estimate": None, "providers": None}
+    try:
+        configured = _read_merged_config_dict().get("providers") or {}
+    except Exception:
+        logger.debug("Provider configuration unavailable for cost estimate", exc_info=True)
+        return body
+    units = {"_stt": "minute", "_llm": "token", "_tts": "character"}
+    rows = []
+    for key, block in configured.items():
+        if isinstance(block, dict) and block.get("enabled") is False:
+            continue
+        if tab == "modular" and is_modular_provider_key(key):
+            unit = units[key[-4:]]
+        elif tab == "full" and is_full_agent_provider(key, block):
+            unit = "minute"
+        else:
+            continue
+        rows.append({"provider": key, "unit": unit, "rate": None, "rate_source": None,
+                     "total": None, "status": "no_rate"})
+    body["providers"] = rows
+    return body
 
 
 @router.get("/providers/health", response_model=ProviderHealthResponse)
