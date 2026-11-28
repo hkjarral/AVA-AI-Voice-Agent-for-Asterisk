@@ -1302,7 +1302,8 @@ class CallHistoryStore:
                         return []
                     where = f"id IN ({', '.join('?' for _ in record_ids)})"
                     return self._measure_rows(conn, where, list(record_ids), search=search, include_tools=include_tools)
-                conditions, params = self._build_filter_conditions(normalize_time=True, **filters)
+                # Same bound comparison as list()/count(), so a summary and its list agree.
+                conditions, params = self._build_filter_conditions(**filters)
                 conditions.append(ordinary_call_predicate(conn))
                 return self._measure_rows(conn, " AND ".join(conditions), params, include_tools=include_tools)
 

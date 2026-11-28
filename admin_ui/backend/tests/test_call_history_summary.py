@@ -337,3 +337,95 @@ def test_by_agent_applies_period_and_excludes_unmeasured_from_medians(roster):
         "median_duration_s": statistics.median(60 + i for i in window),
         "median_latency_ms": statistics.median(statistics.median(_latencies(i)) for i in window if _latencies(i))}
     assert client.get("/api/calls/summary/by-agent", params={"period": "1y"}).status_code == 422
+
+
+# Probe reproduction: calls exactly on the explicit bounds must count in the list and the summaries alike.
+BOUND_DAYS = {"24h": 1, "7d": 7, "15d": 15, "30d": 30}
+
+
+@pytest.fixture
+def bounded(api):
+    from src.core.call_history import CallRecord
+    import asyncio
+
+    store = calls._get_call_history_store()
+
+    async def seed():
+        for n, start in enumerate([NOW, *(NOW - timedelta(days=d) for d in BOUND_DAYS.values())]):
+            assert await store.save(CallRecord(
+                call_id=f"syn-bound-{n}", start_time=start, end_time=start + timedelta(seconds=30),
+                duration_seconds=30, context_name="sales" if n % 2 else "support", routing_method="ai_agent"))
+
+    asyncio.run(seed())
+    return api[0]
+
+
+@pytest.mark.parametrize("agent", [None, "sales"])
+@pytest.mark.parametrize("period", ["24h", "7d", "15d", "30d", "all"])
+def test_summary_window_matches_the_list_for_identical_bounds(bounded, period, agent):
+    params = {} if period == "all" else {"start_date": (NOW - timedelta(days=BOUND_DAYS[period])).isoformat(),
+                                         "end_date": NOW.isoformat()}
+    listed = bounded.get("/api/calls", params={**params, **({"context_name": agent} if agent else {})}).json()["total"]
+    summary = bounded.get("/api/calls/summary", params={**params, "period": period, **({"agent": agent} if agent else {})})
+    by_agent = bounded.get("/api/calls/summary/by-agent", params={**params, "period": period,
+                                                                 **({"context_name": agent} if agent else {})})
+    assert summary.status_code == by_agent.status_code == 200
+    assert summary.json()["total"]["count"] == listed == by_agent.json()["totals"]["calls"]
+    if period != "all":
+        assert listed == sum(1 for i in INDEXES if NOW - timedelta(days=BOUND_DAYS[period]) <= _start(i) <= NOW
+                             and (agent is None or i % 2)) + sum(
+            1 for n, d in enumerate([0, *BOUND_DAYS.values()]) if d <= BOUND_DAYS[period] and (agent is None or n % 2))
+
+
+def test_period_without_bounds_still_supplies_the_start(bounded):
+    body = bounded.get("/api/calls/summary", params={"period": "7d"}).json()
+    assert body["total"]["count"] == sum(body["total"]["buckets"][n]["count"] for n in range(7))
+
+
+ROW_FIELDS = ("caller_name", "median_latency_ms", "turns", "interruptions", "has_transcript", "has_recording", "ended_by")
+
+
+@pytest.mark.parametrize("grants,named", [(("calls.read", "calls.content"), True), (("calls.read",), False)])
+def test_list_rows_carry_every_contract_field_for_each_user_class(api, grants, named):
+    from services.principal import Principal, get_principal
+
+    client, _ = api
+    client.app.dependency_overrides[get_principal] = lambda: Principal("user", "fixture", "fixture", frozenset(grants), False)
+    body = client.get("/api/calls", params={"page_size": 100})
+    assert body.status_code == 200
+    rows = {r["call_id"]: r for r in body.json()["calls"]}
+    assert all(field in row for row in rows.values() for field in ROW_FIELDS)
+    seven, eight = rows["syn-7"], rows["syn-8"]
+    assert (seven["turns"], seven["median_latency_ms"], seven["interruptions"]) == (4, 250, 1)
+    assert (seven["ended_by"], seven["has_transcript"], seven["has_recording"]) == ("caller", False, True)
+    assert eight["caller_name"] is None and eight["median_latency_ms"] is None
+    assert seven["caller_name"] == ("Synthetic Caller" if named else "[IDENTITY_REDACTED]")
+    assert ("Synthetic Caller" in body.text) is named
+
+
+@pytest.mark.parametrize("grants,timed", [(("calls.read", "calls.content"), True), (("calls.read",), False)])
+def test_transcript_turns_keep_at_ms_only_for_content_access(api, grants, timed):
+    import asyncio
+    from fastapi import Depends
+    from services.principal import Principal, get_principal
+    from services.route_policy import enforce
+    from src.core.call_history import CallRecord
+
+    row = CallRecord(call_id="syn-timed", start_time=NOW, end_time=NOW + timedelta(seconds=20), context_name="sales",
+                     routing_method="ai_agent", conversation_history=[
+                         {"role": "user", "content": "hello", "at_ms": 7000}, {"role": "assistant", "content": "hi"}])
+    assert asyncio.run(calls._get_call_history_store().save(row))
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(calls.router, prefix="/api")
+    app.dependency_overrides[get_principal] = lambda: Principal("user", "fixture", "fixture", frozenset(grants), False)
+    client = TestClient(app)
+    detail = client.get(f"/api/calls/{row.id}")
+    transcript = client.get(f"/api/calls/{row.id}/transcript")
+    assert detail.status_code == 200
+    if timed:
+        assert detail.json()["conversation_history"] == [{"role": "user", "content": "hello", "at_ms": 7000},
+                                                         {"role": "assistant", "content": "hi"}]
+        assert transcript.status_code == 200 and transcript.json()["conversation_history"][0]["at_ms"] == 7000
+    else:
+        assert "conversation_history" not in detail.json() and "at_ms" not in detail.text
+        assert transcript.status_code == 403
