@@ -618,12 +618,13 @@ const PipelinesPage = () => {
                                     )}
                                 </div>
                                 <div className="flex items-center gap-1">
-                                    <IconButton
-                                        icon={Settings}
-                                        label={`Edit pipeline ${name}`}
+                                    <Button
+                                        variant="ghost"
+                                        aria-label={`Edit pipeline ${name}`}
+                                        title={`Edit pipeline ${name}`}
                                         onClick={() => void openEditor(()=>handleEditPipeline(name))}
-                                        className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
-                                    />
+                                        className="gap-2 p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
+                                    ><Settings aria-hidden="true" className="w-4 h-4"/>Edit</Button>
                                     <details className="relative"><summary aria-label={`More actions for pipeline ${name}`} className="cursor-pointer list-none rounded p-2 hover:bg-accent"><MoreHorizontal size={18}/></summary><div className="absolute right-0 z-10 flex min-w-40 items-center gap-1 rounded border bg-card p-2 shadow-md">
                                     <IconButton
                                         icon={Copy}

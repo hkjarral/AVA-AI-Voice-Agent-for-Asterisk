@@ -219,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Provider tabs now say “Modular providers,” and pipeline cards show a visible Edit action while retaining their existing behavior.
+
 - Knowledge summary counts and saved test measurements now appear with accurate empty-state help; Recovery preserves private-backup guidance and index rebuild controls are covered by focused tests.
 
 - Messaging connection tests now use reserved fictional phone numbers.

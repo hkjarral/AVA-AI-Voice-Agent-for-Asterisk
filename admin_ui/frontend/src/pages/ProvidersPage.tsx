@@ -1112,7 +1112,7 @@ const ProvidersPage: React.FC = () => {
                 </div>}/>
             {!editingProvider && !assistantDocument && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
 
-            <TabStrip tabs={[{id:'full',label:'Full agents'},{id:'modular',label:'Modular'}]}/>
+            <TabStrip tabs={[{id:'full',label:'Full agents'},{id:'modular',label:'Modular providers'}]}/>
             <div className="flex flex-wrap items-center gap-2"><Field className="flex items-center gap-2 text-sm" label="Period" help="Call and latency totals use this period. Today starts at midnight UTC. Health always describes the last 24 hours."><Select aria-label="Period" value={period} onChange={event=>setPeriod(event.target.value)}><option value="all">All</option><option value="today">Today</option><option value="7d">7d</option><option value="30d">30d</option></Select></Field></div>
             <ProviderOverview tab={activeTab} entries={scopedEntries} config={config} health={providerHealth} healthUnavailable={providerHealthUnavailable} summary={summary} summaryUnavailable={summaryUnavailable} cost={cost} costUnavailable={costUnavailable} onAttention={()=>setStatusFilter('attention')}/>
             <div className="flex flex-wrap items-center gap-3">

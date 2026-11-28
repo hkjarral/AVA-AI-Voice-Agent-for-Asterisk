@@ -182,3 +182,15 @@ it('returns to the directory after a successful save with the real navigation gu
     expect(screen.queryByTestId('pipeline-settings')).toBeNull();
     expect(mock.confirm).not.toHaveBeenCalled();
 });
+
+
+it('labels the existing edit action visibly while keeping its icon, tooltip and read-only open',async()=>{
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    const edit=await screen.findByRole('button',{name:'Edit pipeline fixture'});
+    expect(edit.textContent?.trim()).toBe('Edit');
+    expect(edit.title).toBe('Edit pipeline fixture');
+    expect(edit.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    fireEvent.click(edit);
+    expect(await screen.findByTestId('pipeline-settings')).toBeTruthy();
+    expect(axios.post).not.toHaveBeenCalled();
+});
