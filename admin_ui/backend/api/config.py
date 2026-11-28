@@ -1912,6 +1912,7 @@ def _save_editor_config(content, *, preserve_agent_text=False):
             raise HTTPException(400, "Config YAML must be a mapping at the top level")
         _assert_finite_config_numbers(incoming)
         current = _read_merged_config_dict()
+        before_pipelines = deepcopy(current.get("pipelines"))
         if preserve_agent_text:
             _preserve_form_persona(incoming, current)
             content = yaml.safe_dump(incoming, sort_keys=False, allow_unicode=True)
@@ -1927,7 +1928,37 @@ def _save_editor_config(content, *, preserve_agent_text=False):
                     "message": "Configuration unchanged.",
                 }
             content = yaml.safe_dump(restored, sort_keys=False, allow_unicode=True)
-        return persist_config_content(content)
+        result = persist_config_content(content)
+        if isinstance(result, dict) and result.get("status") == "success":
+            _record_pipeline_edits(before_pipelines, yaml.safe_load(content).get("pipelines"))
+        return result
+
+
+def _record_pipeline_edits(before, after):
+    from services import pipeline_edits
+    try:
+        pipeline_edits.record(before, after)
+    except Exception:
+        # The edit time is display metadata; a saved configuration stays saved.
+        logger.warning("Unable to record pipeline edit times")
+
+
+@router.get("/pipelines")
+async def list_pipeline_edits():
+    """Configured pipelines with the UTC time each was last saved here; null when never saved through the Admin UI."""
+    from services.config_actor import run_actor_io
+    return await run_actor_io(_pipeline_edit_list)
+
+
+def _pipeline_edit_list():
+    from services import pipeline_edits
+    pipelines = _read_merged_config_dict().get("pipelines")
+    try:
+        edits = pipeline_edits.read()
+    except Exception:
+        edits = {}
+    return {"pipelines": [{"name": name, "updated_at": edits.get(name)}
+                          for name in (pipelines if isinstance(pipelines, dict) else {})]}
 
 
 @router.post("/yaml")
