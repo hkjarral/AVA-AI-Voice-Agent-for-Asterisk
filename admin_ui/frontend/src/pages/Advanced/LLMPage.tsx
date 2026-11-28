@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom';
+import HelpTooltip from '../../components/ui/HelpTooltip';
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { InheritedField, SetPerAgentNotice, omitUnusedText, useTextOwnership } from '@/components/config/SetPerAgentNotice';
 import { envString, envStrings, isSecretMarker, type EnvValue } from '../../utils/envValue';
@@ -40,7 +42,7 @@ const CHAT_FORMAT_OPTIONS = [
     { value: 'functionary-v2', label: 'Functionary v2 (tool-calling tuned)' },
 ];
 
-const LLMPage = () => {
+const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'runtime'; agentCount?: number}) => {
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(null);
     const written = useRef<Partial<Record<Part, WrittenPart>>>({});
     const store = useQueryStore();
@@ -78,8 +80,8 @@ const LLMPage = () => {
 
     async function readSettings(): Promise<Draft> {
         const [yamlRes, liveStatusRes, healthRes, envRes] = await Promise.allSettled([
-            axios.get('/api/config/yaml'), axios.get('/api/system/live-status'),
-            axios.get('/api/system/health'), axios.get('/api/config/env'),
+            axios.get('/api/config/yaml'), scope === 'defaults' ? Promise.resolve({data:{}}) : axios.get('/api/system/live-status'),
+            scope === 'defaults' ? Promise.resolve({data:{}}) : axios.get('/api/system/health'), scope === 'defaults' ? Promise.resolve({data:{}}) : axios.get('/api/config/env'),
         ]);
         if (yamlRes.status !== 'fulfilled' || envRes.status !== 'fulfilled') {
             throw new Error('Could not load LLM configuration. Try again.');
@@ -116,6 +118,11 @@ const LLMPage = () => {
     async function saveSettings(draft:Draft): Promise<SaveResult> {
         const sanitized = sanitizeConfigForSave(draft.config);
         const payload = omitUnusedText(sanitized,report);
+        if (scope === 'defaults') {
+            const result = await writePart('yaml', {content:yaml.dump(payload), ...(payload !== sanitized && {preserve_agent_text:true})});
+            written.current = {};
+            return result;
+        }
         const [yamlSave, envSave] = await Promise.allSettled([
             writePart('yaml', {content:yaml.dump(payload), ...(payload !== sanitized && {preserve_agent_text:true})}),
             writePart('env', {...envStrings(draft.env),...draft.replacements}),
@@ -231,7 +238,7 @@ const LLMPage = () => {
 
     return (
         <div className="space-y-6">
-            {restartRequired && (
+            {scope !== 'defaults' && restartRequired && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2" />
@@ -252,24 +259,26 @@ const LLMPage = () => {
                 </div>
             )}
 
-            <PageHeader eyebrow="Settings" title="LLM Defaults" description="Set default parameters for Large Language Model interactions."
-                actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
+            <PageHeader eyebrow="Settings" title={scope === 'defaults' ? 'Agent defaults' : scope === 'runtime' ? 'Runtime defaults' : 'LLM Defaults'} description={scope === 'defaults' ? 'Fallback greeting and instructions for agents and routes without their own text.' : 'Set default parameters for Large Language Model interactions.'}
+                actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult} applyHint={scope === 'defaults' ? 'Applies to new calls' : undefined}
                     onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>}/>
             <fieldset className="min-w-0 space-y-6" disabled={form.saving}>
-            <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
+            {scope === 'runtime' && <p className="text-sm text-muted-foreground"><Link to="/agents?tab=defaults" className="text-brand-text underline">Greeting and prompt fallbacks moved to Agents → Defaults →</Link></p>}
+            {scope !== 'runtime' && <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
                         <SetPerAgentNotice prefix="llm" existing report={report}>
                         <InheritedField name="initial_greeting"><FormInput
-                            label="Initial Greeting"
+                            label={scope === 'defaults' ? 'Initial greeting (fallback)' : 'Initial Greeting'}
                             value={llmConfig.initial_greeting || ''}
                             onChange={(e) => updateLLMConfig('initial_greeting', e.target.value)}
                             placeholder="Hello, how can I help you today?"
                             tooltip="The first message spoken by the AI when the call starts."
                         /></InheritedField>
+                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? `Used by ${report.usage['llm.initial_greeting']?.length ?? 0} of ${agentCount ?? '—'} agents that have no greeting of their own.` : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own greeting speak this one."/></div>}
                         <InheritedField name="prompt"><div className="space-y-2">
-                            <Field label="System Prompt" help={
+                            <Field label={scope === 'defaults' ? 'System prompt (fallback)' : 'System Prompt'} help={
                                         <>
                                             <strong>System Prompt</strong> — core instructions defining the AI's persona, role, and behavior. Sent as the <code>system</code> message at the start of every conversation.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -289,12 +298,13 @@ const LLMPage = () => {
                                 The core personality and instructions for the AI.
                             </p>
                         </div></InheritedField>
+                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? `Used by ${report.usage['llm.prompt']?.length ?? 0} of ${agentCount ?? '—'} agents that have no prompt of their own.` : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own prompt use this one."/></div>}
                         </SetPerAgentNotice>
                     </div>
                 </ConfigCard>
-            </ConfigSection>
+            </ConfigSection>}
 
-            <ConfigSection title="Local LLM Prompting" description="Chat template and voice preamble for the local LLM (llama-cpp). Requires local_ai_server restart.">
+            {scope !== 'defaults' && <><ConfigSection title="Local LLM Prompting" description="Chat template and voice preamble for the local LLM (llama-cpp). Requires local_ai_server restart.">
                 <ConfigCard>
                     <div className="space-y-6">
                         <div className="space-y-2">
@@ -439,6 +449,7 @@ const LLMPage = () => {
                     </div>
                 </ConfigCard>
             </ConfigSection>
+            </>}
             </fieldset>
         </div>
     );

@@ -20,3 +20,25 @@ it('saves its own environment settings without resending credentials or unrelate
     fireEvent.click(save);
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/env', { LOCAL_LLM_CHAT_FORMAT: 'chatml' }));
 });
+
+it('keeps runtime controls and routes fallback editing to Agents Defaults', async () => {
+    vi.mocked(axios.get).mockImplementation(async url => ({
+        data: url.endsWith('/yaml')
+            ? { content: 'llm: {initial_greeting: Hello, prompt: Keep}' }
+            : {},
+    }));
+    render(
+        <MemoryRouter>
+            <LLMPage scope="runtime" />
+        </MemoryRouter>
+    );
+    expect(await screen.findByLabelText('Chat Format')).toBeTruthy();
+    expect(screen.queryByLabelText('Initial Greeting')).toBeNull();
+    expect(
+        screen
+            .getByRole('link', {
+                name: 'Greeting and prompt fallbacks moved to Agents → Defaults →',
+            })
+            .getAttribute('href')
+    ).toBe('/agents?tab=defaults');
+});

@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import {MemoryRouter} from 'react-router-dom';
+import type {ReactElement} from 'react';
 import { StrictMode } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as testingRender, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import AgentForm, { type Agent } from './AgentForm';
 
+const render = (ui: ReactElement) => testingRender(ui,{wrapper:MemoryRouter});
 vi.mock('axios');
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 const agent: Agent = {
@@ -81,9 +84,9 @@ describe('Agent settings', () => {
             initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()} />);
         expect(await screen.findByText('search_knowledge(query: string)')).toBeVisible();
         expect(screen.getByText(/Knowledge is inactive until you save a local prompt/)).toBeVisible();
-        await userEvent.click(screen.getByRole('button', { name: 'Conversation' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'Conversation' }));
         await userEvent.type(screen.getByLabelText('Prompt'), 'Use the desk handbook.');
-        await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'Tools' }));
         expect(screen.getByText('search_knowledge(query: string)')).toBeVisible();
         expect(screen.queryByText(/Knowledge is inactive until you save a local prompt/)).not.toBeInTheDocument();
         expect(axios.patch).not.toHaveBeenCalled();
@@ -120,7 +123,7 @@ describe('Agent settings', () => {
         expect(screen.queryByRole('status', { name: 'Loading tools' })).not.toBeInTheDocument();
         expect(screen.getByText(/Couldn.t load the tool catalog/)).toBeVisible();
         expect(screen.queryByText(/0 selected/)).not.toBeInTheDocument();
-        await userEvent.click(screen.getByRole('button', { name: 'General' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'General' }));
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
         await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_preset: 'female' }));
@@ -138,10 +141,10 @@ describe('Agent settings', () => {
 
     it('keeps hidden fields mounted while changing sections and only sends the edited prompt', async () => {
         render(<AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={vi.fn()} />);
-        await userEvent.click(screen.getByRole('button', { name: 'Conversation' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'Conversation' }));
         const prompt = screen.getByLabelText('Prompt');
         await userEvent.clear(prompt); await userEvent.type(prompt, 'Updated instructions');
-        await userEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
         await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { prompt: 'Updated instructions' }));
     });
@@ -199,7 +202,7 @@ it.each([false,true])('saves completion with knowledge/opaque policy and explici
     await userEvent.selectOptions(screen.getByLabelText('Agent completion destinations'),'selected');
     await userEvent.click(screen.getByRole('checkbox',{name:'survey · caller opt-in required'}));
     expect(screen.queryByRole('option',{name:'Hand off to survey'})).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button',{name:'Conversation'}));
+    await userEvent.click(screen.getByRole('tab',{name:'Conversation'}));
     await userEvent.clear(screen.getByLabelText('Prompt'));
     if(builtin) await userEvent.click(screen.getByLabelText('Use the built-in prompt'));
     await userEvent.click(screen.getByRole('button',{name:'Save Changes'}));

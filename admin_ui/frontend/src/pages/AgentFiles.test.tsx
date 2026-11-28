@@ -37,6 +37,7 @@ it.each(['/agents','/agents/desk/edit'])('downloads a server-projected agent fro
     vi.stubGlobal('URL',DownloadURL);
     try {
         view(path);
+        if (path === '/agents') fireEvent.click(await screen.findByText('⋯'));
         fireEvent.click(await screen.findByRole('button',{name:'Export Front desk'}));
         await waitFor(()=>expect(download).toHaveBeenCalledOnce());
         expect(axios.get).toHaveBeenCalledWith('/api/agents/desk/export',expect.anything());

@@ -71,7 +71,7 @@ it('starts a new agent with inherited text and includes built-in intent only aft
     fireEvent.change(await screen.findByLabelText('Display Name'),{target:{value:'Unmarked agent'}});
     const provider=await screen.findByRole('option',{name:/\[Provider\] managed/});
     fireEvent.change(provider.parentElement!,{target:{value:'provider:managed'}});
-    fireEvent.click(screen.getByRole('button',{name:'Conversation'}));
+    fireEvent.click(screen.getByRole('tab',{name:'Conversation'}));
     expect(screen.getByLabelText('Greeting')).toHaveValue('');
     expect(screen.getByLabelText('Prompt')).toHaveValue('');
     fireEvent.click(screen.getByLabelText('Use the built-in greeting'));

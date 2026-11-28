@@ -18,3 +18,9 @@ it('shows unavailable rather than zero or retained active counts and separates f
 });
 it('changes only the explicitly selected arrival window',()=>{const change=vi.fn();render(<OverviewCards data={fixture} activeCalls={null} minutes={5} setMinutes={change}/>);fireEvent.click(screen.getByRole('button',{name:'30m'}));expect(change).toHaveBeenCalledWith(30);expect(screen.getByText('Call starts per minute')).toBeVisible();});
 it('rounds durations before separating minutes and seconds and labels unmeasured agent types',()=>{render(<OverviewCards data={{...fixture,history:{...fixture.history,duration:{...fixture.history.duration,average_seconds:59.9},latency:{...fixture.history.latency,median_ms:null}}}} activeCalls={null} minutes={5} setMinutes={()=>{}}/>);expect(screen.getByText('1m 0s')).toBeVisible();expect(screen.getByText('Not measured for this agent type')).toBeVisible();expect(screen.queryByText('0m 60s')).toBeNull();});
+it('keeps tooltip buttons outside paragraph wrappers',()=>{
+ const {container}=render(<OverviewCards data={fixture} activeCalls={0} minutes={5} setMinutes={()=>{}}/>);
+ const tooltips=container.querySelectorAll('button[aria-expanded]');
+ expect(tooltips.length).toBeGreaterThan(0);
+ for(const tooltip of tooltips) expect(tooltip.closest('p')).toBeNull();
+});

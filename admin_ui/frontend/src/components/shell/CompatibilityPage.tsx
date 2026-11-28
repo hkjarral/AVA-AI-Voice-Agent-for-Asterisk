@@ -11,7 +11,7 @@ export function LegacySettingsRedirect({to}: {to:string}) {return <Navigate to={
 export function CompatibilityPage({page}: {page:'models'|'vad'|'tools'}) {
  const [params]=useSearchParams();const {hash}=useLocation();
  const panel=page==='models'&&(params.get('tab')==='runtime'||hash==='#runtime')?'runtime':page==='vad'&&hash==='#barge-in'?'barge-in':page==='tools'&&params.get('tab')==='mcp'?'mcp':null;
- const body=panel==='runtime'?<LLM/>:panel==='barge-in'?<BargeIn/>:panel==='mcp'?<MCP/>:page==='models'?<Models/>:page==='vad'?<VAD/>:<Tools/>;
+ const body=panel==='runtime'?<LLM scope="runtime"/>:panel==='barge-in'?<BargeIn/>:panel==='mcp'?<MCP/>:page==='models'?<Models/>:page==='vad'?<VAD/>:<Tools/>;
  const base=`/${page}`;
  return <div className="space-y-4"><nav aria-label="Settings views" className="flex flex-wrap gap-4 border-b pb-3 text-sm">
  <Link to={base} aria-current={!panel?'page':undefined}>{page==='models'?'Models':page==='vad'?'Voice activity detection':'Tools'}</Link>

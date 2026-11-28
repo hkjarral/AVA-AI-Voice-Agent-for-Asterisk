@@ -206,7 +206,7 @@ export function ApplicationRoutes() {
                                 {/* Advanced Settings */}
                                 <Route path="/vad" element={<CompatibilityPage page="vad"/>} />
                                 <Route path="/streaming" element={<StreamingPage />} />
-                                <Route path="/llm" element={<LegacySettingsRedirect to="/models#runtime"/>} />
+                                <Route path="/llm" element={<LegacySettingsRedirect to="/models?tab=runtime"/>} />
                                 <Route path="/transport" element={<TransportPage />} />
                                 <Route path="/barge-in" element={<LegacySettingsRedirect to="/vad#barge-in"/>} />
                                 <Route path="/yaml" element={<RawYamlPage />} />

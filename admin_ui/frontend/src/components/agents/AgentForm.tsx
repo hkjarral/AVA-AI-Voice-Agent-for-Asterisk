@@ -4,9 +4,9 @@ import { Field } from '@/components/ui/Field';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import yaml from 'js-yaml';
-import { ArrowLeft } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { SettingsPage } from '../shell/SettingsPage';
 import {Button} from '../ui/Button';
-import { PageHeader } from '../ui/PageHeader';
 import { SaveBar } from '../ui/SaveBar';
 import { useSettingsForm, type SaveResult } from '../../hooks/useSettingsForm';
 import { settingsSaveResult } from '../../hooks/settingsSaveResult';
@@ -15,7 +15,6 @@ import { TextArea } from '../ui/TextArea';
 import { Select } from '../ui/Select';
 import { AgentAvatarPicker, type AgentAppearance } from './AgentAvatar';
 import { FormInput, FormSelect, FormLabel } from '../ui/FormComponents';
-import HelpTooltip from '../ui/HelpTooltip';
 import { getEffectiveFullAgentKind, isFullAgentProvider } from '../../utils/providerNaming';
 import AgentToolPicker from './AgentToolPicker';
 import {
@@ -97,9 +96,21 @@ function initialDraft(agent?: Agent | null) {
 }
 type AgentDraft = ReturnType<typeof initialDraft>;
 
-const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, initialSection = 'general', savedResult, actions }) => {
+const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSection = 'general', savedResult, actions }) => {
     const isNew = !agent;
-    const [section, setSection] = useState(initialSection);
+    const [sectionParams, setSectionParams] = useSearchParams();
+    const section = ['general', 'conversation', 'tools', 'advanced'].includes(
+        sectionParams.get('tab') || ''
+    )
+        ? sectionParams.get('tab')!
+        : initialSection;
+    useEffect(() => {
+        if ((!['general','conversation','tools','advanced'].includes(sectionParams.get('tab') || '') && (sectionParams.has('tab') || initialSection !== 'general'))) {
+            const next = new URLSearchParams(sectionParams);
+            next.set('tab', initialSection);
+            setSectionParams(next, { replace: true });
+        }
+    }, [initialSection, sectionParams, setSectionParams]);
     const ownership = useTextOwnership(isOpen && !!agent && section === 'conversation');
     const [readingImage, setReadingImage] = useState(false);
     const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
@@ -507,25 +518,62 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
     if (!isOpen) return null;
     return (
         <div className="mx-auto max-w-5xl space-y-6 pb-6">
-            <button type="button" onClick={onClose} disabled={saving}
-                className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-                <ArrowLeft className="h-4 w-4" /> Back to agents
-            </button>
-            <PageHeader eyebrow="Agent settings" title={isNew ? 'Create an agent' : agent?.display_name}
-                description={isNew ? 'Set up the voice and capabilities for your next agent.' : 'Changes apply to new calls after saving.'}
-                actions={isNew ? <div className="flex flex-wrap items-center gap-2">
-                    {form.error instanceof Error && <p role="alert">{form.error.message}</p>}
-                    <Button loading={saving || readingImage} onClick={()=>void form.save()}>Create agent</Button>
-                </div> : <div className="flex flex-wrap items-center gap-2">{actions}<SaveBar dirty={form.dirty} saving={saving || readingImage} error={form.error}
-                    applyHint="Applies to new calls" lastResult={form.lastResult ?? savedResult}
-                    onSave={()=>{void form.save();}} onReset={()=>{form.reset();setSlugManuallyEdited(false);setSelectedTemplate('');}}/></div>}/>
-            <div className="flex flex-wrap gap-2 border-b border-border pb-3" aria-label="Settings sections">
-                {sections.map(item => <button key={item.id} type="button" onClick={() => setSection(item.id)}
-                    aria-current={section === item.id ? 'page' : undefined}
-                    className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring ${section === item.id ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}`}>
-                    {item.label}
-                </button>)}
-            </div>
+            <SettingsPage
+                back={{ to: '/agents', label: 'Back to agents' }}
+                eyebrow="Agent settings"
+                name={isNew ? 'Create an agent' : agent?.display_name}
+                pills={
+                    !isNew && (
+                        <>
+                            {agent?.is_default === 1 && (
+                                <span className="rounded bg-primary/10 px-2 py-1 text-xs text-primary">
+                                    Default
+                                </span>
+                            )}
+                            <span className="rounded bg-secondary px-2 py-1 text-xs">
+                                {agent?.is_active === 1 ? 'Enabled' : 'Disabled'}
+                            </span>
+                        </>
+                    )
+                }
+                onSave={() => void form.save()}
+                saving={saving || readingImage}
+                tabs={sections}
+                actions={
+                    isNew ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                            {form.error instanceof Error && (
+                                <p role="alert">{form.error.message}</p>
+                            )}
+                            <Button
+                                loading={saving || readingImage}
+                                onClick={() => void form.save()}
+                            >
+                                Create agent
+                            </Button>
+                        </div>
+                    ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                            {actions}
+                            <SaveBar
+                                dirty={form.dirty}
+                                saving={saving || readingImage}
+                                error={form.error}
+                                applyHint="Applies to new calls"
+                                lastResult={form.lastResult ?? savedResult}
+                                onSave={() => {
+                                    void form.save();
+                                }}
+                                onReset={() => {
+                                    form.reset();
+                                    setSlugManuallyEdited(false);
+                                    setSelectedTemplate('');
+                                }}
+                            />
+                        </div>
+                    )
+                }
+            >
             <fieldset disabled={saving} className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-6 space-y-6 disabled:opacity-70">
                 <div><h2 className="text-lg font-semibold">{sections.find(item => item.id === section)?.label}</h2>
                     <p className="mt-1 text-sm text-muted-foreground">{sections.find(item => item.id === section)?.description}</p></div>
@@ -552,13 +600,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                 />
 
                 {isNew && (
-                    <div className="mb-4">
-                        <div className="flex items-center gap-1.5 mb-1.5">
-                            <label htmlFor="agent-slug" className="block text-sm font-medium">
-                                Slug
-                            </label>
-                            <HelpTooltip content="Unique identifier used in dialplan and API. Auto-generated from display name; cannot be changed after creation." />
-                        </div>
+                    <Field className="mb-4" htmlFor="agent-slug" label="Slug" help="Unique identifier used in dialplan and API. Auto-generated from display name; cannot be changed after creation.">
                         <TextInput
                             id="agent-slug"
                             value={slug}
@@ -567,7 +609,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         />
                         <p className="text-xs text-muted-foreground mt-1">Lowercase letters, digits, and underscores only.</p>
-                    </div>
+                    </Field>
                 )}
 
                 <FormSelect
@@ -583,14 +625,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                     const vc = voiceControlState(voiceMeta, engineValue, voice);
                     const inputClass = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
                     return (
-                        <div className="mb-4">
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                                <label htmlFor="agent-voice" className="block text-sm font-medium">
-                                    {toolState.provider && vc.control !== 'disabled'
-                                        ? `Voice for ${toolState.provider}` : 'Voice'}
-                                </label>
-                                <HelpTooltip content="Choose a voice for the selected provider or pipeline. Leave empty to use its default. When a call is routed to Grok, a voice recognized as belonging to another provider falls back to the Grok instance’s default." />
-                            </div>
+                        <Field className="mb-4" htmlFor="agent-voice" label={toolState.provider && vc.control !== 'disabled' ? `Voice for ${toolState.provider}` : 'Voice'} help="Choose a voice for the selected provider or pipeline. Leave empty to use its default. When a call is routed to Grok, a voice recognized as belonging to another provider falls back to the Grok instance’s default.">
                             {vc.control === 'select' && (
                                 <Select
                                     id="agent-voice"
@@ -651,7 +686,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                                     the override after confirming the provider default matches.
                                 </p>
                             )}
-                        </div>
+                        </Field>
                     );
                 })()}
 
@@ -697,22 +732,22 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                 </div>
 
                 {!isNew && (
-                    <div className="mb-4 flex items-center justify-between p-3 border border-border rounded-lg bg-card/50">
+                    <Field htmlFor="agent-active" label="Active" help="Inactive agents are excluded from call routing. Changes apply to new calls after saving." className="mb-4 p-3 border border-border rounded-lg bg-card/50">
                         <div>
-                            <p className="text-sm font-medium">Active</p>
                             <p className="text-xs text-muted-foreground">Inactive agents are excluded from call routing.</p>
                         </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
+                        <span className="relative inline-flex items-center cursor-pointer">
                             <TextInput
+                                id="agent-active"
                                 type="checkbox"
                                 aria-label="Agent active"
-                                className="sr-only peer"
+                                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 peer"
                                 checked={isActive === 1}
                                 onChange={(e) => setField('isActive', e.target.checked ? 1 : 0)}
                             />
                             <div className="w-9 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
-                        </label>
-                    </div>
+                        </span>
+                    </Field>
                 )}
 
 
@@ -731,32 +766,26 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     />
                     {!greeting.trim() && <div className="space-y-1">
-                        <label className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
+                        <Field label="Use the built-in greeting" help="Use AVA's built-in greeting instead of inheriting it from the selected call route." className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
                             checked={(form.value ?? original).builtinGreeting}
-                            onChange={e=>setField('builtinGreeting',e.target.checked)}/>Use the built-in greeting</label>
+                            onChange={e=>setField('builtinGreeting',e.target.checked)}/></Field>
                         <p className="text-xs text-muted-foreground">Leave unchecked to inherit the greeting from the selected call route.</p>
                     </div>}
                     {agent && <AgentTextRoutes slug={agent.slug} field="greeting" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('greeting',value)}/>}
                 </div>
 
-                <div className="mb-4 border border-border rounded-lg bg-card/50 p-3">
+                <Field htmlFor="agent-connection-audio-enabled" label="Play ringback while connecting" help="Plays caller-only audio after answer while the selected provider or pipeline initializes, then stops it when the greeting audio is ready. It is not sent to the AI audio leg." className="mb-4 border border-border rounded-lg bg-card/50 p-3">
                     <div className="flex items-center justify-between gap-4">
                         <div>
-                            <div className="flex items-center gap-1.5">
-                                <label htmlFor="agent-connection-audio-enabled" className="text-sm font-medium">
-                                    Play ringback while connecting
-                                </label>
-                                <HelpTooltip content="Plays caller-only audio after answer while the selected provider or pipeline initializes, then stops it when the greeting audio is ready. It is not sent to the AI audio leg." />
-                            </div>
                             <p className="text-xs text-muted-foreground mt-1">
                                 Avoids silent wait time during provider and pipeline startup.
                             </p>
                         </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
+                        <span className="relative inline-flex items-center cursor-pointer">
                             <TextInput
                                 id="agent-connection-audio-enabled"
                                 type="checkbox"
-                                className="sr-only peer"
+                                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 peer"
                                 checked={Boolean(toolState.connectionAudio)}
                                 onChange={(e) => setToolState((s) => ({
                                     ...s,
@@ -764,7 +793,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                                 }))}
                             />
                             <div className="w-9 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
-                        </label>
+                        </span>
                     </div>
                     {toolState.connectionAudio && (
                         <div className="mt-3">
@@ -778,7 +807,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                             />
                         </div>
                     )}
-                </div>
+                </Field>
 
                 <div className="mb-4">
                     <FormLabel htmlFor="agent-prompt" tooltip="System prompt passed to the LLM. Use {company} as a placeholder for the business name.">
@@ -795,9 +824,9 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         placeholder="You are a helpful voice assistant…"
                     />
                     {!prompt.trim() && <div className="space-y-1">
-                        <label className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
+                        <Field label="Use the built-in prompt" help="Use AVA's built-in prompt instead of inheriting it from the selected call route." className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
                             checked={(form.value ?? original).builtinPrompt}
-                            onChange={e=>setField('builtinPrompt',e.target.checked)}/>Use the built-in prompt</label>
+                            onChange={e=>setField('builtinPrompt',e.target.checked)}/></Field>
                         <p className="text-xs text-muted-foreground">Leave unchecked to inherit the prompt from the selected call route.</p>
                     </div>}
                     {agent && <AgentTextRoutes slug={agent.slug} field="prompt" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('prompt',value)}/>}
@@ -1051,6 +1080,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
 
                 </section>
             </fieldset>
+            </SettingsPage>
         </div>
     );
 };
