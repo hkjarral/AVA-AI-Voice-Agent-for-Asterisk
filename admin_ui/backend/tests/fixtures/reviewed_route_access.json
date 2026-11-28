@@ -14,7 +14,9 @@
     "GET /api/auth/me",
     "GET /api/system/live-status/stream",
     "GET /api/v1/openapi.json",
-    "POST /api/auth/change-password"
+    "POST /api/auth/change-password",
+    "GET /api/ui/preferences",
+    "PUT /api/ui/preferences"
   ],
   "cap(calls.content)": [
     "GET /api/frogman/ring-groups/{group_id}/members",
