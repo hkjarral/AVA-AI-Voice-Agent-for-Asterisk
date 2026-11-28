@@ -121,3 +121,26 @@ def test_route_passes_selectors_and_defaults_calls_window_to_24h(client):
 def test_route_rejects_unknown_selectors(client, query):
     test_client, _ = client
     assert test_client.get('/api/home/overview?' + query).status_code == 422
+
+
+def test_hangup_counts_use_stage_evidence_over_the_window(source):
+    import json
+    import sqlite3
+    dashboard, _, history = source
+    sides = [(insert(history), side) for side in ('remote', 'remote', 'caller', 'ava', 'agent', 'unknown', None, 'broken')]
+    sides += [(insert(history, at=END-timedelta(days=3)), 'remote'), (insert(history, method='system_phone'), 'ava')]
+    with sqlite3.connect(history) as db:
+        db.execute('ALTER TABLE call_records ADD COLUMN diagnostics_snapshot TEXT')
+        for record, side in sides:
+            snapshot = 'not json' if side == 'broken' else json.dumps({'stage_events': {'hangup': {'side': side}}}) if side else None
+            db.execute('UPDATE call_records SET diagnostics_snapshot=? WHERE call_id=?', (snapshot, record))
+    assert dashboard.overview(ADMIN, now=END)['history']['hangup'] == {'caller': 3, 'ava': 2, 'unknown': 3}
+    assert dashboard.overview(ADMIN, now=END, window='7d')['history']['hangup'] == {'caller': 4, 'ava': 2, 'unknown': 3}
+
+
+def test_hangup_counts_are_unknown_without_stage_evidence_column(source):
+    dashboard, _, history = source
+    insert(history)
+    insert(history)
+    assert dashboard.overview(ADMIN, now=END)['history']['hangup'] == {'caller': 0, 'ava': 0, 'unknown': 2}
+    assert dashboard.overview(COUNTS, now=END)['history']['hangup'] is None
