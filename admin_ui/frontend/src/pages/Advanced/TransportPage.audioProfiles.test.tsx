@@ -419,7 +419,12 @@ describe('TransportPage audio profile guidance', () => {
         mocks.systemHealth.ai_engine.details.websocket_media.listening = true;
         render(<TransportPage />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
+        const restart=await screen.findByRole('button', { name: 'Restart AI Engine' });
+        const header=screen.getByRole('heading',{name:'Audio Transport'});
+        const cards=screen.getByLabelText('Transport status');
+        expect(header.compareDocumentPosition(restart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(cards.compareDocumentPosition(restart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        fireEvent.click(restart);
 
         await waitFor(() => {
             expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({impact: {containers: ['ai_engine'], callsInProgress: 3, downtime: 'AI Engine unavailable while it restarts.'}}));

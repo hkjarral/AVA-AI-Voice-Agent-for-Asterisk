@@ -25,3 +25,27 @@ describe('Transport status cards', () => {
   expect(screen.queryByText(/version gate passed/)).not.toBeInTheDocument();
  });
 });
+
+it('labels a saved-selection probe not applicable without implying missing modules', () => {
+ render(<TransportStatusCards status={{...fixture,modules:{required:[],found:[],probe:'not_applicable'}}}/>);
+ expect(screen.getByText('Not applicable')).toBeVisible();
+ expect(screen.queryByText(/required modules found/)).toBeNull();
+ expect(screen.getByText(/Guidance only/)).toBeVisible();
+});
+it('shows an unavailable module probe as not probed', () => {
+ render(<TransportStatusCards status={{...fixture,modules:null}}/>);
+ expect(screen.getByText('Not probed')).toBeVisible();
+ expect(screen.queryByText(/required modules found/)).toBeNull();
+});
+it('keeps unavailable running-engine facts unknown while retaining saved facts', () => {
+ render(<TransportStatusCards status={{...fixture,running:null,saved_matches_running:null,asterisk:{version:null,media_ws_gate:'unknown'}}}/>);
+ expect(screen.getByText('Saved: WebSocket · Running: Unknown')).toBeVisible();
+ expect(screen.getByText('Listener unknown · Unknown')).toBeVisible();
+ expect(screen.getByText('Unknown · version gate unknown')).toBeVisible();
+ expect(screen.queryByText(/version gate passed/)).toBeNull();
+});
+it.each(['failed','unknown'])('preserves a %s version gate without presenting it as passed', media_ws_gate => {
+ render(<TransportStatusCards status={{...fixture,asterisk:{version:'20.0.0',media_ws_gate}}}/>);
+ expect(screen.getByText(`20.0.0 · version gate ${media_ws_gate}`)).toBeVisible();
+ expect(screen.queryByText(/version gate passed/)).toBeNull();
+});

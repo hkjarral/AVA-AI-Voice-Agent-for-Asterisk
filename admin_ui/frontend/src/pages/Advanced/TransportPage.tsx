@@ -441,6 +441,14 @@ const TransportPage = () => {
 
     return (
         <div className="space-y-6">
+
+
+            <PageHeader title="Audio Transport" description={`${transportLabel(transportStatus?.saved.transport)} · ${transportStatus?.saved_matches_running === true ? 'Saved = running' : transportStatus?.saved_matches_running === false ? 'Saved ≠ running' : 'Running state unknown'} · listener ${transportStatus?.running?.listener_bound === true ? 'bound' : transportStatus?.running?.listener_bound === false ? 'not bound' : 'unknown'} · Asterisk ${transportStatus?.asterisk.version || 'unknown'} · version gate ${transportStatus?.asterisk.media_ws_gate || 'unknown'} · Changes need an AI Engine restart`} actions={
+                <><span className="text-xs text-muted-foreground">Applies to new calls</span><SaveBar dirty={form.dirty} saving={form.saving} disabled={!validateConfig(config)} error={form.error}
+                    lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/></>
+            }/>
+
+            <TransportStatusCards status={transportStatus}/>
             {transportStatus?.saved_matches_running === false && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center">
@@ -468,13 +476,6 @@ const TransportPage = () => {
                     </button>
                 </div>
             )}
-
-            <PageHeader title="Audio Transport" description={`${transportLabel(transportStatus?.saved.transport)} · ${transportStatus?.saved_matches_running === true ? 'Saved = running' : transportStatus?.saved_matches_running === false ? 'Saved ≠ running' : 'Running state unknown'} · listener ${transportStatus?.running?.listener_bound === true ? 'bound' : transportStatus?.running?.listener_bound === false ? 'not bound' : 'unknown'} · Asterisk ${transportStatus?.asterisk.version || 'unknown'} · version gate ${transportStatus?.asterisk.media_ws_gate || 'unknown'} · Changes need an AI Engine restart`} actions={
-                <><span className="text-xs text-muted-foreground">Applies to new calls</span><SaveBar dirty={form.dirty} saving={form.saving} disabled={!validateConfig(config)} error={form.error}
-                    lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/></>
-            }/>
-
-            <TransportStatusCards status={transportStatus}/>
             {transportType === 'websocket' && (                            <div className="rounded-lg border border-amber-300/40 bg-amber-500/5 p-4 text-sm">
                                 <p className="font-medium">Qualification boundary</p>
                                 <p className="mt-1 text-muted-foreground">
