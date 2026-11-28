@@ -121,3 +121,12 @@ def test_no_chat_content_or_identifiers(site):
     for secret in ("synthetic fixture question", admin.id, admin.username, install_id, token,
                    source()["installation_binding"], "123456789"):
         assert secret not in text
+
+
+def test_grace_period_is_distinct_with_grace_end(site):
+    client, store, *_ = site
+    activate(store)
+    report(license_state="grace", days=3)
+    assert client.get("/api/ava-bot/summary").json()["license"] == {"state": "grace", "expires_at": "2026-12-01T12:00:00+00:00"}
+    report(license_state="lapsed", days=0)
+    assert client.get("/api/ava-bot/summary").json()["license"] == {"state": "expired", "expires_at": None}

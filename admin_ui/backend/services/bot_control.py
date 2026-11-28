@@ -176,7 +176,7 @@ def public(account_id=None):
     return {**_public(row, total, mine, tests, today, install), "channels":channels}
 
 
-_LICENSE = {"idle": "awaiting", "trial": "trial", "licensed": "licensed", "grace": "expired", "lapsed": "expired"}
+_LICENSE = {"idle": "awaiting", "trial": "trial", "licensed": "licensed", "grace": "grace", "lapsed": "expired"}
 
 
 def _iso(ts):
@@ -200,7 +200,7 @@ def summary():
     channel, view = next(((c, v) for c, v in views if v["installation_epoch"] is not None), (None, None))
     license_state = _LICENSE.get(status["license_state"], "awaiting")
     expires = None
-    if license_state in ("trial", "licensed") and status["days_remaining"] is not None and status["last_seen_at"]:
+    if license_state in ("trial", "licensed", "grace") and status["days_remaining"] is not None and status["last_seen_at"]:
         expires = _iso(status["last_seen_at"] + status["days_remaining"] * 86400)
     return {
         "generated_at": _iso(now), "day": day.isoformat(), "day_basis": "UTC",
