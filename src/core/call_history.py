@@ -1289,7 +1289,7 @@ class CallHistoryStore:
 
     async def call_measures(self, record_ids: Optional[List[str]] = None, *, search: Optional[str] = None,
                             include_tools: bool = False, **filters: Any) -> List[Dict[str, Any]]:
-        """Measures for the given records, or for every ordinary call matching the history filters."""
+        """Measures for the given records, or for every call matching the history filters (as the list counts them)."""
         if not self._enabled:
             return []
 
@@ -1302,10 +1302,9 @@ class CallHistoryStore:
                         return []
                     where = f"id IN ({', '.join('?' for _ in record_ids)})"
                     return self._measure_rows(conn, where, list(record_ids), search=search, include_tools=include_tools)
-                # Same bound comparison as list()/count(), so a summary and its list agree.
+                # Same conditions as list()/count() (system-phone calls included), so a summary and its list agree.
                 conditions, params = self._build_filter_conditions(**filters)
-                conditions.append(ordinary_call_predicate(conn))
-                return self._measure_rows(conn, " AND ".join(conditions), params, include_tools=include_tools)
+                return self._measure_rows(conn, " AND ".join(conditions) or "1=1", params, include_tools=include_tools)
 
         return await asyncio.to_thread(read)
 

@@ -429,3 +429,19 @@ def test_transcript_turns_keep_at_ms_only_for_content_access(api, grants, timed)
     else:
         assert "conversation_history" not in detail.json() and "at_ms" not in detail.text
         assert transcript.status_code == 403
+
+
+def test_system_phone_calls_count_in_the_summary_like_the_list(api):
+    import asyncio
+    from src.core.call_history import CallRecord
+
+    client, _ = api
+    start = NOW - timedelta(hours=2)
+    assert asyncio.run(calls._get_call_history_store().save(CallRecord(
+        call_id="syn-system-phone", start_time=start, end_time=start + timedelta(seconds=30),
+        context_name="sales", routing_method="system_phone")))
+    params = {"start_date": (NOW - timedelta(days=1)).isoformat(), "end_date": NOW.isoformat()}
+    listed = client.get("/api/calls", params=params).json()["total"]
+    assert listed == sum(1 for i in INDEXES if NOW - timedelta(days=1) <= _start(i)) + 1
+    assert client.get("/api/calls/summary", params={**params, "period": "24h"}).json()["total"]["count"] == listed
+    assert client.get("/api/calls/summary/by-agent", params={**params, "period": "24h"}).json()["totals"]["calls"] == listed
