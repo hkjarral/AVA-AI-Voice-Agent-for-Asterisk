@@ -219,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Messaging connection tests now use reserved fictional phone numbers.
+
 - Call details now explain every overview metric and combine recorded errors into the outcome reason; history test callers use reserved synthetic numbers.
 
 - Agent quality summary tooltips now use valid block markup, avoiding paragraph nesting warnings while retaining the same metrics and controls.

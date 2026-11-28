@@ -25,7 +25,7 @@ it('separates Slack reply scopes from proactive permission and preserves saved c
 });
 it('keeps the unofficial pairing warning visible, requires consent, and labels Cloud verification',async()=>{
     render(<NativeChannelSettings channel="whatsapp" status={{...base,mode:'WHATSAPP-BAILEYS',api_key_set:true,
-        url:'https://evolution.invalid',instance:'fixture',sending_number:'10000000000'}} refresh={vi.fn()}/>);
+        url:'https://evolution.invalid',instance:'fixture',sending_number:'12025550123'}} refresh={vi.fn()}/>);
     expect(screen.getByText(/number can be banned/i)).toBeVisible();
     fireEvent.click(screen.getByRole('checkbox',{name:'Enable WhatsApp'}));
     expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeDisabled();
@@ -48,7 +48,7 @@ it('requests a pairing image only after an administrator opens pairing for a sav
 });
 it('requires a zero-parameter Cloud notification acknowledgement and clears all template fields together',async()=>{
     const fixture={...base,enabled:true,mode:'WHATSAPP-BUSINESS',api_key_set:true,url:'https://evolution.invalid',
-        instance:'fixture',sending_number:'10000000000'};
+        instance:'fixture',sending_number:'12025550123'};
     vi.mocked(axios.put).mockResolvedValue({});
     render(<NativeChannelSettings channel="whatsapp" status={fixture} refresh={vi.fn()}/>);
     fireEvent.change(screen.getByLabelText('Approved template name'),{target:{value:'report_notice'}});
@@ -66,7 +66,7 @@ it('requires a zero-parameter Cloud notification acknowledgement and clears all 
 });
 it('shows explicit operator commands for the local profile and saves only its internal origin',async()=>{
     vi.mocked(axios.put).mockResolvedValue({});
-    render(<NativeChannelSettings channel="whatsapp" status={{...base,api_key_set:true,instance:'fixture',sending_number:'10000000000'}} refresh={vi.fn()}/>);
+    render(<NativeChannelSettings channel="whatsapp" status={{...base,api_key_set:true,instance:'fixture',sending_number:'12025550123'}} refresh={vi.fn()}/>);
     fireEvent.change(screen.getByLabelText('Evolution hosting'),{target:{value:'local'}});
     const guide=screen.getByText('Prepare a local Evolution instance',{selector:'summary'}).closest('details')!;
     expect(guide.querySelectorAll('ol > li')).toHaveLength(8);
@@ -77,7 +77,7 @@ it('shows explicit operator commands for the local profile and saves only its in
 });
 it('requires a replacement instance key when an enabled WhatsApp connection changes hosting',async()=>{
     render(<NativeChannelSettings channel="whatsapp" status={{...base,enabled:true,mode:'WHATSAPP-BAILEYS',
-        risk_acknowledged:true,url:'https://evolution.invalid',api_key_set:true,instance:'fixture',sending_number:'10000000000'}} refresh={vi.fn()}/>);
+        risk_acknowledged:true,url:'https://evolution.invalid',api_key_set:true,instance:'fixture',sending_number:'12025550123'}} refresh={vi.fn()}/>);
     fireEvent.change(screen.getByLabelText('Evolution hosting'),{target:{value:'local'}});
     fireEvent.click(screen.getByRole('checkbox',{name:/Acknowledge/}));
     expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeDisabled();
