@@ -219,6 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AVA Bot now explains approximate license grace deadlines without hiding offline status, keeps phone-line deep links responsive within the page, and avoids repeating connection status in its header.
+
 - Audio transport status now keeps unavailable probes and version gates explicit, with the restart notice below its header and status cards and focused coverage for transport-status counts.
 
 - Provider tabs now say “Modular providers,” and pipeline cards show a visible Edit action while retaining their existing behavior.

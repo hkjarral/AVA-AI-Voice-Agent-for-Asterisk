@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render as renderView, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import {createMemoryRouter, Link, MemoryRouter, RouterProvider} from 'react-router-dom';
+const render=(ui:React.ReactElement)=>renderView(<MemoryRouter initialEntries={[window.location.pathname+window.location.search+window.location.hash]}>{ui}</MemoryRouter>);
 import AvaBotPage from './AvaBotPage';
 import actualSummary from './__payloads__/avaBotSummary.json';
+import {registerSettingsDraft} from '../hooks/settingsNavigation';
 
 const confirmLeave=vi.hoisted(()=>vi.fn(async()=>false));
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirmLeave})}));
@@ -199,7 +202,7 @@ it.each(['online','offline','not_installed'])('shows summary connection %s and t
     render(<AvaBotPage named/>);
     expect(await screen.findByText('Telegram · '+connection.replace(/_/g,' '))).toBeVisible();
     expect(screen.getByRole('region',{name:'License'})).toHaveTextContent('licensed');
-    expect(screen.getByRole('region',{name:'License'})).toHaveTextContent('Expires: 2027-01-01T00:00:00Z');
+    expect(screen.getByRole('region',{name:'License'})).toHaveTextContent('Expires about 2027-01-01T00:00:00Z');
 });
 
 
@@ -216,10 +219,73 @@ it.each(Object.entries(actualSummary))('renders the captured summary response %s
     expect(approval).toHaveTextContent('Used today: '+summary.approvals.used_today+' of '+summary.approvals.limit);
     if(summary.approvals.undo_available) expect(approval).toHaveTextContent('Undo window open until '+summary.approvals.undo_expires_at);
     const license=screen.getByRole('region',{name:'License'});
-    expect(license).toHaveTextContent(summary.license.state);
-    if(summary.license.expires_at) expect(license).toHaveTextContent('Expires: '+summary.license.expires_at);
+    expect(license).toHaveTextContent(summary.license.state==='grace' ? 'Licence expired · grace until about '+summary.license.expires_at : summary.license.state);
+    if(summary.license.expires_at && summary.license.state!=='grace') expect(license).toHaveTextContent('Expires about '+summary.license.expires_at);
     expect(screen.getByRole('region',{name:'Connection'})).not.toHaveTextContent('null');
     if(summary.connection.channel===null) expect(screen.getByRole('region',{name:'Connection'})).toHaveTextContent('No channel configured · '+summary.connection.status.replace(/_/g,' '));
     expect(screen.getByRole('region',{name:'Connection'})).toHaveTextContent(summary.connection.status.replace(/_/g,' '));
     expect(axios.post).not.toHaveBeenCalled();
+});
+
+it.each(['online','offline'])('describes the grace deadline without overriding the actual %s connection',async connection=>{
+    window.history.replaceState(null,'','/ava-bot');
+    const summary={...actualSummary.grace,connection:{...actualSummary.grace.connection,status:connection}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready',license_state:'grace'}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText('Licence expired · grace until about '+summary.license.expires_at)).toBeVisible();
+    const card=screen.getByRole('region',{name:'License'});
+    expect(screen.getByText(new RegExp('^Telegram · '+connection+' · Chat approval'))).not.toHaveTextContent('ready');
+    expect(card).toHaveTextContent(connection==='online'?'Bot remains connected during grace.':'Bot connection: offline');
+    if(connection==='offline')expect(card).not.toHaveTextContent('remains connected');
+});
+it('keeps an unavailable grace deadline explicit',async()=>{
+    window.history.replaceState(null,'','/ava-bot');
+    const summary={...actualSummary.grace,license:{state:'grace',expires_at:null}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready'}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText('Licence expired · grace end unavailable')).toBeVisible();
+    expect(screen.getByRole('region',{name:'License'})).not.toHaveTextContent('null');
+});
+it.each([{named:true,capabilities:['config.read'],visible:true},{named:false,capabilities:['config.read'],visible:false},{named:true,capabilities:[],visible:false}])('handles a mounted phone-lines navigation with existing access $visible',async access=>{
+    vi.clearAllMocks();
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/chat/phone-lines'?{version:1,coverage:'known',lines:[],reason:null}:path==='/api/ava-bot/summary'?actualSummary.not_installed:{generation:1,channel_state:'disabled'}}));
+    const router=createMemoryRouter([{path:'/ava-bot',element:<><Link to="/ava-bot#phone-lines">Phone-lines link</Link><AvaBotPage named={access.named} capabilities={access.capabilities}/></>}],{initialEntries:['/ava-bot']});
+    renderView(<RouterProvider router={router}/>);
+    expect(screen.getByRole('tab',{name:'Overview'})).toHaveAttribute('aria-selected','true');
+    fireEvent.click(screen.getByRole('link',{name:'Phone-lines link'}));
+    await waitFor(()=>expect(screen.getByRole('tab',{name:'Alerts'})).toHaveAttribute('aria-selected','true'));
+    if(access.visible){expect(await screen.findByRole('heading',{name:'Phone lines'})).toHaveFocus();}
+    else{expect(screen.queryByRole('heading',{name:'Phone lines'})).toBeNull();expect(vi.mocked(axios.get).mock.calls.some(([path])=>path==='/api/chat/phone-lines')).toBe(false);}
+    fireEvent.click(screen.getByRole('tab',{name:'Overview'}));
+    await waitFor(()=>expect(screen.getByRole('tab',{name:'Overview'})).toHaveAttribute('aria-selected','true'));
+    fireEvent.click(screen.getByRole('button',{name:'Refresh bot status'}));
+    await waitFor(()=>expect(screen.getByRole('tab',{name:'Overview'})).toHaveAttribute('aria-selected','true'));
+    expect(axios.post).not.toHaveBeenCalled();expect(axios.put).not.toHaveBeenCalled();
+});
+it('keeps a profile draft when mounted hash navigation is declined',async()=>{
+    confirmLeave.mockClear();confirmLeave.mockResolvedValue(false);
+    const profile={bot_name:'',business_name:'',description:'',hours:'',time_zone:'',escalation_contact:'',escalation_method:'',tone:'',language:''};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/chat/business-profile'?{version:'first',profile,templates:{neutral:['Hello from {name}.','Hello from {name} for {business}.']}}:{generation:1,channel_state:'disabled'}}));
+    const router=createMemoryRouter([{path:'/ava-bot',element:<><Link to="/ava-bot#phone-lines">Phone-lines link</Link><AvaBotPage named capabilities={['config.read']}/></>}],{initialEntries:['/ava-bot']});
+    renderView(<RouterProvider router={router}/>);
+    fireEvent.click(screen.getByRole('tab',{name:'Profile'}));
+    fireEvent.change(await screen.findByLabelText('Bot name'),{target:{value:'Pip'}});
+    fireEvent.click(screen.getByRole('link',{name:'Phone-lines link'}));
+    await waitFor(()=>expect(confirmLeave).toHaveBeenCalled());
+    expect(screen.getByLabelText('Bot name')).toHaveValue('Pip');
+    expect(screen.getByRole('tab',{name:'Profile'})).toHaveAttribute('aria-selected','true');
+});
+
+it('refuses a hash-driven tab change while a settings save is active',async()=>{
+    confirmLeave.mockClear();
+    vi.mocked(axios.get).mockResolvedValue({data:{generation:1,channel_state:'disabled'}});
+    const router=createMemoryRouter([{path:'/ava-bot',element:<><Link to="/ava-bot#phone-lines">Phone-lines link</Link><AvaBotPage named capabilities={['config.read']}/></>}],{initialEntries:['/ava-bot#calling']});
+    renderView(<RouterProvider router={router}/>);
+    const unregister=registerSettingsDraft(Symbol(),{pending:()=>true,writing:()=>true});
+    try{
+        fireEvent.click(screen.getByRole('link',{name:'Phone-lines link'}));
+        await waitFor(()=>expect(router.state.location.hash).toBe('#phone-lines'));
+        expect(screen.getByRole('tab',{name:'Calling'})).toHaveAttribute('aria-selected','true');
+        expect(confirmLeave).not.toHaveBeenCalled();
+    }finally{unregister();}
 });

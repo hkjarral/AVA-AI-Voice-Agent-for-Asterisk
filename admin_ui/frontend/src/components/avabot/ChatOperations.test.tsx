@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import axios from 'axios';
+import {MemoryRouter} from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '../../hooks/useConfirmDialog';
 import AvaBotPage from '../../pages/AvaBotPage';
@@ -20,7 +21,7 @@ const snapshot = {
 };
 function setup() {
     vi.mocked(axios.get).mockImplementation(async path => ({data: path === '/api/pbx/catalog/settings' ? {version:1,enabled:{uptime:false,channels:false,pjsip_module:false}} : path === url ? snapshot : path.endsWith('approval-settings') ? {enabled:true,version:4} : {generation:1,core_version:'test',channel_state:'disabled'}}));
-    render(<ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider>);
+    render(<MemoryRouter initialEntries={[window.location.pathname+window.location.search+window.location.hash]}><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></MemoryRouter>);
 }
 it('shows UTC usage, risk, who can approve, and which switch suspends undo', async () => {
     window.history.replaceState(null,'','/ava-bot#operations');

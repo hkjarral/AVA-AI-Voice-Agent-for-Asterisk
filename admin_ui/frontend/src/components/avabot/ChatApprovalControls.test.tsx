@@ -16,7 +16,7 @@ it('shows installation policy and privacy on the bot Overview and changes it by 
     vi.mocked(axios.get).mockImplementation(async path=>({data:path.endsWith('approval-settings')?
         {enabled:true,version:4}:{generation:1,core_version:'test',channel_state:'disabled'}}));
     vi.mocked(axios.put).mockResolvedValue({data:{enabled:false,version:5}});
-    render(<ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider>);
+    render(<MemoryRouter><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></MemoryRouter>);
     const button=await screen.findByRole('button',{name:'Turn off chat approval'});
     expect(screen.getByText(/anyone who takes over the bot service/i)).toBeVisible();
     expect(screen.getByText(/prompt and greeting wording/i)).toBeVisible();
@@ -66,7 +66,7 @@ it('names the reload control after settings cannot be read',async()=>{
         if(path.endsWith('approval-settings'))throw new Error('synthetic');
         return {data:{generation:1,core_version:'test',channel_state:'disabled'}};
     });
-    render(<ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider>);
+    render(<MemoryRouter><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></MemoryRouter>);
     expect(await screen.findByText(/Select Reload chat approval setting to try again/)).toBeVisible();
     expect(screen.getByRole('button',{name:'Reload chat approval setting'})).toBeVisible();
 });

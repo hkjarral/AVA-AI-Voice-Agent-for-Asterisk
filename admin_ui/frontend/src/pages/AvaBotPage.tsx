@@ -9,6 +9,7 @@ import BusinessProfile from '../components/avabot/BusinessProfile';
 import ChatApprovalSettings from '../components/avabot/ChatApprovalSettings';
 import ExternalSetupGuide from '../components/avabot/ExternalSetupGuide';
 import axios from 'axios';
+import { useLocation } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { hasActiveSave, hasPendingSettings } from '../hooks/settingsNavigation';
@@ -32,6 +33,9 @@ type BotSummary = {
     approvals:{enabled:boolean|null;used_today:number|null;limit:number;undo_available:boolean|null;undo_expires_at:string|null};
     license:{state:string|null;expires_at:string|null};
 };
+
+const linkedTab = (search:string,hash:string) => new URLSearchParams(search).has('draft') || hash.toLowerCase()==='#calling'
+    ? 'Calling' : ['#operations','#frogman'].includes(hash.toLowerCase()) ? 'Operations' : ['#alerts','#phone-lines'].includes(hash.toLowerCase()) ? 'Alerts' : undefined;
 
 const tabs = ['Overview','Channels','Alerts','Operations','Profile','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
 
@@ -66,10 +70,11 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
         : old.version===version&&!old.blocked?old:{version,blocked:false}),[]);
     const groupChanged=useCallback((version:number,connection:number,enabled:boolean)=>setFrogmanGroup(old=>old?.version===version&&old.connection===connection&&old.enabled===enabled?old:{version,connection,enabled}),[]);
     const membersVersion = !frogmanConnection.blocked && frogmanGroup?.enabled && frogmanGroup.connection === frogmanConnection.version ? frogmanGroup.version : undefined;
-    const [tab,setTab]=useState(() => new URLSearchParams(window.location.search).has('draft')||window.location.hash.toLowerCase()==='#calling'
-        ? 'Calling' : ['#operations','#frogman'].includes(window.location.hash.toLowerCase()) ? 'Operations' : ['#alerts','#phone-lines'].includes(window.location.hash.toLowerCase()) ? 'Alerts' : 'Overview');
+    const location=useLocation();
+    const [tab,setTab]=useState(() => linkedTab(location.search,location.hash) || 'Overview');
+    const processedLocation=useRef(location.key+'|'+location.search+'|'+location.hash);
     const {confirm}=useConfirmDialog();
-    async function selectTab(next:string) {
+    const selectTab=useCallback(async(next:string) => {
         if (next===tab) return;
         if ((tab==='Profile'||tab==='Calling'||tab==='Alerts'||tab==='Operations') && hasPendingSettings()) {
             if (hasActiveSave()) return;
@@ -78,7 +83,17 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
             if (!discard || hasActiveSave()) return;
         }
         setTab(next);
-    }
+    },[tab,confirm]);
+    useEffect(()=>{
+        const request=location.key+'|'+location.search+'|'+location.hash;
+        if(processedLocation.current===request)return;
+        processedLocation.current=request;
+        const next=linkedTab(location.search,location.hash);
+        if(next)void selectTab(next);
+    },[location.key,location.search,location.hash,selectTab]);
+    useEffect(()=>{
+        if(tab==='Alerts' && location.hash.toLowerCase()==='#phone-lines')document.getElementById('phone-lines-title')?.focus();
+    },[tab,location.hash,location.key]);
     const [summary,setSummary]=useState<BotSummary|null>(null);
     const summarySequence=useRef(0);
     const refreshSummary=useCallback(async()=>{
@@ -105,10 +120,12 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
         finally {setRetrying(false);}
     }
     const approvalState=approvalEnabled ?? summary?.approvals.enabled;
+    const licenseState=summary?.license.state || status?.license_state;
+    const licenseDeadline=summary?.license.expires_at;
     const channel=channelLabel(summary ? summary.connection.channel : 'telegram');
     const connectionState=summary?.connection.status.replace(/_/g,' ') || status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status';
     return <div className="space-y-5">
-        <PageHeader title="AVA Bot" description={`${channel} · ${connectionState} · Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}${summary?.today.requests != null ? ` · ${summary.today.requests} requests today (UTC)` : ''} · ${status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status'}`} actions={<>
+        <PageHeader title="AVA Bot" description={`${channel} · ${connectionState} · Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}${summary?.today.requests != null ? ` · ${summary.today.requests} requests today (UTC)` : ''}`} actions={<>
             <Button variant="secondary" onClick={()=>void Promise.allSettled([refresh(),refreshSummary()])}>Refresh bot status</Button>
             {status?.channel_state === 'offline' && <Button id="retry-bot-install" disabled={retrying} variant="secondary" onClick={()=>void retryPackage()}>Retry optional installation</Button>}
         </>}/>
@@ -148,8 +165,13 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                         </section>
                         <section aria-labelledby="ava-license-title" className="space-y-3 rounded-lg border bg-card p-4 text-sm">
                             <h2 id="ava-license-title" className="flex items-center gap-2 font-semibold">License<HelpTooltip content="Trial or license state of the separately licensed bot."/></h2>
-                            <p>{summary?.license.state || status?.license_state || 'Awaiting license status'}{!summary && status?.days_remaining != null && status.license_state !== 'idle' && ' · '+status.days_remaining+' days remaining'}</p>
-                            {summary?.license.expires_at && <p>Expires: {summary.license.expires_at}</p>}
+                            {licenseState==='grace' ? <>
+                                <p>{licenseDeadline ? `Licence expired · grace until about ${licenseDeadline}` : 'Licence expired · grace end unavailable'}</p>
+                                <p>{(summary ? summary.connection.status==='online' : status?.channel_state==='ready') ? 'Bot remains connected during grace.' : `Bot connection: ${connectionState}`}</p>
+                            </> : <>
+                                <p>{licenseState || 'Awaiting license status'}{!summary && status?.days_remaining != null && status.license_state !== 'idle' && ' · '+status.days_remaining+' days remaining'}</p>
+                                {licenseDeadline && <p>Expires about {licenseDeadline}</p>}
+                            </>}
                             {status && <><a className="block text-primary underline" href="#ava-license">Enter a license key</a>
                                 <a className="block text-primary underline" href={licenseExtension(status)}>Request extension</a></>}
                         </section>
