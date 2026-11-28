@@ -76,7 +76,7 @@ async def _providers():
     return items[:_LIMIT]
 
 
-async def _update(principal):
+async def _update_notice(principal):
     if not principal.is_admin:
         return []
     data, checked_at = await asyncio.to_thread(_cached_update_status)
@@ -111,7 +111,7 @@ async def _bounded(source):
 
 async def _current(principal):
     groups = await asyncio.gather(_bounded(asyncio.to_thread(_agents, principal)), _bounded(_providers()),
-                                  _bounded(_update(principal)), _bounded(asyncio.to_thread(_whats_new)))
+                                  _bounded(_update_notice(principal)), _bounded(asyncio.to_thread(_whats_new)))
     return [item for group in groups for item in group]
 
 
