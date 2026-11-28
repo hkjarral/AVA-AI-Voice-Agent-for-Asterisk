@@ -463,16 +463,16 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                                                     {agents.find(agent => agent.slug === row.agent)
                                                         ?.display_name ?? row.agent}
                                                 </p>
-                                                <p>
+                                                <div>
                                                     {metricText(row.median_duration_s, 's')} median
                                                     duration{' '}
                                                     <HelpTooltip content="Median call duration in the selected period." />
-                                                </p>
-                                                <p>
+                                                </div>
+                                                <div>
                                                     {metricText(row.median_latency_ms, 'ms')} median
                                                     latency{' '}
                                                     <HelpTooltip content="Median measured reply latency in the selected period. An em dash means no measured sample." />
-                                                </p>
+                                                </div>
                                             </div>
                                         ))}
                                         {!topAgents.length && (

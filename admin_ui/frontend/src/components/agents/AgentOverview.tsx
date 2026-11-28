@@ -78,7 +78,7 @@ export default function AgentOverview({
         </div>
     );
     const problem = issues.length > 0 && (
-        <p className="text-sm text-danger">
+        <div className="text-sm text-danger">
             {issues.some(issue => issue.code === 'route_missing')
                 ? 'No engine selected'
                 : issues.map(issue => issue.detail).join(' · ')}{' '}
@@ -87,7 +87,7 @@ export default function AgentOverview({
                 Fix in settings →
             </Link>
             <HelpTooltip content={issues.map(issue => issue.detail).join(' ')} />
-        </p>
+        </div>
     );
     const toolChips = (
         <div>
@@ -123,22 +123,22 @@ export default function AgentOverview({
     );
     const metrics = stats ? (
         <div className="space-y-1 text-xs text-muted-foreground">
-            <p>
+            <div>
                 <span className="font-medium text-foreground">{stats.calls}</span> calls{' '}
                 <HelpTooltip content="Calls routed to this agent in the selected period." /> ·{' '}
                 {stats.transfers} transfers{' '}
                 <HelpTooltip content="Calls with a transferred outcome in the selected period." />
-            </p>
-            <p>
+            </div>
+            <div>
                 {stats.median_duration_s == null ? '—' : duration(stats.median_duration_s)} median
                 duration{' '}
                 <HelpTooltip content="Median length of calls routed to this agent in the selected period." />
-            </p>
-            <p>
+            </div>
+            <div>
                 {stats.median_latency_ms == null ? '—' : `${Math.round(stats.median_latency_ms)}ms`}{' '}
                 median latency{' '}
                 <HelpTooltip content="Median measured reply latency in the selected period. An em dash means no measured sample." />
-            </p>
+            </div>
         </div>
     ) : (
         <span className="text-sm text-muted-foreground">Statistics unavailable</span>

@@ -155,3 +155,10 @@ it('keeps search, constrained filters, view controls and count in a single deskt
     expect(toolbar).toContainElement(screen.getByRole('group',{name:'Agent view'}));
     expect(toolbar).toHaveTextContent('3 of 3 agents');
 });
+
+it('keeps block tooltip content out of paragraphs in agent summary cards and overview rows',async()=>{
+    const {container}=view();
+    await screen.findAllByText('500ms median latency');
+    expect(screen.getByRole('region',{name:'Quality by agent'}).querySelector('p div')).toBeNull();
+    expect(container.querySelector('p div')).toBeNull();
+});
