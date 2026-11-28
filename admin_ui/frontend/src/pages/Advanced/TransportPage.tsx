@@ -6,12 +6,16 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import {PageHeader} from '../../components/ui/PageHeader';
 import {SaveBar} from '../../components/ui/SaveBar';
 import {useYamlSettings} from '../../hooks/useYamlSettings';
-import { AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
+import { AlertCircle, RefreshCw, Loader2, Copy } from 'lucide-react';
 import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
+
+import { SectionChips } from '../../components/shell/SectionChips';
+import HelpTooltip from '../../components/ui/HelpTooltip';
+import { TransportStatusCards, type TransportStatus } from './TransportStatus';
 
 const normalizeAriPingSeconds = (rawValue: string): number => {
     if (rawValue.trim() === '') return 10;
@@ -181,18 +185,17 @@ const pacingLabel = (mode: string | undefined): string =>
 
 const TransportPage = () => {
     const { confirm } = useConfirmDialog();
-    const { restartRequired, refetch } = useRestartRequired();
+    const { refetch } = useRestartRequired();
+    const [transportStatus, setTransportStatus] = useState<TransportStatus | null>(null);
     const [restartingEngine, setRestartingEngine] = useState(false);
     const [applyProgress, setApplyProgress] = useState<string | null>(null);
-    const [applyMethod, setApplyMethod] = useState<string>('restart');
     const [showExternalMediaExpert, setShowExternalMediaExpert] = useState(false);
     const [websocketStatus, setWebsocketStatus] = useState<WebSocketMediaStatus | null>(null);
     const [asteriskStatus, setAsteriskStatus] = useState<AsteriskStatus | null>(null);
     const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
     const validateConfig = (value: TransportConfig) => value.audio_transport !== 'websocket' ||
         !Object.keys(validateWebSocketSnippet(value.websocket_media || websocketStatus?.config || {})).length;
-    const {form, config: draft, yamlError, setConfig} = useYamlSettings(async response => {
-        setApplyMethod(response.recommended_apply_method || 'restart');
+    const {form, config: draft, yamlError, setConfig} = useYamlSettings(async () => {
         await Promise.allSettled([refetch(), fetchWebSocketStatus()]);
     }, validateConfig);
     const config = draft as TransportConfig;
@@ -234,11 +237,14 @@ const TransportPage = () => {
     }, []);
 
     const fetchWebSocketStatus = async () => {
-        const [websocket, asterisk, health] = await Promise.allSettled([
+        const [websocket, asterisk, health, transport] = await Promise.allSettled([
             axios.get<WebSocketMediaStatus>('/api/config/websocket-media-status'),
             axios.get<AsteriskStatus>('/api/system/asterisk-status'),
             axios.get<SystemHealth>('/api/system/health'),
+            axios.get<TransportStatus>('/api/system/transport-status'),
         ]);
+        if (transport.status === 'fulfilled') setTransportStatus(transport.value.data);
+        else setTransportStatus(null);
         if (websocket.status === 'fulfilled') setWebsocketStatus(websocket.value.data);
         if (asterisk.status === 'fulfilled') setAsteriskStatus(asterisk.value.data);
         if (health.status === 'fulfilled') setSystemHealth(health.value.data);
@@ -250,33 +256,23 @@ const TransportPage = () => {
     };
 
     const handleApplyAIEngine = async (force: boolean = false) => {
+        if (restartingEngine) return;
         setRestartingEngine(true);
         try {
-            if (applyMethod === 'hot_reload') {
-                const response = await axios.post('/api/system/containers/ai_engine/reload');
-
-                if (response.data?.restart_required) {
-                    setApplyMethod('restart');
-                    await refetch();
-                    toast.warning('Hot reload applied partially', {
-                        description:
-                            response.data.message || 'Restart AI Engine to fully apply changes',
-                    });
-                    return;
-                }
-
-                if (response.data?.status === 'success') {
-                    await refetch();
-                    toast.success('AI Engine hot reloaded! Changes are now active.');
-                    return;
-                }
-
-                toast.info(`Hot reload response: ${response.data?.message || 'unknown status'}`);
-                return;
+            let calls: number | null = null;
+            if (!force) {
+                try {
+                    const response = await axios.get('/api/system/docker/overview');
+                    calls = response.data.calls_in_progress_known ? response.data.calls_in_progress : null;
+                } catch { /* Keep unknown call impact explicit. */ }
+                if (!await confirm({ title: 'Restart AI Engine?',
+                    description: 'Restarting the AI Engine loads the saved configuration and .env. Active calls will be disconnected.',
+                    impact: { containers: ['ai_engine'], callsInProgress: calls, downtime: 'AI Engine unavailable while it restarts.' },
+                    confirmText: 'Restart AI Engine', variant: 'destructive' })) return;
             }
 
             const response = await axios.post(
-                `/api/system/containers/ai_engine/restart?force=${force}&recreate=${savedTransport === 'websocket'}`
+                `/api/system/containers/ai_engine/restart?force=${force}&recreate=true`
             );
 
             if (showServiceRecovery(response.data)) return;
@@ -284,6 +280,7 @@ const TransportPage = () => {
                 const applyNoun = savedTransport === 'websocket' ? 'recreate' : 'restart';
                 const confirmForce = await confirm({
                     title: savedTransport === 'websocket' ? 'Force Recreate?' : 'Force Restart?',
+                    impact: { containers: ['ai_engine'], callsInProgress: calls, downtime: 'AI Engine unavailable while it restarts.' },
                     description: `${response.data.message}\n\nDo you want to force ${applyNoun} anyway? This may disconnect active calls.`,
                     confirmText:
                         savedTransport === 'websocket' ? 'Force Recreate' : 'Force Restart',
@@ -320,9 +317,7 @@ const TransportPage = () => {
             }
         } catch (error: unknown) {
             const actionLabel =
-                applyMethod === 'hot_reload'
-                    ? 'hot reload'
-                    : savedTransport === 'websocket'
+                savedTransport === 'websocket'
                       ? 'recreate'
                       : 'restart';
             const description = axios.isAxiosError(error)
@@ -405,27 +400,7 @@ const TransportPage = () => {
     const websocketMediaConfig = config.websocket_media || websocketStatus?.config || {};
     const websocketAuth = websocketMediaConfig.auth || {};
     const websocketTLS = websocketMediaConfig.tls || {};
-    const websocketModules = asteriskStatus?.live?.modules || {};
-    const websocketVersion = asteriskStatus?.live?.asterisk_version || null;
-    const websocketModuleNames = [
-        'chan_websocket',
-        'res_websocket_client',
-        'res_http_websocket',
-        'res_ari_channels',
-    ];
-    const websocketModulesReady = websocketModuleNames.every(
-        moduleName => websocketModules[moduleName] === 'Running'
-    );
-    const websocketVersionSupported = asteriskStatus?.live?.websocket_media_supported;
     const websocketVersionReason = asteriskStatus?.live?.websocket_media_reason;
-    const websocketCapabilityUnknown =
-        !websocketVersion ||
-        /unavailable|could not be verified/i.test(websocketVersionReason || '');
-    const websocketCapabilityLabel = websocketVersionSupported
-        ? 'Passed'
-        : websocketCapabilityUnknown || websocketVersionSupported === undefined
-          ? 'Not verified'
-          : 'Unsupported';
     const websocketClientHost =
         websocketMediaConfig.advertise_host ?? websocketMediaConfig.bind_host ?? '127.0.0.1';
     const websocketClientUriHost =
@@ -443,10 +418,6 @@ const TransportPage = () => {
     const runningTransport = engineConnected
         ? systemHealth?.ai_engine?.details?.audio_transport || null
         : null;
-    const runningWebSocketListening =
-        runningTransport === 'websocket'
-            ? systemHealth?.ai_engine?.details?.websocket_media?.listening
-            : undefined;
     const runningWebSocketHealth = systemHealth?.ai_engine?.details?.websocket_media;
     const selectionEdited = transportType !== savedTransport;
     const editorPacing = websocketMediaConfig.output_pacing || 'legacy';
@@ -458,29 +429,24 @@ const TransportPage = () => {
         runningPacing !== undefined &&
         savedPacing !== runningPacing;
 
-    // Determine banner message based on apply method
-    const bannerMessage =
-        applyMethod === 'hot_reload'
-            ? 'Changes saved. Apply Changes to hot reload AI Engine without a restart.'
-            : savedTransport === 'websocket'
-              ? 'Saved WebSocket transport changes require an AI Engine recreate to load YAML and the referenced .env secret.'
-              : 'Changes to transport configurations require an AI Engine restart to take effect.';
-
-    const buttonLabel =
-        applyMethod === 'hot_reload'
-            ? 'Apply Changes'
-            : savedTransport === 'websocket'
-              ? 'Recreate AI Engine'
-              : 'Restart AI Engine';
+    const bannerMessage = `Saved transport settings differ from the running engine (${transportStatus?.differences.map(item => `${item.field} ${item.running ?? 'unknown'} → ${item.saved ?? 'unknown'}`).join('; ')}). The change applies after an AI Engine restart, which also loads the saved .env.`;
+    const buttonLabel = 'Restart AI Engine';
+    const sections = [{ id: 'transport-asterisk', label: 'Asterisk & transport' },
+        ...(transportType === 'websocket' ? [
+            { id: 'transport-websocket', label: 'Media WebSocket' },
+            { id: 'transport-protocol', label: 'Protocol & limits' },
+            { id: 'transport-auth', label: 'Authentication & TLS' },
+            { id: 'transport-template', label: 'Asterisk client template' },
+        ] : [{ id: `transport-${transportType}`, label: transportLabel(transportType) }])];
 
     return (
         <div className="space-y-6">
-            {restartRequired && (
+            {transportStatus?.saved_matches_running === false && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2 shrink-0" />
                         <span>
-                            {bannerMessage}
+                            {bannerMessage}<HelpTooltip content="Saved settings are not in use yet. Restarting the AI Engine applies them."/>
                             {applyProgress && (
                                 <span className="block text-xs opacity-80 mt-1">
                                     {applyProgress}
@@ -503,11 +469,32 @@ const TransportPage = () => {
                 </div>
             )}
 
-            <PageHeader title="Audio Transport" description="Configure how audio is transported between Asterisk and the AI Agent." actions={
-                <SaveBar dirty={form.dirty} saving={form.saving} disabled={!validateConfig(config)} error={form.error}
-                    lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/>
+            <PageHeader title="Audio Transport" description={`${transportLabel(transportStatus?.saved.transport)} · ${transportStatus?.saved_matches_running === true ? 'Saved = running' : transportStatus?.saved_matches_running === false ? 'Saved ≠ running' : 'Running state unknown'} · listener ${transportStatus?.running?.listener_bound === true ? 'bound' : transportStatus?.running?.listener_bound === false ? 'not bound' : 'unknown'} · Asterisk ${transportStatus?.asterisk.version || 'unknown'} · version gate ${transportStatus?.asterisk.media_ws_gate || 'unknown'} · Changes need an AI Engine restart`} actions={
+                <><span className="text-xs text-muted-foreground">Applies to new calls</span><SaveBar dirty={form.dirty} saving={form.saving} disabled={!validateConfig(config)} error={form.error}
+                    lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/></>
             }/>
 
+            <TransportStatusCards status={transportStatus}/>
+            {transportType === 'websocket' && (                            <div className="rounded-lg border border-amber-300/40 bg-amber-500/5 p-4 text-sm">
+                                <p className="font-medium">Qualification boundary</p>
+                                <p className="mt-1 text-muted-foreground">
+                                    Live evidence currently covers one development OpenAI Realtime
+                                    flow with <code>ulaw</code> at 8 kHz only. Other providers and
+                                    the <code>alaw</code>, <code>slin</code>, and{' '}
+                                    <code>slin16</code> paths remain unqualified; a version or
+                                    module check is not call certification.
+                                </p>
+                                <p className="mt-2 text-muted-foreground">
+                                    Profile policy can select <code>ulaw</code>, <code>alaw</code>,{' '}
+                                    <code>slin</code> (8 kHz), or <code>slin16</code> (16 kHz).
+                                    Built-in telephony μ-law profiles select <code>ulaw</code>;
+                                    linear 8 kHz profiles select <code>slin</code>; the wideband PCM
+                                    profile selects <code>slin16</code>.
+                                </p>
+                            </div>
+)}
+            <SectionChips sections={sections}/>
+            <div id="transport-asterisk"/>
             <ConfigSection
                 title="Asterisk Configuration"
                 description="Core Asterisk integration settings."
@@ -570,12 +557,13 @@ const TransportPage = () => {
                             { value: 'websocket', label: 'WebSocket (Asterisk Media WebSocket)' },
                         ]}
                         description="Choose AudioSocket, External Media RTP, or Asterisk Media WebSocket. Transport changes always require an AI Engine restart."
-                    />
+                    tooltip="Select the transport used for new calls after saving and restarting AI Engine."
+                                    />
                 </ConfigCard>
             </ConfigSection>
 
             {transportType === 'audiosocket' && (
-                <ConfigSection
+                <div id="transport-audiosocket"><ConfigSection
                     title="AudioSocket Settings"
                     description="Configuration for the AudioSocket server."
                 >
@@ -633,11 +621,11 @@ const TransportPage = () => {
                             </div>
                         </div>
                     </ConfigCard>
-                </ConfigSection>
+                </ConfigSection></div>
             )}
 
             {transportType === 'externalmedia' && (
-                <ConfigSection
+                <div id="transport-externalmedia"><ConfigSection
                     title="External Media (RTP) Settings"
                     description="Configuration for RTP-based audio transport."
                 >
@@ -764,7 +752,8 @@ const TransportPage = () => {
                                         { value: 'slin16', label: 'SLIN16 (16kHz)' },
                                     ]}
                                     description="Codec Asterisk sends/receives."
-                                />
+                                tooltip="Configure codec for the selected transport."
+                                    />
                                 <FormSelect
                                     label="Direction"
                                     value={externalMediaConfig.direction || 'both'}
@@ -780,7 +769,8 @@ const TransportPage = () => {
                                         { value: 'sendonly', label: 'Send Only' },
                                         { value: 'recvonly', label: 'Receive Only' },
                                     ]}
-                                />
+                                tooltip="Configure direction for the selected transport."
+                                    />
                             </div>
 
                             <div className="border-t border-border my-4"></div>
@@ -805,7 +795,8 @@ const TransportPage = () => {
                                         { value: 'ulaw', label: 'μ-law (8kHz)' },
                                     ]}
                                     description="Engine internal format. Pipelines typically expect 16kHz PCM16 (slin16)."
-                                />
+                                tooltip="Configure internal format for the selected transport."
+                                    />
                                 <FormInput
                                     label="Sample Rate (Hz)"
                                     type="number"
@@ -828,7 +819,8 @@ const TransportPage = () => {
                                     checked={showExternalMediaExpert}
                                     onChange={e => setShowExternalMediaExpert(e.target.checked)}
                                     className="mb-0 border-0 p-0 bg-transparent"
-                                />
+                                tooltip="Enable editing of the RTP endpoint hardening settings shown below."
+                                    />
                                 <p
                                     className={`text-xs mt-2 ${showExternalMediaExpert ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}
                                 >
@@ -849,6 +841,7 @@ const TransportPage = () => {
                                             )
                                         }
                                         disabled={!showExternalMediaExpert}
+                                    tooltip="Reject RTP packets when the remote source host or port changes during a call."
                                     />
                                     <p className="text-xs text-muted-foreground mt-2">
                                         Security hardening: keep enabled unless your network path
@@ -858,11 +851,11 @@ const TransportPage = () => {
                             </div>
                         </div>
                     </ConfigCard>
-                </ConfigSection>
+                </ConfigSection></div>
             )}
 
             {transportType === 'websocket' && (
-                <ConfigSection
+                <div id="transport-websocket"><ConfigSection
                     title="Asterisk Media WebSocket Settings"
                     description="Asterisk opens one authenticated outbound media WebSocket to the AI Engine for each call."
                 >
@@ -880,122 +873,14 @@ const TransportPage = () => {
                                 </p>
                             </div>
 
-                            <div
-                                className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 text-sm"
-                                role="status"
-                                aria-live="polite"
-                                aria-label="WebSocket transport readiness"
-                            >
-                                <div className="rounded border p-3">
-                                    <p className="text-muted-foreground">Saved vs running</p>
-                                    <p
-                                        className={`font-medium mt-1 ${selectionEdited || (runningTransport && runningTransport !== savedTransport) ? 'text-amber-600' : ''}`}
-                                    >
-                                        Saved: {transportLabel(savedTransport)}
-                                    </p>
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        {selectionEdited
-                                            ? `Editor: ${transportLabel(transportType)}; `
-                                            : ''}
-                                        Running: {transportLabel(runningTransport)}
-                                        {runningTransport === 'websocket'
-                                            ? runningWebSocketListening === true
-                                                ? '; listener is bound'
-                                                : runningWebSocketListening === false
-                                                  ? '; listener is not bound'
-                                                  : '; listener state is unknown'
-                                            : ''}
-                                    </p>
-                                    {runningTransport === 'websocket' && (
-                                        <p className="text-xs text-muted-foreground mt-1">
-                                            Running controls:{' '}
-                                            {systemHealth?.ai_engine?.details?.websocket_media
-                                                ?.requested_control_format || 'unknown'}
-                                            {' → '}
-                                            {systemHealth?.ai_engine?.details?.websocket_media
-                                                ?.effective_control_format || 'unresolved'}
-                                            . Editor controls:{' '}
-                                            {websocketMediaConfig.control_format || 'json'}.
-                                        </p>
-                                    )}
-                                    <p
-                                        className="text-xs mt-2"
-                                        aria-label="WebSocket output pacing status"
-                                    >
-                                        Saved output pacing: {pacingLabel(savedPacing)}. Running
-                                        output pacing: {pacingLabel(runningPacing)}.
-                                        {pacingEdited
-                                            ? ` Editor output pacing: ${pacingLabel(editorPacing)}; save before applying.`
-                                            : ''}
-                                        {pacingUnapplied
-                                            ? ' Saved pacing is not active; recreate AI Engine after calls have drained.'
-                                            : ''}
-                                    </p>
-                                    {(selectionEdited ||
-                                        (runningTransport &&
-                                            runningTransport !== savedTransport)) && (
-                                        <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-                                            The editor or saved file does not match the running
-                                            engine yet.
-                                        </p>
-                                    )}
-                                </div>
-                                <div className="rounded border p-3">
-                                    <p className="text-muted-foreground">Asterisk version gate</p>
-                                    <p
-                                        className={`font-medium mt-1 ${websocketCapabilityLabel === 'Passed' ? 'text-green-600' : 'text-amber-600'}`}
-                                    >
-                                        {websocketCapabilityLabel}
-                                    </p>
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        {websocketVersion ? `${websocketVersion}. ` : ''}
-                                        {websocketVersionReason ||
-                                            'The saved WebSocket selection must be probed before this gate can pass.'}
-                                    </p>
-                                </div>
-                                <div className="rounded border p-3">
-                                    <p className="text-muted-foreground">
-                                        Saved-selection PBX probe
-                                    </p>
-                                    <p
-                                        className={`font-medium mt-1 ${websocketModulesReady ? 'text-green-600' : 'text-amber-600'}`}
-                                    >
-                                        {Object.keys(websocketModules).length
-                                            ? websocketModulesReady
-                                                ? 'Probe passed'
-                                                : 'Check Asterisk setup'
-                                            : 'Not probed'}
-                                    </p>
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        chan_websocket, res_websocket_client, res_http_websocket,
-                                        res_ari_channels
-                                    </p>
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        This saved-selection probe is guidance only. Running-engine
-                                        admission uses its own module inventory and timing check.
-                                    </p>
-                                </div>
-                                <div className="rounded border p-3">
-                                    <p className="text-muted-foreground">
-                                        Saved secret configuration
-                                    </p>
-                                    <p
-                                        className={`font-medium mt-1 ${websocketStatus?.secret_present && secretReferenceIsSaved ? 'text-green-600' : 'text-amber-600'}`}
-                                    >
-                                        {!websocketStatus
-                                            ? 'Not checked'
-                                            : !secretReferenceIsSaved
-                                              ? 'Save to check'
-                                              : websocketStatus.secret_present
-                                                ? 'Present in saved .env'
-                                                : 'Missing from saved .env'}
-                                    </p>
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        This checks {configuredSecretReference} in the saved{' '}
-                                        <code>.env</code>; it does not prove the running engine
-                                        loaded it. The value is never returned or stored in YAML.
-                                    </p>
-                                </div>
+                            <div className="space-y-3 text-sm text-muted-foreground" role="status" aria-live="polite" aria-label="WebSocket transport diagnostics">
+                                {selectionEdited && <p>Editor: {transportLabel(transportType)}; save before applying.</p>}
+                                {pacingEdited && <p aria-label="WebSocket output pacing edit">Editor output pacing: {pacingLabel(editorPacing)}; save before applying.</p>}
+                                {pacingUnapplied && <p>Saved pacing is not active; recreate AI Engine after calls have drained.</p>}
+                                {websocketVersionReason && <p>{websocketVersionReason}</p>}
+                                <p>This saved-selection probe is guidance only. Running-engine admission uses its own module inventory and timing check.</p>
+                                {!secretReferenceIsSaved && <p>Save to check the edited password environment variable.</p>}
+                                <p>The value is never returned or stored in YAML.</p>
                             </div>
 
                             {runningTransport === 'websocket' &&
@@ -1014,23 +899,6 @@ const TransportPage = () => {
                                     </div>
                                 )}
 
-                            <div className="rounded-lg border border-amber-300/40 bg-amber-500/5 p-4 text-sm">
-                                <p className="font-medium">Qualification boundary</p>
-                                <p className="mt-1 text-muted-foreground">
-                                    Live evidence currently covers one development OpenAI Realtime
-                                    flow with <code>ulaw</code> at 8 kHz only. Other providers and
-                                    the <code>alaw</code>, <code>slin</code>, and{' '}
-                                    <code>slin16</code> paths remain unqualified; a version or
-                                    module check is not call certification.
-                                </p>
-                                <p className="mt-2 text-muted-foreground">
-                                    Profile policy can select <code>ulaw</code>, <code>alaw</code>,{' '}
-                                    <code>slin</code> (8 kHz), or <code>slin16</code> (16 kHz).
-                                    Built-in telephony μ-law profiles select <code>ulaw</code>;
-                                    linear 8 kHz profiles select <code>slin</code>; the wideband PCM
-                                    profile selects <code>slin16</code>.
-                                </p>
-                            </div>
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                 <FormInput
@@ -1102,7 +970,8 @@ const TransportPage = () => {
                                         )
                                     }
                                     error={websocketFieldErrors.port}
-                                />
+                                tooltip="Configure listener port for the selected transport."
+                                    />
                                 <FormInput
                                     label="Allowed Asterisk Hosts"
                                     value={
@@ -1125,7 +994,7 @@ const TransportPage = () => {
                                 />
                             </div>
 
-                            <div className="border-t border-border pt-6">
+                            <div id="transport-protocol" className="border-t border-border pt-6">
                                 <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
                                     Protocol and limits
                                 </h4>
@@ -1200,6 +1069,7 @@ const TransportPage = () => {
                                                 label: 'Plain (experimental: 20.17.0 only)',
                                             },
                                         ]}
+                                    tooltip="JSON is the default. Auto and plain require the documented Asterisk versions and live qualification."
                                     />
                                     <p className="text-xs text-muted-foreground md:col-span-2">
                                         Auto selects JSON on 20.18+/22.8+/23.2+, or plain on exactly
@@ -1227,6 +1097,7 @@ const TransportPage = () => {
                                                 parseBoundedInt(e.target.value, 100, 1, 10000)
                                             )
                                         }
+                                    tooltip="Maximum simultaneous media WebSocket connections accepted by the listener."
                                     />
                                     <FormInput
                                         label="Handshake Timeout (ms)"
@@ -1241,6 +1112,7 @@ const TransportPage = () => {
                                                 parseBoundedInt(e.target.value, 5000, 100, 60000)
                                             )
                                         }
+                                    tooltip="Maximum wait for a media WebSocket handshake to finish."
                                     />
                                     <FormInput
                                         label="MEDIA_START Timeout (ms)"
@@ -1255,6 +1127,7 @@ const TransportPage = () => {
                                                 parseBoundedInt(e.target.value, 5000, 100, 60000)
                                             )
                                         }
+                                    tooltip="Maximum wait for the initial MEDIA_START control message."
                                     />
                                     <FormInput
                                         label="Drain Timeout (ms)"
@@ -1269,6 +1142,7 @@ const TransportPage = () => {
                                                 parseBoundedInt(e.target.value, 30000, 1000, 120000)
                                             )
                                         }
+                                    tooltip="Maximum wait for buffered media to drain when ending playback."
                                     />
                                     <FormInput
                                         label="Pre-start Buffer (ms)"
@@ -1288,7 +1162,7 @@ const TransportPage = () => {
                                 </div>
                             </div>
 
-                            <div className="border-t border-border pt-6">
+                            <div id="transport-auth" className="border-t border-border pt-6">
                                 <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
                                     Authentication and TLS
                                 </h4>
@@ -1305,6 +1179,7 @@ const TransportPage = () => {
                                             )
                                         }
                                         error={websocketFieldErrors.username}
+                                    tooltip="Username configured on the Asterisk per-call WebSocket client."
                                     />
                                     <FormInput
                                         label="Password Environment Variable"
@@ -1350,6 +1225,7 @@ const TransportPage = () => {
                                             )
                                         }
                                         className="mb-0 border-0 p-0 bg-transparent"
+                                    tooltip="Encrypt media WebSocket connections using the configured certificate and key."
                                     />
                                     {websocketTLS.enabled && (
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-5">
@@ -1364,7 +1240,8 @@ const TransportPage = () => {
                                                         e.target.value || null
                                                     )
                                                 }
-                                            />
+                                            tooltip="Path to the TLS certificate available inside the AI Engine container."
+                                    />
                                             <FormInput
                                                 label="TLS Key File"
                                                 value={websocketTLS.key_file || ''}
@@ -1376,13 +1253,14 @@ const TransportPage = () => {
                                                         e.target.value || null
                                                     )
                                                 }
-                                            />
+                                            tooltip="Path to the TLS private key available inside the AI Engine container."
+                                    />
                                         </div>
                                     )}
                                 </div>
                             </div>
 
-                            <div className="border-t border-border pt-6">
+                            <div id="transport-template" className="border-t border-border pt-6">
                                 <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-3">
                                     Asterisk websocket_client.conf template
                                 </h4>
@@ -1394,6 +1272,10 @@ const TransportPage = () => {
                                     Asterisk module or restart Asterisk under your operating policy
                                     before testing.
                                 </p>
+                                {websocketClientSnippet && <button type="button" className="mb-3 inline-flex items-center gap-2 rounded border px-3 py-2 text-sm" onClick={async () => {
+                                    try { await navigator.clipboard.writeText(websocketClientSnippet); toast.success('Client template copied'); }
+                                    catch { toast.error('Could not copy client template'); }
+                                }}><Copy className="h-4 w-4"/>Copy client template</button>}
                                 {websocketClientSnippet ? (
                                     <pre
                                         className="overflow-x-auto rounded bg-muted p-4 text-xs leading-5"
@@ -1419,7 +1301,7 @@ const TransportPage = () => {
                             </div>
                         </div>
                     </ConfigCard>
-                </ConfigSection>
+                </ConfigSection></div>
             )}
         </div>
     );

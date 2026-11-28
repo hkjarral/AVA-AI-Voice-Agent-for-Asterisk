@@ -7,7 +7,7 @@ import snapshot from '../__payloads__/TransportPage.json';
 import Page from './TransportPage';
 
 const mock = vi.hoisted(()=>({post:vi.fn(async()=>({data:{apply_plan:[]}})), config:{audio_transport:'audiosocket', asterisk:{ws_ping_interval_sec:10}}}));
-vi.mock('axios',()=>({default:{post:mock.post, get:vi.fn(async()=>({data:{}}))}}));
+vi.mock('axios',()=>({default:{post:mock.post, get:vi.fn(async(url:string)=>{if(url==='/api/system/transport-status')throw new Error('Unavailable');return {data:{}};})}}));
 vi.mock('../../utils/configCache',()=>({getCachedConfig:()=>({config:mock.config,yamlError:null}),
     loadConfigYaml:async()=>({config:mock.config,yamlError:null})}));
 vi.mock('../../hooks/useRestartRequired',()=>({useRestartRequired:()=>({restartRequired:false,refetch:async()=>{}})}));

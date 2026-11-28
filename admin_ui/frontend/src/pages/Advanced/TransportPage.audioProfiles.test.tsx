@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import yaml from 'js-yaml';
@@ -39,6 +39,8 @@ const mocks = vi.hoisted(() => ({
         data: { recommended_apply_method: 'restart' },
     }),
     toastError: vi.fn(),
+    confirm: vi.fn().mockResolvedValue(true),
+    matches: true as boolean | null,
     restartRequired: false,
     websocketStatus: {
         config: {},
@@ -84,7 +86,7 @@ vi.mock('sonner', () => ({
     },
 }));
 vi.mock('../../hooks/useConfirmDialog', () => ({
-    useConfirmDialog: () => ({ confirm: vi.fn() }),
+    useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
 vi.mock('../../hooks/useRestartRequired', () => ({
     useRestartRequired: () => ({ restartRequired: mocks.restartRequired, refetch: vi.fn() }),
@@ -92,6 +94,15 @@ vi.mock('../../hooks/useRestartRequired', () => ({
 vi.mock('axios', () => ({
     default: {
         get: vi.fn((url: string) => {
+            if (url === '/api/system/docker/overview') return Promise.resolve({ data: { calls_in_progress: 3, calls_in_progress_known: true } });
+            if (url === '/api/system/transport-status') return Promise.resolve({ data: {
+                saved: { transport: mocks.config.audio_transport, listener: '127.0.0.1:8787', control_format: 'json', output_pacing: (mocks.config.websocket_media as Record<string, unknown>).output_pacing || 'legacy' },
+                running: { transport: mocks.systemHealth.ai_engine.details.audio_transport, listener: '127.0.0.1:8787', listener_bound: true, control_format: 'json', output_pacing: (mocks.systemHealth.ai_engine.details.websocket_media as Record<string, unknown>).output_pacing || null },
+                saved_matches_running: mocks.restartRequired ? false : mocks.matches,
+                differences: mocks.restartRequired ? [{field: 'transport', saved: 'websocket', running: 'audiosocket'}] : [],
+                asterisk: { version: null, media_ws_gate: 'unknown' }, modules: { required: ['chan_websocket'], found: ['chan_websocket'], probe: 'ok' },
+                secret: { env_var: mocks.websocketStatus.secret_reference, present_in_saved_env: mocks.websocketStatus.secret_present }, tls_enabled: false,
+            } });
             if (url === '/api/config/websocket-media-status') {
                 return Promise.resolve({ data: mocks.websocketStatus });
             }
@@ -127,6 +138,8 @@ describe('TransportPage audio profile guidance', () => {
             auth: { password_env: 'ASTERISK_MEDIA_WS_PASSWORD' },
         };
         mocks.restartRequired = false;
+        mocks.matches = true;
+        mocks.confirm.mockResolvedValue(true);
         mocks.updaterImageStatus = { status: 'idle', phase: 'idle', message: '' };
         mocks.websocketStatus = {
             config: {},
@@ -222,9 +235,8 @@ describe('TransportPage audio profile guidance', () => {
         expect(selector).toHaveValue('legacy');
         expect(selector).toHaveAccessibleDescription(/Qualify your provider and pipeline/);
         fireEvent.change(selector, { target: { value: 'asterisk' } });
-        const status = screen.getByLabelText('WebSocket output pacing status');
-        expect(status).toHaveTextContent('Saved output pacing: Legacy');
-        expect(status).toHaveTextContent('Running output pacing: Legacy');
+        const status = screen.getByRole('status', {name: 'WebSocket transport diagnostics'});
+        expect(screen.getByLabelText('Transport status')).toHaveTextContent('Output pacing: saved legacy · running legacy');
         expect(status).toHaveTextContent(
             'Editor output pacing: Asterisk pacing; save before applying'
         );
@@ -238,8 +250,8 @@ describe('TransportPage audio profile guidance', () => {
         view.unmount();
         render(<TransportPage />);
         expect(await screen.findByLabelText('Output pacing')).toHaveValue('asterisk');
-        expect(screen.getByLabelText('WebSocket output pacing status')).toHaveTextContent(
-            'Running output pacing: Legacy'
+        expect(await screen.findByLabelText('Transport status')).toHaveTextContent(
+            'Output pacing: saved asterisk · running legacy'
         );
     });
 
@@ -247,8 +259,8 @@ describe('TransportPage audio profile guidance', () => {
         mocks.config.audio_transport = 'websocket';
         mocks.systemHealth.ai_engine.details.audio_transport = 'websocket';
         render(<TransportPage />);
-        expect(await screen.findByLabelText('WebSocket output pacing status')).toHaveTextContent(
-            'Running output pacing: Unknown'
+        expect(await screen.findByLabelText('Transport status')).toHaveTextContent(
+            'Output pacing: saved legacy · running Unknown'
         );
     });
 
@@ -333,11 +345,11 @@ describe('TransportPage audio profile guidance', () => {
             target: { value: 'websocket' },
         });
 
-        const readiness = screen.getByRole('status', { name: 'WebSocket transport readiness' });
-        expect(readiness).toHaveTextContent('Saved: External Media (RTP)');
+        const readiness = screen.getByRole('status', { name: 'WebSocket transport diagnostics' });
+        expect(await screen.findByLabelText('Transport status')).toHaveTextContent('Saved: External Media (RTP)');
         expect(readiness).toHaveTextContent('Editor: WebSocket');
-        expect(readiness).toHaveTextContent('Running: External Media (RTP)');
-        expect(readiness).toHaveTextContent('Not verified');
+        expect(screen.getByLabelText('Transport status')).toHaveTextContent('Running: External Media (RTP)');
+        expect(screen.getByLabelText('Transport status')).toHaveTextContent('version gate unknown');
         expect(readiness).not.toHaveTextContent('Unsupported');
     });
 
@@ -348,14 +360,14 @@ describe('TransportPage audio profile guidance', () => {
         fireEvent.change(await screen.findByLabelText('Transport Method'), {
             target: { value: 'websocket' },
         });
-        expect(screen.getByText('Present in saved .env')).toBeInTheDocument();
+        expect(await screen.findByText('Present in saved .env')).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText('Password Environment Variable'), {
             target: { value: 'NEW_MEDIA_SECRET' },
         });
-        expect(screen.getByText('Save to check')).toBeInTheDocument();
+        expect(screen.getByText('Save to check the edited password environment variable.')).toBeInTheDocument();
         expect(
-            screen.getByText(/does not prove the running engine loaded it/i)
+            screen.getAllByText(/does not prove the running engine loaded it/i)[0]
         ).toBeInTheDocument();
     });
 
@@ -400,16 +412,17 @@ describe('TransportPage audio profile guidance', () => {
         );
     });
 
-    it('uses force-recreate when applying a saved WebSocket selection', async () => {
+    it('confirms call impact before recreating a saved WebSocket selection', async () => {
         mocks.restartRequired = true;
         mocks.config.audio_transport = 'websocket';
         mocks.systemHealth.ai_engine.details.audio_transport = 'websocket';
         mocks.systemHealth.ai_engine.details.websocket_media.listening = true;
         render(<TransportPage />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Recreate AI Engine' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
 
         await waitFor(() => {
+            expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({impact: {containers: ['ai_engine'], callsInProgress: 3, downtime: 'AI Engine unavailable while it restarts.'}}));
             expect(mocks.post).toHaveBeenCalledWith(
                 '/api/system/containers/ai_engine/restart?force=false&recreate=true'
             );
@@ -428,7 +441,7 @@ describe('TransportPage audio profile guidance', () => {
         mocks.post.mockImplementationOnce(() => new Promise(() => {}));
         render(<TransportPage />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Recreate AI Engine' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
 
         expect(
             await screen.findByText('Building updater image from local source')
@@ -451,8 +464,8 @@ describe('TransportPage audio profile guidance', () => {
             'No running Asterisk timing module was found';
         render(<TransportPage />);
 
-        expect(await screen.findByText('Probe passed')).toBeInTheDocument();
-        expect(screen.getByText('Saved-selection PBX probe')).toBeInTheDocument();
+        expect(await screen.findByText('1 of 1 required modules found')).toBeInTheDocument();
+        expect(screen.getByText('PBX modules (saved-selection probe)')).toBeInTheDocument();
         expect(screen.getByRole('alert')).toHaveTextContent(
             'Running WebSocket prerequisites failed'
         );
@@ -475,7 +488,7 @@ describe('TransportPage audio profile guidance', () => {
         });
         render(<TransportPage />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Recreate AI Engine' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
 
         await waitFor(() => {
             expect(mocks.toastError).toHaveBeenCalledWith('Failed to recreate AI Engine', {
@@ -483,4 +496,50 @@ describe('TransportPage audio profile guidance', () => {
             });
         });
     });
+    it.each([true, null])('hides the restart banner when match status is %s', async matches => {
+        mocks.matches = matches;
+        render(<TransportPage/>);
+        await screen.findByLabelText('Transport status');
+        expect(screen.queryByRole('button', {name: 'Restart AI Engine'})).not.toBeInTheDocument();
+    });
+    it('cancels restart without a mutation', async () => {
+        mocks.restartRequired = true;
+        mocks.confirm.mockResolvedValueOnce(false);
+        render(<TransportPage/>);
+        fireEvent.click(await screen.findByRole('button', {name: 'Restart AI Engine'}));
+        await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+        expect(mocks.post).not.toHaveBeenCalled();
+    });
+    it.each(['audiosocket', 'externalmedia', 'websocket'])('only renders selected %s controls and section chips', async transport => {
+        mocks.config.audio_transport = transport;
+        render(<TransportPage/>);
+        await screen.findByLabelText('Transport Method');
+        expect(Boolean(screen.queryByLabelText('Listener Path'))).toBe(transport === 'websocket');
+        expect(Boolean(screen.queryByLabelText('RTP Bind Host'))).toBe(transport === 'externalmedia');
+        expect(Boolean(screen.queryByLabelText('Format'))).toBe(transport === 'audiosocket');
+        expect(Boolean(screen.queryByRole('button', {name: 'Authentication & TLS'}))).toBe(transport === 'websocket');
+    });
+
+    it('keeps the guarded force-recreate retry behind a second confirmation', async () => {
+        mocks.restartRequired = true;
+        mocks.post.mockResolvedValueOnce({data: {status: 'warning', message: 'Active calls remain'}});
+        render(<TransportPage/>);
+        fireEvent.click(await screen.findByRole('button', {name: 'Restart AI Engine'}));
+        await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/api/system/containers/ai_engine/restart?force=true&recreate=true'));
+        expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps saved and running figures in the cards without repeating them in WebSocket diagnostics', async () => {
+        mocks.config.audio_transport = 'websocket';
+        render(<TransportPage/>);
+        const cards = await screen.findByLabelText('Transport status');
+        const diagnostics = screen.getByRole('status', {name: 'WebSocket transport diagnostics'});
+        expect(within(cards).getByText(/Saved: WebSocket/)).toBeInTheDocument();
+        for (const duplicate of ['Saved:', 'Running:', 'Saved output pacing:', 'Running output pacing:', 'Asterisk version gate', 'Saved-selection PBX probe', 'Saved secret configuration', 'chan_websocket']) {
+            expect(diagnostics).not.toHaveTextContent(duplicate);
+        }
+        expect(screen.getByText('Qualification boundary')).toBeInTheDocument();
+        expect(diagnostics).toHaveTextContent('The value is never returned or stored in YAML.');
+    });
+
 });
