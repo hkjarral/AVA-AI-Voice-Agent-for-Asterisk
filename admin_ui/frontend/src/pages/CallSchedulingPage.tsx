@@ -1,3 +1,8 @@
+import { useSearchParams } from 'react-router-dom';
+import { PageHeader } from '../components/ui/PageHeader';
+import { CardRow, type MetricCard } from '../components/shell/CardRow';
+import { TabStrip } from '../components/shell/TabStrip';
+import HelpTooltip from '../components/ui/HelpTooltip';
 import { Field } from '@/components/ui/Field';
 import { Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -6,7 +11,6 @@ import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import {
     AlertTriangle,
     Ban,
-    CalendarClock,
     Clock,
     Copy,
     ExternalLink,
@@ -91,6 +95,33 @@ interface OutboundCampaign {
     amd_options?: Record<string, any>;
 }
 
+export interface GlobalSchedulingSummary {
+    generated_at: string; campaigns_active: number;
+    leads_total: number; pending: number; leased: number; in_call: number; done: number; attention: number;
+    attention_by_category: { unreachable: number; dial_error: number; consent_declined: number };
+    today: { dialed: number; reached: number; voicemail: number; failed: number };
+    pace_per_hour: number; next_window_starts_at: string | null;
+}
+export interface CampaignSummary {
+    generated_at: string; timezone: string; status: CampaignStatus;
+    today: GlobalSchedulingSummary['today'];
+    pace: { per_hour: number; window: string; in_window_now: boolean; next_dial_at: string | null; remaining_window_minutes: number | null; next_window_starts_at: string | null };
+    totals: { leads_total: number; pending: number; leased: number; in_call: number; done: number; attention: number };
+    attention: { total: number; by_category: GlobalSchedulingSummary['attention_by_category'] };
+}
+export function schedulingForecast(summary: CampaignSummary, now: Date) {
+    const nextDial = summary.pace.next_dial_at ? Date.parse(summary.pace.next_dial_at) : NaN;
+    const hours = summary.pace.per_hour > 0 ? summary.totals.pending / summary.pace.per_hour : null;
+    const finishesInWindow = summary.pace.in_window_now && hours !== null && (summary.pace.remaining_window_minutes === null || hours * 60 <= summary.pace.remaining_window_minutes);
+    return {
+        nextDialSeconds: Number.isFinite(nextDial) ? Math.max(0, Math.ceil((nextDial - now.getTime()) / 1000)) : null,
+        projectedCampaignFinish: finishesInWindow ? new Date(now.getTime() + hours! * 3600000) : null,
+        completedPercent: summary.totals.leads_total > 0 ? Math.min(100, Math.max(0, summary.totals.done / summary.totals.leads_total * 100)) : 0,
+    };
+}
+const isAttentionLead = (lead: LeadRow) => lead.state === 'failed' || (lead.state === 'canceled' && ['consent_denied', 'consent_timeout'].includes(lead.last_outcome || ''));
+const OUTCOME_OPTIONS = ['answered_human', 'transferred', 'no_input_timeout', 'voicemail_dropped', 'machine_detected', 'consent_denied', 'consent_timeout', 'error', 'no_answer', 'busy', 'congestion', 'chanunavail', 'canceled'];
+
 interface CampaignStats {
     lead_states?: Record<string, number>;
     attempt_outcomes?: Record<string, number>;
@@ -123,6 +154,8 @@ interface CampaignLeadQuery {
     readonly page: number;
     readonly state: string;
     readonly search: string;
+    readonly outcomes: readonly string[];
+    readonly attention: boolean;
     readonly includeArchived: boolean;
 }
 
@@ -131,6 +164,7 @@ interface CampaignDetails {
     stats: CampaignStats;
     leads: LeadRow[];
     totalPages: number;
+    total: number;
 }
 
 const DEFAULT_AMD_OPTIONS = {
@@ -293,7 +327,9 @@ const formatSeconds = (secs: number): string => {
 
 const CallSchedulingPage = () => {
     const { confirm } = useConfirmDialog();
-    const [schedulingMode, setSchedulingMode] = useState<'campaigns' | 'vicidial'>('campaigns');
+    const [searchParams] = useSearchParams();
+    const schedulingMode = searchParams.get('tab') === 'vicidial' ? 'vicidial' : 'campaigns';
+    const [leadDetailsId, setLeadDetailsId] = useState<string | null>(null);
     const [meta, setMeta] = useState<OutboundMeta | null>(null);
     const [serverOffsetMs, setServerOffsetMs] = useState(0);
     const [clockTick, setClockTick] = useState(0);
@@ -303,6 +339,9 @@ const CallSchedulingPage = () => {
     const [leadPage, setLeadPage] = useState(1);
     const [leadStateFilter, setLeadStateFilter] = useState('');
     const [leadQuery, setLeadQuery] = useState('');
+    const [leadOutcomes, setLeadOutcomes] = useState<readonly string[]>([]);
+    const [attentionOnly, setAttentionOnly] = useState(false);
+    const [summaryData, setSummaryData] = useState<{ owner: { includeArchived: boolean }; global: GlobalSchedulingSummary | null; campaigns: Record<string, CampaignSummary> } | null>(null);
 
     const selectedCampaign = useMemo(
         () => campaigns.find(c => c.id === selectedCampaignId) || null,
@@ -312,13 +351,19 @@ const CallSchedulingPage = () => {
     const [showArchived, setShowArchived] = useState(false);
     const leadView = useMemo<CampaignLeadQuery>(() => ({
         campaignId: selectedCampaign?.id ?? null, page: leadPage, state: leadStateFilter,
-        search: leadQuery, includeArchived: showArchived,
-    }), [selectedCampaign?.id, leadPage, leadStateFilter, leadQuery, showArchived]);
+        search: leadQuery, outcomes: leadOutcomes, attention: attentionOnly, includeArchived: showArchived,
+    }), [selectedCampaign?.id, leadPage, leadStateFilter, leadQuery, leadOutcomes, attentionOnly, showArchived]);
     const listView = useMemo(() => ({ includeArchived: showArchived }), [showArchived]);
+    const globalSummary = summaryData?.owner === listView ? summaryData.global : null;
+    const campaignSummaries = summaryData?.owner === listView ? summaryData.campaigns : {};
+    const selectedSummary = selectedCampaignId ? campaignSummaries[selectedCampaignId] : null;
     const activeLeadView = useRef<CampaignLeadQuery | null>(null);
     const activeListView = useRef<typeof listView | null>(null);
     const detailRequest = useRef<AbortController | null>(null);
+    const exportRequest = useRef<AbortController | null>(null);
+    const [exportingView, setExportingView] = useState<CampaignLeadQuery | null>(null);
     const listRequest = useRef<AbortController | null>(null);
+    const campaignListOwner = useRef<typeof listView | null>(null);
     const [details, setDetails] = useState<CampaignDetails | null>(null);
     const detailsRef = useRef<CampaignDetails | null>(null);
     const [detailsFailure, setDetailsFailure] = useState<{ query: CampaignLeadQuery; message: string } | null>(null);
@@ -370,8 +415,10 @@ const CallSchedulingPage = () => {
     useLayoutEffect(() => {
         activeLeadView.current = leadView;
         setRecycleLeadRow(null);
+        setLeadDetailsId(null);
         return () => {
             activeLeadView.current = null;
+            exportRequest.current?.abort();
             detailRequest.current?.abort();
             detailRequest.current = null;
         };
@@ -383,6 +430,7 @@ const CallSchedulingPage = () => {
 
     useLayoutEffect(() => {
         activeListView.current = listView;
+        campaignListOwner.current = null;
         // Revoke the previous list selection before passive detail reads can run.
         activeLeadView.current = null;
         detailRequest.current?.abort();
@@ -434,6 +482,8 @@ const CallSchedulingPage = () => {
             return d.toLocaleTimeString();
         }
     };
+
+    const formatServerMoment = (iso: string | number) => `${new Intl.DateTimeFormat('en-US', { timeZone: serverTz, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(iso))} ${serverTz}`;
 
     const windowInfo = useMemo(() => {
         if (!selectedCampaign) return null;
@@ -598,6 +648,7 @@ const CallSchedulingPage = () => {
             });
             if (controller.signal.aborted || listRequest.current !== controller || activeListView.current !== listView) return;
             const list = res.data || [];
+            campaignListOwner.current = listView;
             setCampaigns(list);
             setSelectedCampaignId(current => list.some(c => c.id === current) ? current : list[0]?.id ?? null);
         } catch (error) {
@@ -606,6 +657,25 @@ const CallSchedulingPage = () => {
             if (listRequest.current === controller) listRequest.current = null;
         }
     }, [listView]);
+
+    useEffect(() => {
+        if (campaigns.length && campaignListOwner.current !== listView) return;
+        const controller = new AbortController();
+        const options = { signal: controller.signal, timeout: 15000 };
+        const currentData = (current: typeof summaryData) => current?.owner === listView ? current : { owner: listView, global: null, campaigns: {} };
+        // Each result updates independently; a slow campaign cannot hold the global queue hostage.
+        void axios.get<GlobalSchedulingSummary>('/api/outbound/summary', options).then(response => {
+            if (!controller.signal.aborted) setSummaryData(current => ({ ...currentData(current), global: response.data }));
+        }).catch(() => { if (!controller.signal.aborted) setSummaryData(current => ({ ...currentData(current), global: null })); });
+        for (const campaign of campaigns) {
+            void axios.get<CampaignSummary>(`/api/outbound/campaigns/${campaign.id}/summary`, options).then(response => {
+                if (!controller.signal.aborted) setSummaryData(current => { const data = currentData(current); return { ...data, campaigns: { ...data.campaigns, [campaign.id]: response.data } }; });
+            }).catch(() => {
+                if (!controller.signal.aborted) setSummaryData(current => { const data = currentData(current); const next = { ...data.campaigns }; delete next[campaign.id]; return { ...data, campaigns: next }; });
+            });
+        }
+        return () => controller.abort();
+    }, [campaigns, listView]);
 
     const refreshCampaignDetails = useCallback(async (campaignId: string, skipIfPending = false) => {
         if (leadView.campaignId !== campaignId || activeLeadView.current !== leadView || (skipIfPending && detailRequest.current)) return;
@@ -617,13 +687,14 @@ const CallSchedulingPage = () => {
         try {
             const [statsRes, leadsRes] = await Promise.all([
                 axios.get<CampaignStats>(`/api/outbound/campaigns/${campaignId}/stats`, { signal: controller.signal, timeout: 15000 }),
-                axios.get<{ leads: LeadRow[]; total_pages: number }>(`/api/outbound/campaigns/${campaignId}/leads`, {
-                    params: { page: leadView.page, page_size: 50, state: leadView.state || undefined, q: leadView.search || undefined },
+                axios.get<{ leads: LeadRow[]; total_pages: number; total: number }>(`/api/outbound/campaigns/${campaignId}/leads`, {
+                    params: { page: leadView.page, page_size: 50, state: leadView.state || undefined, q: leadView.search || undefined, last_outcome: leadView.outcomes.length ? leadView.outcomes : undefined, attention: leadView.attention || undefined },
+                    paramsSerializer: { indexes: null },
                     signal: controller.signal, timeout: 15000,
                 }),
             ]);
             if (!isCurrent()) return;
-            setDetails({ query: leadView, stats: statsRes.data || {}, leads: leadsRes.data?.leads || [], totalPages: leadsRes.data?.total_pages || 1 });
+            setDetails({ query: leadView, stats: statsRes.data || {}, leads: leadsRes.data?.leads || [], totalPages: leadsRes.data?.total_pages || 1, total: leadsRes.data?.total ?? leadsRes.data?.leads?.length ?? 0 });
         } catch (error) {
             if (!isCurrent()) return;
             setDetails(null);
@@ -843,6 +914,9 @@ const CallSchedulingPage = () => {
     };
 
     const archiveCampaign = async (campaignId: string) => {
+        const owner = activeLeadView.current;
+        const confirmed = await confirm({ title: 'Archive campaign?', description: 'Archive this campaign? It stops dialing and moves to the archived list.', confirmText: 'Archive' });
+        if (!confirmed || activeLeadView.current !== owner) return;
         try {
             await axios.post(`/api/outbound/campaigns/${campaignId}/archive`);
             await refreshCampaigns();
@@ -1079,6 +1153,8 @@ const CallSchedulingPage = () => {
     const ignoreLead = async (leadId: string) => {
         const owner = leadView;
         if (!ownsLead(owner, leadId)) return;
+        const confirmed = await confirm({ title: 'Ignore lead?', description: 'Ignore this lead? AVA will not dial it again until you restore it.', confirmText: 'Ignore' });
+        if (!confirmed || !ownsLead(owner, leadId)) return;
         try {
             await axios.post(`/api/outbound/leads/${leadId}/ignore`);
             if (activeLeadView.current !== owner) return;
@@ -1169,28 +1245,61 @@ const CallSchedulingPage = () => {
         return `${m}m ${r}s`;
     };
 
-    const schedulingTabs = (
-        <div className="inline-flex rounded-lg border border-border bg-muted/20 p-1" role="tablist" aria-label="Call scheduling mode">
-            <button
-                type="button"
-                role="tab"
-                aria-selected={schedulingMode === 'campaigns'}
-                onClick={() => setSchedulingMode('campaigns')}
-                className={`rounded-md px-4 py-2 text-sm transition-colors ${schedulingMode === 'campaigns' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
-            >
-                AAVA Campaigns
-            </button>
-            <button
-                type="button"
-                role="tab"
-                aria-selected={schedulingMode === 'vicidial'}
-                onClick={() => setSchedulingMode('vicidial')}
-                className={`rounded-md px-4 py-2 text-sm transition-colors ${schedulingMode === 'vicidial' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
-            >
-                VICIdial Remote Agents
-            </button>
-        </div>
-    );
+    const exportLeads = async () => {
+        const owner = leadView;
+        if (!owner.campaignId || activeLeadView.current !== owner || exportingView === owner) return;
+        exportRequest.current?.abort();
+        const controller = new AbortController(); exportRequest.current = controller; setExportingView(owner);
+        try {
+            const exported: LeadRow[] = []; let page = 1; let pages = 1;
+            do {
+                const response = await axios.get<{ leads: LeadRow[]; total_pages: number }>(`/api/outbound/campaigns/${owner.campaignId}/leads`, {
+                    params: { page, page_size: 200, state: owner.state || undefined, q: owner.search || undefined, last_outcome: owner.outcomes.length ? owner.outcomes : undefined, attention: owner.attention || undefined },
+                    paramsSerializer: { indexes: null }, signal: controller.signal, timeout: 15000,
+                });
+                if (controller.signal.aborted || activeLeadView.current !== owner) return;
+                exported.push(...response.data.leads); pages = response.data.total_pages; page += 1;
+            } while (page <= pages);
+            const cell = (value: unknown) => { const text = String(value ?? ''); return `"${(/^(?:[\t\r\n]|\s*[=+@-])/.test(text) ? "'" + text : text).replace(/"/g, '""')}"`; };
+            const csv = [['Name', 'Number', 'State', 'Agent', 'Attempts', 'Last outcome', 'Last attempt'], ...exported.map(lead => [lead.name, lead.phone_number, lead.state, lead.context_override, lead.attempt_count, lead.last_outcome, lead.last_attempt_at_utc])].map(row => row.map(cell).join(',')).join('\r\n');
+            const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+            try { const link = document.createElement('a'); link.href = url; link.download = `campaign-${owner.campaignId}-leads.csv`; link.click(); } finally { URL.revokeObjectURL(url); }
+        } catch (error) {
+            if (!controller.signal.aborted && activeLeadView.current === owner) toast.error(apiErrorMessage(error, 'Unable to export leads'));
+        } finally { if (exportRequest.current === controller) { exportRequest.current = null; setExportingView(null); } }
+    };
+
+    const applyOutcomeFilter = (outcomes: readonly string[]) => { setLeadOutcomes(outcomes); setAttentionOnly(false); setLeadStateFilter(''); setLeadPage(1); };
+    const nextDialSeconds = selectedSummary ? schedulingForecast(selectedSummary, serverNow).nextDialSeconds : null;
+    const campaignCards: MetricCard[] = [
+        { id: 'campaigns', label: 'Campaigns', help: 'Campaign status counts for the campaign list.', figures: [
+            { value: globalSummary?.campaigns_active ?? '—', caption: 'Dialing', help: 'Campaigns whose current status is running.' },
+            { value: campaigns.filter(c => c.status === 'running').every(c => campaignSummaries[c.id]) ? campaigns.filter(c => c.status === 'running' && !campaignSummaries[c.id].pace.in_window_now && campaignSummaries[c.id].pace.next_window_starts_at).length : '—', caption: 'Scheduled', help: 'Running campaigns waiting for a future valid dialing window.' },
+            ...(['draft', 'paused', 'completed'] as const).map(status => ({ value: campaigns.filter(campaign => campaign.status === status).length, caption: status === 'draft' ? 'Draft' : status === 'paused' ? 'Paused' : 'Completed', help: `Campaigns with ${status} status.` })),
+        ], note: !globalSummary ? 'Next window unavailable.' : globalSummary.next_window_starts_at ? `Next window opens ${formatServerMoment(globalSummary.next_window_starts_at)}` : 'No future window opening reported.' },
+        { id: 'queue', label: 'Queue', help: 'Live queue across campaigns that are dialing now.', figures: [
+            { value: globalSummary?.pending ?? '—', caption: 'Pending', help: 'Pending leads across running campaigns.' },
+            { value: globalSummary?.in_call ?? '—', caption: 'In call / dialing', help: 'Leads dialing, awaiting AMD, or connected across running campaigns.' },
+        ], content: globalSummary ? <div className="mt-3"><div className="flex items-center gap-1 text-xs">{globalSummary.done} of {globalSummary.leads_total} leads done<HelpTooltip content="Leads finished across all campaigns that are dialing now." ariaLabel="Queue progress help" /></div><progress className="mt-2 h-2 w-full accent-primary" max={Math.max(1, globalSummary.leads_total)} value={globalSummary.done} aria-label="Queue progress" /></div> : <p className="mt-3 text-xs text-muted-foreground">Queue summary unavailable.</p>,
+          note: <span>{globalSummary?.leased ?? '—'} leased · Projected finish {globalSummary && globalSummary.pace_per_hour > 0 ? formatServerMoment(serverNow.getTime() + (globalSummary.pending + globalSummary.leased) / globalSummary.pace_per_hour * 3600000) : 'unavailable'} <HelpTooltip content="When the queue would empty if dialing continues at today's pace." ariaLabel="Projected finish help" /></span> },
+        { id: 'outcomes', label: 'Outcomes (today)', help: 'Attempts today in each running campaign’s own timezone, summed across running campaigns.', figures: [
+            { value: globalSummary?.today.reached ?? '—', caption: 'Human answered', help: 'People reached, including transfers and consent-gate answers.' },
+            { value: globalSummary?.today.voicemail ?? '—', caption: 'Voicemail', help: 'Machine detected or voicemail dropped.' },
+            { value: globalSummary?.today.dialed ?? '—', caption: 'Attempts', help: 'All attempts started today, including calls still in progress.' },
+        ], pills: <>{[['No answer', ['no_answer']], ['Busy', ['busy']], ['Failed', ['error', 'no_answer', 'busy', 'congestion', 'chanunavail', 'canceled']]].map(([label, outcomes]) => <button key={String(label)} className="rounded-full border px-2 py-1 text-xs hover:bg-muted" onClick={() => applyOutcomeFilter(outcomes as string[])}>{label}</button>)}<HelpTooltip content="Click to show only leads whose last attempt ended this way." ariaLabel="Outcome pills help" /></>, note: 'Pills filter leads in the selected campaign.' },
+        { id: 'attention', label: 'Needs attention', help: 'Leads AVA will not dial again without your action.', figures: [
+            { value: 'Not available', caption: 'Retries exhausted', help: 'Automatic retries are not available; use manual recycle for failed leads.' },
+            { value: globalSummary?.attention_by_category.consent_declined ?? '—', caption: 'Consent declined', help: 'Leads canceled by the consent gate after a decline or timeout.' },
+            { value: globalSummary?.attention_by_category.dial_error ?? '—', caption: 'Dial errors', help: 'Failed leads outside the unreachable outcome group.' },
+            { value: globalSummary?.attention_by_category.unreachable ?? '—', caption: 'Unreachable', help: 'Failed leads with no answer, busy, congestion, or channel unavailable.' },
+        ], action: <button className="text-xs text-primary hover:underline" onClick={() => { setAttentionOnly(true); setLeadStateFilter(''); setLeadOutcomes([]); setLeadPage(1); }}>Show these leads →</button>, note: <span>Filters the selected campaign.<HelpTooltip content="Filters the lead table to leads that need your action." ariaLabel="Show these leads help" /></span> },
+    ];
+
+    const schedulingTabs = <TabStrip label="Call scheduling mode" tabs={[
+        { id: 'campaigns', label: 'AVA campaigns' },
+        { id: 'vicidial', label: 'VICIdial Remote Agents' },
+    ]} />;
+    const leadDetails = leads.find(lead => lead.id === leadDetailsId);
 
     if (loading) {
         return (
@@ -1206,13 +1315,7 @@ const CallSchedulingPage = () => {
     if (schedulingMode === 'vicidial') {
         return (
             <div className="p-6 space-y-6">
-                <div>
-                    <h1 className="text-3xl font-bold flex items-center gap-2">
-                        <CalendarClock className="w-7 h-7" />
-                        Call Scheduling
-                    </h1>
-                    <p className="text-sm text-muted-foreground">AAVA campaigns and external dialer integrations.</p>
-                </div>
+                <PageHeader title="Call Scheduling" description="AVA campaigns and external dialer integrations." />
                 {schedulingTabs}
                 <VicidialRemoteAgentsTab />
             </div>
@@ -1227,16 +1330,7 @@ const CallSchedulingPage = () => {
                 ))}
             </datalist>
 
-            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
-                <div>
-                    <h1 className="text-3xl font-bold flex items-center gap-2">
-                        <CalendarClock className="w-7 h-7" />
-                        Call Scheduling
-                    </h1>
-                    <p className="text-sm text-muted-foreground">
-                        Campaign scheduler (MVP): lead list + optional voicemail drop + optional consent gate.
-                    </p>
-                </div>
+            <PageHeader title="Call Scheduling" description={`${globalSummary?.campaigns_active ?? '—'} campaign dialing · Server time ${formatClock(serverNow, serverTz)} · ${serverTz} · Next dial ${nextDialSeconds === null ? 'unavailable' : `in ${nextDialSeconds}s`}`} actions={
                 <div className="flex flex-col items-start gap-2 sm:items-end">
                     <div className="flex items-center gap-2">
                         <button
@@ -1272,9 +1366,10 @@ const CallSchedulingPage = () => {
                         )}
                     </div>
                 </div>
-            </div>
+            } />
 
             {schedulingTabs}
+            <CardRow cards={campaignCards} />
 
             {lastLeadImport && ((lastLeadImport.rejected || 0) > 0 || (lastLeadImport.warnings?.length || 0) > 0) && (
                 <div className="rounded-lg border border-border bg-card p-3 text-sm">
@@ -1368,7 +1463,7 @@ const CallSchedulingPage = () => {
                         <div className="font-semibold">Campaigns</div>
                         <label className="flex items-center gap-2 text-xs text-muted-foreground">
                             <Toggle role="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
-                            Show archived
+                            Show archived <HelpTooltip content="Include archived campaigns in the campaign list." ariaLabel="Show archived help" />
                         </label>
                     </div>
                     <div className="max-h-[520px] overflow-auto">
@@ -1391,7 +1486,7 @@ const CallSchedulingPage = () => {
                                             <span className="text-xs text-muted-foreground">{c.status}</span>
                                         </div>
                                         <div className="text-xs text-muted-foreground mt-1">
-                                            TZ: <span className="font-mono">{c.timezone}</span> · Window: {c.daily_window_start_local}–{c.daily_window_end_local}
+                                            Agent: {c.default_context} · Pending: {campaignSummaries[c.id]?.totals.pending ?? '—'}<br />TZ: <span className="font-mono">{c.timezone}</span> · Window: {c.daily_window_start_local}–{c.daily_window_end_local}
                                         </div>
                                     </button>
                                 ))}
@@ -1498,6 +1593,11 @@ const CallSchedulingPage = () => {
                                 </div>
                             </div>
 
+                            <div className="mt-4 flex flex-wrap gap-4 text-xs text-muted-foreground">
+                                <span className="flex items-center gap-1">Voicemail drop: {selectedVoicemailEnabled ? 'Enabled' : 'Disabled'}<HelpTooltip content="Whether this campaign plays a configured voicemail recording after machine detection." ariaLabel="Voicemail drop state help" /></span>
+                                <span className="flex items-center gap-1">Consent gate: {selectedConsentEnabled ? 'Enabled' : 'Disabled'}<HelpTooltip content="Whether a human must accept the configured consent prompt before connecting to the agent." ariaLabel="Consent gate state help" /></span>
+                            </div>
+                            {selectedSummary && <div className="mt-3 text-xs text-muted-foreground"><div className="flex items-center gap-1">{selectedSummary.totals.done} of {selectedSummary.totals.leads_total} campaign leads done<HelpTooltip content="Finished leads in the selected campaign, excluding leads needing your attention." ariaLabel="Selected campaign progress help" /></div><progress className="mt-2 h-2 w-full accent-primary" max={Math.max(1, selectedSummary.totals.leads_total)} value={selectedSummary.totals.done} aria-label="Selected campaign progress" /></div>}
                             <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-4">
                                 <div className="border rounded-lg p-3">
                                     <div className="text-xs text-muted-foreground">QUEUE</div>
@@ -1523,7 +1623,7 @@ const CallSchedulingPage = () => {
                                 </div>
                                 <div className="border rounded-lg p-3">
                                     <div className="text-xs text-muted-foreground">STATUS</div>
-                                    <div className="text-sm mt-1">
+                                    <div className="text-sm mt-1" aria-label="Campaign readiness">
                                         {!stats ? (
                                             <span className="inline-flex items-center gap-1 text-muted-foreground">
                                                 <Clock className="w-4 h-4" /> Readiness unknown
@@ -1561,7 +1661,7 @@ const CallSchedulingPage = () => {
                     <div className="flex flex-wrap items-center justify-between gap-3 p-3 border-b">
                         <div className="flex items-center gap-2">
                             <div className="font-semibold">Leads</div>
-                            {selectedCampaign && leads.length === 0 && (
+                            {selectedCampaign && (
                                 <button
                                     className="inline-flex items-center gap-2 px-2 py-1 rounded-md border hover:bg-muted text-xs"
                                     onClick={() => {
@@ -1573,9 +1673,12 @@ const CallSchedulingPage = () => {
                                     <Upload className="w-3 h-3" /> Import leads
                                 </button>
                             )}
+                            {selectedCampaign && <button className="inline-flex items-center gap-2 rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={() => void exportLeads()} disabled={exportingView === leadView || leadsLoading || Boolean(leadError)}><FileDown className="h-3 w-3" />{exportingView === leadView ? 'Exporting…' : 'Export'}</button>}
+                            <HelpTooltip content="Export all leads matching the current campaign filters to CSV." ariaLabel="Export leads help" />
+
                         </div>
-                        <div className="flex items-center gap-2">
-                            <div className="relative">
+                        <div className="flex flex-wrap items-end gap-2">
+                            <div className="flex items-center gap-1"><HelpTooltip content="Search leads by name or phone number within this campaign." ariaLabel="Lead search help" /><div className="relative">
                                 <Search className="w-4 h-4 absolute left-2 top-2.5 text-muted-foreground" />
                                 <TextInput
                                     aria-label="Search campaign leads"
@@ -1587,7 +1690,8 @@ const CallSchedulingPage = () => {
                                     placeholder="Search name/number…"
                                     className="pl-8 pr-3 w-56"
                                 />
-                            </div>
+                            </div></div>
+                            <HelpTooltip content="Show leads in the selected state within this campaign." ariaLabel="Lead state help" />
                             <Select
                                 aria-label="Lead state filter"
                                 value={leadStateFilter}
@@ -1600,11 +1704,21 @@ const CallSchedulingPage = () => {
                                 <option value="pending">pending</option>
                                 <option value="leased">leased</option>
                                 <option value="dialing">dialing</option>
+                                <option value="amd_pending">amd_pending</option>
                                 <option value="in_progress">in_progress</option>
                                 <option value="completed">completed</option>
                                 <option value="failed">failed</option>
                                 <option value="canceled">canceled</option>
                             </Select>
+                            <Field label="Outcome" help="Filter by the lead’s last outcome. Combines with search, state, and attention filters.">
+                                <Select aria-label="Lead outcome filter" value={leadOutcomes.length === 1 ? leadOutcomes[0] : leadOutcomes.length ? '__multiple' : ''} onChange={event => { setLeadOutcomes(event.target.value ? [event.target.value] : []); setLeadPage(1); }}>
+                                    <option value="">All outcomes</option>
+                                    {leadOutcomes.length > 1 && <option value="__multiple">Multiple failed outcomes</option>}
+                                    {OUTCOME_OPTIONS.map(outcome => <option key={outcome} value={outcome}>{outcome.replace(/_/g, ' ')}</option>)}
+                                </Select>
+                            </Field>
+                            <label className="flex items-center gap-1 text-xs"><Toggle role="checkbox" aria-label="Needs attention leads" checked={attentionOnly} onChange={event => { setAttentionOnly(event.target.checked); setLeadPage(1); }} />Needs attention<HelpTooltip content="Leads AVA will not dial again without your action." ariaLabel="Attention filter help" /></label>
+
                         </div>
                     </div>
 
@@ -1618,67 +1732,33 @@ const CallSchedulingPage = () => {
                     )}
                     {leadsLoading && <p role="status" className="p-3 text-sm text-muted-foreground">Loading campaign leads and statistics…</p>}
                     <div className="overflow-x-auto">
-                        <table className="min-w-[1500px] w-full text-sm">
+                        <table className="min-w-[850px] w-full text-sm">
                             <thead className="bg-muted/30 text-muted-foreground">
                                 <tr className="text-left">
-                                    <th className="py-2 px-3">Name</th>
-                                    <th className="py-2 px-3">Number</th>
+                                    <th className="py-2 px-3">Lead</th>
                                     <th className="py-2 px-3">State</th>
                                     <th className="py-2 px-3">Agent</th>
-                                    <th className="py-2 px-3">Provider</th>
-                                    <th className="py-2 px-3">Time</th>
-                                    <th className="py-2 px-3">Duration</th>
                                     <th className="py-2 px-3">Attempts</th>
-                                    <th className="py-2 px-3">Outcome</th>
-                                    <th className="py-2 px-3">AMD</th>
-                                    <th className="py-2 px-3">DTMF</th>
-                                    <th className="py-2 px-3">Call History</th>
-                                    <th className="py-2 px-3">Last Error</th>
+                                    <th className="py-2 px-3">Last attempt</th>
                                     <th className="py-2 px-3 text-right">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {leads.map(l => {
                                     const effectiveAgent = (l.last_context || l.context_override || selectedCampaign?.default_context || 'default') as string;
-                                    const provider = (l.last_provider || '-') as string;
-                                    const amd = l.last_amd_status ? `${l.last_amd_status}${l.last_amd_cause ? `/${l.last_amd_cause}` : ''}` : '-';
                                     const outcome = l.last_outcome_attempt || l.last_outcome || '-';
-                                    const dtmf = l.last_consent_dtmf || '-';
                                     const canDelete = Boolean(selectedCampaign && selectedCampaign.status !== 'running');
+                                    const needsAttention = isAttentionLead(l);
                                     const isIgnored = l.state === 'canceled';
                                     return (
                                         <tr key={l.id} className="border-b border-border/50">
-                                            <td className="py-2 px-3">{l.name || '-'}</td>
-                                            <td className="py-2 px-3 font-mono">{l.phone_number}</td>
+                                            <td className="py-2 px-3"><div>{l.name || '-'}</div><div className="text-xs text-muted-foreground">{l.phone_number}</div></td>
                                             <td className="py-2 px-3">{l.state}</td>
-                                            <td className="py-2 px-3 font-mono">{effectiveAgent}</td>
-                                            <td className="py-2 px-3 font-mono">{provider}</td>
-                                            <td className="py-2 px-3">{renderLeadTime(l.last_started_at_utc || l.last_attempt_at_utc)}</td>
-                                            <td className="py-2 px-3 tabular-nums">{renderDuration(l.last_duration_seconds ?? null)}</td>
+                                            <td className="py-2 px-3">{effectiveAgent}</td>
                                             <td className="py-2 px-3 tabular-nums">{l.attempt_count}</td>
-                                            <td className="py-2 px-3">{outcome}</td>
-                                            <td className="py-2 px-3 font-mono">{amd}</td>
-                                            <td className="py-2 px-3 font-mono">{dtmf}</td>
-                                            <td className="py-2 px-3">
-                                                {l.last_call_history_call_id ? (
-                                                    <button
-                                                        className="inline-flex items-center gap-2 px-2 py-1 rounded-md border hover:bg-muted text-xs"
-                                                        onClick={() => openCallHistory(l.last_call_history_call_id as string)}
-                                                    >
-                                                        <ExternalLink className="w-3 h-3" /> Open
-                                                    </button>
-                                                ) : (
-                                                    <span className="text-muted-foreground">-</span>
-                                                )}
-                                            </td>
-                                            <td className="py-2 px-3 max-w-[260px] truncate" title={l.last_error_message || ''}>
-                                                {l.last_error_message ? (
-                                                    <span className="text-red-600">{l.last_error_message}</span>
-                                                ) : (
-                                                    <span className="text-muted-foreground">-</span>
-                                                )}
-                                            </td>
+                                            <td className="py-2 px-3"><div>{renderLeadTime(l.last_started_at_utc || l.last_attempt_at_utc)}</div><div className="text-xs text-muted-foreground">{renderDuration(l.last_duration_seconds ?? null)} · <span className="rounded-full bg-muted px-2 py-0.5">{outcome}</span></div></td>
                                             <td className="py-2 px-3 text-right whitespace-nowrap">
+                                                <button className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-accent text-xs" onClick={() => setLeadDetailsId(l.id)}>Details</button>
                                                 <button
                                                     className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-accent text-xs"
                                                     onClick={() => {
@@ -1687,7 +1767,7 @@ const CallSchedulingPage = () => {
                                                     }}
                                                     title="Recycle lead"
                                                 >
-                                                    <RotateCcw className="w-3 h-3" /> Recycle
+                                                    <RotateCcw className="w-3 h-3" /> {needsAttention ? 'Retry' : isIgnored ? 'Restore' : 'Recycle'}
                                                 </button>
                                                 <button
                                                     className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-accent text-xs"
@@ -1711,7 +1791,7 @@ const CallSchedulingPage = () => {
                                 })}
                                 {leads.length === 0 && (
                                     <tr>
-                                        <td colSpan={14} className="py-10 text-center text-sm text-muted-foreground">
+                                        <td colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
                                             {leadsLoading ? 'Loading leads…' : leadError ? 'Campaign leads are unavailable.' : 'No leads yet. Use the campaign modal to import a CSV/Excel file or add a lead manually.'}
                                         </td>
                                     </tr>
@@ -1722,7 +1802,7 @@ const CallSchedulingPage = () => {
 
                     <div className="flex items-center justify-between p-3">
                         <div className="text-xs text-muted-foreground">
-                            Page {leadPage} of {visibleDetails ? leadTotalPages : '—'}
+                            {visibleDetails?.total ?? '—'} leads · Page {leadPage} of {visibleDetails ? leadTotalPages : '—'}
                         </div>
                         <div className="flex items-center gap-2">
                             <button
@@ -1743,6 +1823,19 @@ const CallSchedulingPage = () => {
                     </div>
                 </div>
             </div>
+
+            {leadDetails && <Modal isOpen title="Lead details" onClose={() => setLeadDetailsId(null)}>
+                <dl className="grid grid-cols-2 gap-4 text-sm">
+                    {[
+                        ['Lead', leadDetails.name || '—'], ['Number', leadDetails.phone_number],
+                        ['State', leadDetails.state], ['Provider', leadDetails.last_provider || '—'],
+                        ['AMD result', [leadDetails.last_amd_status, leadDetails.last_amd_cause].filter(Boolean).join(' / ') || '—'],
+                        ['Consent DTMF', leadDetails.last_consent_dtmf || '—'],
+                        ['Last error', leadDetails.last_error_message || '—'],
+                    ].map(([label, value]) => <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
+                </dl>
+                {leadDetails.last_call_history_call_id && <button className="mt-4 inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-muted" onClick={() => { const id = leadDetails.last_call_history_call_id; setLeadDetailsId(null); if (id) void openCallHistory(id); }}><ExternalLink className="h-4 w-4" /> Open Call History</button>}
+            </Modal>}
 
             {/* Campaign modal */}
             {
@@ -2148,7 +2241,7 @@ const CallSchedulingPage = () => {
                                             <>
                                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                                     <div>
-                                                        <Field label="Name (optional)">
+                                                        <Field label="Name (optional)" help="A display name for this lead.">
                                                             <TextInput
                                                                 value={manualLeadForm.name}
                                                                 onChange={e => setManualLeadForm(p => ({ ...p, name: e.target.value }))}
@@ -2158,7 +2251,7 @@ const CallSchedulingPage = () => {
                                                         </Field>
                                                     </div>
                                                     <div>
-                                                        <Field label="Phone number">
+                                                        <Field label="Phone number" help="Destination number to dial for this lead.">
                                                             <TextInput
                                                                 value={manualLeadForm.phone_number}
                                                                 onChange={e => setManualLeadForm(p => ({ ...p, phone_number: e.target.value }))}
@@ -2168,7 +2261,7 @@ const CallSchedulingPage = () => {
                                                         </Field>
                                                     </div>
                                                     <div>
-                                                        <Field label="Agent">
+                                                        <Field label="Agent" help="Optional active agent override for this lead.">
                                                             <Select
                                                                 value={manualLeadForm.agent || selectedCampaign?.default_context || defaultAgentSlug}
                                                                 onChange={e => setManualLeadForm(p => ({ ...p, agent: e.target.value }))}
@@ -2188,7 +2281,7 @@ const CallSchedulingPage = () => {
                                                         </Field>
                                                     </div>
                                                     <div>
-                                                        <Field label="Timezone">
+                                                        <Field label="Timezone" help="Optional lead timezone override.">
                                                             <TextInput
                                                                 value={manualLeadForm.timezone}
                                                                 onChange={e => setManualLeadForm(p => ({ ...p, timezone: e.target.value }))}
@@ -2199,7 +2292,7 @@ const CallSchedulingPage = () => {
                                                         </Field>
                                                     </div>
                                                     <div>
-                                                        <Field label="Caller ID override (optional)">
+                                                        <Field label="Caller ID override (optional)" help="Optional caller ID for this outbound lead.">
                                                             <TextInput
                                                                 value={manualLeadForm.caller_id}
                                                                 onChange={e => setManualLeadForm(p => ({ ...p, caller_id: e.target.value }))}
@@ -2209,7 +2302,7 @@ const CallSchedulingPage = () => {
                                                         </Field>
                                                     </div>
                                                     <div>
-                                                        <Field label="Custom variables (JSON)">
+                                                        <Field label="Custom variables (JSON)" help="JSON object of custom variables supplied to the agent for this lead.">
                                                             <TextArea
                                                                 value={manualLeadForm.custom_vars}
                                                                 onChange={e => setManualLeadForm(p => ({ ...p, custom_vars: e.target.value }))}
@@ -2597,14 +2690,14 @@ const CallSchedulingPage = () => {
                             <label className="flex items-start gap-2 text-sm">
                                 <TextInput type="radio" checked={recycleMode === 'redial'} onChange={() => setRecycleMode('redial')} />
                                 <span>
-                                    <span className="font-medium">Re-dial</span>
+                                    <span className="font-medium">Re-dial</span><HelpTooltip content="Keep attempt history and return this lead to pending." ariaLabel="Re-dial help" />
                                     <div className="text-xs text-muted-foreground">Keep attempt history; set lead back to pending.</div>
                                 </span>
                             </label>
                             <label className="flex items-start gap-2 text-sm">
                                 <TextInput type="radio" checked={recycleMode === 'reset'} onChange={() => setRecycleMode('reset')} />
                                 <span>
-                                    <span className="font-medium">Reset completely</span>
+                                    <span className="font-medium">Reset completely</span><HelpTooltip content="Delete this lead’s attempts, reset counters, and return it to pending." ariaLabel="Reset completely help" />
                                     <div className="text-xs text-muted-foreground">Delete attempts for this lead and reset counters; then re-queue.</div>
                                 </span>
                             </label>

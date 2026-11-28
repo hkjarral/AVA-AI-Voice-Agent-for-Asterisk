@@ -1,5 +1,6 @@
+import { CardRow, type MetricCard } from '../shell/CardRow';
 import { Field, Select, TextInput } from '@/components/ui';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import {
     AlertTriangle,
@@ -64,6 +65,9 @@ type Mapping = {
     destinations?: Record<string, TransferDestination>;
     dnc_scope: string;
     callback_type: string;
+    logged_in_now?: boolean | null;
+    logged_in_available?: boolean;
+    logged_in_checked_at?: string | null;
     agent_available?: boolean;
     connection?: Connection;
     last_verification?: Verification;
@@ -224,6 +228,21 @@ type ActivityCall = {
     needs_attention: boolean;
     mapping_id?: string | null;
 };
+
+export interface VicidialSummary {
+    generated_at: string;
+    connections: { total: number; verified: number; last_verified_at: string | null };
+    mappings: { total: number; valid: number; logged_in_now: number | null; logged_in_available: boolean; extensions_reachable: number };
+    activity: { range: string; handled: number; finalized: number; median_duration_s: number | null };
+    attention: { unconfirmed_or_errors: number; confirmed_failures: number; needs_real_call_test: number };
+}
+
+export function vicidialSummaryFigures(summary: VicidialSummary) {
+    return {
+        loggedIn: summary.mappings.logged_in_available && summary.mappings.logged_in_now !== null ? String(summary.mappings.logged_in_now) : 'Unavailable',
+        medianDuration: summary.activity.median_duration_s === null ? '—' : formatActivityDuration(summary.activity.median_duration_s),
+    };
+}
 
 type VicidialActivity = {
     summary: {
@@ -591,6 +610,7 @@ export const VicidialRemoteAgentsTab = () => {
     const [artifactsGenerated, setArtifactsGenerated] = useState(false);
     const [ephemeralSipSecret, setEphemeralSipSecret] = useState('');
     const [showSipSecret, setShowSipSecret] = useState(false);
+    const [activityResult, setActivityResult] = useState('');
     const [activityRange, setActivityRange] = useState<ActivityRange>('7d');
     const [activityMappingId, setActivityMappingId] = useState('');
     const [activity, setActivity] = useState<VicidialActivity | null>(null);
@@ -599,6 +619,21 @@ export const VicidialRemoteAgentsTab = () => {
     const [endpointDiscovery, setEndpointDiscovery] = useState<EndpointDiscovery | null>(null);
     const [endpointDiscoveryLoading, setEndpointDiscoveryLoading] = useState(false);
     const [endpointDiscoveryError, setEndpointDiscoveryError] = useState('');
+
+    const summaryRequest = useRef<AbortController | null>(null);
+    const [summaryData, setSummaryData] = useState<{ range: ActivityRange; value: VicidialSummary | null } | null>(null);
+    const summary = summaryData?.range === activityRange ? summaryData.value : null;
+    const loadSummary = useCallback(async () => {
+        summaryRequest.current?.abort();
+        const controller = new AbortController(); summaryRequest.current = controller;
+        try {
+            const response = await axios.get<VicidialSummary>('/api/outbound/vicidial/summary', { params: { range: activityRange }, signal: controller.signal, timeout: 15000 });
+            if (!controller.signal.aborted && summaryRequest.current === controller) setSummaryData({ range: activityRange, value: response.data });
+        } catch {
+            if (!controller.signal.aborted && summaryRequest.current === controller) setSummaryData({ range: activityRange, value: null });
+        }
+    }, [activityRange]);
+    useEffect(() => { void loadSummary(); return () => summaryRequest.current?.abort(); }, [loadSummary]);
 
     const loadActivity = useCallback(async () => {
         setActivityLoading(true);
@@ -619,7 +654,7 @@ export const VicidialRemoteAgentsTab = () => {
         }
     }, [activityMappingId, activityRange]);
 
-    const refresh = async () => {
+    const refresh = async (reloadSummary = true) => {
         setLoading(true);
         try {
             const [connectionsResponse, mappingsResponse, retiredRoutesResponse, metaResponse] =
@@ -633,6 +668,7 @@ export const VicidialRemoteAgentsTab = () => {
             setMappings(mappingsResponse.data || []);
             setRetiredRoutes(retiredRoutesResponse.data || []);
             setAgents((metaResponse.data?.agents || []).filter((agent: Agent) => agent?.slug));
+            if (reloadSummary) void loadSummary();
         } catch (error) {
             toast.error(apiErrorMessage(error, 'Unable to load VICIdial setup'));
         } finally {
@@ -641,7 +677,7 @@ export const VicidialRemoteAgentsTab = () => {
     };
 
     useEffect(() => {
-        void refresh();
+        void refresh(false);
     }, []);
 
     useEffect(() => {
@@ -660,50 +696,33 @@ export const VicidialRemoteAgentsTab = () => {
             })),
         [agents]
     );
-    const progressSteps = useMemo(() => {
-        const enabledConnections = connections.filter(item => item.enabled);
-        const enabledMappings = mappings.filter(item => item.enabled);
-        const build = (label: string, complete: number, total: number, noun: string) => ({
-            label,
-            complete,
-            total,
-            detail: total ? `${complete}/${total} ${noun}` : 'Not configured',
-            tone:
-                total > 0 && complete === total
-                    ? 'border-emerald-500/40 bg-emerald-500/5'
-                    : complete > 0
-                      ? 'border-amber-500/40 bg-amber-500/5'
-                      : 'border-border',
-        });
+    const recentCalls = useMemo(() => (activity?.recent_calls || []).filter(call => {
+        if (activityResult === 'attention') return call.needs_attention;
+        if (activityResult === 'unconfirmed') return call.unconfirmed_error;
+        if (activityResult === 'failure') return call.confirmed_failure;
+        if (activityResult === 'finalized') return call.finalized;
+        return true;
+    }), [activity, activityResult]);
+
+    const setupCards = useMemo<MetricCard[]>(() => {
+        const metric = (value: number | string, caption: string, help: string) => ({ value, caption, help });
+        const activityValue = (value: number | undefined) => value ?? '—';
+        const stepHelp = 'The setup step this card checks. Finish the steps in order.';
         return [
-            build(
-                '1. Connect APIs',
-                enabledConnections.filter(item => item.last_verification?.ready).length,
-                enabledConnections.length,
-                'verified'
-            ),
-            build(
-                '2. Map Remote Agent',
-                enabledMappings.filter(
-                    item => item.agent_available && item.last_verification?.configuration_ready
-                ).length,
-                enabledMappings.length,
-                'valid'
-            ),
-            build(
-                '3. PBX endpoint reachable',
-                enabledMappings.filter(item => item.last_verification?.pbx_ready).length,
-                enabledMappings.length,
-                'reachable'
-            ),
-            build(
-                '4. Verify real calls',
-                enabledMappings.filter(item => item.last_verification?.real_call?.verified).length,
-                enabledMappings.length,
-                'verified'
-            ),
+            { id: 'connections', label: 'Connections', help: stepHelp, subLabel: 'Step 1 · Connect APIs',
+              figures: [metric(summary ? `${summary.connections.verified} of ${summary.connections.total}` : '—', 'Verified APIs', 'Enabled API connections whose saved verification succeeded.')],
+              note: connections.length ? connections.map(item => `${item.name}: ${item.base_url} · Last verify ${item.last_verified_at ? formatActivityTime(item.last_verified_at) : 'Never'}`).join('; ') : 'No API connections configured.',
+              action: <button className="text-xs text-primary hover:underline" disabled={Boolean(busy) || connections.length === 0} onClick={async () => { for (const connection of connections) await verify('connections', connection.id); }}>Verify again</button> },
+            { id: 'mappings', label: 'Remote agents', help: stepHelp, subLabel: 'Steps 2–3 · Map and reach PBX',
+              figures: [metric(summary?.mappings.valid ?? '—', 'Mappings valid', 'Mappings whose saved configuration check succeeded.'), metric(summary?.mappings.extensions_reachable ?? '—', 'Extensions reachable', 'Mappings whose saved PBX reachability check succeeded.'), metric(summary ? vicidialSummaryFigures(summary).loggedIn : '—', 'Logged in now', 'Live VICIdial status. Unavailable when any mapping could not be checked.'), metric(mappings.reduce((count, item) => count + Math.max(0, Number(item.number_of_lines) || 0), 0), 'VICIdial users mapped', 'Configured user slots across the Remote Agent mappings.')],
+              note: 'Saved checks; run checks again after changing the PBX.' },
+            { id: 'activity', label: 'Activity', help: 'Calls VICIdial sent to AVA in this range, and how many VICIdial recorded as finished.', subLabel: `All mappings · ${activityRange === 'today' ? 'Today' : activityRange === '7d' ? 'Last 7 days' : 'Last 30 days'}`,
+              figures: [metric(activityValue(summary?.activity.handled), 'Handled by AVA', 'Calls delivered to AVA across all mappings in this activity range.'), metric(activityValue(summary?.activity.finalized), 'Finalized in VICIdial', 'Handled calls with confirmed VICIdial finalization.'), metric(summary ? vicidialSummaryFigures(summary).medianDuration : '—', 'Median duration', 'Middle duration of all handled calls in this range; no duration when the range has no calls.')] },
+            { id: 'attention', label: 'Needs attention', help: stepHelp, subLabel: 'Step 4 · Verify real calls',
+              figures: [metric(activityValue(summary?.attention.unconfirmed_or_errors), 'Unconfirmed / errors', 'Handled calls with an unconfirmed VICIdial result or error.'), metric(activityValue(summary?.attention.confirmed_failures), 'Confirmed failures', 'Handled calls with a confirmed failure result.'), metric(summary?.attention.needs_real_call_test ?? '—', 'Need real call test', 'Mappings without a saved successful real call verification.')],
+              action: <a href="#vicidial-activity" onClick={() => setActivityResult('attention')} className="text-xs text-primary hover:underline">Show these →</a> },
         ];
-    }, [connections, mappings]);
+    }, [connections, mappings, summary, activityRange, busy]);
 
     const openConnection = (connection?: Connection) => {
         setEditingConnection(connection?.id || null);
@@ -977,60 +996,15 @@ export const VicidialRemoteAgentsTab = () => {
                         Refresh
                     </button>
                 </div>
-                <div className="mt-4 grid gap-3 md:grid-cols-4">
-                    {progressSteps.map(step => (
-                        <div
-                            key={step.label}
-                            className={`rounded-md border p-3 text-sm ${step.tone}`}
-                        >
-                            <div>{step.label}</div>
-                            <div className="mt-1 text-xs text-muted-foreground">{step.detail}</div>
-                        </div>
-                    ))}
-                </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2 text-xs">
-                    <div className="flex flex-wrap gap-x-4 gap-y-1">
-                        <span className="font-medium">AAVA-handled activity</span>
-                        {activityLoading && !activity ? (
-                            <span className="text-muted-foreground">Loading…</span>
-                        ) : activityError ? (
-                            <span className="text-destructive">Activity unavailable</span>
-                        ) : (
-                            <>
-                                <span>{activity?.summary.handled ?? 0} handled</span>
-                                <span>{activity?.summary.finalized ?? 0} finalized</span>
-                                <span
-                                    className={
-                                        activity?.summary.unconfirmed_errors
-                                            ? 'text-amber-500'
-                                            : 'text-muted-foreground'
-                                    }
-                                >
-                                    {activity?.summary.unconfirmed_errors ?? 0} unconfirmed/errors
-                                </span>
-                                <span
-                                    className={
-                                        activity?.summary.confirmed_failures
-                                            ? 'text-destructive'
-                                            : 'text-muted-foreground'
-                                    }
-                                >
-                                    {activity?.summary.confirmed_failures ?? 0} confirmed failures
-                                </span>
-                            </>
-                        )}
-                    </div>
-                    <a href="#vicidial-activity" className="text-primary hover:underline">
-                        View activity
-                    </a>
-                </div>
             </div>
+            <CardRow cards={setupCards} />
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
 
-            <section className="space-y-3">
+            <section id="vicidial-connections" className="space-y-3 rounded-lg border bg-card p-4">
                 <div className="flex items-center justify-between">
                     <div>
                         <div className="flex items-center gap-2">
-                            <h3 className="font-semibold">1. API connections</h3>
+                            <h3 className="font-semibold">API connections</h3>
                             <HelpTooltip
                                 ariaLabel="Help for API connections"
                                 content="Defines how AAVA reaches the VICIdial Agent and Non-Agent APIs and which SIP/RTP host information appears in the generated PBX guide. Credentials remain server-side environment variables."
@@ -1103,11 +1077,12 @@ export const VicidialRemoteAgentsTab = () => {
                 )}
             </section>
 
-            <section className="space-y-3">
+            <div className="space-y-4">
+            <section className="space-y-3 rounded-lg border bg-card p-4">
                 <div className="flex items-center justify-between">
                     <div>
                         <div className="flex items-center gap-2">
-                            <h3 className="font-semibold">2. Remote Agent mappings</h3>
+                            <h3 className="font-semibold">Remote Agent mappings</h3>
                             <HelpTooltip
                                 ariaLabel="Help for Remote Agent mappings"
                                 content="Binds an existing VICIdial campaign, contiguous Remote Agent user range, and shared Phone extension to one active AAVA Agent and an allowlisted call-control policy."
@@ -1171,6 +1146,7 @@ export const VicidialRemoteAgentsTab = () => {
                                                 content="Ready requires valid API/configuration checks, an online exact Asterisk endpoint through ARI, and a correlated real call with confirmed VICIdial terminal control in every configured direction. ARI reachability does not prove registration renewal."
                                             />
                                         </div>
+                                        <p className="mt-2 flex items-center gap-1 text-xs text-muted-foreground">Logged in now: {mapping.logged_in_available && mapping.logged_in_now !== null && mapping.logged_in_now !== undefined ? mapping.logged_in_now ? 'Yes' : 'No' : 'Unavailable'}{mapping.logged_in_checked_at ? ` · Checked ${formatActivityTime(mapping.logged_in_checked_at)}` : ''}<HelpTooltip content="Live VICIdial user-range status from the latest available check. Unavailable means the connection could not answer." ariaLabel={`${mapping.name} login help`} /></p>
                                         <div className="mt-2 text-xs text-muted-foreground">
                                             {mappingActivity ? (
                                                 <>
@@ -1245,7 +1221,8 @@ export const VicidialRemoteAgentsTab = () => {
             </section>
 
             {retiredRoutes.length > 0 && (
-                <section className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
+                <details className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
+                    <summary className="cursor-pointer text-sm font-medium">Review {retiredRoutes.length} retired PBX routes</summary>
                     <div className="flex items-center gap-2">
                         <h3 className="font-semibold">Retired PBX routes</h3>
                         <HelpTooltip
@@ -1284,8 +1261,11 @@ export const VicidialRemoteAgentsTab = () => {
                             </button>
                         </div>
                     ))}
-                </section>
+                </details>
             )}
+
+            </div>
+            </div>
 
             <section
                 id="vicidial-activity"
@@ -1306,7 +1286,7 @@ export const VicidialRemoteAgentsTab = () => {
                         </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                        <Field label="Activity mapping" htmlFor="vicidial-activity-mapping">
+                        <Field label="Activity mapping" htmlFor="vicidial-activity-mapping" help="Filter handled activity to one Remote Agent mapping.">
                             <Select
                                 id="vicidial-activity-mapping"
                                 aria-label="Activity mapping"
@@ -1321,7 +1301,7 @@ export const VicidialRemoteAgentsTab = () => {
                                 ))}
                             </Select>
                         </Field>
-                        <Field label="Activity range" htmlFor="vicidial-activity-range">
+                        <Field label="Activity range" htmlFor="vicidial-activity-range" help="Choose the time range for the activity cards and recent calls.">
                             <Select
                                 id="vicidial-activity-range"
                                 aria-label="Activity range"
@@ -1333,6 +1313,15 @@ export const VicidialRemoteAgentsTab = () => {
                                 <option value="today">Today</option>
                                 <option value="7d">Last 7 days</option>
                                 <option value="30d">Last 30 days</option>
+                            </Select>
+                        </Field>
+                        <Field label="Recent call result" help="Filter the returned recent calls by their VICIdial result. Summary cards keep the full range and mapping totals.">
+                            <Select aria-label="Recent call result" value={activityResult} onChange={event => setActivityResult(event.target.value)}>
+                                <option value="">All results</option>
+                                <option value="attention">Needs attention</option>
+                                <option value="unconfirmed">Unconfirmed / errors</option>
+                                <option value="failure">Confirmed failures</option>
+                                <option value="finalized">Finalized</option>
                             </Select>
                         </Field>
                         <button
@@ -1366,29 +1355,7 @@ export const VicidialRemoteAgentsTab = () => {
                     </div>
                 ) : (
                     <>
-                        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
-                            {[
-                                ['Handled by AAVA', activity?.summary.handled ?? 0],
-                                ['Finalized in VICIdial', activity?.summary.finalized ?? 0],
-                                ['Unconfirmed / errors', activity?.summary.unconfirmed_errors ?? 0],
-                                ['Confirmed failures', activity?.summary.confirmed_failures ?? 0],
-                                [
-                                    'Average duration',
-                                    formatActivityDuration(
-                                        activity?.summary.average_duration_seconds ?? 0
-                                    ),
-                                ],
-                                [
-                                    'Last handled call',
-                                    formatActivityTime(activity?.summary.last_call_at),
-                                ],
-                            ].map(([label, value]) => (
-                                <div key={label} className="rounded-md border p-3">
-                                    <div className="text-xs text-muted-foreground">{label}</div>
-                                    <div className="mt-1 text-lg font-semibold">{value}</div>
-                                </div>
-                            ))}
-                        </div>
+                        <p className="flex items-center gap-2 text-xs text-muted-foreground">Last handled call: {formatActivityTime(activity?.summary.last_call_at)}<HelpTooltip content="The most recent call delivered to AVA in this activity range and mapping." ariaLabel="Last handled call help" /></p>
                         <p className="text-xs text-muted-foreground">
                             Unconfirmed/errors did not receive a confirmed VICIdial terminal result.
                             Confirmed failures ended with this mapping’s configured AI-failure
@@ -1422,7 +1389,8 @@ export const VicidialRemoteAgentsTab = () => {
                                     Open Call History
                                 </a>
                             </div>
-                            {activity?.recent_calls.length ? (
+                            <p className="mb-2 text-xs text-muted-foreground">Showing {recentCalls.length} of {activity?.recent_calls.length ?? 0} returned recent calls.</p>
+                            {recentCalls.length ? (
                                 <div className="overflow-x-auto rounded-md border">
                                     <table className="w-full min-w-[860px] text-left text-sm">
                                         <thead className="bg-muted/40 text-xs text-muted-foreground">
@@ -1445,7 +1413,7 @@ export const VicidialRemoteAgentsTab = () => {
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y">
-                                            {activity.recent_calls.map(call => (
+                                            {recentCalls.map(call => (
                                                 <tr key={call.id}>
                                                     <td className="whitespace-nowrap px-3 py-2">
                                                         {formatActivityTime(call.started_at)}
@@ -1472,13 +1440,13 @@ export const VicidialRemoteAgentsTab = () => {
                                                     </td>
                                                     <td className="px-3 py-2">
                                                         <span
-                                                            className={
+                                                            className={`rounded-full border px-2 py-0.5 ${
                                                                 call.confirmed_failure
                                                                     ? 'text-destructive'
                                                                     : call.unconfirmed_error
                                                                       ? 'text-amber-500'
                                                                       : 'text-emerald-500'
-                                                            }
+                                                            }`}
                                                         >
                                                             {call.disposition ||
                                                                 (call.unconfirmed_error
@@ -1508,12 +1476,13 @@ export const VicidialRemoteAgentsTab = () => {
                                 </div>
                             ) : (
                                 <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
-                                    No VICIdial calls reached AAVA in this range.
+                                    {activityResult ? 'No returned recent calls match this result.' : 'No VICIdial calls reached AAVA in this range.'}
                                 </div>
                             )}
                         </div>
                     </>
                 )}
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">Dial attempts that never reached AVA are excluded.<HelpTooltip content="Dial attempts that never reached AVA are counted in VICIdial, not here." ariaLabel="Excluded attempts help" /></p>
             </section>
 
             <Modal

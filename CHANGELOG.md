@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Call scheduling and VICIdial now use coordinated tabs, queue and campaign summaries, compact lead rows with full details, and exact attention/outcome filters. Filtered CSV export preserves all pages and treats spreadsheet formulas as text; existing lifecycle guards, recycle/ignore/restore confirmations and retired-route controls remain available.
+
 - Call history now groups period-aware summaries above five-column call rows and Transcript/Details review tabs, with protected recording seek, structured timelines and footer review actions. Existing filters, exports, stages, comparison, notes and metadata remain available.
 
 - Outbound read endpoints expose global queue and campaign summaries, exact attention/outcome filters, and VICIdial summary/login availability using the engine’s existing calling-window rules.
