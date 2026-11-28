@@ -356,6 +356,26 @@ def _latency(db,where,params):
     return result
 
 
+def _agent_calls(path, since, until, roster):
+    """Ordinary calls per roster slug over the Overview window; calls for unknown agents count nowhere."""
+    if not path.is_file(): raise FileNotFoundError('History unavailable')
+    by_slug={row['slug']:row for row in roster}
+    by_name={}
+    for row in roster:
+        key=str(row.get('display_name') or '').casefold()
+        by_name[key]=row if key not in by_name else None
+    counts={}
+    with closing(sqlite3.connect(path.absolute().as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
+        deadline=time.monotonic()+_HISTORY_BUDGET_SECONDS
+        db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
+        window,params=_window_filter(since,until)
+        for context,count in db.execute(f'SELECT context_name,count(*) FROM call_records WHERE {ordinary_call_predicate(db)} AND {window} GROUP BY context_name',params):
+            agent=by_slug.get(context) or by_name.get(str(context or '').casefold())
+            slug=canonical_agent_slug(agent['slug']) if agent else None
+            if slug: counts[slug]=counts.get(slug,0)+count
+    return counts
+
+
 def _history(path, since, until, minutes, roster, principal, bucket_seconds=60):
     if not path.is_file(): raise FileNotFoundError('History unavailable')
     with closing(sqlite3.connect(path.absolute().as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
@@ -466,6 +486,13 @@ def overview(principal, minutes=5, *, now=None, section='all', window='24h', cal
         else:
             try: agents=agent_catalog(roster,config)
             except Exception: pass
+    history_path=Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db')
+    if agents['rows']:
+        counts=None
+        if principal.has('calls.read'):
+            try: counts=_agent_calls(history_path,since,until,roster or [])
+            except (OSError,sqlite3.Error,ValueError,TypeError): pass
+        for row in agents['rows']: row['calls']=counts.get(row['slug'],0) if counts is not None else None
     if section == 'agents':
         return {'observed_at':_iso(until),'agents':agents}
     state='unavailable' if principal.has('calls.read') else 'forbidden'
@@ -476,7 +503,7 @@ def overview(principal, minutes=5, *, now=None, section='all', window='24h', cal
     periods=None
     if principal.has('calls.read'):
         try:
-            history,buckets,periods=_history(Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db'),since,until,minutes,roster or [],principal,bucket_seconds)
+            history,buckets,periods=_history(history_path,since,until,minutes,roster or [],principal,bucket_seconds)
             arrivals.update(state='ready',buckets=buckets)
         except (OSError,sqlite3.Error,ValueError,TypeError): pass
     span={'since':_iso(since),'until':_iso(until),'hours':hours,'timezone':'UTC'} if hours is not None else \
