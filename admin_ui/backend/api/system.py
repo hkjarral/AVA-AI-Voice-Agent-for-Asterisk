@@ -8,7 +8,7 @@ import asyncio
 from collections import OrderedDict
 from functools import lru_cache
 import docker
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel
 import psutil
 import os
@@ -7205,6 +7205,24 @@ class UpdatePlanResponse(BaseModel):
     plan: dict
 
 
+# Latest successful preview per (ref, include_ui), read by /updates/impact. In-memory only.
+_update_previews: "OrderedDict[tuple, dict]" = OrderedDict()
+_UPDATE_PREVIEWS_MAX = 8
+
+
+def _remember_update_preview(ref: str, include_ui: bool, plan: dict) -> None:
+    key = (ref, bool(include_ui))
+    _update_previews.pop(key, None)
+    _update_previews[key] = {
+        "services": list(dict.fromkeys(
+            [s for s in (plan.get("services_rebuild") or []) if isinstance(s, str)]
+            + [s for s in (plan.get("services_restart") or []) if isinstance(s, str)])),
+        "current_branch": plan.get("current_branch") if isinstance(plan.get("current_branch"), str) else None,
+    }
+    while len(_update_previews) > _UPDATE_PREVIEWS_MAX:
+        _update_previews.popitem(last=False)
+
+
 class UpdateBranchesResponse(BaseModel):
     branches: list[str]
     error: Optional[str] = None
@@ -7371,6 +7389,8 @@ async def updates_plan(
             raise HTTPException(409, str(e)) from e
         plan["retry_binding"] = retry_binding.model_dump()
         plan["retry_runner_image"] = retry_image
+    else:
+        _remember_update_preview(ref, include_ui, plan)
     return UpdatePlanResponse(plan=plan)
 
 
@@ -8025,6 +8045,136 @@ async def updates_history(limit: int = 10):
             from services.update_build_retry import availability
             job["build_retry"] = await asyncio.to_thread(availability, project_root, job.get("job_id", ""), _current_project_head_sha())
     return UpdateHistoryResponse(jobs=selected)
+
+
+_ROLLBACK_POINT_COVERS = ["config", "compose"]
+_ROLLBACK_POINT_EXCLUDES = "Call history and recordings are not touched."
+_DEFAULT_UPDATE_DOWNTIME_SECONDS = 120
+
+
+def _list_update_job_ids(jobs_dir: str) -> list[str]:
+    return [n[:-5] for n in os.listdir(jobs_dir) if n.endswith(".json")]
+
+
+def _successful_update_jobs() -> list[dict]:
+    """Successful update (not rollback) jobs, newest first. Blocking; OSError if unreadable."""
+    jobs_dir = _updates_jobs_dir()
+    if not os.path.isdir(jobs_dir):
+        return []
+    found = []
+    for job_id in _list_update_job_ids(jobs_dir):
+        job, _state_path, _log_path = _read_update_job(job_id)
+        if job.get("status") != "success" or job.get("type", "update") != "update":
+            continue
+        when = _parse_update_dt(job.get("finished_at")) or _parse_update_dt(job.get("started_at"))
+        if when is not None:
+            found.append((when.timestamp(), job))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [job for _, job in found]
+
+
+def _release_tag_for_sha(sha: str) -> Optional[str]:
+    root = os.getenv("PROJECT_ROOT", "/app/project")
+    try:
+        proc = subprocess.run(
+            ["git", "-c", f"safe.directory={root}", "-C", root, "describe", "--tags", "--abbrev=0", "--match", "v*", sha],
+            capture_output=True, text=True, timeout=1.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    tag = (proc.stdout or "").strip()
+    return tag if proc.returncode == 0 and _parse_semver_tag(tag) else None
+
+
+def _rollback_point() -> dict:
+    root = os.getenv("PROJECT_ROOT", "/app/project")
+    for job in _successful_update_jobs():
+        rel, branch, sha = job.get("backup_dir_rel"), job.get("pre_update_branch"), job.get("pre_update_sha")
+        if not (isinstance(rel, str) and rel and isinstance(branch, str) and branch.strip()):
+            continue
+        if os.path.isabs(rel) or ".." in rel.split("/") or not os.path.isdir(os.path.join(root, rel)):
+            continue
+        tag = _release_tag_for_sha(sha) if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+        return {
+            "available": True,
+            "job_id": job.get("job_id"),
+            "restores_version": tag[1:] if tag else None,
+            "restores_ref": branch.strip(),
+            "taken_at": job.get("started_at"),
+            "covers": list(_ROLLBACK_POINT_COVERS),
+            "excludes_note": _ROLLBACK_POINT_EXCLUDES,
+        }
+    return {"available": False, "job_id": None, "restores_version": None, "restores_ref": None,
+            "taken_at": None, "covers": None, "excludes_note": None}
+
+
+def _expected_update_downtime_seconds() -> int:
+    """Last successful update's measured engine restart, rounded up to 30 s; else about 2 minutes."""
+    jobs = _successful_update_jobs()
+    measured = jobs[0].get("engine_restart_seconds") if jobs else None
+    if isinstance(measured, (int, float)) and not isinstance(measured, bool) and measured > 0:
+        return int(-(-measured // 30) * 30)
+    return _DEFAULT_UPDATE_DOWNTIME_SECONDS
+
+
+@router.get("/updates/rollback-point")
+async def updates_rollback_point():
+    """The backup the updater saved for the most recent successful update job."""
+    try:
+        return await asyncio.to_thread(_rollback_point)
+    except Exception:
+        logger.warning("Update rollback point unavailable", exc_info=True)
+        raise HTTPException(status_code=503, detail="Update status is not available") from None
+
+
+@router.get("/updates/impact")
+async def updates_impact(
+    target: Literal["stable", "main", "custom"] = "main",
+    ref: Optional[str] = None,
+    include_ui: bool = False,
+    include_cli: bool = False,
+):
+    """Read-only summary for the Proceed confirm, from the last matching preview."""
+    if target == "main":
+        target_ref = "main"
+    elif not ref:
+        raise HTTPException(status_code=422, detail="ref is required for this target")
+    else:
+        try:
+            target_ref = _validate_git_ref(ref)
+        except HTTPException:
+            raise HTTPException(status_code=422, detail="Invalid ref") from None
+        if target == "stable" and not _parse_semver_tag(target_ref):
+            raise HTTPException(status_code=422, detail="Stable target must be a release tag")
+
+    try:
+        downtime = await asyncio.to_thread(_expected_update_downtime_seconds)
+    except Exception:
+        logger.warning("Update history unavailable for impact", exc_info=True)
+        raise HTTPException(status_code=503, detail="Update status is not available") from None
+    calls, head, release = await asyncio.gather(
+        _check_active_calls(),
+        asyncio.to_thread(_current_project_head_sha),
+        asyncio.to_thread(_running_release),
+        return_exceptions=True,
+    )
+    if isinstance(calls, BaseException):
+        calls = {"active_calls": 0, "reachable": False}
+    preview = _update_previews.get((target_ref, bool(include_ui)))
+    return {
+        "target_version": target_ref[1:] if target == "stable" else None,
+        "target_source": target,
+        "target_ref": target_ref,
+        "from_version": None if isinstance(release, BaseException) or release.get("version") == "unknown" else release.get("version"),
+        "from_ref": preview["current_branch"] if preview else None,
+        "from_commit": head[:7] if isinstance(head, str) and head else None,
+        "containers_restarting": list(preview["services"]) if preview else [],
+        "calls_in_progress": calls.get("active_calls") if calls.get("reachable") else None,
+        "calls_in_progress_known": bool(calls.get("reachable")),
+        "rollback_point_taken_first": True,
+        "expected_downtime_seconds": downtime,
+        "preview_available": preview is not None,
+    }
 
 
 @router.get("/updates/jobs/{job_id}", response_model=UpdateJobResponse)
