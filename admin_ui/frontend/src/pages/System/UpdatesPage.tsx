@@ -5,8 +5,12 @@ import { ArrowUpCircle, RefreshCw, Play, AlertTriangle, CheckCircle2, XCircle } 
 import axios from 'axios';
 import { apiErrorMessage, describeApiError } from '../../utils/apiErrors';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
-import { ConfigSection } from '../../components/ui/ConfigSection';
-import { ConfigCard } from '../../components/ui/ConfigCard';
+import { Link, useSearchParams } from 'react-router-dom';
+import { PageHeader } from '../../components/ui/PageHeader';
+import HelpTooltip from '../../components/ui/HelpTooltip';
+import { CardRow, type MetricCard } from '../../components/shell/CardRow';
+import { TabStrip } from '../../components/shell/TabStrip';
+import { formatDuration, relativeTime } from './systemFormat';
 import { copyTextToClipboard, extractUpdateRecoveryCommands } from '../../utils/clipboard';
 import { ownershipRefusal, OWNERSHIP_RECOVERY_TEMPLATE } from '../../utils/updateOwnershipRecovery';
 
@@ -116,6 +120,22 @@ const canRollbackJob = (job: any, st?: string) =>
   Boolean(job?.pre_update_branch) &&
   Boolean(job?.backup_dir_rel) && job?.rollback_source?.available === true;
 
+// B3 rollback point: the backup from the most recent successful update. The rollback endpoint verifies the source again.
+interface RollbackPoint {
+  available: boolean; job_id: string | null; restores_version: string | null; restores_ref: string | null;
+  taken_at: string | null; covers: string[] | null; excludes_note: string | null;
+}
+interface UpdateImpact {
+  target_version: string | null; target_source: string; target_ref: string; from_version: string | null; from_ref: string | null;
+  from_commit: string | null; containers_restarting: string[]; calls_in_progress: number | null; calls_in_progress_known: boolean;
+  rollback_point_taken_first: boolean; expected_downtime_seconds: number | null; preview_available: boolean;
+}
+const UPDATE_TABS = [{ id: 'check', label: 'Check & target' }, { id: 'jobs', label: 'Jobs' }] as const;
+const RELEASES_URL = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/tag/';
+const canRollbackToPoint = (job: any) => String(job?.status || '').toLowerCase() === 'success' &&
+  Boolean(job?.pre_update_branch) && Boolean(job?.backup_dir_rel) && job?.rollback_source?.available === true;
+const downtimeText = (seconds: number | null | undefined) => seconds ? `About ${formatDuration(seconds)} (estimate)` : 'About 2 min (estimate)';
+
 const canRetryBuild = (source: any) => source?.status === 'failed' && source?.build_retry?.available === true &&
   source?.build_retry?.binding?.source_job_id === source?.job_id;
 
@@ -195,6 +215,9 @@ const UpdatesPage = () => {
   const [history, setHistory] = useState<any[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [rollbackPoint, setRollbackPoint] = useState<RollbackPoint | null>(null);
+  const [searchParams] = useSearchParams();
+  const pageTab = searchParams.get('tab') === 'jobs' ? 'jobs' : 'check';
 
   // Each read channel has one owner, even when an aborted promise still settles.
   const mounted = useRef(false);
@@ -332,6 +355,28 @@ const UpdatesPage = () => {
       request.finish();
     }
   }, [startRead]);
+
+  const fetchRollbackPoint = useCallback(async () => {
+    try {
+      const response = await axios.get<RollbackPoint>('/api/system/updates/rollback-point', { timeout: 15000 });
+      if (mounted.current) setRollbackPoint(response.data && typeof response.data.available === 'boolean' ? response.data : null);
+    } catch {
+      if (mounted.current) setRollbackPoint(null);
+    }
+  }, []);
+  useEffect(() => { void fetchRollbackPoint(); }, [history, fetchRollbackPoint]);
+
+  // B3 impact for confirms; null when the summary cannot be read (the confirm then says so).
+  const readImpact = async (target: 'stable' | 'main' | 'custom', ref: string, includeUi: boolean, includeCli: boolean) => {
+    try {
+      const response = await axios.get<UpdateImpact>('/api/system/updates/impact', {
+        params: { target, ...(target === 'main' ? {} : { ref }), include_ui: includeUi, include_cli: includeCli }, timeout: 20000,
+      });
+      return response.data && Array.isArray(response.data.containers_restarting) ? response.data : null;
+    } catch {
+      return null;
+    }
+  };
 
   const checkUpdates = async (opts?: { force?: boolean }) => {
     const request = startRead('status');
@@ -537,21 +582,28 @@ const UpdatesPage = () => {
     }
   };
 
-  const rollbackFromJob = async (sourceJob: any) => {
-    if (actionLock.current || running || !canRollbackJob(sourceJob)) return;
+  const rollbackFromJob = async (sourceJob: any, eligible: (job: any) => boolean = canRollbackJob) => {
+    if (actionLock.current || running || !eligible(sourceJob)) return;
     actionLock.current = true;
     setActionPending(true);
     const owner = jobView;
     const { job_id: fromJobId, pre_update_branch: preBranch, backup_dir_rel: backupRel, pre_update_sha: preSha } = sourceJob;
     const stillOwned = () => mounted.current && activeJobView.current === owner &&
-      historyRef.current.some(item => item.job_id === fromJobId && canRollbackJob(item) &&
+      historyRef.current.some(item => item.job_id === fromJobId && eligible(item) &&
         item.pre_update_branch === preBranch && item.backup_dir_rel === backupRel && item.pre_update_sha === preSha);
     let submitted = false;
     try {
+      const impact = await readImpact('main', 'main', Boolean(sourceJob.include_ui), false);
+      if (!stillOwned()) return;
+      const restoring = eligible === canRollbackToPoint && rollbackPoint && rollbackPoint.job_id === fromJobId
+        ? (rollbackPoint.restores_version || rollbackPoint.restores_ref || preBranch) : preBranch;
+      const services = [...new Set([...(sourceJob.plan?.services_rebuild || []), ...(sourceJob.plan?.services_restart || [])])];
       const accepted = await confirm({
-        title: 'Start Rollback?',
+        title: `Roll back to ${restoring}?`,
         description: `Source job: ${fromJobId}\nPre-update branch: ${preBranch}\nVerified source: ${preSha}\nBackup: ${backupRel}\n\nThis will checkout the pre-update branch and restore operator config from the backup. Services may rebuild/restart.\n\nNote: this restores code + config only — it does NOT touch agents.db. To revert the YAML->agents.db migration too, see docs/OPERATOR_MIGRATION.md (Rollback).`,
-        confirmText: 'Start Rollback', variant: 'destructive',
+        impact: { containers: services.length ? services : ['ai_engine', 'local_ai_server', ...(sourceJob.include_ui ? ['admin_ui'] : [])],
+          callsInProgress: impact?.calls_in_progress_known ? impact.calls_in_progress : null, downtime: downtimeText(impact?.expected_downtime_seconds) },
+        confirmText: 'Roll back', variant: 'destructive',
       });
       if (!accepted || !stillOwned()) return;
       const force = await confirm({
@@ -703,10 +755,28 @@ const UpdatesPage = () => {
     let submitted = false;
     try {
       setRunError(null);
+      const source = targetMode === 'advanced' ? 'custom' : targetMode;
+      const impact = await readImpact(source, planQuery.ref, planQuery.includeUI, updateCliHost);
+      if (!stillOwned()) return;
+      const fromVersion = impact?.from_version || status?.local?.deployed_tag || status?.local?.describe || 'unknown';
+      const fromWhere = [impact?.from_ref || status?.local?.branch, impact?.from_commit || status?.local?.head_sha?.slice(0, 7)].filter(Boolean).join(' · ') || 'unknown';
+      const containers = impact?.preview_available ? impact.containers_restarting : [...new Set([...(plan.services_rebuild || []), ...(plan.services_restart || [])])];
+      const calls = impact?.calls_in_progress_known ? impact.calls_in_progress : typeof plan.active_calls === 'number' ? plan.active_calls : null;
       const accepted = await confirm({
-        title: 'Proceed with Update?',
-        description: `Target: ${planQuery.ref}\nMode: ${targetMode === 'stable' ? 'stable release' : targetMode === 'main' ? 'main hotfixes' : 'advanced branch'}\nUpdate UI: ${includeUI ? 'yes' : 'no'}\nUpdate CLI: ${updateCliHost ? 'yes' : 'no'}\nLocal changes: ${localChangeText}\nWill rebuild: ${rebuild}\nWill restart: ${restart}\nSkipped services: ${skipped}\nFiles changed: ${plan.changed_file_count ?? 'unknown'}\nActive calls: ${typeof plan.active_calls === 'number' ? plan.active_calls : 'unknown'}${forceActiveCalls ? ' (override enabled)' : ''}\n\nServices may restart during update.`,
-        confirmText: 'Start Update', variant: 'default',
+        title: `Update to ${impact?.target_version || planQuery.ref} (${targetMode === 'stable' ? 'stable' : targetMode === 'main' ? 'main' : 'branch'})?`,
+        description: [
+          `From ${fromVersion} on ${fromWhere}.`,
+          `Rollback point taken first (config + compose).`,
+          `Update UI: ${includeUI ? 'yes' : 'no'} · Update CLI: ${updateCliHost ? 'yes' : 'no'} · Files changed: ${plan.changed_file_count ?? 'unknown'}`,
+          ...(plan.dirty ? [`Local changes: ${localChangeText}`] : []),
+          ...(Object.keys(plan.skipped_services || {}).length ? [`Skipped services: ${skipped}`] : []),
+          ...(forceActiveCalls ? ['Active-call override enabled.'] : []),
+          ...(impact && !impact.preview_available ? ['Run Refresh preview again for the latest impact.'] : []),
+          ...(!impact ? ['The impact summary could not be read; figures come from the preview.'] : []),
+          calls ? 'Wait for the calls to finish, or start now.' : '',
+        ].filter(Boolean).join('\n'),
+        impact: { containers: containers.length ? containers : [`rebuild: ${rebuild}`, `restart: ${restart}`], callsInProgress: calls, downtime: downtimeText(impact?.expected_downtime_seconds) },
+        confirmText: 'Start update', variant: 'default',
       });
       if (!accepted || !stillOwned()) return;
       setRecoveryNotice(null);
@@ -853,93 +923,184 @@ const UpdatesPage = () => {
     return <AlertTriangle className="w-4 h-4 text-muted-foreground" />;
   }, [initialized, plan, planLoading]);
 
-  return (
-    <ConfigSection
-      title="Updates"
-      description="Mimics a GitHub-style update flow: check updates, pick a branch, preview file/container impact, then proceed."
-    >
-      <ConfigCard>
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2">
-            <ArrowUpCircle className="w-5 h-5" />
-            <div className="text-base font-semibold">Check Updates</div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => checkUpdates()}
-              disabled={statusLoading}
-              className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-              title="Check updates"
-            >
-              <RefreshCw className={`w-4 h-4 ${statusLoading ? 'animate-spin' : ''}`} />
-              {statusLoading ? 'Checking…' : 'Check updates'}
-            </button>
-            <button
-              onClick={() => checkUpdates({ force: true })}
-              disabled={statusLoading}
-              className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border hover:bg-accent disabled:opacity-50"
-              title="Force refresh (ignore cached status)"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Force refresh
-            </button>
-          </div>
-        </div>
+  const cachedStatus = (() => { try { return JSON.parse(localStorage.getItem('aava_update_status') || 'null'); } catch { return null; } })();
+  const runningVersion = status?.local?.deployed_tag || status?.local?.describe || cachedStatus?.local_version || null;
+  const latestTag = status?.remote?.latest_tag || null;
+  const lastJob = history[0] ?? job;
+  const lastJobStatus = lastJob ? String(lastJob.status || 'unknown').toLowerCase().replace(/_/g, ' ') : null;
+  const lastJobFailed = ['failed', 'validation failed'].includes(lastJobStatus || '');
+  const lastSuccess = history.find(item => String(item.status || '').toLowerCase() === 'success');
+  const pointJob = rollbackPoint?.job_id ? history.find(item => item.job_id === rollbackPoint.job_id) : undefined;
+  const pointReady = Boolean(pointJob && canRollbackToPoint(pointJob));
+  const runningLabel = `Running ${runningVersion || 'unknown version'}`;
+  const availableFact = !status ? 'Not checked yet' : latestTag ? (status.update_available ? `${latestTag} available` : `Up to date (${latestTag})`) : 'No release found';
+  const headerFacts = [availableFact, ...(lastJobStatus ? [`Last job ${lastJobStatus}`] : []), 'Web updates need Docker 23+'];
+  const cards: MetricCard[] = [
+    {
+      id: 'running', label: 'Running', help: 'The version this server runs now.',
+      subLabel: status ? [status.local?.branch, status.local?.head_sha?.slice(0, 7)].filter(Boolean).join(' · ') : undefined,
+      figures: [{ value: runningVersion || '—', caption: 'Version', help: 'Release tag or Git description of the running code.' }],
+      note: !status ? 'Check updates to read branch and commit.' : `Updated ${lastSuccess?.finished_at ? relativeTime(lastSuccess.finished_at) : 'unknown'}`,
+    },
+    {
+      id: 'available', label: 'Available', help: 'The newest release found by the last check.',
+      figures: [{ value: status ? latestTag || 'None' : 'Not checked', caption: status?.update_available ? 'Update available' : 'Latest release', help: 'Found on the release list when you last pressed Check updates.' }],
+      note: latestTag ? <a href={RELEASES_URL + encodeURIComponent(latestTag)} target="_blank" rel="noopener noreferrer" className="text-brand-text hover:underline">Release notes</a> : undefined,
+    },
+    {
+      id: 'last-job', label: 'Last job', help: 'Result of the most recent update or rollback job.',
+      figures: [{ value: lastJobStatus ? lastJobStatus.charAt(0).toUpperCase() + lastJobStatus.slice(1) : 'None', caption: 'Status', help: 'Success, failed or still running.' }],
+      note: lastJob ? <div className="space-y-0.5">
+        <p>{`Exit code ${lastJob.exit_code ?? '—'} · ${relativeTime(lastJob.finished_at || lastJob.started_at)}`}</p>
+        <p className="break-all font-mono">{lastJob.job_id}</p>
+        <Link to="?tab=jobs" className="text-brand-text hover:underline">Open its log</Link>
+      </div> : status ? 'No update jobs yet.' : 'Check updates to load jobs.',
+    },
+    {
+      id: 'rollback', label: 'Rollback point', help: 'The backup taken before the last successful update. Rolling back restores configuration and containers, not call history.',
+      figures: [{ value: rollbackPoint?.available ? rollbackPoint.restores_version || rollbackPoint.restores_ref || 'unknown' : 'None', caption: 'Restores', help: 'The version you return to if you roll back.' }],
+      note: rollbackPoint?.available ? <div className="space-y-1">
+        <p>{`Taken ${relativeTime(rollbackPoint.taken_at)} · covers ${(rollbackPoint.covers || []).join(' + ')}`}</p>
+        <p className="break-all font-mono">{rollbackPoint.job_id}</p>
+        <p>{rollbackPoint.excludes_note || 'Call history and recordings are not touched.'}</p>
+        <span className="inline-flex items-center gap-1">
+          <button type="button" onClick={() => pointJob && void rollbackFromJob(pointJob, canRollbackToPoint)} disabled={!pointReady || actionPending || running}
+            title={pointReady ? undefined : status ? (pointJob?.rollback_source?.reason || 'This backup cannot be verified.') : 'Check updates first to verify this backup.'}
+            className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-accent disabled:opacity-50">Roll back →</button>
+          <HelpTooltip content="Return to the version shown. AVA asks for confirmation first." ariaLabel="Roll back help" />
+        </span>
+      </div> : 'No successful update has saved a backup yet.',
+    },
+  ];
 
-        <div className="space-y-2">
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Updates"
+        description="Check for a new AVA release, preview what changes, then update or roll back."
+        readiness={{ label: runningLabel, facts: headerFacts, help: 'The version this server runs, the newest release found, the last update job, and the Docker requirement.', ready: lastJobFailed ? false : undefined }}
+        actions={<div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => checkUpdates({ force: true })} disabled={statusLoading} title="Force refresh (ignore cached status)"
+            className="inline-flex h-9 items-center gap-2 rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent disabled:opacity-50">
+            <RefreshCw className="h-4 w-4" />Force refresh
+          </button>
+          <button type="button" onClick={() => checkUpdates()} disabled={statusLoading} title="Check updates"
+            className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+            <RefreshCw className={`h-4 w-4 ${statusLoading ? 'animate-spin' : ''}`} />{statusLoading ? 'Checking…' : 'Check updates'}
+          </button>
+        </div>}
+      />
+
+      <CardRow cards={cards} />
+
+      {job && <section aria-label="Current job" className="space-y-3 rounded-lg border bg-card p-5">
+          {job && (
+            <div className="flex items-center gap-2 text-sm">
+              {String(job.status || '').toLowerCase() === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-primary" />
+              ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(String(job.status || '').toLowerCase()) ? (
+                <XCircle className="w-4 h-4 text-destructive" />
+              ) : (
+                <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground" />
+              )}
+              <div className="font-medium capitalize">{String(job.status || 'running').replace(/_/g, ' ')}</div>
+              {job.exit_code !== undefined && job.exit_code !== null && <div className="text-muted-foreground">exit={job.exit_code}</div>}
+            </div>
+          )}
+
+          {job && ['starting', 'running', 'stale'].includes(String(job.status || '').toLowerCase()) && (
+            <div className="space-y-2 rounded-md border border-border p-3 text-sm">
+              <p className="text-muted-foreground">If this job seems stuck, follow its latest output. For a job marked Starting, wait 10 minutes after its last activity. AVA checks Docker before it can mark the job cancelled.</p>
+              {cancelError && <div role="alert" className="text-destructive">{cancelError}</div>}
+              <a href="/help" className="inline-block text-primary underline">Help → Operations &amp; Production → Interrupted Updates</a>
+              {job.control_version ? (
+                <button type="button" onClick={cancelInterruptedJob} disabled={actionPending}
+                  className="rounded-md border border-border px-3 py-2 text-left font-medium hover:bg-accent disabled:opacity-50">
+                  Cancel this update and allow rollback
+                </button>
+              ) : <p className="text-muted-foreground">AVA cannot confirm that this job has stopped. Open Interrupted Updates and follow the numbered checks on the server.</p>}
+            </div>
+          )}
+
+          {jobOwnershipRefusal && !planOwnershipRefusal && !submissionOwnershipRefusal && <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
+            <OwnershipRecoveryNotice />
+          </div>}
+          {job?.failure_reason && !jobOwnershipRefusal && (
+            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure} runtimeEvidence={job.runtime_failure} retryReason={job.build_retry?.reason}
+              onReviewUpdate={() => checkUpdates()}
+              onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running}/>
+          )}
+
+          <div className="border border-border rounded-lg bg-card/30 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="text-xs text-muted-foreground">Live output (tail)</div>
+              {jobId && (
+                <button
+                  onClick={fetchFullLog}
+                  disabled={fullLogLoading}
+                  className="text-xs px-2 py-1 rounded-md border border-border hover:bg-accent disabled:opacity-50"
+                  title="Load full log"
+                >
+                  {fullLogLoading ? 'Loading…' : 'Load full log'}
+                </button>
+              )}
+            </div>
+            <pre className="text-xs font-mono whitespace-pre-wrap break-words max-h-[340px] overflow-auto">
+              {logTail ||
+                (job && isTerminalUpdateStatus(String(job.status || '').toLowerCase())
+                  ? 'No log available for this job.'
+                  : 'No output yet.')}
+            </pre>
+          </div>
+        </section>}
+
+      {(submissionError || runError || recoveryNotice) && <div className="space-y-2">
+          {submissionError && <div role="alert" className="text-sm text-destructive">
+            {submissionOwnershipRefusal ? <div className="space-y-2">
+              {!planOwnershipRefusal && <OwnershipRecoveryNotice />}
+              <details>
+                <summary className="cursor-pointer text-xs">Technical details</summary>
+                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{submissionError}</pre>
+              </details>
+            </div> : submissionError}
+          </div>}
+          {runError && <div className="text-sm text-destructive">{runError}</div>}
+          {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
+      </div>}
+
+      <TabStrip tabs={UPDATE_TABS} label="Updates sections" />
+
+      {pageTab === 'check' && <div className="space-y-6">
+        {(statusError || branchesError || status?.error || status?.changelog_latest || updaterImageVisible) && <section aria-label="Update status" className="space-y-2 rounded-lg border bg-card p-5">
           {statusError && <div className="text-sm text-destructive">{statusError}</div>}
           {branchesError && <div className="text-sm text-muted-foreground">{branchesError}</div>}
           {status && status.error && <div className="text-sm text-muted-foreground">{status.error}</div>}
           {renderUpdaterImageStatus('status')}
-
-          <div className="flex items-center gap-2">
-            {previewIcon}
-            <div className="text-sm font-medium">{previewLabel}</div>
-          </div>
-
-          {status ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
-              <div>
-                <div className="text-xs text-muted-foreground">Local (branch)</div>
-                <div className="font-mono text-xs break-all">{status.local?.branch || 'Unknown'}</div>
-                <div className="mt-1 text-xs text-muted-foreground">Deployed tag</div>
-                <div className="font-mono text-xs break-all">{status.local?.deployed_tag || 'Unknown'}</div>
-              </div>
-              <div>
-                <div className="text-xs text-muted-foreground">Remote (latest v*)</div>
-                <div className="font-mono text-xs break-all">{status.remote?.latest_tag || 'Unknown'}</div>
-              </div>
-            </div>
-          ) : (
-            <div className="text-sm text-muted-foreground">Click “Check updates” to load status and release info.</div>
-          )}
-
           {status?.changelog_latest ? (
-            <div className="border border-border rounded-lg bg-card/30 p-3">
-              <div className="text-xs text-muted-foreground mb-2">Latest release notes</div>
-              <pre className="text-xs font-mono whitespace-pre-wrap break-words max-h-[260px] overflow-auto">{status.changelog_latest}</pre>
-            </div>
+            <details className="text-sm">
+              <summary className="cursor-pointer text-muted-foreground">Latest release notes</summary>
+              <pre className="mt-2 max-h-[260px] overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{status.changelog_latest}</pre>
+            </details>
           ) : null}
-        </div>
-      </ConfigCard>
+        </section>}
 
-      <ConfigCard>
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2">
-            <RefreshCw className="w-5 h-5" />
-            <div className="text-base font-semibold">Select Target + Preview</div>
+        <section aria-label="Target and preview" className="rounded-lg border bg-card p-5">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {previewIcon}
+              <h2 className="font-semibold">Target and preview</h2>
+              <span className="text-sm text-muted-foreground">· {previewLabel}</span>
+            </div>
+            <button
+              onClick={() => fetchPlan()}
+              disabled={!initialized || planLoading}
+              className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent disabled:opacity-50"
+              aria-label="Refresh preview"
+              title="Refresh preview"
+            >
+              <RefreshCw className={`h-4 w-4 ${planLoading ? 'animate-spin' : ''}`} />Refresh preview
+            </button>
           </div>
-          <button
-            onClick={() => fetchPlan()}
-            disabled={!initialized || planLoading}
-            className="p-1.5 hover:bg-accent rounded-lg transition-colors disabled:opacity-50"
-            aria-label="Refresh preview"
-            title="Refresh preview"
-          >
-            <RefreshCw className={`w-4 h-4 ${planLoading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
             Web updates and rollback require Docker 23 or later. See the{' '}
@@ -959,6 +1120,7 @@ const UpdatesPage = () => {
                     className="rounded border-border"
                   />
                   Stable (latest release tag)
+                  <HelpTooltip content="The newest published release. Recommended for most servers." ariaLabel="Stable target help" />
                   <span className="ml-auto font-mono text-xs text-muted-foreground">{status?.remote?.latest_tag || 'unknown'}</span>
                 </label>
                 <label className="flex items-center gap-2">
@@ -970,6 +1132,7 @@ const UpdatesPage = () => {
                     className="rounded border-border"
                   />
                   Main (hotfixes)
+                  <HelpTooltip content="Fixes merged since the last release. Newer and less tested." ariaLabel="Main target help" />
                   <span className="ml-auto font-mono text-xs text-muted-foreground">main</span>
                 </label>
                 <label className="flex items-center gap-2">
@@ -984,6 +1147,7 @@ const UpdatesPage = () => {
                     className="rounded border-border"
                   />
                   Advanced (pick a branch)
+                  <HelpTooltip content="Any branch, for testing a specific change. Pick it below." ariaLabel="Advanced target help" />
                   <span className="ml-auto text-xs text-muted-foreground">custom</span>
                 </label>
               </div>
@@ -991,7 +1155,7 @@ const UpdatesPage = () => {
               {targetMode === 'advanced' && (
                 <div className="mt-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs text-muted-foreground">Target branch</div>
+                    <div className="flex items-center gap-1 text-xs text-muted-foreground">Target branch<HelpTooltip content="The Git branch to update to." ariaLabel="Target branch help" /></div>
                     <button
                       onClick={() => loadBranches({ force: true })}
                       disabled={!initialized}
@@ -1029,6 +1193,7 @@ const UpdatesPage = () => {
                   className="rounded border-border"
                 />
                 Update UI too (allow admin_ui rebuild/restart)
+                <HelpTooltip content="Also rebuild and restart the Admin UI. This page reloads when it is back." ariaLabel="Update UI help" />
               </label>
               <label className="flex items-center gap-2 text-sm">
                 <Toggle
@@ -1038,13 +1203,14 @@ const UpdatesPage = () => {
                   className="rounded border-border"
                 />
                 Update agent CLI too (best-effort)
+                <HelpTooltip content="Also update the agent command-line tool on the server. If it fails, the update still continues." ariaLabel="Update agent CLI help" />
               </label>
             </div>
           </div>
 
           {updateCliHost && (
             <div>
-              <div className="text-xs text-muted-foreground mb-1">Agent CLI install path (optional)</div>
+              <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground">Agent CLI install path (optional)<HelpTooltip content="Where the agent tool is installed. Leave blank to find it automatically." ariaLabel="Agent CLI install path help" /></div>
               <TextInput
                 aria-label="Agent CLI install path"
                 value={cliInstallPath}
@@ -1145,7 +1311,7 @@ const UpdatesPage = () => {
                         className="mt-0.5 rounded border-border"
                       />
                       <span>
-                        <span className="font-medium">Retain local changes</span>
+                        <span className="font-medium">Retain local changes</span> <HelpTooltip content="Keep your edits to AVA's code and reapply them after the update." ariaLabel="Retain local changes help" />
                         <span className="block text-muted-foreground">Stash and reapply tracked edits after the update. This can still conflict if the release changed the same code.</span>
                       </span>
                     </label>
@@ -1158,7 +1324,7 @@ const UpdatesPage = () => {
                         className="mt-0.5 rounded border-border"
                       />
                       <span>
-                        <span className="font-medium">Overwrite local code changes</span>
+                        <span className="font-medium">Overwrite local code changes</span> <HelpTooltip content="Replace your code edits with the release. Your configuration is restored from the backup." ariaLabel="Overwrite local changes help" />
                         <span className="block text-muted-foreground">Discard tracked source-code edits and restore operator config from the pre-update backup.</span>
                       </span>
                     </label>
@@ -1171,7 +1337,7 @@ const UpdatesPage = () => {
                         className="mt-0.5 rounded border-border"
                       />
                       <span>
-                        <span className="font-medium">Abort update</span>
+                        <span className="font-medium">Abort update</span> <HelpTooltip content="Stop before anything changes so the edits can be reviewed by hand." ariaLabel="Abort update help" />
                         <span className="block text-muted-foreground">Stop before changing the checkout so the local edits can be reviewed manually.</span>
                       </span>
                     </label>
@@ -1203,6 +1369,7 @@ const UpdatesPage = () => {
                       className="rounded border-border"
                     />
                     Allow update to restart services while call status is active or unknown
+                    <HelpTooltip content="Calls in progress may drop when services restart. Use only when you accept that." ariaLabel="Allow restart during calls help" />
                   </label>
                 </div>
               ) : null}
@@ -1227,26 +1394,9 @@ const UpdatesPage = () => {
           )}
           {!initialized && <div className="text-sm text-muted-foreground">Click “Check updates” first.</div>}
         </div>
-      </ConfigCard>
+        </section>
 
-      <ConfigCard>
-        <div className="flex items-center gap-2 mb-3">
-          <Play className="w-5 h-5" />
-          <div className="text-base font-semibold">Proceed</div>
-        </div>
-
-        <div className="space-y-3">
-          {submissionError && <div role="alert" className="text-sm text-destructive">
-            {submissionOwnershipRefusal ? <div className="space-y-2">
-              {!planOwnershipRefusal && <OwnershipRecoveryNotice />}
-              <details>
-                <summary className="cursor-pointer text-xs">Technical details</summary>
-                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{submissionError}</pre>
-              </details>
-            </div> : submissionError}
-          </div>}
-          {runError && <div className="text-sm text-destructive">{runError}</div>}
-          {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
+        <section aria-label="Proceed" className="space-y-3 rounded-lg border bg-card p-5">
           {renderUpdaterImageStatus('run')}
           <div className="flex items-center gap-2">
             <button
@@ -1264,73 +1414,15 @@ const UpdatesPage = () => {
               </div>
             )}
           </div>
+        </section>
+      </div>}
 
-          {job && (
-            <div className="flex items-center gap-2 text-sm">
-              {String(job.status || '').toLowerCase() === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-primary" />
-              ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(String(job.status || '').toLowerCase()) ? (
-                <XCircle className="w-4 h-4 text-destructive" />
-              ) : (
-                <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground" />
-              )}
-              <div className="font-medium capitalize">{String(job.status || 'running').replace(/_/g, ' ')}</div>
-              {job.exit_code !== undefined && job.exit_code !== null && <div className="text-muted-foreground">exit={job.exit_code}</div>}
-            </div>
-          )}
-
-          {job && ['starting', 'running', 'stale'].includes(String(job.status || '').toLowerCase()) && (
-            <div className="space-y-2 rounded-md border border-border p-3 text-sm">
-              <p className="text-muted-foreground">If this job seems stuck, follow its latest output. For a job marked Starting, wait 10 minutes after its last activity. AVA checks Docker before it can mark the job cancelled.</p>
-              {cancelError && <div role="alert" className="text-destructive">{cancelError}</div>}
-              <a href="/help" className="inline-block text-primary underline">Help → Operations &amp; Production → Interrupted Updates</a>
-              {job.control_version ? (
-                <button type="button" onClick={cancelInterruptedJob} disabled={actionPending}
-                  className="rounded-md border border-border px-3 py-2 text-left font-medium hover:bg-accent disabled:opacity-50">
-                  Cancel this update and allow rollback
-                </button>
-              ) : <p className="text-muted-foreground">AVA cannot confirm that this job has stopped. Open Interrupted Updates and follow the numbered checks on the server.</p>}
-            </div>
-          )}
-
-          {jobOwnershipRefusal && !planOwnershipRefusal && !submissionOwnershipRefusal && <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
-            <OwnershipRecoveryNotice />
-          </div>}
-          {job?.failure_reason && !jobOwnershipRefusal && (
-            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure} runtimeEvidence={job.runtime_failure} retryReason={job.build_retry?.reason}
-              onReviewUpdate={() => checkUpdates()}
-              onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running}/>
-          )}
-
-          <div className="border border-border rounded-lg bg-card/30 p-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="text-xs text-muted-foreground">Live output (tail)</div>
-              {jobId && (
-                <button
-                  onClick={fetchFullLog}
-                  disabled={fullLogLoading}
-                  className="text-xs px-2 py-1 rounded-md border border-border hover:bg-accent disabled:opacity-50"
-                  title="Load full log"
-                >
-                  {fullLogLoading ? 'Loading…' : 'Load full log'}
-                </button>
-              )}
-            </div>
-            <pre className="text-xs font-mono whitespace-pre-wrap break-words max-h-[340px] overflow-auto">
-              {logTail ||
-                (job && isTerminalUpdateStatus(String(job.status || '').toLowerCase())
-                  ? 'No log available for this job.'
-                  : 'No output yet.')}
-            </pre>
-          </div>
-        </div>
-      </ConfigCard>
-
-      <ConfigCard>
+      {pageTab === 'jobs' && <div className="space-y-6">
+        <section aria-label="Recent runs" className="rounded-lg border bg-card p-5">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
             <ArrowUpCircle className="w-5 h-5" />
-            <div className="text-base font-semibold">Recent Runs</div>
+            <h2 className="font-semibold">Recent Runs</h2>
           </div>
           <button
             onClick={fetchHistory}
@@ -1442,8 +1534,9 @@ const UpdatesPage = () => {
             </tbody>
           </table>
         </div>
-      </ConfigCard>
-    </ConfigSection>
+        </section>
+      </div>}
+    </div>
   );
 };
 

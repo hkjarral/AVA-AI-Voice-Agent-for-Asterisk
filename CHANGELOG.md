@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Updates page has Check & target and Jobs tabs under a header and four cards (running version, available release with notes link, last job with its log, rollback point). Proceed and Roll back confirm first with the version change, containers that restart, calls in progress and a downtime estimate; the rollback point can be restored from its card. A running job and its live output stay visible on both tabs.
+
+- Admin API adds `GET /api/system/updates/rollback-point` (the backup from the most recent successful update and what it covers) and `GET /api/system/updates/impact` (read-only summary for the update confirm: versions, containers restarting, calls in progress, expected downtime).
+
 - Models page has Runtime, Model library and Community models tabs under a header and four cards (server, hardware with container CPU/RAM, loaded models, model storage). The library has STT, TTS and LLM sub-tabs, a language filter, an Installed only switch and search, recommended models first, fit pills, download progress inside the button with a red failure state that explains why and retries, a details card per model, and Play for the active voice. Local LLM prompting and tool-calling settings moved from LLM defaults to the Runtime tab; `/llm` opens it.
 
 - Admin API adds `GET /api/local-ai/catalog/fit` (installed, active and fit verdict per catalog model, recommended first), `GET /api/local-ai/downloads` (per-model download state with failure reason and attempts) and `POST /api/local-ai/tts-sample` (a short WAV sample from the loaded local voice).
