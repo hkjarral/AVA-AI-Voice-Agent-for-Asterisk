@@ -484,6 +484,7 @@ class DownloadJob:
     running: bool = True
     completed: bool = False
     error: Optional[str] = None
+    finished_at: Optional[float] = None
     output: List[str] = field(default_factory=list)
     progress: Dict[str, Any] = field(
         default_factory=lambda: {
@@ -559,6 +560,7 @@ def _job_finish(job_id: str, *, completed: bool, error: Optional[str] = None) ->
         job.running = False
         job.completed = bool(completed)
         job.error = error
+        job.finished_at = time.time()
 
 
 def setup_host_symlink() -> dict:
