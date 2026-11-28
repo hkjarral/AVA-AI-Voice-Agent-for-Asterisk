@@ -4,6 +4,7 @@ import { Plus, Trash2, AlertTriangle, Info, Loader2, ChevronDown, ChevronRight, 
 import axios from 'axios';
 import { Modal } from '../ui/Modal';
 import { ConfigCard } from '../ui/ConfigCard';
+import HelpTooltip from '../ui/HelpTooltip';
 
 type ModelType = 'llm' | 'tts' | 'stt';
 
@@ -199,6 +200,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                         className="w-4 h-4 rounded border-border accent-primary"
                     />
                     <span className="text-sm font-medium">{enabled ? 'Enabled' : 'Disabled'}</span>
+                    <HelpTooltip content="Show community models you add here in the model library. They are not tested by AVA." ariaLabel="Community models help" />
                 </label>
             </div>
 
@@ -327,7 +329,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                         </p>
                     </div>
 
-                    <FormField label="Type">
+                    <FormField label="Type" help="Which kind of model this is: language model, voice or speech recognition.">
                         <Select
                             value={form.type}
                             onChange={(e) => setForm(f => ({ ...f, type: e.target.value as ModelType }))}
@@ -339,7 +341,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                         </Select>
                     </FormField>
 
-                    <FormField label="Display name" required>
+                    <FormField label="Display name" required help="The name shown in the model library.">
                         <TextInput
                             type="text"
                             value={form.name}
@@ -350,7 +352,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                         />
                     </FormField>
 
-                    <FormField label="Download URL" required hint="HTTPS direct link to the model file (HuggingFace resolve URL works well)">
+                    <FormField label="Download URL" required help="Direct HTTPS link to the model file. AVA downloads it to this server." hint="HTTPS direct link to the model file (HuggingFace resolve URL works well)">
                         <TextInput
                             type="url"
                             value={form.download_url}
@@ -361,7 +363,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                     </FormField>
 
                     {form.type === 'tts' && (
-                        <FormField label="Config URL (optional)" hint="Companion .json config for Piper-style TTS voices">
+                        <FormField label="Config URL (optional)" help="Link to the voice's settings file, needed by Piper-style voices." hint="Companion .json config for Piper-style TTS voices">
                             <TextInput
                                 type="url"
                                 value={form.config_url}
@@ -372,7 +374,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                     )}
 
                     {form.type === 'llm' && (
-                        <FormField label="Chat format (optional)" hint="Hint for llama.cpp's prompt formatter — chatml, llama-3, mistral-instruct, gemma, etc.">
+                        <FormField label="Chat format (optional)" help="How prompts are laid out for this model. Use the format its source page names." hint="Hint for llama.cpp's prompt formatter — chatml, llama-3, mistral-instruct, gemma, etc.">
                             <TextInput
                                 type="text"
                                 value={form.chat_format}
@@ -383,7 +385,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                         </FormField>
                     )}
 
-                    <FormField label="Expected SHA256 (optional)" hint="64-char hex; verified after download to detect corruption">
+                    <FormField label="Expected SHA256 (optional)" help="Checksum from the source page. The download is refused if it does not match." hint="64-char hex; verified after download to detect corruption">
                         <TextInput
                             type="text"
                             value={form.expected_sha256}
@@ -394,7 +396,7 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                         />
                     </FormField>
 
-                    <FormField label="Notes (optional)">
+                    <FormField label="Notes (optional)" help="Anything you want to remember about this model. Shown only here.">
                         <TextArea
                             value={form.notes}
                             onChange={(e) => setForm(f => ({ ...f, notes: e.target.value }))}
@@ -415,11 +417,12 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
     );
 };
 
-const FormField = ({ label, required, hint, children }: { label: string; required?: boolean; hint?: string; children: React.ReactNode }) => (
+const FormField = ({ label, required, hint, help, children }: { label: string; required?: boolean; hint?: string; help: string; children: React.ReactNode }) => (
     <div>
-        <label className="block text-sm font-medium mb-1">
+        <label className="flex items-center gap-1 text-sm font-medium mb-1">
             {label}
-            {required && <span className="text-destructive ml-1">*</span>}
+            {required && <span className="text-destructive">*</span>}
+            <HelpTooltip content={help} ariaLabel={`Help for ${label}`} />
         </label>
         {children}
         {hint && <p className="text-xs text-muted-foreground mt-1">{hint}</p>}

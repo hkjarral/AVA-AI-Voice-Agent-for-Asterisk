@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Models page has Runtime, Model library and Community models tabs under a header and four cards (server, hardware with container CPU/RAM, loaded models, model storage). The library has STT, TTS and LLM sub-tabs, a language filter, an Installed only switch and search, recommended models first, fit pills, download progress inside the button with a red failure state that explains why and retries, a details card per model, and Play for the active voice. Local LLM prompting and tool-calling settings moved from LLM defaults to the Runtime tab; `/llm` opens it.
+
+- Admin API adds `GET /api/local-ai/catalog/fit` (installed, active and fit verdict per catalog model, recommended first), `GET /api/local-ai/downloads` (per-model download state with failure reason and attempts) and `POST /api/local-ai/tts-sample` (a short WAV sample from the loaded local voice).
+
 - Docker page shows one Services table with image build date, health, uptime, live CPU and memory, restart count and last exit reason (including out-of-memory), a per-container Logs link, and cards for containers, Docker disk, host CPU/RAM/disk and engine pairing. Restart and clean actions confirm first and show the calls a restart would drop; the separate disk-usage tab is gone.
 
 - Admin API `GET /api/system/docker/overview` returns host figures, calls in progress, the running release and per-container state, health, restart count, last exit and Docker stats in one request, without environment variables, mounts or labels.

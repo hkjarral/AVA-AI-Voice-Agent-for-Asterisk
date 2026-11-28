@@ -16,7 +16,7 @@
   "/mcp": "MCPPage",
   "/vad": "VADPage",
   "/streaming": "StreamingPage",
-  "/llm": "LLMPage",
+  "/llm": "ModelsPage",
   "/transport": "TransportPage",
   "/barge-in": "BargeInPage",
   "/yaml": "RawYamlPage",

@@ -4,11 +4,11 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { CompatibilityPage, LegacySettingsRedirect, SetupEntry } from './CompatibilityPage';
-vi.mock('../../pages/Advanced/LLMPage',()=>({default:()=> <button>Original LLM control</button>}));
+vi.mock('../../pages/System/ModelsPage',()=>({default:()=> <button>Models runtime tab</button>}));
 vi.mock('../../pages/Advanced/BargeInPage',()=>({default:()=> <button>Original barge-in control</button>}));
 vi.mock('../../pages/MCPPage',()=>({default:()=> <button>Original MCP control</button>}));
 for(const [old,to,page,label] of [
- ['/llm','/models#runtime','models','Original LLM control'],
+ ['/llm','/models#runtime','models','Models runtime tab'],
  ['/barge-in','/vad#barge-in','vad','Original barge-in control'],
  ['/mcp','/tools?tab=mcp','tools','Original MCP control'],
 ] as const)it(`keeps ${old} controls reachable through its redirect`,async()=>{

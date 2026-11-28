@@ -40,7 +40,11 @@ const CHAT_FORMAT_OPTIONS = [
     { value: 'functionary-v2', label: 'Functionary v2 (tool-calling tuned)' },
 ];
 
-const LLMPage = () => {
+// scope lets a page host part of this one form: 'local' (Models → Runtime) or 'defaults' (fallback greeting and prompt).
+// Saving always writes the whole configuration, so hidden fields keep their values.
+const LLMPage = ({ scope = 'all' }: { scope?: 'all' | 'defaults' | 'local' }) => {
+    const showDefaults = scope !== 'local';
+    const showLocal = scope !== 'defaults';
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(null);
     const written = useRef<Partial<Record<Part, WrittenPart>>>({});
     const store = useQueryStore();
@@ -252,11 +256,12 @@ const LLMPage = () => {
                 </div>
             )}
 
-            <PageHeader eyebrow="Settings" title="LLM Defaults" description="Set default parameters for Large Language Model interactions."
+            <PageHeader eyebrow={scope === 'local' ? undefined : 'Settings'} title={scope === 'local' ? 'Local LLM' : 'LLM Defaults'}
+                description={scope === 'local' ? 'Prompting and tool calling for the local language model. The local AI server reads them after a restart.' : 'Set default parameters for Large Language Model interactions.'}
                 actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
                     onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>}/>
             <fieldset className="min-w-0 space-y-6" disabled={form.saving}>
-            <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
+            {showDefaults && <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
@@ -292,8 +297,9 @@ const LLMPage = () => {
                         </SetPerAgentNotice>
                     </div>
                 </ConfigCard>
-            </ConfigSection>
+            </ConfigSection>}
 
+            {showLocal && <>
             <ConfigSection title="Local LLM Prompting" description="Chat template and voice preamble for the local LLM (llama-cpp). Requires local_ai_server restart.">
                 <ConfigCard>
                     <div className="space-y-6">
@@ -439,6 +445,7 @@ const LLMPage = () => {
                     </div>
                 </ConfigCard>
             </ConfigSection>
+            </>}
             </fieldset>
         </div>
     );
