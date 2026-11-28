@@ -25,7 +25,11 @@ async function errorMessage(error: unknown): Promise<string> {
 }
 
 /** Mount per call ID. Every async continuation is scoped to its request lifetime. */
-export function CallRecordingPlayer({ recordId }: { recordId: string }) {
+export function CallRecordingPlayer({ recordId, onAvailabilityChange, seekTo }: {
+    recordId: string;
+    onAvailabilityChange?: (available: boolean) => void;
+    seekTo?: { seconds: number; requestId: number };
+}) {
     const [info, setInfo] = useState<RecordingInfo | null>(null);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState<'play' | 'download' | null>(null);
@@ -38,6 +42,10 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
     const audio = useRef<HTMLAudioElement | null>(null);
     const urls = useRef(new Set<string>());
     const pending = useRef(false);
+    const availabilityCallback = useRef(onAvailabilityChange);
+    availabilityCallback.current = onAvailabilityChange;
+    const seekRequest = useRef(seekTo);
+    seekRequest.current = seekTo;
 
     const cleanupAudio = useCallback(() => {
         if (audio.current) {
@@ -58,6 +66,7 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
         lifetime.current = controller;
         pending.current = false;
         setInfo(null);
+        availabilityCallback.current?.(false);
         setError(null);
         setLoading(true);
         setBusy(null);
@@ -65,7 +74,12 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
         setPosition(0);
         setDuration(0);
         axios.get(`/api/calls/${encodeURIComponent(recordId)}/recording`, { signal: controller.signal })
-            .then(res => { if (!controller.signal.aborted) setInfo(res.data); })
+            .then(res => {
+                if (!controller.signal.aborted) {
+                    setInfo(res.data);
+                    availabilityCallback.current?.(Boolean(res.data.has_recording && res.data.duration_hint !== 'empty'));
+                }
+            })
             .catch(async err => {
                 const message = await errorMessage(err);
                 if (!controller.signal.aborted) setError(message);
@@ -77,7 +91,7 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
         };
     }, [recordId, attempt, cleanupAudio]);
 
-    const access = async (download: boolean) => {
+    const access = useCallback(async (download: boolean) => {
         const controller = lifetime.current;
         if (!controller || controller.signal.aborted || pending.current) return;
         pending.current = true;
@@ -112,7 +126,13 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
                 audio.current = player;
                 player.onended = () => { setPlaying(false); setPosition(0); };
                 player.ontimeupdate = () => setPosition(player.currentTime);
-                player.onloadedmetadata = () => setDuration(player.duration);
+                player.onloadedmetadata = () => {
+                    setDuration(player.duration);
+                    if (seekRequest.current) {
+                        player.currentTime = Math.min(seekRequest.current.seconds, Number.isFinite(player.duration) ? player.duration : seekRequest.current.seconds);
+                        setPosition(player.currentTime);
+                    }
+                };
                 player.onerror = () => {
                     cleanupAudio(); setPlaying(false); setError('Recording could not be played. Please retry.');
                 };
@@ -128,7 +148,15 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
         } finally {
             if (!controller.signal.aborted) { pending.current = false; setBusy(null); }
         }
-    };
+    }, [recordId, playing, info?.filename, cleanupAudio]);
+
+    const appliedSeek = useRef<{ seconds: number; requestId: number } | undefined>(undefined);
+    useEffect(() => {
+        if (appliedSeek.current === seekTo || pending.current || !seekTo || !Number.isFinite(seekTo.seconds) || seekTo.seconds < 0 || !info?.has_recording || info.duration_hint === 'empty') return;
+        appliedSeek.current = seekTo;
+        if (audio.current) { audio.current.currentTime = seekTo.seconds; setPosition(seekTo.seconds); }
+        if (!playing && !pending.current) void access(false);
+    }, [seekTo, info, playing, access]);
 
     return <div className="px-4 py-3 border-b bg-muted/30 space-y-2" aria-label="Call recording">
         {loading ? <div role="status" className="flex items-center gap-2 text-sm"><Loader2 className="w-4 h-4 animate-spin" />Checking for recording…</div>

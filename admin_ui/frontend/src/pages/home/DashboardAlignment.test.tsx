@@ -42,7 +42,7 @@ it('places release checklist above cards; folds bot setup and removes only speci
 });
 it('uses whole-window failed calls before service warnings and never promotes restart info',async()=>{
  page();const banner=await screen.findByRole('region',{name:'Needs attention'});
- const review=within(banner).getByRole('link',{name:'Review call →'});expect(review).toHaveAttribute('href','/history?id=synthetic-failed');
+ const review=within(banner).getByRole('link',{name:'Review call →'});expect(review).toHaveAttribute('href','/history?id=synthetic-failed&tab=details');
  expect(review.compareDocumentPosition(within(banner).getByText('Service needs attention'))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(within(banner).queryByText('Service restarted')).toBeNull();
  expect(within(banner).getByRole('link',{name:'View details'})).toHaveAttribute('href','/?view=topology');

@@ -1,14 +1,25 @@
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
-import {useQuery, useQueryStore} from '../lib/query';
-import {Skeleton} from '../components/ui/Skeleton';
+import { useQuery, useQueryStore } from '../lib/query';
+import { Skeleton } from '../components/ui/Skeleton';
 import { useAuth } from '../auth/AuthContext';
 import { openAskAva } from '../components/assistant/AskAvaDrawer';
 import { useState, useEffect, useCallback, useMemo, useRef, startTransition } from 'react';
 import {
-    Phone, Filter, Download, Trash2, Loader2,
-    ChevronLeft, ChevronRight, RefreshCw, X, Wrench, AlertCircle, CheckCircle, ArrowRightLeft, PhoneOff,
-    BarChart3, Timer, Activity, TrendingUp, PieChart,
-    Search, ShieldCheck, SlidersHorizontal
+    Phone,
+    Filter,
+    Loader2,
+    ChevronLeft,
+    ChevronRight,
+    RefreshCw,
+    X,
+    AlertCircle,
+    CheckCircle,
+    ArrowRightLeft,
+    PhoneOff,
+    BarChart3,
+    Search,
+    ShieldCheck,
+    SlidersHorizontal,
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -16,6 +27,10 @@ import { CallComparison, CallStages } from '../components/calls/CallStages';
 import ScopedCallLogs from '../components/calls/ScopedCallLogs';
 import { CallNotesPanel } from '../components/calls/CallNotesPanel';
 import { CallRecordingPlayer } from '../components/calls/CallRecordingPlayer';
+import { PageHeader } from '../components/ui/PageHeader';
+import { CardRow } from '../components/shell/CardRow';
+import { TabStrip } from '../components/shell/TabStrip';
+import HelpTooltip from '../components/ui/HelpTooltip';
 import { EmptyState } from '../components/ui/EmptyState';
 
 import { IconButton } from '../components/ui/IconButton';
@@ -42,14 +57,17 @@ interface CallRecordSummary {
     provider_name: string;
     pipeline_name: string | null;
     context_name: string | null;
-    routing_method: string | null;  // 'ai_agent' | 'ai_context' | 'default' | null
-    voice?: string | null;          // Resolved session voice (v7.3.0; null = provider default)
-    voice_source?: string | null;   // 'override' | 'agent' | 'provider-default' | null
+    routing_method: string | null; // 'ai_agent' | 'ai_context' | 'default' | null
+    voice?: string | null; // Resolved session voice (v7.3.0; null = provider default)
+    voice_source?: string | null; // 'override' | 'agent' | 'provider-default' | null
     outcome: string;
     error_message: string | null;
     avg_turn_latency_ms: number;
     total_turns: number;
     barge_in_count: number;
+    has_transcript?: boolean;
+    has_recording?: boolean;
+    median_latency_ms?: number | null;
     external_platform?: string | null;
     external_call_id?: string | null;
     external_direction?: string | null;
@@ -57,9 +75,26 @@ interface CallRecordSummary {
 }
 
 interface CallRecordDetail extends CallRecordSummary {
-    diagnostics_snapshot?: { conversation_id?: string; caller_channel_id?: string; conversation_completion?: { requested_next_step?: string; next_step?: string; result?: string; audio_drained?: boolean; context?: string; extension?: string; priority?: number; }; };
+    diagnostics_snapshot?: {
+        conversation_id?: string;
+        caller_channel_id?: string;
+        conversation_completion?: {
+            requested_next_step?: string;
+            next_step?: string;
+            result?: string;
+            audio_drained?: boolean;
+            context?: string;
+            extension?: string;
+            priority?: number;
+        };
+    };
     pipeline_components: Record<string, string>;
-    conversation_history: Array<{ role: string; content: string; timestamp?: number | string }>;
+    conversation_history: Array<{
+        role: string;
+        content: string;
+        timestamp?: number | string;
+        at_ms?: number;
+    }>;
     transfer_destination: string | null;
     tool_calls: InCallToolCall[];
     pre_call_tool_calls: PhaseToolCall[];
@@ -84,23 +119,61 @@ interface CallRecordDetail extends CallRecordSummary {
     }>;
 }
 
-interface CallStats {
-    total_calls: number;
-    avg_duration_seconds: number;
-    max_duration_seconds: number;
-    total_duration_seconds: number;
-    avg_latency_ms: number;
-    total_turns: number;
-    total_barge_ins: number;
-    outcomes: Record<string, number>;
-    providers: Record<string, number>;
-    pipelines: Record<string, number>;
-    contexts: Record<string, number>;
-    calls_per_day: Array<{ date: string; count: number }>;
-    top_callers: Array<{ number: string; count: number }>;
-    calls_with_tools: number;
-    top_tools: Record<string, number>;
-    active_calls: number;
+type HistoryPeriod = 'all' | '24h' | '7d' | '15d' | '30d';
+interface HistorySummary {
+    period: HistoryPeriod;
+    generated_at: string;
+    total: {
+        count: number;
+        buckets: { start: string; count: number }[];
+        bucket: 'hour' | 'day' | 'week';
+    };
+    outcomes: {
+        completed: number;
+        transferred: number;
+        abandoned: number;
+        no_response: number;
+        failed: number;
+        other: number;
+    };
+    quality: {
+        agent_hangups: number;
+        caller_hangups: number;
+        unknown_hangups: number;
+        median_turns: number | null;
+        median_latency_ms: number | null;
+        median_interruptions: number | null;
+        measured_calls: number;
+    };
+    tools: {
+        top: { name: string; count: number; ok: number; failed: number }[];
+        calls_with_tools: number;
+        excluded: string[];
+    };
+}
+interface HistoryDetails {
+    outcome: string;
+    outcome_reason: string | null;
+    duration_s: number;
+    median_latency_ms: number | null;
+    turns: number | null;
+    interruptions: number;
+    timeline: {
+        at_ms: number | null;
+        kind: string;
+        label: string;
+        status: string;
+        duration_ms?: number | null;
+        tool?: {
+            name: string;
+            argument: string | null;
+            request: unknown;
+            response: unknown;
+            error: unknown;
+        } | null;
+    }[];
+    recording: { available: boolean };
+    transcript: { available: boolean };
 }
 
 interface FilterOptions {
@@ -198,11 +271,21 @@ const EMPTY_FILTERS: CallHistoryFilters = {
 };
 
 // Dashboard links carry the exact rolling UTC window and stored failure aliases.
-export function dashboardHistoryFilters(search:string):CallHistoryFilters {
- const params=new URLSearchParams(search);
- const outcomes=(params.get('outcome')??'').split(',').filter(outcome=>['failed','error','abandoned'].includes(outcome));
- const date=(name:string)=>{const value=params.get(name)??'';return value&&Number.isFinite(Date.parse(value))?value:'';};
- return {...EMPTY_FILTERS,outcomes,start_date:date('start_date'),end_date:date('end_date')};
+export function dashboardHistoryFilters(search: string): CallHistoryFilters {
+    const params = new URLSearchParams(search);
+    const outcomes = (params.get('outcome') ?? '')
+        .split(',')
+        .filter(outcome => ['failed', 'error', 'abandoned'].includes(outcome));
+    const date = (name: string) => {
+        const value = params.get(name) ?? '';
+        return value && Number.isFinite(Date.parse(value)) ? value : '';
+    };
+    return {
+        ...EMPTY_FILTERS,
+        outcomes,
+        start_date: date('start_date'),
+        end_date: date('end_date'),
+    };
 }
 
 const SIMPLE_FILTER_KEYS = [
@@ -219,13 +302,17 @@ const SIMPLE_FILTER_KEYS = [
 ] as const;
 
 // Query params shared by the call list, the statistics and the exports so they always agree.
-const buildFilterParams = (filters: CallHistoryFilters, transcriptSearch: string): Record<string, string> => {
+const buildFilterParams = (
+    filters: CallHistoryFilters,
+    transcriptSearch: string
+): Record<string, string> => {
     const params: Record<string, string> = {};
     SIMPLE_FILTER_KEYS.forEach(key => {
         if (filters[key]) params[key] = filters[key];
     });
     if (filters.outcomes.length > 0) {
-        params[filters.outcome_mode === 'exclude' ? 'exclude_outcome' : 'outcome'] = filters.outcomes.join(',');
+        params[filters.outcome_mode === 'exclude' ? 'exclude_outcome' : 'outcome'] =
+            filters.outcomes.join(',');
     }
     if (filters.call_metadata_key && filters.call_metadata_value) {
         params.call_metadata_key = filters.call_metadata_key;
@@ -238,8 +325,12 @@ const buildFilterParams = (filters: CallHistoryFilters, transcriptSearch: string
 const CALL_DETAILS_FOCUSABLE_SELECTOR =
     'a[href], summary, button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-const isSystemPhoneCall = (call: Pick<CallRecordSummary, 'context_name' | 'routing_method' | 'provider_name'>) =>
-    !call.context_name && call.routing_method === 'system_phone' && call.provider_name === 'call_ava';
+const isSystemPhoneCall = (
+    call: Pick<CallRecordSummary, 'context_name' | 'routing_method' | 'provider_name'>
+) =>
+    !call.context_name &&
+    call.routing_method === 'system_phone' &&
+    call.provider_name === 'call_ava';
 
 const systemPhoneLabel = 'Call AVA · System call';
 
@@ -248,18 +339,16 @@ const systemPhoneLabel = 'Call AVA · System call';
 const RoutingBadge = ({ method }: { method: string | null }) => {
     if (!method) return null;
     const meta: Record<string, { label: string; cls: string }> = {
-        ai_agent:   { label: 'Agent',   cls: 'bg-blue-500/15 text-blue-500' },
+        ai_agent: { label: 'Agent', cls: 'bg-blue-500/15 text-blue-500' },
         ai_context: { label: 'Legacy agent route', cls: 'bg-purple-500/15 text-purple-500' },
-        default:    { label: 'Default', cls: 'bg-muted text-muted-foreground' },
+        default: { label: 'Default', cls: 'bg-muted text-muted-foreground' },
     };
     const m = meta[method] ?? { label: method, cls: 'bg-muted text-muted-foreground' };
-    return (
-        <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${m.cls}`}>{m.label}</span>
-    );
+    return <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${m.cls}`}>{m.label}</span>;
 };
 
 const CallHistoryPage = () => {
-    const {isAdmin, capabilities, user} = useAuth();
+    const { isAdmin, capabilities, user } = useAuth();
     const canContent = capabilities.includes('calls.content');
     const canConfig = capabilities.includes('config.read');
     const { confirm } = useConfirmDialog();
@@ -271,6 +360,24 @@ const CallHistoryPage = () => {
     const [selectedCallSummary, setSelectedCallSummary] = useState<CallRecordSummary | null>(null);
     const [selectedCall, setSelectedCall] = useState<CallRecordDetail | null>(null);
     const [selectedCallLoading, setSelectedCallLoading] = useState(false);
+    const [period, setPeriod] = useState<HistoryPeriod>(() =>
+        dashboardHistoryFilters(location.search).start_date ? '24h' : 'all'
+    );
+    const [clockNow, setClockNow] = useState(Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setClockNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    const [recordingAvailable, setRecordingAvailable] = useState(false);
+    const [recordingSeek, setRecordingSeek] = useState<
+        { seconds: number; requestId: number } | undefined
+    >();
+    const transcriptAvailable =
+        canContent && Boolean(selectedCall?.conversation_history?.length || recordingAvailable);
+    const activeTab =
+        transcriptAvailable && new URLSearchParams(location.search).get('tab') === 'transcript'
+            ? 'transcript'
+            : 'details';
     const [showStats, setShowStats] = useState(true);
     const detailRequest = useRef<AbortController | null>(null);
     useEffect(() => () => detailRequest.current?.abort(), []);
@@ -283,13 +390,22 @@ const CallHistoryPage = () => {
     const [pageSize] = useState(20);
 
     // Filters
-    const [filters, setFilters] = useState<CallHistoryFilters>(()=>dashboardHistoryFilters(location.search));
-    const [showFilters, setShowFilters] = useState(()=>dashboardHistoryFilters(location.search).outcomes.length>0);
-    const incomingFilters=JSON.stringify(dashboardHistoryFilters(location.search));
-    useEffect(()=>{
-        const next=JSON.parse(incomingFilters) as CallHistoryFilters;
-        if(next.outcomes.length){setFilters(next);setShowFilters(true);setPage(1);}
-    },[incomingFilters]);
+    const [filters, setFilters] = useState<CallHistoryFilters>(() =>
+        dashboardHistoryFilters(location.search)
+    );
+    const [showFilters, setShowFilters] = useState(
+        () => dashboardHistoryFilters(location.search).outcomes.length > 0
+    );
+    const incomingFilters = JSON.stringify(dashboardHistoryFilters(location.search));
+    useEffect(() => {
+        const next = JSON.parse(incomingFilters) as CallHistoryFilters;
+        if (next.outcomes.length) {
+            setFilters(next);
+            setPeriod(next.start_date ? '24h' : 'all');
+            setShowFilters(true);
+            setPage(1);
+        }
+    }, [incomingFilters]);
 
     // Transcript search with debounce
     const [transcriptSearchInput, setTranscriptSearchInput] = useState('');
@@ -329,11 +445,12 @@ const CallHistoryPage = () => {
 
     const filterParams = useMemo(
         () => buildFilterParams(filters, transcriptSearch),
-        [filters, transcriptSearch],
+        [filters, transcriptSearch]
     );
-    const hasActiveFilters = Object.keys(filterParams).length > 0
-        || filters.call_metadata_key !== ''
-        || filters.call_metadata_value !== '';
+    const hasActiveFilters =
+        Object.keys(filterParams).length > 0 ||
+        filters.call_metadata_key !== '' ||
+        filters.call_metadata_value !== '';
 
     const updateFilters = useCallback((patch: Partial<CallHistoryFilters>) => {
         setFilters(prev => ({ ...prev, ...patch }));
@@ -352,28 +469,89 @@ const CallHistoryPage = () => {
 
     const filterKey = JSON.stringify(filterParams);
     const list = useQuery(`calls/list/${page}/${pageSize}/${filterKey}`, async () => {
-        const params = {page, page_size: pageSize, ...filterParams};
-        return (await axios.get<{calls: CallRecordSummary[]; total: number; total_pages: number}>('/api/calls', {params})).data;
+        const params = { page, page_size: pageSize, ...filterParams };
+        return (
+            await axios.get<{ calls: CallRecordSummary[]; total: number; total_pages: number }>(
+                '/api/calls',
+                { params }
+            )
+        ).data;
     });
-    const statistics = useQuery('calls/stats/' + filterKey,
-        async () => (await axios.get<CallStats>('/api/calls/stats', {params: filterParams})).data);
-    const filterOptions = useQuery('calls/filters', async () => (await axios.get<FilterOptions>('/api/calls/filters')).data).data;
-    const agentNames = useQuery('agents/call-labels', async () => {
-        const response = await axios.get<{slug: string; display_name: string}[]>('/api/agents');
-        return Object.fromEntries(response.data.map(agent => [agent.slug, agent.display_name]));
-    }, {enabled: canConfig}).data ?? {};
-    const redactionPolicy = useQuery('calls/redaction-policy',
-        async () => (await axios.get<ToolRedactionPolicy>('/api/calls/redaction-policy')).data, {enabled: isAdmin}).data;
+    const filterOptions = useQuery(
+        'calls/filters',
+        async () => (await axios.get<FilterOptions>('/api/calls/filters')).data
+    ).data;
+    const agentNames =
+        useQuery(
+            'agents/call-labels',
+            async () => {
+                const response =
+                    await axios.get<{ slug: string; display_name: string }[]>('/api/agents');
+                return Object.fromEntries(
+                    response.data.map(agent => [agent.slug, agent.display_name])
+                );
+            },
+            { enabled: canConfig }
+        ).data ?? {};
+    const redactionPolicy = useQuery(
+        'calls/redaction-policy',
+        async () => (await axios.get<ToolRedactionPolicy>('/api/calls/redaction-policy')).data,
+        { enabled: isAdmin }
+    ).data;
     const calls = list.data?.calls ?? [];
     const total = list.data?.total ?? 0;
     const totalPages = list.data?.total_pages ?? 1;
-    const stats = statistics.data;
-    const loading = list.loading;
-    const serverMessage = (list.error as {response?: {data?: {detail?: unknown}}} | undefined)?.response?.data?.detail;
-    const error = detailError ?? (list.error ? (typeof serverMessage === 'string' ? serverMessage : 'Failed to load call history') : null);
-    const fetchCalls = () => {setError(null); return list.refetch();};
-    const fetchStats = statistics.refetch;
+    const summaryQuery = useQuery(
+        'calls/summary/' + period + '/' + filterKey,
+        async () =>
+            (
+                await axios.get<HistorySummary>('/api/calls/summary', {
+                    params: { period, ...filterParams },
+                })
+            ).data
+    );
+    const summary = summaryQuery.data;
+    const detailsQuery = useQuery(
+        'calls/details/' + (modalCall?.id || ''),
+        async () =>
+            (
+                await axios.get<HistoryDetails>(
+                    `/api/calls/${encodeURIComponent(modalCall!.id)}/details`
+                )
+            ).data,
+        { enabled: Boolean(modalCall) }
+    );
+    const callDetails = detailsQuery.data;
+    const choosePeriod = (value: HistoryPeriod) => {
+        setPeriod(value);
+        const end = new Date();
+        updateFilters(
+            value === 'all'
+                ? { start_date: '', end_date: '' }
+                : {
+                      start_date: new Date(
+                          end.getTime() - (value === '24h' ? 1 : Number(value.slice(0, -1))) * 86400000
+                      ).toISOString(),
+                      end_date: end.toISOString(),
+                  }
+        );
+    };
 
+    const loading = list.loading;
+    const serverMessage = (list.error as { response?: { data?: { detail?: unknown } } } | undefined)
+        ?.response?.data?.detail;
+    const error =
+        detailError ??
+        (list.error
+            ? typeof serverMessage === 'string'
+                ? serverMessage
+                : 'Failed to load call history'
+            : null);
+    const fetchCalls = () => {
+        setError(null);
+        return list.refetch();
+    };
+    const fetchStats = summaryQuery.refetch;
 
     const closeCallDetails = useCallback(() => {
         detailRequest.current?.abort();
@@ -382,6 +560,8 @@ const CallHistoryPage = () => {
         startTransition(() => {
             setSelectedCall(null);
             setSelectedCallSummary(null);
+            setRecordingAvailable(false);
+            setRecordingSeek(undefined);
 
             const params = new URLSearchParams(location.search);
             if (params.has('id')) {
@@ -502,7 +682,9 @@ const CallHistoryPage = () => {
                 console.error('Failed to open deep-linked call record:', err);
                 setError(err?.response?.data?.detail || 'Failed to open call history record');
             })
-            .finally(() => { if (!controller.signal.aborted) setSelectedCallLoading(false); });
+            .finally(() => {
+                if (!controller.signal.aborted) setSelectedCallLoading(false);
+            });
         return () => controller.abort();
     }, [location.search, selectedCall?.id, selectedCallSummary?.id]);
 
@@ -510,7 +692,7 @@ const CallHistoryPage = () => {
         try {
             const res = await axios.get(`/api/calls/export/${format}`, {
                 params: filterParams,
-                responseType: 'blob'
+                responseType: 'blob',
             });
 
             const url = window.URL.createObjectURL(res.data);
@@ -524,28 +706,38 @@ const CallHistoryPage = () => {
         }
     };
 
-    const handleDelete = (id: string) => runAction(id, async () => {
-        const confirmed = await confirm({
-            title: 'Delete Call Record?',
-            description: 'Are you sure you want to delete this call record?',
-            confirmText: 'Delete',
-            variant: 'destructive'
-        });
-        if (!confirmed) return;
-        try {
-            await axios.delete(`/api/calls/${id}`);
-            if (selectedCall?.id === id || selectedCallSummary?.id === id) {
-                closeCallDetails();
+    const handleDelete = (id: string) =>
+        runAction(id, async () => {
+            const confirmed = await confirm({
+                title: 'Delete this call?',
+                description:
+                    'The record, transcript and recording link are removed. This cannot be undone.',
+                confirmText: 'Delete',
+                variant: 'destructive',
+            });
+            if (!confirmed) return;
+            try {
+                await axios.delete(`/api/calls/${id}`);
+                if (selectedCall?.id === id || selectedCallSummary?.id === id) {
+                    closeCallDetails();
+                }
+                cache.invalidate(['calls', 'home']);
+                await Promise.all([fetchCalls(), fetchStats()]);
+            } catch (err) {
+                console.error('Failed to delete:', err);
+                toast.error('Failed to delete call record');
             }
-            cache.invalidate(['calls', 'home']);
-            await Promise.all([fetchCalls(), fetchStats()]);
-        } catch (err) {
-            console.error('Failed to delete:', err);
-            toast.error('Failed to delete call record');
-        }
-    });
+        });
 
-    const openCallDetails = async (call: CallRecordSummary) => {
+    const openCallDetails = async (call: CallRecordSummary, tab = 'details') => {
+        const params = new URLSearchParams(location.search);
+        params.set('tab', tab);
+        navigate(
+            { pathname: location.pathname, search: params.toString(), hash: location.hash },
+            { replace: true }
+        );
+        setRecordingAvailable(false);
+        setRecordingSeek(undefined);
         if (isPending()) return;
         detailRequest.current?.abort();
         const controller = new AbortController();
@@ -554,7 +746,9 @@ const CallHistoryPage = () => {
         setSelectedCall(null);
         setSelectedCallLoading(true);
         try {
-            const res = await axios.get(`/api/calls/${encodeURIComponent(call.id)}`, { signal: controller.signal });
+            const res = await axios.get(`/api/calls/${encodeURIComponent(call.id)}`, {
+                signal: controller.signal,
+            });
             if (!controller.signal.aborted) setSelectedCall(res.data);
         } catch (err) {
             if (!controller.signal.aborted) console.error('Failed to fetch call details:', err);
@@ -576,38 +770,61 @@ const CallHistoryPage = () => {
     const clearFilters = () => {
         clearTranscriptSearch();
         setFilters(EMPTY_FILTERS);
+        setPeriod('all');
         setPage(1);
     };
 
-return (
+    return (
         <div className="space-y-6">
             {/* Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="text-3xl font-bold">Call History</h1>
+            <PageHeader
+                title="Call History"
+                description={`${summary?.total.count ?? total} recorded calls · ${period === '24h' ? 'Last 24 hours' : period === 'all' ? 'All time' : 'Last ' + period} · ${summary?.generated_at ? 'Last updated ' + Math.max(0, Math.floor((clockNow - Date.parse(summary.generated_at)) / 1000)) + 's ago · ' : ''}Full numbers shown to accounts with call-content access`}
+                actions={
+                    isAdmin && (
+                        <details className="relative">
+                            <summary className="cursor-pointer rounded-lg border px-3 py-2 text-sm">
+                                Export ▾
+                            </summary>
+                            <div className="absolute right-0 z-10 flex gap-2 rounded-lg border bg-card p-3">
+                                <button onClick={() => handleExport('csv')}>CSV</button>
+                                <button onClick={() => handleExport('json')}>JSON</button>
+                            </div>
+                        </details>
+                    )
+                }
+            />
+            <div className="flex flex-wrap items-center gap-2" aria-label="Call history filters">
                 <div className="flex flex-wrap items-center gap-2">
-                    {canContent && (<>
-                        <div className="relative">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                            <TextInput
-                                type="text"
-                                value={transcriptSearchInput}
-                                onChange={(e) => handleTranscriptSearchChange(e.target.value)}
-                                placeholder="Search transcripts..."
-                                aria-label="Search transcripts"
-                                className="pl-9 pr-8 w-56 focus:outline-none focus:ring-1 focus:ring-ring"
-                            />
-                            {transcriptSearchInput && (
-                                <button
-                                    onClick={clearTranscriptSearch}
-                                    aria-label="Clear transcript search"
-                                    title="Clear transcript search"
-                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                                >
-                                    <X className="w-4 h-4" />
-                                </button>
-                            )}
-                        </div>
-                    </>)}
+                    {canContent && (
+                        <>
+                            <div className="relative">
+                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                                <HelpTooltip
+                                    content="Search recorded transcripts and call notes. Requires call-content access."
+                                    ariaLabel="Transcript and notes search help"
+                                />
+                                <TextInput
+                                    type="text"
+                                    value={transcriptSearchInput}
+                                    onChange={e => handleTranscriptSearchChange(e.target.value)}
+                                    placeholder="Search transcripts and notes..."
+                                    aria-label="Search transcripts"
+                                    className="pl-9 pr-8 w-56 focus:outline-none focus:ring-1 focus:ring-ring"
+                                />
+                                {transcriptSearchInput && (
+                                    <button
+                                        onClick={clearTranscriptSearch}
+                                        aria-label="Clear transcript search"
+                                        title="Clear transcript search"
+                                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                                    >
+                                        <X className="w-4 h-4" />
+                                    </button>
+                                )}
+                            </div>
+                        </>
+                    )}
                     <button
                         onClick={() => setShowStats(!showStats)}
                         className={`p-2 rounded-lg border transition-colors ${showStats ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
@@ -617,7 +834,10 @@ return (
                         <BarChart3 className="w-5 h-5" />
                     </button>
                     <button
-                        onClick={() => { fetchCalls(); fetchStats(); }}
+                        onClick={() => {
+                            fetchCalls();
+                            fetchStats();
+                        }}
                         className="p-2 rounded-lg border hover:bg-muted"
                         aria-label="Refresh"
                         title="Refresh"
@@ -631,39 +851,117 @@ return (
                             aria-label="Filters"
                             title="Filters"
                         >
-                            <Filter className="w-5 h-5" />
+                            <Filter className="w-4 h-4" /> More filters ▾
                         </button>
                         {hasActiveFilters && (
                             <span className="absolute -top-1 -right-1 w-3 h-3 bg-red-500 rounded-full" />
                         )}
                     </div>
-                    {isAdmin && (<>
-                        <div className="border-l h-6 mx-2" />
-                        <button
-                            onClick={() => handleExport('csv')}
-                            className="flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                        >
-                            <Download className="w-4 h-4" />
-                            CSV
-                        </button>
-                        <button
-                            onClick={() => handleExport('json')}
-                            className="flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                        >
-                            <Download className="w-4 h-4" />
-                            JSON
-                        </button>
-                    </>)}
                 </div>
             </div>
 
+            <div className="flex flex-wrap items-start gap-4">
+                {' '}
+                <div>
+                    <Field label="Agent" help="Filter recorded calls by agent.">
+                        <Select
+                            value={filters.context_name}
+                            onChange={e => updateFilters({ context_name: e.target.value })}
+                            className="mt-1"
+                        >
+                            <option value="">All</option>
+                            {filterOptions?.contexts.map(c => (
+                                <option key={c} value={c}>
+                                    {agentNames[c] || c}
+                                </option>
+                            ))}
+                        </Select>
+                    </Field>
+                </div>
+                <div className="col-span-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <span id="outcome-filter-label" className="text-sm text-muted-foreground">
+                            Outcome
+                        </span>
+                        <div
+                            role="group"
+                            aria-label="Outcome filter mode"
+                            className="flex overflow-hidden rounded-md border text-xs"
+                        >
+                            {(['include', 'exclude'] as const).map(mode => (
+                                <span key={mode} className="inline-flex items-center">
+                                    <button
+                                        type="button"
+                                        aria-pressed={filters.outcome_mode === mode}
+                                        onClick={() => updateFilters({ outcome_mode: mode })}
+                                        className={`px-2 py-0.5 ${filters.outcome_mode === mode ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
+                                        title={
+                                            mode === 'include'
+                                                ? 'Show only the selected outcomes'
+                                                : 'Hide the selected outcomes'
+                                        }
+                                    >
+                                        {mode === 'include' ? 'Only' : 'Hide'}
+                                    </button>
+                                    <HelpTooltip
+                                        content={
+                                            mode === 'include'
+                                                ? 'Show only the selected outcomes.'
+                                                : 'Hide the selected outcomes.'
+                                        }
+                                        ariaLabel={`${mode} outcome help`}
+                                    />
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                    <div
+                        role="group"
+                        aria-labelledby="outcome-filter-label"
+                        className="mt-1 flex flex-wrap gap-2"
+                    >
+                        {filterOptions?.outcomes.length ? (
+                            filterOptions.outcomes.map(o => (
+                                <label
+                                    key={o}
+                                    className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs capitalize ${filters.outcomes.includes(o) ? (filters.outcome_mode === 'exclude' ? 'border-red-500/50 bg-red-500/10 line-through' : 'border-primary bg-primary/10') : 'hover:bg-muted'}`}
+                                >
+                                    <Toggle
+                                        role="checkbox"
+                                        className="sr-only"
+                                        checked={filters.outcomes.includes(o)}
+                                        onChange={() => toggleOutcome(o)}
+                                    />
+                                    <OutcomeIcon outcome={o} />
+                                    {outcomeLabel(o)}
+                                    <HelpTooltip
+                                        content={`Select ${outcomeLabel(o)} calls for the outcome filter.`}
+                                        ariaLabel={`${outcomeLabel(o)} filter help`}
+                                    />
+                                </label>
+                            ))
+                        ) : (
+                            <span className="text-xs text-muted-foreground">
+                                No outcomes recorded yet
+                            </span>
+                        )}
+                    </div>
+                </div>
+                <button onClick={clearFilters} className="rounded-md border px-3 py-2 text-sm">
+                    Clear
+                </button>
+            </div>
             {redactionPolicy && (
                 <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex gap-3">
                         <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-blue-500" />
                         <div>
                             <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                                <span>Tool history privacy: {REDACTION_MODE_LABELS[redactionPolicy.configured_mode] || redactionPolicy.configured_mode}</span>
+                                <span>
+                                    Tool history privacy:{' '}
+                                    {REDACTION_MODE_LABELS[redactionPolicy.configured_mode] ||
+                                        redactionPolicy.configured_mode}
+                                </span>
                                 {redactionPolicy.pending_restart === true && (
                                     <span className="rounded bg-amber-500/15 px-2 py-0.5 text-xs text-amber-600 dark:text-amber-400">
                                         AI Engine restart pending
@@ -676,8 +974,9 @@ return (
                                 )}
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground">
-                                {redactionPolicy.modes[redactionPolicy.configured_mode]}
-                                {' '}Changes affect future tool executions only; historical redactions cannot be reversed.
+                                {redactionPolicy.modes[redactionPolicy.configured_mode]} Changes
+                                affect future tool executions only; historical redactions cannot be
+                                reversed.
                             </p>
                         </div>
                     </div>
@@ -692,78 +991,245 @@ return (
                 </div>
             )}
 
-            {/* Quick Troubleshoot */}
-            {isAdmin && modalCall && (
-                <div className="flex items-center gap-2">
-                    <button
-                        onClick={() => openTroubleshoot(modalCall)}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3"
-                        title="Open Logs filtered to this call"
-                    >
-                        Troubleshoot
-                    </button>
-                </div>
-            )}
-
-            {/* Stats Dashboard */}
-            {showStats && stats && (
-                <FullscreenPanel title={hasActiveFilters ? 'Call Statistics (filtered)' : 'Call Statistics'}>
-                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-                        <div className="bg-card border rounded-lg p-4">
-                            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                                <Phone className="w-4 h-4" />
-                                Total Calls
-                            </div>
-                            <div className="text-2xl font-bold mt-1 tabular-nums">{stats.total_calls}</div>
-                        </div>
-                        <div className="bg-card border rounded-lg p-4">
-                            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                                <PieChart className="w-4 h-4" />
-                                Success / Failed
-                            </div>
-                            <div className="text-2xl font-bold mt-1 tabular-nums">
-                                {stats.outcomes?.completed || 0} / {stats.outcomes?.error || 0}
-                            </div>
-                            <div className="text-xs text-muted-foreground tabular-nums">
-                                {stats.total_calls > 0
-                                    ? Math.round(((stats.outcomes?.completed || 0) / stats.total_calls) * 100)
-                                    : 0}% success rate
-                            </div>
-                        </div>
-                        <div className="bg-card border rounded-lg p-4">
-                            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                                <Activity className="w-4 h-4" />
-                                Active Calls
-                            </div>
-                            <div className="text-2xl font-bold mt-1 tabular-nums">{stats.active_calls || 0}</div>
-                        </div>
-                        <div className="bg-card border rounded-lg p-4">
-                            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                                <Timer className="w-4 h-4" />
-                                Avg Duration
-                            </div>
-                            <div className="text-2xl font-bold mt-1 tabular-nums">{formatDuration(stats.avg_duration_seconds)}</div>
-                        </div>
-                        <div className="bg-card border rounded-lg p-4">
-                            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                                <TrendingUp className="w-4 h-4" />
-                                Top Provider
-                            </div>
-                            <div className="text-lg font-bold mt-1 truncate">
-                                {Object.entries(stats.providers || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || '-'}
-                            </div>
-                        </div>
-                        <div className="bg-card border rounded-lg p-4">
-                            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                                <Wrench className="w-4 h-4" />
-                                Top Tool
-                            </div>
-                            <div className="text-lg font-bold mt-1 truncate">
-                                {Object.entries(stats.top_tools || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || '-'}
-                            </div>
-                            <div className="text-xs text-muted-foreground tabular-nums">{stats.calls_with_tools} calls used tools</div>
-                        </div>
-                    </div>
+            {/* Summary values are supplied by the call summary API; missing measurements stay explicit. */}
+            {showStats && (
+                <FullscreenPanel title="Call summary">
+                    <CardRow
+                        cards={[
+                            {
+                                id: 'total',
+                                label: 'Total calls',
+                                help: 'Recorded calls matching the period and active filters.',
+                                figures: [
+                                    {
+                                        value: summary?.total.count ?? '—',
+                                        caption: 'Recorded calls',
+                                        help: 'Calls in the current filtered range.',
+                                    },
+                                ],
+                                action: (
+                                    <Field
+                                        label="Period"
+                                        help="Choose the time range. It changes all four cards and the call list."
+                                    >
+                                        <Select
+                                            value={period === '24h' ? '24h' : period}
+                                            onChange={event =>
+                                                choosePeriod(event.target.value as HistoryPeriod)
+                                            }
+                                        >
+                                            <option value="24h">Last 24h</option>
+                                            <option value="all">All</option>
+                                            <option value="7d">7d</option>
+                                            <option value="15d">15d</option>
+                                            <option value="30d">30d</option>
+                                        </Select>
+                                    </Field>
+                                ),
+                                content: (
+                                    <div
+                                        className="mt-3 flex h-16 items-end gap-1"
+                                        aria-label="Recorded call buckets"
+                                    >
+                                        {summary?.total.buckets.map(bucket => (
+                                            <div
+                                                key={bucket.start}
+                                                className="min-w-1 flex-1 bg-primary/60"
+                                                style={{
+                                                    height: `${Math.max(2, (100 * bucket.count) / Math.max(1, ...summary.total.buckets.map(item => item.count)))}%`,
+                                                }}
+                                            >
+                                                <HelpTooltip
+                                                    content={`${bucket.start}: ${bucket.count} calls`}
+                                                    ariaLabel={`${bucket.start} bucket help`}
+                                                />
+                                            </div>
+                                        ))}
+                                    </div>
+                                ),
+                                note: (
+                                    <span>
+                                        Busiest {summary?.total.bucket || 'period'}:{' '}
+                                        {summary?.total.buckets.length
+                                            ? [...summary.total.buckets].sort(
+                                                  (a, b) => b.count - a.count
+                                              )[0].start
+                                            : 'Unavailable'}{' '}
+                                        <HelpTooltip
+                                            content="The hour, day or week with the most recorded calls in this range."
+                                            ariaLabel="Busiest period help"
+                                        />
+                                    </span>
+                                ),
+                            },
+                            {
+                                id: 'outcomes',
+                                label: 'Call outcomes',
+                                help: 'Outcomes of recorded calls in this range.',
+                                figures: [
+                                    {
+                                        value: summary?.outcomes.completed ?? '—',
+                                        caption: 'Completed',
+                                        help: 'Calls completed normally.',
+                                    },
+                                    {
+                                        value: summary?.outcomes.transferred ?? '—',
+                                        caption: 'Transferred',
+                                        help: 'Calls handed to another destination.',
+                                    },
+                                    {
+                                        value: summary?.total.count ?? '—',
+                                        caption: 'Total',
+                                        help: 'All recorded outcomes.',
+                                    },
+                                ],
+                                pills: [
+                                    ['Abandoned', 'abandoned', summary?.outcomes.abandoned],
+                                    [
+                                        'No response',
+                                        'no_input_timeout,no_response',
+                                        summary?.outcomes.no_response,
+                                    ],
+                                    ['Failed', 'failed,error', summary?.outcomes.failed],
+                                    ['Unknown', 'unknown', summary?.outcomes.other],
+                                ].map(([label, outcome, count]) => (
+                                    <span key={label} className="inline-flex items-center gap-1">
+                                        <button
+                                            className="rounded-full border px-2 py-1 text-xs"
+                                            onClick={() =>
+                                                updateFilters({
+                                                    outcomes:
+                                                        label === 'Unknown'
+                                                            ? [
+                                                                  'completed',
+                                                                  'transferred',
+                                                                  'abandoned',
+                                                                  'no_input_timeout',
+                                                                  'no_response',
+                                                                  'failed',
+                                                                  'error',
+                                                              ]
+                                                            : String(outcome).split(','),
+                                                    outcome_mode:
+                                                        label === 'Unknown' ? 'exclude' : 'include',
+                                                })
+                                            }
+                                        >
+                                            {label}: {count ?? '—'}
+                                        </button>
+                                        <HelpTooltip
+                                            content={`Filter recorded calls: ${label}.`}
+                                            ariaLabel={`${label} outcome help`}
+                                        />
+                                    </span>
+                                )),
+                            },
+                            {
+                                id: 'quality',
+                                label: 'Conversation quality',
+                                help: 'Measured conversation quality; unavailable measures are left blank.',
+                                figures: [
+                                    {
+                                        value: summary?.quality.median_turns ?? '—',
+                                        caption: 'Median turns',
+                                        help: 'Typical number of times the caller and AVA took turns speaking (median).',
+                                    },
+                                    {
+                                        value:
+                                            summary?.quality.median_latency_ms == null
+                                                ? '—'
+                                                : (
+                                                      summary.quality.median_latency_ms / 1000
+                                                  ).toFixed(2) + 's',
+                                        caption: 'Median latency',
+                                        help: "Typical time from the caller stopping to AVA's first reply. Half of replies are faster.",
+                                    },
+                                    {
+                                        value: summary?.quality.median_interruptions ?? '—',
+                                        caption: 'Interruptions (barge-ins)',
+                                        help: 'Typical times per call the caller spoke over AVA (median).',
+                                    },
+                                ],
+                                content: (
+                                    <div className="mt-3 text-xs">
+                                        <span>
+                                            Caller hung up: {summary?.quality.caller_hangups ?? '—'}{' '}
+                                            · AVA hung up: {summary?.quality.agent_hangups ?? '—'} ·
+                                            Unknown: {summary?.quality.unknown_hangups ?? '—'}
+                                        </span>
+                                        <HelpTooltip
+                                            content="Who ended the call: the caller or AVA."
+                                            ariaLabel="Hang-up split help"
+                                        />
+                                        <div className="mt-2 flex h-2 overflow-hidden rounded bg-muted">
+                                            <div
+                                                className="bg-primary"
+                                                style={{
+                                                    width: `${summary?.total.count ? (100 * summary.quality.caller_hangups) / summary.total.count : 0}%`,
+                                                }}
+                                            />
+                                            <div
+                                                className="bg-primary/40"
+                                                style={{
+                                                    width: `${summary?.total.count ? (100 * summary.quality.agent_hangups) / summary.total.count : 0}%`,
+                                                }}
+                                            />
+                                        </div>
+                                    </div>
+                                ),
+                                note: 'caller spoke over AVA',
+                            },
+                            {
+                                id: 'tools',
+                                label: 'Tool usage',
+                                help: 'The three tools used most in this range. Hang-up is left out.',
+                                figures: [],
+                                content: (
+                                    <ul className="mt-3 space-y-2">
+                                        {summary?.tools.top.map(tool => (
+                                            <li
+                                                key={tool.name}
+                                                className="flex justify-between text-sm"
+                                            >
+                                                <span>{tool.name}</span>
+                                                <span>
+                                                    {tool.count}
+                                                    <HelpTooltip
+                                                        content={`${tool.count} uses; ${tool.ok} succeeded; ${tool.failed} failed.`}
+                                                        ariaLabel={`${tool.name} usage help`}
+                                                    />
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                ),
+                                note: (
+                                    <span className="inline-flex items-center gap-1">
+                                        <button
+                                            className="text-primary hover:underline"
+                                            onClick={() =>
+                                                updateFilters({ has_tool_calls: 'true' })
+                                            }
+                                        >
+                                            Show calls that used tools →
+                                        </button>
+                                        <HelpTooltip
+                                            content="Filters the list to calls where AVA used at least one tool."
+                                            ariaLabel="Tool filter help"
+                                        />
+                                    </span>
+                                ),
+                            },
+                        ]}
+                    />
+                    {summaryQuery.error != null && (
+                        <p role="alert">
+                            Could not refresh call summary.{' '}
+                            <button onClick={() => summaryQuery.refetch()} className="underline">
+                                Retry
+                            </button>
+                        </p>
+                    )}
                 </FullscreenPanel>
             )}
 
@@ -773,122 +1239,98 @@ return (
                     <div className="flex items-center justify-between mb-4">
                         <h3 className="font-semibold">Filters</h3>
                         {hasActiveFilters && (
-                            <button onClick={clearFilters} className="text-sm text-primary hover:underline">
+                            <button
+                                onClick={clearFilters}
+                                className="text-sm text-primary hover:underline"
+                            >
                                 Clear all
                             </button>
                         )}
                     </div>
                     <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                        {canContent && (<>
-                            <div>
-                                <Field label="Caller Number">
-                                    <TextInput
-                                        type="text"
-                                        value={filters.caller_number}
-                                        onChange={(e) => updateFilters({ caller_number: e.target.value })}
-                                        placeholder="Phone number"
-                                        className="mt-1"
-                                    />
-                                </Field>
-                            </div>
-                            <div>
-                                <Field label="Caller Name">
-                                    <TextInput
-                                        type="text"
-                                        value={filters.caller_name}
-                                        onChange={(e) => updateFilters({ caller_name: e.target.value })}
-                                        placeholder="Name"
-                                        className="mt-1"
-                                    />
-                                </Field>
-                            </div>
-                        </>)}
+                        {canContent && (
+                            <>
+                                <div>
+                                    <Field
+                                        label="Caller Number"
+                                        help="Filter recorded calls by caller number."
+                                    >
+                                        <TextInput
+                                            type="text"
+                                            value={filters.caller_number}
+                                            onChange={e =>
+                                                updateFilters({ caller_number: e.target.value })
+                                            }
+                                            placeholder="Phone number"
+                                            className="mt-1"
+                                        />
+                                    </Field>
+                                </div>
+                                <div>
+                                    <Field
+                                        label="Caller Name"
+                                        help="Filter recorded calls by caller name."
+                                    >
+                                        <TextInput
+                                            type="text"
+                                            value={filters.caller_name}
+                                            onChange={e =>
+                                                updateFilters({ caller_name: e.target.value })
+                                            }
+                                            placeholder="Name"
+                                            className="mt-1"
+                                        />
+                                    </Field>
+                                </div>
+                            </>
+                        )}
                         <div>
-                            <Field label="Provider">
+                            <Field label="Provider" help="Filter recorded calls by provider.">
                                 <Select
                                     value={filters.provider_name}
-                                    onChange={(e) => updateFilters({ provider_name: e.target.value })}
+                                    onChange={e => updateFilters({ provider_name: e.target.value })}
                                     className="mt-1"
                                 >
                                     <option value="">All</option>
                                     {filterOptions?.providers.map(p => (
-                                        <option key={p} value={p}>{p}</option>
+                                        <option key={p} value={p}>
+                                            {p}
+                                        </option>
                                     ))}
                                 </Select>
                             </Field>
                         </div>
                         <div>
-                            <Field label="Pipeline">
+                            <Field label="Pipeline" help="Filter recorded calls by pipeline.">
                                 <Select
                                     value={filters.pipeline_name}
-                                    onChange={(e) => updateFilters({ pipeline_name: e.target.value })}
+                                    onChange={e => updateFilters({ pipeline_name: e.target.value })}
                                     className="mt-1"
                                 >
                                     <option value="">All</option>
                                     {filterOptions?.pipelines.map(p => (
-                                        <option key={p} value={p}>{p}</option>
+                                        <option key={p} value={p}>
+                                            {p}
+                                        </option>
                                     ))}
                                 </Select>
                             </Field>
                         </div>
                         <div>
-                            <Field label="Agent">
-                                <Select
-                                    value={filters.context_name}
-                                    onChange={(e) => updateFilters({ context_name: e.target.value })}
-                                    className="mt-1"
-                                >
-                                    <option value="">All</option>
-                                    {filterOptions?.contexts.map(c => (
-                                        <option key={c} value={c}>{agentNames[c] || c}</option>
-                                    ))}
-                                </Select>
-                            </Field>
-                        </div>
-                        <div className="col-span-2">
-                            <div className="flex items-center justify-between gap-2">
-                                <span id="outcome-filter-label" className="text-sm text-muted-foreground">Outcome</span>
-                                <div role="group" aria-label="Outcome filter mode" className="flex overflow-hidden rounded-md border text-xs">
-                                    {(['include', 'exclude'] as const).map(mode => (
-                                        <button
-                                            key={mode}
-                                            type="button"
-                                            aria-pressed={filters.outcome_mode === mode}
-                                            onClick={() => updateFilters({ outcome_mode: mode })}
-                                            className={`px-2 py-0.5 ${filters.outcome_mode === mode ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-                                            title={mode === 'include' ? 'Show only the selected outcomes' : 'Hide the selected outcomes'}
-                                        >
-                                            {mode === 'include' ? 'Only' : 'Hide'}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                            <div role="group" aria-labelledby="outcome-filter-label" className="mt-1 flex flex-wrap gap-2">
-                                {filterOptions?.outcomes.length ? filterOptions.outcomes.map(o => (
-                                    <label
-                                        key={o}
-                                        className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs capitalize ${filters.outcomes.includes(o) ? (filters.outcome_mode === 'exclude' ? 'border-red-500/50 bg-red-500/10 line-through' : 'border-primary bg-primary/10') : 'hover:bg-muted'}`}
-                                    >
-                                        <Toggle
-                                            role="checkbox"
-                                            className="sr-only"
-                                            checked={filters.outcomes.includes(o)}
-                                            onChange={() => toggleOutcome(o)}
-                                        />
-                                        <OutcomeIcon outcome={o} />
-                                        {outcomeLabel(o)}
-                                    </label>
-                                )) : (
-                                    <span className="text-xs text-muted-foreground">No outcomes recorded yet</span>
-                                )}
-                            </div>
-                        </div>
-                        <div>
-                            <Field label="Tool Usage" htmlFor="call-tool-usage">
+                            <Field
+                                label="Tool Usage"
+                                help="Filter recorded calls by tool usage."
+                                htmlFor="call-tool-usage"
+                            >
                                 <Select
                                     id="call-tool-usage"
                                     value={filters.has_tool_calls}
-                                    onChange={(e) => updateFilters({ has_tool_calls: e.target.value as CallHistoryFilters['has_tool_calls'] })}
+                                    onChange={e =>
+                                        updateFilters({
+                                            has_tool_calls: e.target
+                                                .value as CallHistoryFilters['has_tool_calls'],
+                                        })
+                                    }
                                     className="mt-1"
                                 >
                                     <option value="">All</option>
@@ -898,83 +1340,113 @@ return (
                             </Field>
                         </div>
                         <div>
-                            <Field label="Min Duration (s)" htmlFor="call-min-duration">
+                            <Field
+                                label="Min Duration (s)"
+                                help="Filter recorded calls by min duration (s)."
+                                htmlFor="call-min-duration"
+                            >
                                 <TextInput
                                     id="call-min-duration"
                                     type="number"
                                     min={0}
                                     value={filters.min_duration}
-                                    onChange={(e) => updateFilters({ min_duration: e.target.value })}
+                                    onChange={e => updateFilters({ min_duration: e.target.value })}
                                     placeholder="0"
                                     className="mt-1"
                                 />
                             </Field>
                         </div>
                         <div>
-                            <Field label="Max Duration (s)" htmlFor="call-max-duration">
+                            <Field
+                                label="Max Duration (s)"
+                                help="Filter recorded calls by max duration (s)."
+                                htmlFor="call-max-duration"
+                            >
                                 <TextInput
                                     id="call-max-duration"
                                     type="number"
                                     min={0}
                                     value={filters.max_duration}
-                                    onChange={(e) => updateFilters({ max_duration: e.target.value })}
+                                    onChange={e => updateFilters({ max_duration: e.target.value })}
                                     placeholder="Any"
                                     className="mt-1"
                                 />
                             </Field>
                         </div>
-<div>
-                            <Field label="From Date" help="First UTC date included. A Dashboard link retains its exact 24-hour start time until you edit this filter.">
+                        <div>
+                            <Field
+                                label="From Date"
+                                help="First UTC date included. A Dashboard link retains its exact 24-hour start time until you edit this filter."
+                            >
                                 <TextInput
                                     type="date"
-                                    value={filters.start_date.slice(0,10)}
-                                    onChange={(e) => updateFilters({ start_date: e.target.value })}
+                                    value={filters.start_date.slice(0, 10)}
+                                    onChange={e => updateFilters({ start_date: e.target.value })}
                                     className="mt-1"
                                 />
                             </Field>
                         </div>
                         <div>
-                            <Field label="To Date" help="Last UTC date included. A Dashboard link retains its exact end time until you edit this filter.">
+                            <Field
+                                label="To Date"
+                                help="Last UTC date included. A Dashboard link retains its exact end time until you edit this filter."
+                            >
                                 <TextInput
                                     type="date"
-                                    value={filters.end_date.slice(0,10)}
-                                    onChange={(e) => updateFilters({ end_date: e.target.value })}
+                                    value={filters.end_date.slice(0, 10)}
+                                    onChange={e => updateFilters({ end_date: e.target.value })}
                                     className="mt-1"
                                 />
                             </Field>
                         </div>
-                        {canContent && (<>
-                            <div>
-                                <Field label="Metadata Field" htmlFor="call-metadata-key">
-                                    <TextInput
-                                        id="call-metadata-key"
-                                        type="text"
-                                        value={filters.call_metadata_key}
-                                        onChange={(e) => updateFilters({ call_metadata_key: e.target.value })}
-                                        placeholder="e.g. customer_tier"
-                                        className="mt-1 font-mono"
-                                    />
-                                </Field>
-                            </div>
-                            <div>
-                                <Field label="Metadata Value (exact)" htmlFor="call-metadata-value">
-                                    <TextInput
-                                        id="call-metadata-value"
-                                        type="text"
-                                        value={filters.call_metadata_value}
-                                        onChange={(e) => updateFilters({ call_metadata_value: e.target.value })}
-                                        placeholder="Exact value"
-                                        className="mt-1"
-                                    />
-                                </Field>
-                                {(filters.call_metadata_key && !filters.call_metadata_value) ||
-                                (!filters.call_metadata_key && filters.call_metadata_value) ? (
-                                    <div className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                                        Enter both fields to apply this filter.
-                                    </div>
-                                ) : null}
-                            </div>
-                        </>)}
+                        {canContent && (
+                            <>
+                                <div>
+                                    <Field
+                                        label="Metadata Field"
+                                        help="Shows calls whose saved call details contain this key and value."
+                                        htmlFor="call-metadata-key"
+                                    >
+                                        <TextInput
+                                            id="call-metadata-key"
+                                            type="text"
+                                            value={filters.call_metadata_key}
+                                            onChange={e =>
+                                                updateFilters({ call_metadata_key: e.target.value })
+                                            }
+                                            placeholder="e.g. customer_tier"
+                                            className="mt-1 font-mono"
+                                        />
+                                    </Field>
+                                </div>
+                                <div>
+                                    <Field
+                                        label="Metadata Value (exact)"
+                                        help="Shows calls whose saved call details contain this key and value."
+                                        htmlFor="call-metadata-value"
+                                    >
+                                        <TextInput
+                                            id="call-metadata-value"
+                                            type="text"
+                                            value={filters.call_metadata_value}
+                                            onChange={e =>
+                                                updateFilters({
+                                                    call_metadata_value: e.target.value,
+                                                })
+                                            }
+                                            placeholder="Exact value"
+                                            className="mt-1"
+                                        />
+                                    </Field>
+                                    {(filters.call_metadata_key && !filters.call_metadata_value) ||
+                                    (!filters.call_metadata_key && filters.call_metadata_value) ? (
+                                        <div className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                                            Enter both fields to apply this filter.
+                                        </div>
+                                    ) : null}
+                                </div>
+                            </>
+                        )}
                     </div>
                 </div>
             )}
@@ -982,22 +1454,26 @@ return (
             {/* Error State */}
             {error && (
                 <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-4 text-destructive">
-                    {error} <button type="button" className="underline" onClick={fetchCalls}>Retry</button>
+                    {error}{' '}
+                    <button type="button" className="underline" onClick={fetchCalls}>
+                        Retry
+                    </button>
                 </div>
             )}
 
             {/* Loading State */}
-            {loading && <Skeleton label="Loading call history…"/>}
-            {statistics.error != null && <div role="alert">Could not refresh call statistics. <button className="underline" onClick={fetchStats}>Retry</button></div>}
+            {loading && <Skeleton label="Loading call history…" />}
 
             {/* Empty State */}
             {!loading && !error && calls.length === 0 && (
                 <EmptyState
                     icon={Phone}
                     title="No Calls Found"
-                    message={hasActiveFilters
-                        ? 'No calls match your filters. Try adjusting your search criteria.'
-                        : 'Call history will appear here once calls are made.'}
+                    message={
+                        hasActiveFilters
+                            ? 'No calls match your filters. Try adjusting your search criteria.'
+                            : 'Call history will appear here once calls are made.'
+                    }
                 />
             )}
 
@@ -1008,84 +1484,127 @@ return (
                         <table className="w-full min-w-[1000px]">
                             <thead className="bg-muted/50">
                                 <tr>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Caller</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Time</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Duration</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Provider / Pipeline</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Agent</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Outcome</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Turns</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Latency</th>
-                                    <th className="text-left px-4 py-3 text-sm font-medium">Barge-ins</th>
-                                    <th className="text-center px-4 py-3 text-sm font-medium w-20">Actions</th>
+                                    <th className="text-left px-4 py-3 text-sm font-medium">
+                                        Caller / time
+                                    </th>
+                                    <th className="text-left px-4 py-3 text-sm font-medium">
+                                        Agent
+                                    </th>
+                                    <th className="text-left px-4 py-3 text-sm font-medium">
+                                        Duration
+                                    </th>
+                                    <th className="text-left px-4 py-3 text-sm font-medium">
+                                        Outcome
+                                    </th>
+                                    <th className="text-left px-4 py-3 text-sm font-medium">
+                                        Review
+                                    </th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-border">
-                                {calls.map((call) => (
-	                                    <tr
-	                                        key={call.id}
-	                                        className="hover:bg-muted/30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-	                                        tabIndex={0}
-	                                        aria-label={`Open call details for ${call.caller_number || call.call_id}`}
-	                                        onClick={(event) => {
-	                                            event.currentTarget.focus();
-	                                            void openCallDetails(call);
-	                                        }}
-	                                        onKeyDown={(event) => {
-	                                            if (event.key !== 'Enter' && event.key !== ' ') return;
-	                                            event.preventDefault();
-	                                            void openCallDetails(call);
-	                                        }}
-	                                    >
+                                {calls.map(call => (
+                                    <tr
+                                        key={call.id}
+                                        className="hover:bg-muted/30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                        tabIndex={0}
+                                        aria-label={`Open call details for ${call.caller_number || call.call_id}`}
+                                        onClick={event => {
+                                            event.currentTarget.focus();
+                                            void openCallDetails(call);
+                                        }}
+                                        onKeyDown={event => {
+                                            if (
+                                                event.target !== event.currentTarget ||
+                                                (event.key !== 'Enter' && event.key !== ' ')
+                                            )
+                                                return;
+                                            event.preventDefault();
+                                            void openCallDetails(call);
+                                        }}
+                                    >
                                         <td className="px-4 py-3">
-                                            <div className="font-medium">{call.caller_number || 'Unknown'}</div>
+                                            <div className="font-medium">
+                                                {call.caller_number || 'Unknown'}
+                                            </div>
                                             {call.caller_name && (
-                                                <div className="text-sm text-muted-foreground">{call.caller_name}</div>
+                                                <div className="text-sm text-muted-foreground">
+                                                    {call.caller_name}
+                                                </div>
                                             )}
+                                            <div className="text-xs text-muted-foreground">
+                                                {formatDate(call.start_time)}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 text-sm">{formatDate(call.start_time)}</td>
-                                        <td className="px-4 py-3 text-sm tabular-nums">{formatDuration(call.duration_seconds)}</td>
-                                        <td className="px-4 py-3 text-sm">{call.pipeline_name || call.provider_name}</td>
                                         <td className="px-4 py-3">
                                             {call.context_name ? (
                                                 <div className="flex flex-col gap-1">
                                                     <span className="text-sm font-medium">
-                                                        {agentNames[call.context_name] || call.context_name}
+                                                        {agentNames[call.context_name] ||
+                                                            call.context_name}
                                                     </span>
                                                     <div className="flex items-center gap-2">
                                                         {agentNames[call.context_name] && (
-                                                            <span className="text-xs text-muted-foreground">{call.context_name}</span>
+                                                            <span className="text-xs text-muted-foreground">
+                                                                {call.context_name}
+                                                            </span>
                                                         )}
-                                                        <RoutingBadge method={call.routing_method} />
+                                                        <RoutingBadge
+                                                            method={call.routing_method}
+                                                        />
                                                     </div>
                                                 </div>
                                             ) : (
-                                                <span className="text-sm">{isSystemPhoneCall(call) ? systemPhoneLabel : '-'}</span>
+                                                <span className="text-sm">
+                                                    {isSystemPhoneCall(call)
+                                                        ? systemPhoneLabel
+                                                        : '-'}
+                                                </span>
                                             )}
+                                        </td>
+                                        <td className="px-4 py-3 text-sm tabular-nums">
+                                            {formatDuration(call.duration_seconds)}
                                         </td>
                                         <td className="px-4 py-3">
                                             <div className="flex items-center gap-2">
                                                 <OutcomeIcon outcome={call.outcome} />
-                                                <span className="text-sm capitalize">{outcomeLabel(call.outcome)}</span>
+                                                <span className="text-sm capitalize">
+                                                    {outcomeLabel(call.outcome)}
+                                                </span>
                                             </div>
                                         </td>
-                                        <td className="px-4 py-3 text-sm tabular-nums">{call.total_turns}</td>
-                                        <td className="px-4 py-3 text-sm tabular-nums">{(call.avg_turn_latency_ms / 1000).toFixed(1)}s</td>
-                                        <td className="px-4 py-3 text-sm tabular-nums">{call.barge_in_count}</td>
-                                        <td className="px-4 py-3 text-center w-20">
-                                            {isAdmin && (<>
-                                                <IconButton
-                                                    icon={pendingAction === call.id ? Loader2 : Trash2}
-                                                    disabled={!!pendingAction}
-                                                    aria-busy={pendingAction === call.id}
-                                                    variant="destructive"
-                                                    label="Delete"
-                                                    onClick={(e) => { e.stopPropagation(); handleDelete(call.id); }}
-                                                    className="p-2 hover:bg-destructive/10 rounded text-destructive"
-                                                    title="Delete"
-                                                    iconClassName={pendingAction === call.id ? 'animate-spin' : undefined}
+                                        <td className="px-4 py-3">
+                                            <div className="flex items-center gap-2">
+                                                {canContent &&
+                                                    (call.has_transcript || call.has_recording) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={event => {
+                                                                event.stopPropagation();
+                                                                void openCallDetails(
+                                                                    call,
+                                                                    'transcript'
+                                                                );
+                                                            }}
+                                                            className="text-sm text-primary hover:underline"
+                                                        >
+                                                            Transcript
+                                                        </button>
+                                                    )}
+                                                <button
+                                                    type="button"
+                                                    onClick={event => {
+                                                        event.stopPropagation();
+                                                        void openCallDetails(call);
+                                                    }}
+                                                    className="text-sm text-primary hover:underline"
+                                                >
+                                                    Details
+                                                </button>
+                                                <HelpTooltip
+                                                    content="Transcript shows what was said; Details shows what happened and why."
+                                                    ariaLabel="Review help"
                                                 />
-                                            </>)}
+                                            </div>
                                         </td>
                                     </tr>
                                 ))}
@@ -1096,7 +1615,8 @@ return (
                     {/* Pagination */}
                     <div className="flex items-center justify-between">
                         <div className="text-sm text-muted-foreground">
-                            Showing {((page - 1) * pageSize) + 1} to {Math.min(page * pageSize, total)} of {total} calls
+                            Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)}{' '}
+                            of {total}
                         </div>
                         <div className="flex items-center gap-2">
                             <IconButton
@@ -1137,32 +1657,16 @@ return (
                         {/* Modal Header */}
                         <div className="flex items-center justify-between p-4 border-b">
                             <div>
-                                <h2 id="call-details-title" className="text-xl font-bold">Call Details</h2>
+                                <h2 id="call-details-title" className="text-xl font-bold">
+                                    Call Details
+                                </h2>
                                 <p className="text-sm text-muted-foreground">{modalCall.call_id}</p>
                             </div>
                             <div className="flex items-center gap-2">
-                                {isAdmin && (<>
-                                    <button
-                                        onClick={() => openTroubleshoot(modalCall)}
-                                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3"
-                                        title="Open Logs filtered to this call"
-                                    >
-                                        Troubleshoot
-                                    </button>
-                                    <IconButton
-                                        icon={pendingAction === modalCall.id ? Loader2 : Trash2}
-                                        disabled={!!pendingAction}
-                                        aria-busy={pendingAction === modalCall.id}
-                                        iconClassName={`w-5 h-5 ${pendingAction === modalCall.id ? 'animate-spin' : ''}`}
-                                        variant="destructive"
-                                        label="Delete this call"
-                                        onClick={() => handleDelete(modalCall.id)}
-                                        className="p-2 hover:bg-destructive/10 rounded-lg text-destructive"
-                                        title="Delete this call"
-                                    />
-                                </>)}
                                 <button
-                                    onClick={() => { if (!isPending()) closeCallDetails(); }}
+                                    onClick={() => {
+                                        if (!isPending()) closeCallDetails();
+                                    }}
                                     disabled={!!pendingAction}
                                     className="p-2 hover:bg-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
                                     aria-label="Close call details"
@@ -1173,272 +1677,721 @@ return (
                             </div>
                         </div>
 
-                        {canContent && <CallRecordingPlayer key={modalCall.id} recordId={modalCall.id} />}
+                        <TabStrip
+                            label="Call sections"
+                            tabs={
+                                transcriptAvailable
+                                    ? [
+                                          { id: 'details', label: 'Details' },
+                                          { id: 'transcript', label: 'Transcript' },
+                                      ]
+                                    : [{ id: 'details', label: 'Details' }]
+                            }
+                        />
+                        <div hidden={activeTab !== 'transcript'}>
+                            {canContent && (
+                                <CallRecordingPlayer
+                                    key={modalCall.id}
+                                    recordId={modalCall.id}
+                                    onAvailabilityChange={setRecordingAvailable}
+                                    seekTo={recordingSeek}
+                                />
+                            )}
+                        </div>
 
                         {/* Modal Content */}
                         <div className="flex-1 overflow-y-auto p-4 space-y-6">
+                            {detailsQuery.error != null && (
+                                <p role="alert">
+                                    Could not load the call timeline.{' '}
+                                    <button
+                                        className="underline"
+                                        onClick={() => detailsQuery.refetch()}
+                                    >
+                                        Retry
+                                    </button>
+                                </p>
+                            )}
                             {selectedCallLoading && (
                                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                                     <RefreshCw className="w-4 h-4 animate-spin" />
                                     Loading full call details…
                                 </div>
                             )}
-                            <button type="button" className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent" onClick={() => openAskAva(modalCall.call_id)}>Explain this call</button>
-                            {!isAdmin && canContent && <ScopedCallLogs key={modalCall.call_id} callId={modalCall.call_id} />}
-                            <div key={modalCall.call_id} className="grid items-start gap-4 xl:grid-cols-2">
-                                <CallStages callId={modalCall.call_id} />
-                                <CallComparison callId={modalCall.call_id} />
-                            </div>
-                            {selectedCall && selectedCall.routing_method !== 'system_phone' && canContent && user && !user.is_recovery && (
-                                <CallNotesPanel key={selectedCall.id} recordId={selectedCall.id} />
-                            )}
-                            {/* Overview */}
-                            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-                                <div>
-                                    <div className="text-sm text-muted-foreground">Caller</div>
-                                    <div className="font-medium">{modalCall.caller_number || 'Unknown'}</div>
-                                    {modalCall.caller_name && (
-                                        <div className="text-sm">{modalCall.caller_name}</div>
-                                    )}
-                                </div>
-                                <div>
-                                    <div className="text-sm text-muted-foreground">Duration</div>
-                                    <div className="font-medium">{formatDuration(modalCall.duration_seconds)}</div>
-                                </div>
-                                <div>
-                                    <div className="text-sm text-muted-foreground">Outcome</div>
-                                    <div className="flex items-center gap-2">
-                                        <OutcomeIcon outcome={modalCall.outcome} />
-                                        <span className="font-medium capitalize">{outcomeLabel(modalCall.outcome)}</span>
-                                    </div>
-                                </div>
-                                <div>
-                                    <div className="text-sm text-muted-foreground">Turns</div>
-                                    <div className="font-medium">{modalCall.total_turns}</div>
-                                </div>
-                                <div>
-                                    <div className="text-sm text-muted-foreground">Avg Latency</div>
-                                    <div className="font-medium">{(modalCall.avg_turn_latency_ms / 1000).toFixed(2)}s</div>
-                                </div>
-                                {selectedCall?.max_turn_latency_ms != null && (
-                                    <div>
-                                        <div className="text-sm text-muted-foreground">Max Latency</div>
-                                        <div className="font-medium">{(selectedCall.max_turn_latency_ms / 1000).toFixed(2)}s</div>
-                                    </div>
+                            <div hidden={activeTab !== 'details'} className="space-y-6">
+                                {!isAdmin && canContent && (
+                                    <ScopedCallLogs
+                                        key={modalCall.call_id}
+                                        callId={modalCall.call_id}
+                                    />
                                 )}
-                                <div>
-                                    <div className="text-sm text-muted-foreground">Barge-ins</div>
-                                    <div className="font-medium">{modalCall.barge_in_count}</div>
+                                <div
+                                    key={modalCall.call_id}
+                                    className="grid items-start gap-4 xl:grid-cols-2"
+                                >
+                                    <CallStages callId={modalCall.call_id} />
+                                    <CallComparison callId={modalCall.call_id} />
                                 </div>
-                            </div>
-
-                            {/* Configuration */}
-                            <div>
-                                <h3 className="font-semibold mb-2">Configuration</h3>
-                                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                                {selectedCall &&
+                                    selectedCall.routing_method !== 'system_phone' &&
+                                    canContent &&
+                                    user &&
+                                    !user.is_recovery && (
+                                        <CallNotesPanel
+                                            key={selectedCall.id}
+                                            recordId={selectedCall.id}
+                                        />
+                                    )}
+                                {/* Overview */}
+                                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                                     <div>
-                                        <span className="text-muted-foreground">Provider:</span>{' '}
-                                        <span className="font-medium">{modalCall.provider_name}</span>
-                                    </div>
-                                    <div>
-                                        <span className="text-muted-foreground">Pipeline:</span>{' '}
-                                        <span className="font-medium">{modalCall.pipeline_name || '-'}</span>
-                                    </div>
-                                    <div>
-                                        <span className="text-muted-foreground">Agent:</span>{' '}
-                                        <span className="font-medium">
-                                            {modalCall.context_name
-                                                ? (agentNames[modalCall.context_name] || modalCall.context_name)
-                                                : (isSystemPhoneCall(modalCall) ? systemPhoneLabel : '-')}
-                                        </span>
-                                        {modalCall.context_name && agentNames[modalCall.context_name] && (
-                                            <span className="text-xs text-muted-foreground"> ({modalCall.context_name})</span>
-                                        )}
-                                        {modalCall.routing_method && !isSystemPhoneCall(modalCall) && (
-                                            <span className="ml-2"><RoutingBadge method={modalCall.routing_method} /></span>
+                                        <div className="text-sm text-muted-foreground">Caller</div>
+                                        <div className="font-medium">
+                                            {modalCall.caller_number || 'Unknown'}
+                                        </div>
+                                        {modalCall.caller_name && (
+                                            <div className="text-sm">{modalCall.caller_name}</div>
                                         )}
                                     </div>
-                                    {(modalCall.voice || modalCall.voice_source) && (
+                                    <div>
+                                        <div className="text-sm text-muted-foreground">
+                                            Duration
+                                        </div>
+                                        <div className="font-medium">
+                                            {formatDuration(modalCall.duration_seconds)}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div className="text-sm text-muted-foreground">Outcome</div>
+                                        <div className="flex items-center gap-2">
+                                            <OutcomeIcon outcome={modalCall.outcome} />
+                                            <span className="font-medium capitalize">
+                                                {outcomeLabel(modalCall.outcome)}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div className="text-sm text-muted-foreground">Turns</div>
+                                        <div className="font-medium">{modalCall.total_turns}</div>
+                                    </div>
+                                    <div>
+                                        <div className="text-sm text-muted-foreground">
+                                            Median latency{' '}
+                                            <HelpTooltip
+                                                content="Typical time from the caller stopping to AVA's first reply. Half of replies are faster."
+                                                ariaLabel="Call median latency help"
+                                            />
+                                        </div>
+                                        <div className="font-medium">
+                                            {callDetails?.median_latency_ms == null
+                                                ? 'Unavailable'
+                                                : (callDetails.median_latency_ms / 1000).toFixed(
+                                                      2
+                                                  ) + 's'}
+                                        </div>
+                                    </div>
+                                    {selectedCall?.max_turn_latency_ms != null && (
                                         <div>
-                                            <span className="text-muted-foreground">Voice:</span>{' '}
-                                            <span className="font-medium">{modalCall.voice || 'provider default'}</span>
-                                            {modalCall.voice_source && (
-                                                <span className="text-xs text-muted-foreground">
-                                                    {' '}({modalCall.voice_source === 'provider-default' ? 'provider default' : `from ${modalCall.voice_source}`})
-                                                </span>
-                                            )}
+                                            <div className="text-sm text-muted-foreground">
+                                                Max Latency
+                                            </div>
+                                            <div className="font-medium">
+                                                {(selectedCall.max_turn_latency_ms / 1000).toFixed(
+                                                    2
+                                                )}
+                                                s
+                                            </div>
                                         </div>
                                     )}
                                     <div>
-                                        <span className="text-muted-foreground">Audio:</span>{' '}
-                                        <span className="font-medium">{selectedCall?.caller_audio_format || '-'}</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {selectedCall?.external_platform && (
-                                <div>
-                                    <h3 className="font-semibold mb-2">External dialer</h3>
-                                    <div className="rounded-lg border border-border bg-card p-4">
-                                        <div className="grid gap-3 text-sm md:grid-cols-3 lg:grid-cols-6">
-                                            <div><div className="text-xs text-muted-foreground">Platform</div><div className="font-medium uppercase">{selectedCall.external_platform}</div></div>
-                                            <div><div className="text-xs text-muted-foreground">Call ID</div><div className="break-all font-mono text-xs">{selectedCall.external_call_id || '-'}</div></div>
-                                            <div><div className="text-xs text-muted-foreground">Direction</div><div className="font-medium capitalize">{selectedCall.external_direction || '-'}</div></div>
-                                            <div><div className="text-xs text-muted-foreground">Remote Agent</div><div className="font-mono">{selectedCall.external_metadata?.session?.agent_user || '-'}</div></div>
-                                            <div><div className="text-xs text-muted-foreground">Mapping</div><div className="font-medium">{selectedCall.external_metadata?.mapping_name || selectedCall.external_metadata?.mapping_id || '-'}</div></div>
-                                            <div><div className="text-xs text-muted-foreground">Disposition</div><div className="font-mono">{selectedCall.external_disposition || selectedCall.external_metadata?.requested_disposition || '-'}</div>{!selectedCall.external_disposition && selectedCall.external_metadata?.requested_disposition && <div className="text-[11px] text-amber-500">requested, not confirmed</div>}</div>
+                                        <div className="text-sm text-muted-foreground">
+                                            Barge-ins
                                         </div>
-                                        <div className="mt-3 text-xs text-muted-foreground">
-                                            Dialer lifecycle: {selectedCall.external_metadata?.finalized ? 'finalized' : 'not confirmed'} · API events: {selectedCall.external_metadata?.events?.length || 0}
-                                        </div>
-                                        {(selectedCall.external_metadata?.events?.length || 0) > 0 && (
-                                            <details className="mt-3 rounded-md border border-border bg-muted/20 p-3">
-                                                <summary className="cursor-pointer text-xs font-medium">VICIdial API evidence</summary>
-                                                <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
-                                                    {JSON.stringify(selectedCall.external_metadata?.events, null, 2)}
-                                                </pre>
-                                            </details>
-                                        )}
-                                    </div>
-                                </div>
-                            )}
-
-                            {selectedCall?.diagnostics_snapshot?.conversation_completion?.next_step && <section className="rounded-lg border border-border p-4 mb-4" aria-label="Conversation completion result">
-                                <h3 className="font-semibold">Conversation completion</h3>
-                                <p>Requested: {selectedCall.diagnostics_snapshot.conversation_completion.requested_next_step || 'default'} · Resolved: {selectedCall.diagnostics_snapshot.conversation_completion.next_step} · Result: {selectedCall.diagnostics_snapshot.conversation_completion.result || 'pending'}</p>
-                                <p className="text-xs text-muted-foreground">Farewell audio drained: {selectedCall.diagnostics_snapshot.conversation_completion.audio_drained ? 'yes' : 'not confirmed'}</p>
-                            </section>}
-                            {selectedCall && Object.keys(selectedCall.call_metadata || {}).length > 0 && (
-                                <div>
-                                    <h3 className="font-semibold mb-2">Call Metadata</h3>
-                                    <div className="rounded-lg border border-border bg-card p-4">
-                                        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                                            {Object.entries(selectedCall.call_metadata).map(([key, value]) => {
-                                                const update = (selectedCall.call_metadata_updates || [])
-                                                    .filter(item => item.field === key)
-                                                    .slice(-1)[0];
-                                                return (
-                                                    <div key={key} className="rounded-md bg-muted/30 p-3">
-                                                        <div className="flex items-center justify-between gap-2">
-                                                            <span className="font-mono text-xs text-muted-foreground">{key}</span>
-                                                            <span className={`rounded px-1.5 py-0.5 text-[10px] ${
-                                                                update
-                                                                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                                                                    : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                                            }`}>
-                                                                {update ? 'Updated during call' : 'Pre-call'}
-                                                            </span>
-                                                        </div>
-                                                        <div className="mt-1 break-words text-sm">{String(value)}</div>
-                                                        {update?.updated_at && (
-                                                            <div className="mt-1 text-[11px] text-muted-foreground">
-                                                                {formatDate(update.updated_at)}
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })}
+                                        <div className="font-medium">
+                                            {modalCall.barge_in_count}
                                         </div>
                                     </div>
                                 </div>
-                            )}
 
-                            {/* Transcript */}
-                            {canContent && (<>
-                                <div>
-                                    <h3 className="font-semibold mb-2">Conversation ({selectedCall?.conversation_history.length || 0} messages)</h3>
-                                    {!selectedCall ? (
-                                        <div className="bg-muted/30 rounded-lg p-4 text-sm text-muted-foreground">
-                                            Load the call to view the transcript
-                                        </div>
-                                    ) : (
-                                        <div className="bg-muted/30 rounded-lg p-4 max-h-64 overflow-y-auto space-y-3">
-                                            {selectedCall.conversation_history.length === 0 ? (
-                                                <p className="text-muted-foreground text-sm">No conversation recorded</p>
-                                            ) : (
-                                                selectedCall.conversation_history.map((msg, i) => (
-                                                    <div key={i} className={`flex ${msg.role === 'assistant' ? 'justify-start' : 'justify-end'}`}>
-                                                        <div className={`max-w-[80%] rounded-lg px-3 py-2 ${
-                                                            msg.role === 'assistant'
-                                                                ? 'bg-primary/10 text-foreground'
-                                                                : 'bg-muted text-foreground'
-                                                        }`}>
-                                                            <div className="text-xs text-muted-foreground mb-1 capitalize">{msg.role}</div>
-                                                            <div className="text-sm">{msg.content}</div>
-                                                            {msg.timestamp && (
-                                                                <div className="text-xs text-muted-foreground mt-1">
-                                                                    {(() => {
-                                                                        const raw = msg.timestamp!;
-                                                                        const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN);
-                                                                        const ms = !isNaN(n) && n < 1e12 ? n * 1000 : (!isNaN(n) ? n : raw);
-                                                                        return new Date(ms).toLocaleTimeString();
-                                                                    })()}
-                                                                </div>
+                                {callDetails && (
+                                    <section aria-label="Call outcome reason">
+                                        <h3 className="font-semibold">Outcome reason</h3>
+                                        <p className="text-sm">
+                                            {callDetails.outcome_reason || 'No reason recorded'}
+                                        </p>
+                                    </section>
+                                )}
+                                {callDetails && (
+                                    <section aria-label="What happened">
+                                        <h3 className="font-semibold mb-2">What happened</h3>
+                                        <div className="space-y-2">
+                                            {callDetails.timeline.map((event, index) => (
+                                                <details
+                                                    key={index}
+                                                    className="rounded-lg border p-3"
+                                                >
+                                                    <summary className="cursor-pointer text-sm">
+                                                        {event.tool?.name || event.label}{' '}
+                                                        {event.tool?.argument}{' '}
+                                                        <span className="rounded bg-muted px-2 py-0.5 text-xs">
+                                                            {event.status}
+                                                        </span>{' '}
+                                                        {event.duration_ms != null &&
+                                                            `${event.duration_ms}ms`}
+                                                        <HelpTooltip
+                                                            content="A tool AVA used. Expand it to see what was sent and what came back."
+                                                            ariaLabel={`${event.label} timeline help`}
+                                                        />
+                                                    </summary>
+                                                    {event.tool && (
+                                                        <div className="mt-2 space-y-2 text-xs">
+                                                            <p>Sent</p>
+                                                            <pre className="overflow-auto whitespace-pre-wrap">
+                                                                {JSON.stringify(
+                                                                    event.tool.request,
+                                                                    null,
+                                                                    2
+                                                                )}
+                                                            </pre>
+                                                            <p>Returned</p>
+                                                            <pre className="overflow-auto whitespace-pre-wrap">
+                                                                {JSON.stringify(
+                                                                    event.tool.response,
+                                                                    null,
+                                                                    2
+                                                                )}
+                                                            </pre>
+                                                            {event.tool.error != null && (
+                                                                <>
+                                                                    <p>Error</p>
+                                                                    <pre className="overflow-auto whitespace-pre-wrap">
+                                                                        {JSON.stringify(
+                                                                            event.tool.error,
+                                                                            null,
+                                                                            2
+                                                                        )}
+                                                                    </pre>
+                                                                </>
                                                             )}
                                                         </div>
+                                                    )}
+                                                </details>
+                                            ))}
+                                        </div>
+                                    </section>
+                                )}
+                                {/* Configuration */}
+                                <div>
+                                    <h3 className="font-semibold mb-2">Configuration</h3>
+                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                                        <div>
+                                            <span className="text-muted-foreground">Provider:</span>{' '}
+                                            <span className="font-medium">
+                                                {modalCall.provider_name}
+                                            </span>
+                                        </div>
+                                        <div>
+                                            <span className="text-muted-foreground">Pipeline:</span>{' '}
+                                            <span className="font-medium">
+                                                {modalCall.pipeline_name || '-'}
+                                            </span>
+                                        </div>
+                                        <div>
+                                            <span className="text-muted-foreground">Agent:</span>{' '}
+                                            <span className="font-medium">
+                                                {modalCall.context_name
+                                                    ? agentNames[modalCall.context_name] ||
+                                                      modalCall.context_name
+                                                    : isSystemPhoneCall(modalCall)
+                                                      ? systemPhoneLabel
+                                                      : '-'}
+                                            </span>
+                                            {modalCall.context_name &&
+                                                agentNames[modalCall.context_name] && (
+                                                    <span className="text-xs text-muted-foreground">
+                                                        {' '}
+                                                        ({modalCall.context_name})
+                                                    </span>
+                                                )}
+                                            {modalCall.routing_method &&
+                                                !isSystemPhoneCall(modalCall) && (
+                                                    <span className="ml-2">
+                                                        <RoutingBadge
+                                                            method={modalCall.routing_method}
+                                                        />
+                                                    </span>
+                                                )}
+                                        </div>
+                                        {(modalCall.voice || modalCall.voice_source) && (
+                                            <div>
+                                                <span className="text-muted-foreground">
+                                                    Voice:
+                                                </span>{' '}
+                                                <span className="font-medium">
+                                                    {modalCall.voice || 'provider default'}
+                                                </span>
+                                                {modalCall.voice_source && (
+                                                    <span className="text-xs text-muted-foreground">
+                                                        {' '}
+                                                        (
+                                                        {modalCall.voice_source ===
+                                                        'provider-default'
+                                                            ? 'provider default'
+                                                            : `from ${modalCall.voice_source}`}
+                                                        )
+                                                    </span>
+                                                )}
+                                            </div>
+                                        )}
+                                        <div>
+                                            <span className="text-muted-foreground">Audio:</span>{' '}
+                                            <span className="font-medium">
+                                                {selectedCall?.caller_audio_format || '-'}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {selectedCall?.external_platform && (
+                                    <div>
+                                        <h3 className="font-semibold mb-2">External dialer</h3>
+                                        <div className="rounded-lg border border-border bg-card p-4">
+                                            <div className="grid gap-3 text-sm md:grid-cols-3 lg:grid-cols-6">
+                                                <div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        Platform
                                                     </div>
-                                                ))
+                                                    <div className="font-medium uppercase">
+                                                        {selectedCall.external_platform}
+                                                    </div>
+                                                </div>
+                                                <div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        Call ID
+                                                    </div>
+                                                    <div className="break-all font-mono text-xs">
+                                                        {selectedCall.external_call_id || '-'}
+                                                    </div>
+                                                </div>
+                                                <div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        Direction
+                                                    </div>
+                                                    <div className="font-medium capitalize">
+                                                        {selectedCall.external_direction || '-'}
+                                                    </div>
+                                                </div>
+                                                <div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        Remote Agent
+                                                    </div>
+                                                    <div className="font-mono">
+                                                        {selectedCall.external_metadata?.session
+                                                            ?.agent_user || '-'}
+                                                    </div>
+                                                </div>
+                                                <div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        Mapping
+                                                    </div>
+                                                    <div className="font-medium">
+                                                        {selectedCall.external_metadata
+                                                            ?.mapping_name ||
+                                                            selectedCall.external_metadata
+                                                                ?.mapping_id ||
+                                                            '-'}
+                                                    </div>
+                                                </div>
+                                                <div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        Disposition
+                                                    </div>
+                                                    <div className="font-mono">
+                                                        {selectedCall.external_disposition ||
+                                                            selectedCall.external_metadata
+                                                                ?.requested_disposition ||
+                                                            '-'}
+                                                    </div>
+                                                    {!selectedCall.external_disposition &&
+                                                        selectedCall.external_metadata
+                                                            ?.requested_disposition && (
+                                                            <div className="text-[11px] text-amber-500">
+                                                                requested, not confirmed
+                                                            </div>
+                                                        )}
+                                                </div>
+                                            </div>
+                                            <div className="mt-3 text-xs text-muted-foreground">
+                                                Dialer lifecycle:{' '}
+                                                {selectedCall.external_metadata?.finalized
+                                                    ? 'finalized'
+                                                    : 'not confirmed'}{' '}
+                                                · API events:{' '}
+                                                {selectedCall.external_metadata?.events?.length ||
+                                                    0}
+                                            </div>
+                                            {(selectedCall.external_metadata?.events?.length || 0) >
+                                                0 && (
+                                                <details className="mt-3 rounded-md border border-border bg-muted/20 p-3">
+                                                    <summary className="cursor-pointer text-xs font-medium">
+                                                        VICIdial API evidence
+                                                    </summary>
+                                                    <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
+                                                        {JSON.stringify(
+                                                            selectedCall.external_metadata?.events,
+                                                            null,
+                                                            2
+                                                        )}
+                                                    </pre>
+                                                </details>
                                             )}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {selectedCall?.diagnostics_snapshot?.conversation_completion
+                                    ?.next_step && (
+                                    <section
+                                        className="rounded-lg border border-border p-4 mb-4"
+                                        aria-label="Conversation completion result"
+                                    >
+                                        <h3 className="font-semibold">Conversation completion</h3>
+                                        <p>
+                                            Requested:{' '}
+                                            {selectedCall.diagnostics_snapshot
+                                                .conversation_completion.requested_next_step ||
+                                                'default'}{' '}
+                                            · Resolved:{' '}
+                                            {
+                                                selectedCall.diagnostics_snapshot
+                                                    .conversation_completion.next_step
+                                            }{' '}
+                                            · Result:{' '}
+                                            {selectedCall.diagnostics_snapshot
+                                                .conversation_completion.result || 'pending'}
+                                        </p>
+                                        <p className="text-xs text-muted-foreground">
+                                            Farewell audio drained:{' '}
+                                            {selectedCall.diagnostics_snapshot
+                                                .conversation_completion.audio_drained
+                                                ? 'yes'
+                                                : 'not confirmed'}
+                                        </p>
+                                    </section>
+                                )}
+                                {selectedCall &&
+                                    Object.keys(selectedCall.call_metadata || {}).length > 0 && (
+                                        <div>
+                                            <h3 className="font-semibold mb-2">Call Metadata</h3>
+                                            <div className="rounded-lg border border-border bg-card p-4">
+                                                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                                                    {Object.entries(selectedCall.call_metadata).map(
+                                                        ([key, value]) => {
+                                                            const update = (
+                                                                selectedCall.call_metadata_updates ||
+                                                                []
+                                                            )
+                                                                .filter(item => item.field === key)
+                                                                .slice(-1)[0];
+                                                            return (
+                                                                <div
+                                                                    key={key}
+                                                                    className="rounded-md bg-muted/30 p-3"
+                                                                >
+                                                                    <div className="flex items-center justify-between gap-2">
+                                                                        <span className="font-mono text-xs text-muted-foreground">
+                                                                            {key}
+                                                                        </span>
+                                                                        <span
+                                                                            className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                                                                update
+                                                                                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                                                                                    : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                            }`}
+                                                                        >
+                                                                            {update
+                                                                                ? 'Updated during call'
+                                                                                : 'Pre-call'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="mt-1 break-words text-sm">
+                                                                        {String(value)}
+                                                                    </div>
+                                                                    {update?.updated_at && (
+                                                                        <div className="mt-1 text-[11px] text-muted-foreground">
+                                                                            {formatDate(
+                                                                                update.updated_at
+                                                                            )}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        }
+                                                    )}
+                                                </div>
+                                            </div>
                                         </div>
                                     )}
-                                </div>
-                            </>)}
-                            {/* Tool Executions — unified section grouping all phases */}
-                            {selectedCall && (() => {
-                                const preCall = selectedCall.pre_call_tool_calls || [];
-                                const inCall = selectedCall.tool_calls || [];
-                                const postCall = selectedCall.post_call_tool_calls || [];
-                                const total = preCall.length + inCall.length + postCall.length;
-                                if (total === 0) return null;
-                                const hasPending = postCall.some((t) => t?.status === 'pending') ||
-                                                   preCall.some((t) => t?.status === 'pending');
-                                return (
+                            </div>
+                            {/* Transcript */}
+                            {canContent && activeTab === 'transcript' && (
+                                <>
                                     <div>
-                                        <div className="flex items-center justify-between mb-2">
-                                            <h3 className="font-semibold">Tool Executions ({total})</h3>
-                                            {hasPending && selectedCall && (
-                                                <button
-                                                    type="button"
-                                                    onClick={async () => {
-                                                        try {
-                                                            const res = await axios.get(`/api/calls/${selectedCall.id}`);
-                                                            setSelectedCall(res.data);
-                                                        } catch (err) {
-                                                            console.error('Failed to refresh call details:', err);
-                                                        }
-                                                    }}
-                                                    className="text-xs px-2 py-1 rounded bg-muted hover:bg-muted/80 text-muted-foreground"
-                                                    title="Refresh — some tools are still running"
-                                                >
-                                                    Refresh
-                                                </button>
-                                            )}
-                                        </div>
-                                        <div className="space-y-4">
-                                            {preCall.length > 0 && (
-                                                <PhaseToolGroup phase="pre_call" entries={preCall} />
-                                            )}
-                                            {inCall.length > 0 && (
-                                                <InCallToolGroup entries={inCall as any} />
-                                            )}
-                                            {postCall.length > 0 && (
-                                                <PhaseToolGroup phase="post_call" entries={postCall} />
-                                            )}
-                                        </div>
+                                        <h3 className="font-semibold mb-2">
+                                            Conversation (
+                                            {selectedCall?.conversation_history.length || 0}{' '}
+                                            messages)
+                                        </h3>
+                                        {!selectedCall ? (
+                                            <div className="bg-muted/30 rounded-lg p-4 text-sm text-muted-foreground">
+                                                Load the call to view the transcript
+                                            </div>
+                                        ) : (
+                                            <div className="bg-muted/30 rounded-lg p-4 max-h-64 overflow-y-auto space-y-3">
+                                                {selectedCall.conversation_history.length === 0 ? (
+                                                    <p className="text-muted-foreground text-sm">
+                                                        No conversation recorded
+                                                    </p>
+                                                ) : (
+                                                    selectedCall.conversation_history.map(
+                                                        (msg, i) => (
+                                                            <div
+                                                                key={i}
+                                                                className={`flex ${msg.role === 'assistant' ? 'justify-start' : 'justify-end'}`}
+                                                            >
+                                                                <div
+                                                                    className={`max-w-[80%] rounded-lg px-3 py-2 ${
+                                                                        msg.role === 'assistant'
+                                                                            ? 'bg-primary/10 text-foreground'
+                                                                            : 'bg-muted text-foreground'
+                                                                    }`}
+                                                                >
+                                                                    <div className="text-xs text-muted-foreground mb-1 capitalize">
+                                                                        {msg.role}
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="text-left text-sm hover:underline"
+                                                                        disabled={
+                                                                            !recordingAvailable ||
+                                                                            (msg.timestamp ==
+                                                                                null &&
+                                                                                msg.at_ms == null)
+                                                                        }
+                                                                        onClick={() => {
+                                                                            if (
+                                                                                msg.at_ms != null &&
+                                                                                Number.isFinite(
+                                                                                    msg.at_ms
+                                                                                )
+                                                                            ) {
+                                                                                setRecordingSeek({
+                                                                                    seconds:
+                                                                                        Math.max(
+                                                                                            0,
+                                                                                            msg.at_ms /
+                                                                                                1000
+                                                                                        ),
+                                                                                    requestId:
+                                                                                        Date.now(),
+                                                                                });
+                                                                                return;
+                                                                            }
+                                                                            const raw =
+                                                                                msg.timestamp!;
+                                                                            const numeric =
+                                                                                Number(raw);
+                                                                            const at =
+                                                                                Number.isFinite(
+                                                                                    numeric
+                                                                                )
+                                                                                    ? numeric < 1e12
+                                                                                        ? numeric *
+                                                                                          1000
+                                                                                        : numeric
+                                                                                    : Date.parse(
+                                                                                          String(
+                                                                                              raw
+                                                                                          )
+                                                                                      );
+                                                                            const start =
+                                                                                Date.parse(
+                                                                                    modalCall.start_time ||
+                                                                                        ''
+                                                                                );
+                                                                            if (
+                                                                                Number.isFinite(
+                                                                                    at
+                                                                                ) &&
+                                                                                Number.isFinite(
+                                                                                    start
+                                                                                )
+                                                                            )
+                                                                                setRecordingSeek({
+                                                                                    seconds:
+                                                                                        Math.max(
+                                                                                            0,
+                                                                                            (at -
+                                                                                                start) /
+                                                                                                1000
+                                                                                        ),
+                                                                                    requestId:
+                                                                                        Date.now(),
+                                                                                });
+                                                                        }}
+                                                                    >
+                                                                        {msg.content}
+                                                                    </button>
+                                                                    {msg.timestamp && (
+                                                                        <div className="text-xs text-muted-foreground mt-1">
+                                                                            {(() => {
+                                                                                const raw =
+                                                                                    msg.timestamp!;
+                                                                                const n =
+                                                                                    typeof raw ===
+                                                                                    'number'
+                                                                                        ? raw
+                                                                                        : typeof raw ===
+                                                                                                'string' &&
+                                                                                            /^\d+(\.\d+)?$/.test(
+                                                                                                raw
+                                                                                            )
+                                                                                          ? Number(
+                                                                                                raw
+                                                                                            )
+                                                                                          : NaN;
+                                                                                const ms =
+                                                                                    !isNaN(n) &&
+                                                                                    n < 1e12
+                                                                                        ? n * 1000
+                                                                                        : !isNaN(n)
+                                                                                          ? n
+                                                                                          : raw;
+                                                                                return new Date(
+                                                                                    ms
+                                                                                ).toLocaleTimeString();
+                                                                            })()}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        )
+                                                    )
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
-                                );
-                            })()}
-
-                            {/* Error Message */}
-                            {modalCall.error_message && (
-                                <div>
-                                    <h3 className="font-semibold mb-2 text-destructive">Error</h3>
-                                    <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-3 text-sm">
-                                        {modalCall.error_message}
-                                    </div>
-                                </div>
+                                </>
                             )}
+                            <div hidden={activeTab !== 'details'} className="space-y-6">
+                                {/* Tool Executions — unified section grouping all phases */}
+                                {selectedCall &&
+                                    (() => {
+                                        const preCall = selectedCall.pre_call_tool_calls || [];
+                                        const inCall = selectedCall.tool_calls || [];
+                                        const postCall = selectedCall.post_call_tool_calls || [];
+                                        const total =
+                                            preCall.length + inCall.length + postCall.length;
+                                        if (total === 0) return null;
+                                        const hasPending =
+                                            postCall.some(t => t?.status === 'pending') ||
+                                            preCall.some(t => t?.status === 'pending');
+                                        return (
+                                            <div>
+                                                <div className="flex items-center justify-between mb-2">
+                                                    <h3 className="font-semibold">
+                                                        Tool Executions ({total})
+                                                    </h3>
+                                                    {hasPending && selectedCall && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={async () => {
+                                                                try {
+                                                                    const res = await axios.get(
+                                                                        `/api/calls/${selectedCall.id}`
+                                                                    );
+                                                                    setSelectedCall(res.data);
+                                                                } catch (err) {
+                                                                    console.error(
+                                                                        'Failed to refresh call details:',
+                                                                        err
+                                                                    );
+                                                                }
+                                                            }}
+                                                            className="text-xs px-2 py-1 rounded bg-muted hover:bg-muted/80 text-muted-foreground"
+                                                            title="Refresh — some tools are still running"
+                                                        >
+                                                            Refresh
+                                                        </button>
+                                                    )}
+                                                </div>
+                                                <div className="space-y-4">
+                                                    {preCall.length > 0 && (
+                                                        <PhaseToolGroup
+                                                            phase="pre_call"
+                                                            entries={preCall}
+                                                        />
+                                                    )}
+                                                    {inCall.length > 0 && (
+                                                        <InCallToolGroup entries={inCall as any} />
+                                                    )}
+                                                    {postCall.length > 0 && (
+                                                        <PhaseToolGroup
+                                                            phase="post_call"
+                                                            entries={postCall}
+                                                        />
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
+
+                                {/* Error Message */}
+                                {modalCall.error_message && (
+                                    <div>
+                                        <h3 className="font-semibold mb-2 text-destructive">
+                                            Error
+                                        </h3>
+                                        <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-3 text-sm">
+                                            {modalCall.error_message}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
                         </div>
+                        <footer className="flex flex-wrap items-center gap-3 border-t p-4">
+                            <button
+                                type="button"
+                                className="text-sm text-primary hover:underline"
+                                onClick={() => openAskAva(modalCall.call_id)}
+                            >
+                                Explain this call
+                            </button>
+                            {isAdmin && (
+                                <>
+                                    <button
+                                        onClick={() => openTroubleshoot(modalCall)}
+                                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3"
+                                        title="Open Logs filtered to this call"
+                                    >
+                                        Open logs for this call
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label="Delete this call"
+                                        disabled={!!pendingAction}
+                                        aria-busy={pendingAction === modalCall.id}
+                                        onClick={() => handleDelete(modalCall.id)}
+                                        className="ml-auto inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-destructive disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                        {pendingAction === modalCall.id && (
+                                            <Loader2 className="h-4 w-4 animate-spin" />
+                                        )}
+                                        Delete this call…
+                                    </button>
+                                </>
+                            )}
+                        </footer>
                     </div>
                 </div>
             )}
