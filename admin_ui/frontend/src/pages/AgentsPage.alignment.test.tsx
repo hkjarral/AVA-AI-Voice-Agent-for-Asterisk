@@ -144,3 +144,14 @@ it('does not present unknown attention as healthy or show unverified rows', asyn
     expect(screen.queryByRole('article', { name: 'Ready agent' })).toBeNull();
     expect(screen.queryByText(/0 need attention/)).toBeNull();
 });
+
+it('keeps search, constrained filters, view controls and count in a single desktop toolbar row',async()=>{
+    view();await screen.findByRole('article',{name:'Ready agent'});
+    const toolbar=screen.getByRole('group',{name:'Agent filters and view'});
+    expect(toolbar).toHaveClass('lg:flex-nowrap');
+    expect(screen.getByLabelText('Filter by status')).toHaveClass('lg:w-44');
+    expect(screen.getByLabelText('Filter by engine')).toHaveClass('lg:w-52');
+    expect(toolbar).toContainElement(screen.getByLabelText('Search agents'));
+    expect(toolbar).toContainElement(screen.getByRole('group',{name:'Agent view'}));
+    expect(toolbar).toHaveTextContent('3 of 3 agents');
+});

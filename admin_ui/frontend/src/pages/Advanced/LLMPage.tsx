@@ -3,7 +3,7 @@ import HelpTooltip from '../../components/ui/HelpTooltip';
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { InheritedField, SetPerAgentNotice, omitUnusedText, useTextOwnership } from '@/components/config/SetPerAgentNotice';
 import { envString, envStrings, isSecretMarker, type EnvValue } from '../../utils/envValue';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import yaml from 'js-yaml';
@@ -41,6 +41,10 @@ const CHAT_FORMAT_OPTIONS = [
     { value: 'gemma', label: 'Gemma (Google Gemma 2)' },
     { value: 'functionary-v2', label: 'Functionary v2 (tool-calling tuned)' },
 ];
+
+function FallbackTextField({always,name,children}: {always:boolean;name:string;children:ReactNode}) {
+    return always ? <>{children}</> : <InheritedField name={name}>{children}</InheritedField>;
+}
 
 // Runtime remains an alias for existing callers; Models hosts the local scope.
 const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'local' | 'runtime'; agentCount?: number}) => {
@@ -120,7 +124,7 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
 
     async function saveSettings(draft:Draft): Promise<SaveResult> {
         const sanitized = sanitizeConfigForSave(draft.config);
-        const payload = omitUnusedText(sanitized,report);
+        const payload = scope === 'defaults' ? sanitized : omitUnusedText(sanitized,report);
         if (scope === 'defaults') {
             const result = await writePart('yaml', {content:yaml.dump(payload), ...(payload !== sanitized && {preserve_agent_text:true})});
             written.current = {};
@@ -272,16 +276,16 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
-                        <SetPerAgentNotice prefix="llm" existing report={report}>
-                        <InheritedField name="initial_greeting"><FormInput
+                        <SetPerAgentNotice prefix="llm" existing report={scope === 'defaults' ? undefined : report}>
+                        <FallbackTextField always={scope === 'defaults'} name="initial_greeting"><FormInput
                             label={scope === 'defaults' ? 'Initial greeting (fallback)' : 'Initial Greeting'}
                             value={llmConfig.initial_greeting || ''}
                             onChange={(e) => updateLLMConfig('initial_greeting', e.target.value)}
                             placeholder="Hello, how can I help you today?"
                             tooltip="The first message spoken by the AI when the call starts."
-                        /></InheritedField>
-                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? `Used by ${report.usage['llm.initial_greeting']?.length ?? 0} of ${agentCount ?? '—'} agents that have no greeting of their own.` : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own greeting speak this one."/></div>}
-                        <InheritedField name="prompt"><div className="space-y-2">
+                        /></FallbackTextField>
+                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? <>Used by {report.usage['llm.initial_greeting']?.length ?? 0} of {agentCount ?? '—'} agents that have no greeting of their own. {(report.usage['llm.initial_greeting'] || []).map((agent,index)=><span key={agent.slug}>{index > 0 && ', '}<Link className="text-brand-text underline" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit?section=conversation'}>{agent.display_name}</Link></span>)}</> : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own greeting speak this one."/></div>}
+                        <FallbackTextField always={scope === 'defaults'} name="prompt"><div className="space-y-2">
                             <Field label={scope === 'defaults' ? 'System prompt (fallback)' : 'System Prompt'} help={
                                         <>
                                             <strong>System Prompt</strong> — core instructions defining the AI's persona, role, and behavior. Sent as the <code>system</code> message at the start of every conversation.
@@ -301,8 +305,8 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
                             <p className="text-xs text-muted-foreground">
                                 The core personality and instructions for the AI.
                             </p>
-                        </div></InheritedField>
-                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? `Used by ${report.usage['llm.prompt']?.length ?? 0} of ${agentCount ?? '—'} agents that have no prompt of their own.` : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own prompt use this one."/></div>}
+                        </div></FallbackTextField>
+                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? <>Used by {report.usage['llm.prompt']?.length ?? 0} of {agentCount ?? '—'} agents that have no prompt of their own. {(report.usage['llm.prompt'] || []).map((agent,index)=><span key={agent.slug}>{index > 0 && ', '}<Link className="text-brand-text underline" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit?section=conversation'}>{agent.display_name}</Link></span>)}</> : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own prompt use this one."/></div>}
                         </SetPerAgentNotice>
                     </div>
                 </ConfigCard>

@@ -73,3 +73,26 @@ it('retains a failed Defaults draft for retry without an environment save',async
     expect(vi.mocked(axios.post).mock.calls.every(([url])=>url==='/api/config/yaml')).toBe(true);
     expect(vi.mocked(axios.get).mock.calls.some(([url])=>url==='/api/config/env')).toBe(false);
 });
+
+it.each([0,1])('keeps both fallback fields editable with %i inheriting agents and one usage line each',async count=>{
+    const users=count?[{slug:'desk',display_name:'Front desk'}]:[];
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url.includes('deprecations')?{
+        deprecations:count?[]:['llm.initial_greeting','llm.prompt'],unmanaged_routes:false,agent_text:{},usage:{'llm.initial_greeting':users,'llm.prompt':users},
+    }:{content:'llm:\n  initial_greeting: Hello\n  prompt: Be useful\nother: keep\n'}}));
+    const agents=Array.from({length:13},(_,index)=>({slug:'agent-'+index,display_name:'Agent '+index,provider:'local',prompt:'',is_active:1,is_default:0,is_operator_managed:1}));
+    render(<MemoryRouter><AgentDefaults agents={agents}/></MemoryRouter>);
+    const greeting=await screen.findByLabelText('Initial greeting (fallback)');
+    const prompt=screen.getByLabelText('System prompt (fallback)');
+    await waitFor(()=>expect(screen.getAllByText(new RegExp(`Used by ${count} of 13 agents`))).toHaveLength(2));
+    expect(greeting).toBeEnabled();expect(prompt).toBeEnabled();
+    expect(screen.getAllByText(/^Used by/)).toHaveLength(2);
+    if(count)expect(screen.getAllByRole('link',{name:'Front desk'})).toHaveLength(2);
+    fireEvent.change(greeting,{target:{value:'New zero-safe greeting'}});
+    fireEvent.change(prompt,{target:{value:'New zero-safe prompt'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    expect(await screen.findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=42');
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    const [url,body]=vi.mocked(axios.post).mock.calls[0] as [string,{content:string}];
+    expect(url).toBe('/api/config/yaml');expect(yaml.load(body.content)).toEqual({llm:{initial_greeting:'New zero-safe greeting',prompt:'New zero-safe prompt'},other:'keep'});
+    expect(vi.mocked(axios.get).mock.calls.every(([url])=>url==='/api/config/yaml'||url==='/api/system/config-state'||url.includes('deprecations'))).toBe(true);
+});

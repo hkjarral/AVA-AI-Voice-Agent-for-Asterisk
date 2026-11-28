@@ -528,8 +528,8 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                     />
 
                     <section aria-label="Manage agents" className="space-y-4">
-                        <div className="flex flex-wrap items-center gap-3">
-                            <div className="relative min-w-0 flex-1 basis-64">
+                        <div role="group" aria-label="Agent filters and view" className="flex flex-wrap items-center gap-3 lg:flex-nowrap">
+                            <div className="relative min-w-0 flex-1 basis-64 lg:basis-auto">
                                 <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
                                 <TextInput
                                     aria-label="Search agents"
@@ -544,7 +544,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                                 aria-label="Filter by status"
                                 value={status}
                                 onChange={event => setStatus(event.target.value)}
-                                className="h-11 bg-card focus-visible:ring-2 focus-visible:ring-ring"
+                                className="h-11 bg-card focus-visible:ring-2 focus-visible:ring-ring lg:w-44 lg:shrink-0"
                             >
                                 <option value="all">All statuses</option>
                                 <option value="enabled">Enabled</option>
@@ -556,7 +556,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                                 aria-label="Filter by engine"
                                 value={engine}
                                 onChange={event => setEngine(event.target.value)}
-                                className="h-11 max-w-full bg-card focus-visible:ring-2 focus-visible:ring-ring"
+                                className="h-11 max-w-full bg-card focus-visible:ring-2 focus-visible:ring-ring lg:w-52 lg:shrink-0"
                             >
                                 <option value="all">All engines</option>
                                 {engines.map(value => (
@@ -565,7 +565,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                             </Select>
                             <HelpTooltip content="Show agents that use this engine, or agents with no engine selected." />
                             <div
-                                className="flex rounded-lg border border-border bg-card p-1"
+                                className="flex shrink-0 rounded-lg border border-border bg-card p-1"
                                 role="group"
                                 aria-label="Agent view"
                             >
@@ -587,7 +587,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                                 </button>
                             </div>
                             <HelpTooltip content="Switch between agent cards and a compact table." />
-                            <p aria-live="polite" className="text-sm text-muted-foreground">
+                            <p aria-live="polite" className="shrink-0 whitespace-nowrap text-sm text-muted-foreground">
                                 {visibleAgents.length} of {agents.length} agents
                             </p>
                         </div>
