@@ -196,6 +196,10 @@ def summary():
         undo = db.execute("SELECT max(expires) FROM chat_decision_cards WHERE action='undo' AND native IS NOT NULL "
                           "AND used=0 AND expires>?", (int(now),)).fetchone()[0]
         approvals_on = chat_approval_settings.enabled(db)
+        install = chat_links.active(db, "telegram")
+        delivered_today = db.execute("SELECT coalesce(sum(delivered),0) FROM bot_exchange_daily "
+                                     "WHERE installation_binding=? AND day=?",
+                                     (install["binding"] if install else None, day.isoformat())).fetchone()[0]
     views = [("telegram", status)] + list(status["channels"].items())
     channel, view = next(((c, v) for c, v in views if v["installation_epoch"] is not None), (None, None))
     license_state = _LICENSE.get(status["license_state"], "awaiting")
@@ -210,6 +214,8 @@ def summary():
         # Delivered replies are counted without a timestamp, and inbound requests are pruned after ten minutes.
         "today": {"requests": requests, "replies_delivered": None},
         "lifetime": {"requests": None, "replies_delivered": status["exchange_count"]},
+        # Same delivery acknowledgements as the lifetime count, for the current installation and UTC day.
+        "replies_delivered_today": delivered_today,
         "approvals": {"enabled": approvals_on, "used_today": used[0] if used else 0, "limit": chat_approval.DAILY_APPLIES,
                       "undo_available": undo is not None, "undo_expires_at": _iso(undo)},
         "license": {"state": license_state, "expires_at": expires},
@@ -410,6 +416,10 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         db.execute("INSERT INTO bot_exchange_counts VALUES(?,?,1,?) ON CONFLICT(account_id,installation_binding) DO UPDATE SET "
                    "delivered=delivered+1,tests_delivered=tests_delivered+excluded.tests_delivered",
                    (principal.on_behalf_of.id, principal.installation_binding, row[0]))
+        day = datetime.fromtimestamp(_now(), timezone.utc).date().isoformat()
+        db.execute("DELETE FROM bot_exchange_daily WHERE day<?", (day,))
+        db.execute("INSERT INTO bot_exchange_daily VALUES(?,?,1) ON CONFLICT(installation_binding,day) DO UPDATE SET "
+                   "delivered=delivered+1", (principal.installation_binding, day))
         return True
 
 

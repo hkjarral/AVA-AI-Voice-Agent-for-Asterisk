@@ -92,8 +92,10 @@ async def test_rotation_preserves_verified_identity_and_refuses_stale_deliveries
     for kind, expected in [("delivered",False),("check_delivery",True),("check_delivery",False),("delivered",True),("delivered",False)]:
         assert (await chat_gateway.handle_message({**dm,**new,"receipt":current,"kind":kind}))["accepted"] is expected
     assert bot_control.public(account)["my_test_exchange_count"] == 1
+    assert bot_control.summary()["replies_delivered_today"] == 1
     connect(configure("222222"),"222222")
     assert bot_control.public(account)["my_test_exchange_count"] == 0
+    assert bot_control.summary()["replies_delivered_today"] == 0
 
 
 @pytest.mark.parametrize("partial", [False, True])
