@@ -67,6 +67,7 @@ logger = logging.getLogger(__name__)
 # Transactions call _write_local_config(), which re-enters this lock while
 # preserving the writer's direct-call safety for tests and synchronous helpers.
 from services.config_writers import configuration_lock as _CONFIG_UPDATE_LOCK
+from services.agent_references import AgentReferenceError, assert_removed_unreferenced, dangling_references
 
 
 def _assert_in_use_audio_profiles_unchanged(
@@ -1390,6 +1391,8 @@ def _persist_config_content_locked(
     from services.a2a_tools import protect_assigned_tools
     protect_assigned_tools(old_merged, new_parsed)
 
+    assert_removed_unreferenced(old_merged, new_parsed)
+
     # Convert desired merged config into a minimal local override (supports deletions).
     base = _read_base_config_dict()
     local_override = _compute_local_override(base, new_parsed)
@@ -1938,6 +1941,8 @@ async def update_yaml_config(update: ConfigUpdate):
                 result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
             result = await reconcile_apply_result_with_engine_state(result)
         return attach_receipt(result, receipt)
+    except AgentReferenceError as exc:
+        return exc.response()
     except HTTPException:
         raise
     except yaml.YAMLError as exc:
@@ -3195,7 +3200,12 @@ async def import_configuration(request: Request, file: UploadFile = File(...)):
         message = "Configuration imported successfully. The installed knowledge vault was preserved."
         if not ready:
             message += " Agent text upgrade is pending. Check configuration and Change History."
-        return {"success": True, "message": message, "knowledge_recovery": "/knowledge#restore"}
+        try:
+            warnings = await asyncio.to_thread(dangling_references)
+        except HTTPException:
+            warnings = []  # Import already committed; reference reporting is best effort.
+        return {"success": True, "message": message, "knowledge_recovery": "/knowledge#restore",
+                "warnings": warnings}
         
     except HTTPException:
         raise

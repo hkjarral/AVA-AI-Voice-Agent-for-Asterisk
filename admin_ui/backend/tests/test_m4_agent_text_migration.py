@@ -87,6 +87,8 @@ def test_editor_marks_only_deliberate_fields_and_reconcile_preserves_them(path, 
     from api import agents
     from migrations import m4_agent_text
     monkeypatch.setattr(m4_agent_text, "run_pending", lambda **kw: True)
+    from services import agent_references
+    monkeypatch.setattr(agent_references, "_current_config", lambda: {"providers": {"desk": {}}})
     row = agents.create_agent(agents.AgentIn(display_name="Owned", provider="desk", prompt="Desk"), None)
     assert row["prompt_owned_at"] and row["greeting_owned_at"] is None
     row = agents.patch_agent("owned", agents.AgentPatch(prompt="Desk", greeting="", notes="Changed"))

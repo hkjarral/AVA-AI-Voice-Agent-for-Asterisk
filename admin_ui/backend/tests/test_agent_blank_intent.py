@@ -11,6 +11,8 @@ from src.core.agent_text_ownership import ownership_report, assess_agent_text
 def isolated(tmp_path, monkeypatch):
     path = tmp_path / "agents.db"
     monkeypatch.setenv("AGENTS_DB_PATH",str(path))
+    from services import agent_references
+    monkeypatch.setattr(agent_references,"_current_config",lambda:{"providers":{"desk":{}}})
     return path
 
 

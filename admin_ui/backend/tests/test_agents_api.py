@@ -41,10 +41,10 @@ def test_crud_roundtrip(client):
 def test_inactivity_fallback_rejects_invalid_direct_api_requests(client, monkeypatch, policy):
     import json
     from services import onboarding
-    monkeypatch.setattr(onboarding, "effective_config", lambda: {"tools": {"transfer": {"destinations": {
+    monkeypatch.setattr(onboarding, "effective_config", lambda: {"providers": {"local": {}}, "tools": {"transfer": {"destinations": {
         "reception": {"type": "queue", "target": "600"},
     }}}})
-    response = client.post("/api/agents", json={"display_name": "Fallback", "provider": "x", "prompt": "p",
+    response = client.post("/api/agents", json={"display_name": "Fallback", "provider": "local", "prompt": "p",
         "extra_json": json.dumps({"no_input": policy})})
     assert response.status_code == 422
 
@@ -52,13 +52,13 @@ def test_inactivity_fallback_rejects_invalid_direct_api_requests(client, monkeyp
 def test_inactivity_fallback_roundtrip_and_scope_changes_are_validated(client, monkeypatch):
     import json
     from services import onboarding
-    monkeypatch.setattr(onboarding, "effective_config", lambda: {"tools": {"transfer": {"destinations": {
+    monkeypatch.setattr(onboarding, "effective_config", lambda: {"providers": {"local": {}}, "tools": {"transfer": {"destinations": {
         "reception": {"type": "queue", "target": "600"},
     }}}})
     extra = {"future_setting": {"keep": True}, "no_input": {
         "timeout_action": "transfer", "fallback_destination": "reception", "initial_timeout_sec": 42,
     }}
-    response = client.post("/api/agents", json={"display_name": "Fallback", "provider": "x", "prompt": "p",
+    response = client.post("/api/agents", json={"display_name": "Fallback", "provider": "local", "prompt": "p",
         "extra_json": json.dumps(extra)})
     assert response.status_code == 201
     saved = client.get("/api/agents/fallback").json()
@@ -93,7 +93,7 @@ def test_tool_configs_are_validated_and_canonicalized(client):
         "/api/agents",
         json={
             "display_name": "Scoped",
-            "provider": "x",
+            "provider": "local",
             "prompt": "p",
             "tool_configs_json": __import__("json").dumps(raw),
         },
@@ -127,7 +127,7 @@ def test_invalid_tool_configs_rejected(client, raw):
         "/api/agents",
         json={
             "display_name": "Bad Policy",
-            "provider": "x",
+            "provider": "local",
             "prompt": "p",
             "tool_configs_json": raw,
         },
@@ -176,14 +176,14 @@ def test_invalid_agent_hangup_policy_is_rejected(client, raw):
     assert response.status_code == 422
 
 def test_delete_default_with_others_promotes(client):
-    client.post("/api/agents", json={"display_name": "A", "provider": "x", "prompt": "p"})
-    client.post("/api/agents", json={"display_name": "B", "provider": "x", "prompt": "p"})
+    client.post("/api/agents", json={"display_name": "A", "provider": "local", "prompt": "p"})
+    client.post("/api/agents", json={"display_name": "B", "provider": "local", "prompt": "p"})
     client.delete("/api/agents/a")
     agents = {a["slug"]: a for a in client.get("/api/agents").json()}
     assert agents["b"]["is_default"] == 1
 
 def test_dialplan_snippet(client):
-    client.post("/api/agents", json={"display_name": "Sales", "provider": "x",
+    client.post("/api/agents", json={"display_name": "Sales", "provider": "local",
                                      "prompt": "p", "extension": "801"})
     text = client.get("/api/agents/sales/dialplan").json()["dialplan"]
     assert "Set(AI_AGENT=sales)" in text and "Stasis(" in text and "801" in text
@@ -397,13 +397,13 @@ def test_templates_are_packaged_outside_runtime_data_volume():
     assert expected.is_file()
 
 def test_stats_zero_for_new_agent(client):
-    client.post("/api/agents", json={"display_name": "S", "provider": "x", "prompt": "p"})
+    client.post("/api/agents", json={"display_name": "S", "provider": "local", "prompt": "p"})
     s = client.get("/api/agents/s/stats").json()
     assert s == {"calls_30d": 0, "last_call": None}
 
 def test_create_duplicate_slug_returns_422(client):
-    client.post("/api/agents", json={"display_name": "Dup", "provider": "x", "prompt": "p"})
-    r = client.post("/api/agents", json={"display_name": "Dup", "provider": "x", "prompt": "p2"})
+    client.post("/api/agents", json={"display_name": "Dup", "provider": "local", "prompt": "p"})
+    r = client.post("/api/agents", json={"display_name": "Dup", "provider": "local", "prompt": "p2"})
     assert r.status_code == 422
 
 def test_patch_missing_agent_404(client):
@@ -413,15 +413,15 @@ def test_dialplan_missing_agent_404(client):
     assert client.get("/api/agents/ghost/dialplan").status_code == 404
 
 def test_set_default_endpoint_switches_default(client):
-    client.post("/api/agents", json={"display_name": "A", "provider": "x", "prompt": "p"})
-    client.post("/api/agents", json={"display_name": "B", "provider": "x", "prompt": "p"})
+    client.post("/api/agents", json={"display_name": "A", "provider": "local", "prompt": "p"})
+    client.post("/api/agents", json={"display_name": "B", "provider": "local", "prompt": "p"})
     client.post("/api/agents/b/default")
     agents = {a["slug"]: a for a in client.get("/api/agents").json()}
     assert agents["b"]["is_default"] == 1 and agents["a"]["is_default"] == 0
 
 def test_deactivate_via_patch_promotes_other(client):
-    client.post("/api/agents", json={"display_name": "A", "provider": "x", "prompt": "p"})
-    client.post("/api/agents", json={"display_name": "B", "provider": "x", "prompt": "p"})
+    client.post("/api/agents", json={"display_name": "A", "provider": "local", "prompt": "p"})
+    client.post("/api/agents", json={"display_name": "B", "provider": "local", "prompt": "p"})
     # a is default (created first); deactivate it -> b should become default
     client.patch("/api/agents/a", json={"is_active": False})
     agents = {a["slug"]: a for a in client.get("/api/agents").json()}
@@ -712,7 +712,7 @@ def test_reconcile_adds_new_yaml_context(client, tmp_path, monkeypatch):
 # --- v7 Agents OpenAPI follow-up -------------------------------------------------
 
 def test_get_agent_by_slug(client):
-    client.post("/api/agents", json={"display_name": "Sales", "provider": "x",
+    client.post("/api/agents", json={"display_name": "Sales", "provider": "local",
                                      "prompt": "p", "extension": "801"})
     r = client.get("/api/agents/sales")
     assert r.status_code == 200

@@ -31,7 +31,7 @@ def test_agent_read_write_surfaces_and_editor_echo(agent_api):
     client, store = agent_api
     document = {'tool_overrides': {'help.desk': {'url':'https://one.invalid/fixture-private-url',
                 'headers':{'x.test':'fixture-private-header'}, 'query_params':{'q':['fixture-private-query']},
-                'body_template':'token=fixture-private-template'}}, 'pipeline':'public-pipeline'}
+                'body_template':'token=fixture-private-template'}}, 'pipeline':'local_hybrid'}
     mcp={'servers':{'local':{'env':{'path':'fixture-private-env'},'command':'test',
                              'args':['--password','fixture-private-argument']}}}
     created=create(client, extra_json=json.dumps(document), mcp_json=json.dumps(mcp))
@@ -42,7 +42,7 @@ def test_agent_read_write_surfaces_and_editor_echo(agent_api):
         assert response.status_code<300 and 'fixture-private' not in response.text
     public=created.json()
     extra=json.loads(public['extra_json'])
-    assert extra['pipeline'] == 'public-pipeline'
+    assert extra['pipeline'] == 'local_hybrid'
     origin = urlsplit(extra['tool_overrides']['help.desk']['url'])
     assert (origin.scheme, origin.netloc) == ('https', 'one.invalid')
     extra['language']='en'

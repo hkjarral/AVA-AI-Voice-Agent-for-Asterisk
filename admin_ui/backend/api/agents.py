@@ -11,6 +11,8 @@ from typing import Literal
 from agent_appearance import normalize_avatar
 from agents_store import AgentsStore, has_agent_routing as _engine_ok, slugify
 from services.agent_writes import audit_mutation, store_operation
+from services.agent_references import AgentReferenceError, assert_agent_references
+from services.config_writers import configuration_lock
 from services.config_actor import current_actor
 from starter_agents import seed_starter_agents
 from agents_migration import current_drift, acknowledge_drift, run_migration, \
@@ -580,16 +582,24 @@ def create_agent(body: AgentIn, request: Request):
     _validate_agent_completion(data)
     data["provider"] = (data.get("provider") or "").strip()
     try:
-        return store_operation(_store_for_agent_write(), "create", data.pop("slug", None), data)[0]
+        # Check references and commit under the lock that YAML deletes take.
+        with configuration_lock:
+            assert_agent_references(data.get("provider"), data.get("extra_json"))
+            return store_operation(_store_for_agent_write(), "create", data.pop("slug", None), data)[0]
+    except AgentReferenceError as exc:
+        return exc.response()
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
 @router.patch("/agents/{slug}", response_model=AgentSaveResponse)
 def patch_agent(slug: str, body: AgentPatch):
     store = _store_for_agent_write()
-    with collect_receipt() as receipt:
-        result, _ = audit_mutation(store, lambda: _patch_agent(store, slug, body), slug=slug,
-                                   actor=current_actor(), summary="Agent updated")
+    try:
+        with collect_receipt() as receipt:
+            result, _ = audit_mutation(store, lambda: _patch_agent(store, slug, body), slug=slug,
+                                       actor=current_actor(), summary="Agent updated")
+    except AgentReferenceError as exc:
+        return exc.response()
     return attach_receipt(result, receipt)
 
 
@@ -616,6 +626,8 @@ def _patch_agent(store, slug, body):
         eff_extra = fields.get("extra_json", existing.get("extra_json"))
         if not _engine_ok(eff_provider, eff_extra):
             raise HTTPException(422, "agent must have a provider or a pipeline")
+        # audit_mutation holds the shared writer lock here.
+        assert_agent_references(eff_provider, eff_extra, existing)
     if "provider" in fields:
         fields["provider"] = (fields["provider"] or "").strip()
     if "extra_json" in fields or "tool_configs_json" in fields:
