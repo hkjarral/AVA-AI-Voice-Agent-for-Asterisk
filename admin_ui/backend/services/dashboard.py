@@ -357,16 +357,19 @@ def _history(path, since, until, minutes, roster, principal):
         outcomes=dict.fromkeys(OUTCOMES,0)
         for outcome,count in db.execute(f'SELECT outcome,count(*) FROM call_records WHERE {where} GROUP BY outcome',params):
             outcomes[_outcome(outcome)]+=count
-        duration={'average_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR}
+        duration={'average_seconds':None,'median_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR}
         if 'duration_seconds' in columns:
             # Divide before summing so individually finite samples cannot
             # overflow SQLite's intermediate AVG accumulator.
-            avg,count=db.execute(f"""WITH eligible AS (
+            avg,median,count=db.execute(f"""WITH eligible AS (
                 SELECT duration_seconds FROM call_records WHERE {where}
                 AND typeof(duration_seconds) IN ('integer','real') AND duration_seconds>=0
-                AND duration_seconds<=1.7976931348623157e308)
-                SELECT sum(duration_seconds / (SELECT count(*) FROM eligible)),count(*) FROM eligible""",params).fetchone()
-            duration.update(average_seconds=avg,sample_calls=count)
+                AND duration_seconds<=1.7976931348623157e308),
+                ranked AS(SELECT duration_seconds,row_number() OVER(ORDER BY duration_seconds)-1 AS i,count(*) OVER() AS n FROM eligible)
+                SELECT (SELECT sum(duration_seconds / (SELECT count(*) FROM eligible)) FROM eligible),
+                       sum(CASE WHEN i IN ((n-1)/2,n/2) THEN duration_seconds / CASE WHEN n%2=0 THEN 2.0 ELSE 1.0 END END),
+                       count(*) FROM ranked""",params).fetchone()
+            duration.update(average_seconds=avg,median_seconds=median,sample_calls=count)
         latency={'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION}
         start=until-timedelta(minutes=minutes)
         buckets=[{'since':_iso(start+timedelta(minutes=i)),'calls':0} for i in range(minutes)]
@@ -435,7 +438,7 @@ def overview(principal, minutes=5, *, now=None, section='all'):
         return {'observed_at':_iso(until),'agents':agents}
     state='unavailable' if principal.has('calls.read') else 'forbidden'
     history={'state':state,'total':None,'outcomes':None,
-             'duration':{'average_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
+             'duration':{'average_seconds':None,'median_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
              'latency':{'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION},'recent_calls':[],'attention_calls':[],'attention_total':None}
     arrivals={'state':state,'minutes':minutes,'bucket_seconds':60,'buckets':[]}
     if principal.has('calls.read'):

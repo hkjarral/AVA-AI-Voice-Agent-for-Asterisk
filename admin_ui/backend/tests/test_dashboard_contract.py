@@ -50,6 +50,7 @@ def test_outcomes_duration_and_arrivals_share_window_and_exclude_internal(source
     assert sum(result['history']['outcomes'].values())==result['history']['total']
     assert result['history']['duration']['sample_calls']==8
     assert result['history']['duration']['average_seconds']==10
+    assert result['history']['duration']['median_seconds']==10
     assert len(result['arrivals']['buckets'])==5
     assert sum(row['calls'] for row in result['arrivals']['buckets'])==8
     assert result['window']['until']==END.isoformat()
@@ -252,6 +253,15 @@ def test_duration_denominator_rejects_nonfinite_negative_and_text(source):
         insert(history,duration=duration)
     duration=dashboard.overview(ADMIN,now=END)['history']['duration']
     assert duration['sample_calls']==2 and duration['average_seconds']==5
+    assert duration['median_seconds']==5
+
+
+def test_duration_median_uses_middle_sample_for_odd_counts(source):
+    dashboard,_,history=source
+    for duration in [1,2,30]:
+        insert(history,duration=duration)
+    duration=dashboard.overview(ADMIN,now=END)['history']['duration']
+    assert duration['sample_calls']==3 and duration['median_seconds']==2 and duration['average_seconds']==11
 
 
 def test_finite_large_samples_do_not_overflow_mean_or_even_median(source):
@@ -262,6 +272,7 @@ def test_finite_large_samples_do_not_overflow_mean_or_even_median(source):
         db.executemany('INSERT INTO call_turns VALUES(?,?,?,?)',[(call,0,1e308,'legacy'),(call,1,1e308,'legacy')])
     result=dashboard.overview(ADMIN,now=END)
     assert result['history']['duration']['average_seconds']==1e308
+    assert result['history']['duration']['median_seconds']==1e308
     assert result['history']['latency']['median_ms']==1e308
     json.dumps(result,allow_nan=False)
 
@@ -275,6 +286,7 @@ def test_empty_and_legacy_history_schema_remain_readable(source):
     result=dashboard.overview(ADMIN,now=END)
     assert result['history']['state']=='ready' and result['history']['total']==0
     assert result['history']['duration']['average_seconds'] is None
+    assert result['history']['duration']['median_seconds'] is None
     assert result['history']['latency']['median_ms'] is None
     assert len(result['arrivals']['buckets'])==5
 
