@@ -8310,19 +8310,8 @@ def _resolve_app_name() -> str:
     )
 
 
-async def _engine_health_ari_connected() -> Optional[bool]:
-    """
-    Read the AI engine's authoritative, reconnect-supervised ARI connection state
-    from its `/health` endpoint (top-level `ari_connected`).
-
-    This is the same sticky flag the engine derives from its ARI reconnect supervisor
-    (`src/ari_client.py`), so it does not flap on a single transient REST hiccup the way
-    a fresh per-poll probe to Asterisk's ARI port does.
-
-    Returns:
-      - True/False: the engine's reported ARI state
-      - None: the engine health was unavailable (caller should fall back to a direct probe)
-    """
+async def _engine_health_payload() -> Optional[dict]:
+    """Return the AI engine `/health` JSON object, or None when no candidate answers."""
     import httpx
 
     env_url = ((await asyncio.to_thread(_dotenv_value, "HEALTH_CHECK_AI_ENGINE_URL")) or "").strip()
@@ -8351,18 +8340,33 @@ async def _engine_health_ari_connected() -> Optional[bool]:
                     resp = await client.get(url)
                     if resp.status_code == 200:
                         data = resp.json()
-                        val = data.get("ari_connected")
-                        if isinstance(val, bool):
-                            return val
-                        # 200 but the field is missing/invalid (schema drift): don't
-                        # assert "disconnected" — signal unknown so the caller falls
-                        # back to the direct probe instead of mis-reporting.
-                        return None
+                        if isinstance(data, dict):
+                            return data
                 except Exception:
                     continue
     except Exception as e:
-        logger.debug("Engine health ARI state unavailable: %s", e)
+        logger.debug("Engine health unavailable: %s", e)
     return None
+
+
+async def _engine_health_ari_connected() -> Optional[bool]:
+    """
+    Read the AI engine's authoritative, reconnect-supervised ARI connection state
+    from its `/health` endpoint (top-level `ari_connected`).
+
+    This is the same sticky flag the engine derives from its ARI reconnect supervisor
+    (`src/ari_client.py`), so it does not flap on a single transient REST hiccup the way
+    a fresh per-poll probe to Asterisk's ARI port does.
+
+    Returns:
+      - True/False: the engine's reported ARI state
+      - None: the engine health was unavailable (caller should fall back to a direct probe)
+    """
+    data = await _engine_health_payload()
+    val = data.get("ari_connected") if data else None
+    # 200 but the field is missing/invalid (schema drift): don't assert "disconnected" —
+    # signal unknown so the caller falls back to the direct probe instead of mis-reporting.
+    return val if isinstance(val, bool) else None
 
 
 async def _probe_asterisk_ari(settings: dict, live: dict) -> None:
@@ -8545,6 +8549,117 @@ async def asterisk_status():
     live.pop("_app_registration_checked", None)  # internal signal — keep out of the response
     _set_websocket_capability(live)
     return {"mode": mode, "manifest": manifest, "live": live}
+
+
+def _saved_transport_status() -> dict:
+    """Saved transport block, listener and secret presence; never a secret value."""
+    merged = _read_merged_config_dict_for_system()
+    transport = merged.get("audio_transport") or _dotenv_value("AUDIO_TRANSPORT") or os.getenv("AUDIO_TRANSPORT")
+    if transport not in {"externalmedia", "audiosocket", "websocket"}:
+        transport = "externalmedia"
+    saved = {"transport": transport, "listener": None, "control_format": None, "output_pacing": None}
+    secret = {"env_var": None, "present_in_saved_env": False}
+    tls_enabled = False
+    if transport == "websocket":
+        from src.config import WebSocketMediaConfig
+
+        try:
+            ws = WebSocketMediaConfig.model_validate(merged.get("websocket_media") or {})
+        except Exception:
+            ws = None
+        if ws is not None:
+            saved.update(listener=f"{ws.bind_host}:{ws.port}", control_format=ws.control_format,
+                         output_pacing=ws.output_pacing)
+            tls_enabled = ws.tls.enabled
+            if ws.auth.required:
+                key = ws.auth.password_env
+                secret = {"env_var": key, "present_in_saved_env": bool((_dotenv_value(key) or "").strip())}
+    else:
+        section = merged.get(transport if transport == "audiosocket" else "external_media") or {}
+        host = section.get("host" if transport == "audiosocket" else "rtp_host") or "127.0.0.1"
+        port = section.get("port" if transport == "audiosocket" else "rtp_port") or (
+            8090 if transport == "audiosocket" else 18080)
+        saved["listener"] = f"{host}:{port}"
+    return {"saved": saved, "secret": secret, "tls_enabled": tls_enabled}
+
+
+def _running_transport_status(health: dict) -> dict:
+    transport = health.get("audio_transport")
+    ws = health.get("websocket_media") or {}
+    running = {"transport": transport, "listener": None, "listener_bound": None,
+               "control_format": None, "output_pacing": None}
+    if transport == "websocket":
+        address = ws.get("address")
+        if isinstance(address, (list, tuple)) and len(address) == 2:
+            running["listener"] = f"{address[0]}:{address[1]}"
+        running.update(listener_bound=bool(ws.get("listening")),
+                       control_format=ws.get("effective_control_format"), output_pacing=ws.get("output_pacing"))
+    elif transport == "audiosocket":
+        block = health.get("audiosocket") or {}
+        if block.get("port"):
+            running["listener"] = f"{block.get('bind_host')}:{block.get('port')}"
+        running["listener_bound"] = bool(block.get("listening"))
+    elif transport == "externalmedia":
+        block = health.get("external_media") or {}
+        if block.get("rtp_port"):
+            running["listener"] = f"{block.get('bind_host')}:{block.get('rtp_port')}"
+        running["listener_bound"] = bool(health.get("rtp_server_running"))
+    return running
+
+
+def _transport_differences(saved: dict, running: dict, requested_control: Optional[str]) -> list:
+    def split(listener):
+        host, _, port = (listener or "").rpartition(":")
+        return host or None, port or None
+
+    pairs = [("transport", saved["transport"], running["transport"])]
+    if running["listener"] is not None:
+        (saved_host, saved_port), (run_host, run_port) = split(saved["listener"]), split(running["listener"])
+        pairs += [("listener_host", saved_host, run_host), ("listener_port", saved_port, run_port)]
+    if saved["transport"] == running["transport"] == "websocket":
+        pairs += [("control_format", saved["control_format"], requested_control),
+                  ("output_pacing", saved["output_pacing"], running["output_pacing"])]
+    return [{"field": field, "saved": a, "running": b} for field, a, b in pairs
+            if b is not None and a != b]
+
+
+@router.get("/transport-status")
+async def get_transport_status():
+    """Saved vs running media transport, Asterisk version gate, module probe and secret presence."""
+    from src.media_transport_capabilities import resolve_media_websocket_control
+
+    status = await asyncio.to_thread(_saved_transport_status)
+    saved = status["saved"]
+    health = await _engine_health_payload()
+    ws = (health or {}).get("websocket_media") or {}
+    running = _running_transport_status(health) if health else None
+    differences = _transport_differences(saved, running, ws.get("requested_control_format")) if running else []
+
+    version = ws.get("asterisk_version") or None
+    gate = "unknown"
+    if version:
+        gate = "passed" if resolve_media_websocket_control(version, saved["control_format"] or "json") else "failed"
+
+    if saved["transport"] != "websocket":
+        modules = {"required": [], "found": [], "probe": "not_applicable"}
+    elif health is None or not ws.get("module_inventory_available"):
+        modules = None
+    else:
+        required = _required_modules_for_transport("websocket")
+        absent = set(ws.get("missing_modules") or []) | set(ws.get("non_running_modules") or [])
+        modules = {"required": required, "found": [m for m in required if m not in absent],
+                   "probe": "ok" if ws.get("modules_ready") and not absent else "failed"}
+
+    return {
+        "saved": saved,
+        "running": running,
+        "saved_matches_running": (not differences) if running else None,
+        "differences": differences,
+        "asterisk": {"version": version, "media_ws_gate": gate},
+        "modules": modules,
+        "secret": status["secret"],
+        "tls_enabled": status["tls_enabled"],
+    }
 
 
 _CONFIG_STATE_SAFE_FALLBACK = {

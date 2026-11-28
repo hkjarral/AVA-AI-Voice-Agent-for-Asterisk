@@ -2287,6 +2287,81 @@ def _env_pending():
         "unknown_containers": unknown,
     }
 
+@router.get("/vad/resolved")
+async def get_vad_resolved():
+    """What the saved VAD mode and barge-in policy resolve to for each configured engine."""
+    return await asyncio.to_thread(_vad_resolved)
+
+
+def _active_agent_extras():
+    from services.agent_writes import _agent_reader
+
+    with _agent_reader() as db:
+        if db is None:
+            return []
+        return [(row["slug"], row["extra_json"])
+                for row in db.execute("SELECT slug,extra_json FROM agents WHERE is_active=1 ORDER BY slug")]
+
+
+def _vad_resolved():
+    from src.config import BargeInConfig, VADConfig
+    from src.config.provider_instances import FULL_AGENT_KINDS, provider_kind
+
+    merged = _read_merged_config_dict()
+    vad = VADConfig.model_validate(merged.get("vad") or {})
+    barge = BargeInConfig.model_validate(merged.get("barge_in") or {})
+    # Same precedence as the engine: legacy use_provider_vad upgrades Auto to provider.
+    mode = "provider" if vad.vad_mode == "auto" and vad.use_provider_vad else vad.vad_mode
+
+    engines = []
+    for key, block in (merged.get("providers") or {}).items():
+        kind = provider_kind(key, block)
+        if kind in FULL_AGENT_KINDS and (not isinstance(block, dict) or block.get("enabled") is not False):
+            engines.append((key, kind, "full_agent"))
+    engines += [(name, None, "pipeline") for name in (merged.get("pipelines") or {})]
+
+    allow = set(barge.provider_fallback_providers or [])
+    overrides = barge.provider_fallback_min_ms_by_provider or {}
+    vad_rows, barge_rows = [], []
+    for name, kind, engine_kind in engines:
+        # Auto skips local VAD only for providers declaring native VAD, barge-in and
+        # echo cancellation (engine `_should_use_local_vad`); no shipped provider declares AEC.
+        vad_rows.append({"engine": name, "kind": engine_kind,
+                         "resolves_to": "provider_vad" if mode == "provider" else "local_vad"})
+        handling, after = "engine", None
+        if engine_kind == "full_agent" and kind != "local":
+            handling = "provider"
+            if barge.enabled and barge.provider_fallback_enabled and (not allow or name in allow or kind in allow):
+                handling = "provider_with_engine_fallback"
+                scoped = name in overrides or kind in overrides
+                after = max(40 if scoped else 1, int(overrides.get(name, overrides.get(kind, barge.min_ms))))
+        barge_rows.append({"engine": name, "kind": engine_kind, "handling": handling, "fallback_after_ms": after})
+
+    try:
+        agents = _active_agent_extras()
+    except Exception:
+        logger.debug("Agent inactivity overrides unavailable", exc_info=True)
+        inactivity = None
+    else:
+        overridden = []
+        for slug, extra in agents:
+            try:
+                parsed = json.loads(extra or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict) and isinstance(parsed.get("no_input"), dict) and parsed["no_input"]:
+                overridden.append(slug)
+        inactivity = {"count": len(overridden), "total_agents": len(agents), "agents": overridden}
+
+    return {
+        "transport": merged.get("audio_transport") or "externalmedia",
+        "vad_mode": mode,
+        "vad_resolved": vad_rows,
+        "barge_in_resolved": barge_rows,
+        "inactivity_overrides": inactivity,
+    }
+
+
 class ProviderTestRequest(BaseModel):
     name: str
     config: Dict[str, Any]
