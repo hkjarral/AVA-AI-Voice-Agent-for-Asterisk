@@ -375,6 +375,13 @@ def _history(path, since, until, minutes, roster, principal, bucket_seconds=60):
         for label,hours in WINDOWS.items():
             period,period_params=_window_filter(None if hours is None else until-timedelta(hours=hours),until)
             periods[label]=db.execute(f'SELECT count(*) FROM call_records WHERE {predicate} AND {period}',period_params).fetchone()[0]
+        hangup={'caller':0,'ava':0,'unknown':sum(outcomes.values())}
+        if 'diagnostics_snapshot' in columns:
+            # Same side mapping as Call History's ended-by; pre-8.0 rows carry no evidence.
+            side="CASE WHEN json_valid(diagnostics_snapshot) THEN json_extract(diagnostics_snapshot,'$.stage_events.hangup.side') END"
+            caller,ava,total=db.execute(f"""SELECT coalesce(sum(s IN ('remote','caller')),0),coalesce(sum(s IN ('ava','agent')),0),count(*)
+                FROM (SELECT {side} AS s FROM call_records WHERE {where})""",params).fetchone()
+            hangup={'caller':caller,'ava':ava,'unknown':total-caller-ava}
         duration={'average_seconds':None,'median_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR}
         if 'duration_seconds' in columns:
             # Divide before summing so individually finite samples cannot
@@ -426,7 +433,7 @@ def _history(path, since, until, minutes, roster, principal, bucket_seconds=60):
         db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
         try: latency=_latency(db,where,params)
         except sqlite3.Error: pass  # Optional measurements cannot discard essential history.
-        return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'duration':duration,'latency':latency,'recent_calls':recent,'attention_calls':attention,'attention_total':outcomes['failed']+outcomes['abandoned']},buckets,periods
+        return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'hangup':hangup,'duration':duration,'latency':latency,'recent_calls':recent,'attention_calls':attention,'attention_total':outcomes['failed']+outcomes['abandoned']},buckets,periods
 
 
 def overview(principal, minutes=5, *, now=None, section='all', window='24h', calls_window=None):
@@ -462,7 +469,7 @@ def overview(principal, minutes=5, *, now=None, section='all', window='24h', cal
     if section == 'agents':
         return {'observed_at':_iso(until),'agents':agents}
     state='unavailable' if principal.has('calls.read') else 'forbidden'
-    history={'state':state,'total':None,'outcomes':None,
+    history={'state':state,'total':None,'outcomes':None,'hangup':None,
              'duration':{'average_seconds':None,'median_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
              'latency':{'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION},'recent_calls':[],'attention_calls':[],'attention_total':None}
     arrivals={'state':state,'minutes':minutes,'bucket_seconds':bucket_seconds,'buckets':[]}
