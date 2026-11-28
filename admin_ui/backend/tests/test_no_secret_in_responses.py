@@ -38,6 +38,7 @@ OFFLINE_STATUS = {
     "/api/system/ari/endpoints": 502,
     "/api/system/containers": 500,
     "/api/system/docker/disk-usage": 500,
+    "/api/system/docker/overview": 503,
     "/api/system/updates/branches": 500,
     "/api/system/updates/plan": 500,
 }
@@ -348,6 +349,7 @@ async def _scan_docker_success(app, token, client, report):
     samples = {
         "/api/system/containers": lambda data: data[0]["id"] == PUBLIC,
         "/api/system/docker/disk-usage": lambda data: data["images"]["size"] == "4.0KB",
+        "/api/system/docker/overview": lambda data: data["containers"][0]["id"] == PUBLIC,
         "/api/system/updates/branches": lambda data: data["branches"] == [PUBLIC],
         "/api/system/updates/plan": lambda data: data["plan"]["target"] == PUBLIC,
     }

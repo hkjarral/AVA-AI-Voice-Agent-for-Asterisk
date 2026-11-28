@@ -2858,6 +2858,7 @@ def _collect_system_metrics() -> dict:
         },
         "disk": {
             "total": disk.total,
+            "used": disk.used,
             "free": disk.free,
             "percent": disk.percent
         }
@@ -2874,6 +2875,168 @@ async def get_system_metrics():
         return _collect_system_metrics()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+_DOCKER_STATS_TIMEOUT_SEC = 3.0
+
+
+def _parse_docker_time(value):
+    """Docker ISO-8601 (nanoseconds, Z or offset) -> aware datetime; None for unset/invalid."""
+    from datetime import datetime
+
+    if not isinstance(value, str) or not value or value.startswith("0001-01-01"):
+        return None
+    match = re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$", value)
+    if not match:
+        return None
+    frac = (match.group(2) or "0")[:6].ljust(6, "0")
+    tz = match.group(3) or "+00:00"
+    try:
+        return datetime.fromisoformat(f"{match.group(1)}.{frac}{'+00:00' if tz == 'Z' else tz}")
+    except ValueError:
+        return None
+
+
+def _docker_overview_snapshot(container) -> dict:
+    """Blocking Docker SDK reads for one container; runs off the event loop. Never copies
+    environment, mounts, labels or healthcheck output."""
+    attrs = container.attrs or {}
+    state = attrs.get("State") or {}
+    try:
+        image_created_at = (container.image.attrs or {}).get("Created")
+    except Exception:
+        image_created_at = None
+    health = (state.get("Health") or {}).get("Status")
+    finished_at = state.get("FinishedAt")
+    started_at = state.get("StartedAt")
+    return {
+        "id": container.id,
+        "name": container.name,
+        "image": _safe_container_image_name(container),
+        "image_created_at": image_created_at,
+        "state": state.get("Status") or container.status,
+        "health": health if health in ("healthy", "unhealthy", "starting") else None,
+        "started_at": started_at if _parse_docker_time(started_at) else None,
+        "restart_count": int(attrs.get("RestartCount") or 0),
+        "last_exit": (
+            {"code": state.get("ExitCode"), "oom_killed": bool(state.get("OOMKilled")), "finished_at": finished_at}
+            if _parse_docker_time(finished_at)
+            else None
+        ),
+    }
+
+
+def _collect_docker_overview_containers() -> list:
+    """Blocking Docker SDK listing; runs off the event loop."""
+    client = docker.from_env()
+    return [(c, _docker_overview_snapshot(c)) for c in client.containers.list(all=True)]
+
+
+async def _docker_overview_stats(container) -> Optional[dict]:
+    try:
+        raw = await asyncio.wait_for(
+            asyncio.to_thread(container.stats, stream=False), timeout=_DOCKER_STATS_TIMEOUT_SEC
+        )
+        cpu, pre, mem = raw.get("cpu_stats") or {}, raw.get("precpu_stats") or {}, raw.get("memory_stats") or {}
+        cpu_delta = (cpu.get("cpu_usage") or {}).get("total_usage", 0) - (pre.get("cpu_usage") or {}).get("total_usage", 0)
+        system_delta = (cpu.get("system_cpu_usage") or 0) - (pre.get("system_cpu_usage") or 0)
+        online = cpu.get("online_cpus") or len((cpu.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+        cpu_percent = round(cpu_delta / system_delta * online * 100.0, 1) if system_delta > 0 and cpu_delta >= 0 else 0.0
+        mem_stats = mem.get("stats") or {}
+        inactive = mem_stats.get("inactive_file", mem_stats.get("total_inactive_file", 0)) or 0
+        usage = mem.get("usage")
+        return {
+            "cpu_percent": cpu_percent,
+            "memory_bytes": max(int(usage) - int(inactive), 0) if usage is not None else None,
+            "memory_limit_bytes": mem.get("limit"),
+        }
+    except Exception:
+        logger.debug("Docker stats unavailable for %s", getattr(container, "name", "<unknown>"), exc_info=True)
+        return None
+
+
+def _last_successful_update_at() -> Optional[str]:
+    """finished_at of the newest successful update job (updater job records); blocking file reads."""
+    import glob
+
+    newest = None
+    for path in glob.glob(os.path.join(_updates_jobs_dir(), "*.json")):
+        try:
+            job, _state_path, _log_path = _read_update_job(os.path.splitext(os.path.basename(path))[0])
+        except Exception:
+            continue
+        when = _parse_docker_time(job.get("finished_at")) if job.get("status") == "success" else None
+        if when and (newest is None or when > newest[0]):
+            newest = (when, job["finished_at"])
+    return newest[1] if newest else None
+
+
+def _running_release() -> dict:
+    version = str(_detect_project_version(os.getenv("PROJECT_ROOT", "/app/project")).get("version") or "unknown")
+    return {"version": version[1:] if version.startswith("v") else version, "updated_at": _last_successful_update_at()}
+
+
+@router.get("/docker/overview")
+async def get_docker_overview():
+    """One round trip for the Docker page: host, calls in progress, release and containers."""
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    try:
+        # Inline on the loop thread, as /metrics does (psutil per-thread cpu baseline).
+        m = _collect_system_metrics()
+        host = {
+            "cpu_percent": m["cpu"]["percent"], "cpu_count": m["cpu"]["count"],
+            "memory_total_bytes": m["memory"]["total"], "memory_used_bytes": m["memory"]["used"],
+            "memory_percent": m["memory"]["percent"],
+            "disk_total_bytes": m["disk"]["total"], "disk_used_bytes": m["disk"]["used"],
+            "disk_free_bytes": m["disk"]["free"], "disk_percent": m["disk"]["percent"],
+        }
+    except Exception:
+        logger.debug("Host metrics unavailable for docker overview", exc_info=True)
+        host = None
+
+    listing, calls, release = await asyncio.gather(
+        asyncio.to_thread(_collect_docker_overview_containers),
+        _check_active_calls(),
+        asyncio.to_thread(_running_release),
+        return_exceptions=True,
+    )
+    if isinstance(listing, BaseException):
+        logger.warning("Docker overview: Docker unavailable: %s", listing)
+        raise HTTPException(status_code=503, detail="Docker is not reachable from the Admin UI")
+    if isinstance(calls, BaseException):
+        calls = {"active_calls": 0, "reachable": False}
+    if isinstance(release, BaseException):
+        release = {"version": "unknown", "updated_at": None}
+
+    stats = await asyncio.gather(*[
+        _docker_overview_stats(c) if snap["state"] == "running" else asyncio.sleep(0, None)
+        for c, snap in listing
+    ])
+    release_at = _parse_docker_time(release.get("updated_at"))
+    containers = []
+    for (_c, snap), stat in zip(listing, stats):
+        image_at = _parse_docker_time(snap["image_created_at"])
+        started = _parse_docker_time(snap["started_at"])
+        containers.append({
+            **snap,
+            "image_older_than_release": bool(image_at and release_at and image_at < release_at),
+            "uptime_seconds": max(int((now - started).total_seconds()), 0) if started and snap["state"] == "running" else None,
+            "cpu_percent": stat["cpu_percent"] if stat else None,
+            "memory_bytes": stat["memory_bytes"] if stat else None,
+            "memory_limit_bytes": stat["memory_limit_bytes"] if stat else None,
+            "stats_available": stat is not None,
+        })
+
+    return {
+        "sampled_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "host": host,
+        "calls_in_progress": calls.get("active_calls") if calls.get("reachable") else None,
+        "calls_in_progress_known": bool(calls.get("reachable")),
+        "running_release": release,
+        "containers": containers,
+    }
 
 
 @router.get("/docker/disk-usage")
