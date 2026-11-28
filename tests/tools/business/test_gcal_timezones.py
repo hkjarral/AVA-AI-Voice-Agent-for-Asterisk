@@ -240,7 +240,9 @@ def test_provider_schemas_carry_same_datetime_contract(provider):
 
     tool = GCalendarTool()
     if provider == "google":
-        parameters = GoogleToolAdapter(SimpleNamespace(get_all=lambda: [tool])).get_tools_config()[0]["functionDeclarations"][0]["parameters"]
+        declaration = GoogleToolAdapter(SimpleNamespace(get_all=lambda: [tool])).get_tools_config()[0]["functionDeclarations"][0]
+        parameters = declaration["parametersJsonSchema"]
+        assert "parameters" not in declaration
     else:
         declaration = getattr(tool.definition, f"to_{provider}_schema")()
         declaration = declaration.get("function", declaration)
