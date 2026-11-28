@@ -1,5 +1,4 @@
-import ReactMarkdown from 'react-markdown';
-import uploadGuide from '../../content/knowledge-upload.md?raw';
+import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select, TextInput, TextArea } from '../ui';
@@ -20,6 +19,8 @@ export function UploadPreview({
     folders: string[];
     onAccepted: (path: string) => void;
 }) {
+    const { confirm } = useConfirmDialog();
+    const [file, setFile] = useState<File | null>(null);
     const [check, setCheck] = useState<{ status: string; message: string } | null>(null);
     const [attempt, setAttempt] = useState(0);
     useEffect(() => {
@@ -62,6 +63,7 @@ export function UploadPreview({
     }
     async function finish(accept: boolean) {
         if (!item) return;
+        if (!accept && !await confirm({title:'Discard this converted text?',description:'Nothing has been saved.',confirmText:'Discard'})) return;
         setBusy(true);
         setError('');
         try {
@@ -88,36 +90,11 @@ export function UploadPreview({
     return (
         <section aria-label="Upload preview" className="space-y-3 rounded-xl border border-border p-4">
             <h2 className="text-lg font-semibold">Import a document</h2>
-            <details className="rounded-md border p-3 text-sm">
-                <summary className="cursor-pointer font-medium">How to import a document</summary>
-                <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
-                    <ReactMarkdown>{uploadGuide}</ReactMarkdown>
-                </div>
-            </details>
-            {!item && (
-                <p role="status">{check?.message ?? 'Checking whether this server can safely import files…'}</p>
-            )}
-            {!item && check && check.status !== 'ready' && (
-                <Button variant="secondary" onClick={() => { setCheck(null); setAttempt(n => n + 1); }}>
-                    Check again
-                </Button>
-            )}
-            {!item && check?.status === 'ready' && (
-                <Field
-                    label="Upload a file"
-                    hint="Choose a file of about 20 MB or less. Review the converted text before adding it to the vault."
-                >
-                    <TextInput
-                        type="file"
-                        disabled={busy}
-                        onChange={e => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            if (f) void upload(f);
-                        }}
-                    />
-                </Field>
-            )}
+            <p className="text-sm text-muted-foreground">UTF-8 text, Markdown, CSV, DOCX, XLSX and selectable-text PDF · up to 20 MiB.</p>
+            <p role="status">{check?.message ?? 'Checking document converter…'}</p>
+            <Button variant="secondary" disabled={busy} onClick={()=>{setCheck(null);setAttempt(n=>n+1);}}>Check again</Button>
+            <a className="ml-3 text-sm text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/knowledge-upload.md" target="_blank" rel="noreferrer">Import guide</a>
+            {!item && <div className="flex flex-wrap items-end gap-3"><Field label="Upload a file" help="Choose a supported file, then upload it to review the converted text."><TextInput type="file" disabled={busy} onChange={e=>setFile(e.target.files?.[0] ?? null)}/></Field><Button disabled={busy || !file || check?.status !== 'ready'} onClick={()=>{if(file) void upload(file);}}>Upload</Button></div>}
             {busy && <p role="status">Processing document…</p>}
             {item && (
                 <>
@@ -133,28 +110,28 @@ export function UploadPreview({
                         </p>
                     ) : (
                         <>
-                            <Field label="Title">
+                            <Field label="Title" help="The note name shown in the vault.">
                                 <TextInput
                                     value={title}
                                     maxLength={77}
                                     onChange={e => setTitle(e.target.value)}
                                 />
                             </Field>
-                            <Field label="Folder">
+                            <Field label="Folder" help="Choose the folder agents may search.">
                                 <Select value={folder} onChange={e => setFolder(e.target.value)}>
                                     {folders.map(f => (
                                         <option key={f}>{f}</option>
                                     ))}
                                 </Select>
                             </Field>
-                            <Field label="Source label">
+                            <Field label="Source label" help="A short label identifying where this information came from.">
                                 <TextInput
                                     value={source}
                                     maxLength={256}
                                     onChange={e => setSource(e.target.value)}
                                 />
                             </Field>
-                            <Field label="Effective date">
+                            <Field label="Effective date" help="The date this information starts to apply. AVA can mention it when answering.">
                                 <TextInput
                                     type="date"
                                     value={effective}
@@ -162,7 +139,7 @@ export function UploadPreview({
                                 />
                             </Field>
                             <Field
-                                label="Note text"
+                                label="Note text" help="Review and edit the converted document before saving it."
                                 hint="Page, sheet and row labels in the conversion identify the source of each passage."
                             >
                                 <TextArea value={text} rows={12} onChange={e => setText(e.target.value)} />
@@ -176,7 +153,7 @@ export function UploadPreview({
                         </>
                     )}
                     <Button variant="secondary" disabled={busy} onClick={() => finish(false)}>
-                        Discard upload
+                        Discard
                     </Button>
                 </>
             )}

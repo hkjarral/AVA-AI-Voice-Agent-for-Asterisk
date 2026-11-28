@@ -63,15 +63,10 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
     return (
         <section aria-label="Test a question" className="space-y-4 rounded-xl border border-border p-4">
             <h2 className="text-lg font-semibold">Test a question</h2>
-            <p className="text-sm text-muted-foreground">
-                OpenAI was the only provider measured. It found the right passage for 87 of 99 answerable questions
-                (88%, below the 90% target) and stated an unsupported fact on 0 of 23 questions the notes could not answer.
-                If a question misses, add the caller’s wording to the note’s aliases and test again.
-            </p>
-            <Field label="Question">
+            <Field label="Question" help="Ask a question to inspect matching passages in the vault.">
                 <TextInput maxLength={2000} value={question} onChange={e => setQuestion(e.target.value)} />
             </Field>
-            <Field label="Search as">
+            <Field label="Search as" help="Use an agent’s knowledge grant or select folders directly.">
                 <Select value={agent} onChange={e => setAgent(e.target.value)}>
                     <option value="">Selected folders</option>
                     {agents.map(a => (
@@ -83,7 +78,7 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
             </Field>
             {agentError && <p role="status">Agent list unavailable. You can still test folders.</p>}
             {!agent && (
-                <Field label="Folders">
+                <Field label="Folders" help="Folders included in this test search.">
                     <Select
                         multiple
                         value={selected}

@@ -192,6 +192,8 @@ export function ApplicationRoutes() {
                                 <Route path="/providers" element={isAdmin ? <ProvidersPage /> : <ViewerOverview page="Providers" />} />
                                 <Route path="/pipelines" element={<PipelinesPage />} />
                                 <Route path="/knowledge" element={<KnowledgePage isAdmin={isAdmin} />} />
+                                <Route path="/knowledge/note/new" element={<KnowledgePage isAdmin={isAdmin} />} />
+                                <Route path="/knowledge/note/*" element={<KnowledgePage isAdmin={isAdmin} />} />
                                 <Route path="/agents" element={isAdmin ? <AgentsPage canDescribe={capabilities.includes('config.approve')} /> : <ViewerOverview page="Agents" />} />
                                 <Route path="/agents/new/describe" element={<AgentBuildPage />} />
                                 <Route path="/agents/new" element={<AgentEditorPage />} />

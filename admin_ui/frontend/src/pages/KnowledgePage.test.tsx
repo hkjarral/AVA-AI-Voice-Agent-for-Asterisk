@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, createMemoryRouter, RouterProvider, Outlet } from 'react-router-dom';
 import axios from 'axios';
 import KnowledgePage from './KnowledgePage';
+import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
 
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: async () => true }) }));
 vi.mock('axios', () => ({
@@ -21,9 +22,11 @@ const note = {
     recovered_copies: [],
 };
 const tree = { folders: ['Desk', 'General'], notes: [{ path: note.path, title: 'Hours', folder: 'Desk' }] };
-const mount = (isAdmin = true) =>
+function LocationProbe(){const location=useLocation();return <output data-testid="location">{location.pathname+location.search}</output>;}
+const mount = (isAdmin = true, initial='/knowledge') =>
     render(
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[initial]}>
+            <LocationProbe/>
             <KnowledgePage isAdmin={isAdmin} />
         </MemoryRouter>
     );
@@ -31,6 +34,7 @@ beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(axios.get).mockImplementation(async url => {
         if (url.endsWith('/tree')) return { data: tree };
+        if (url.endsWith('/summary')) return {data:{notes:1,folders:2,imported_docs:3,index:{status:'ready',rebuilt_at:null,chunks:4},last_test:null,used_by:{agents:5,folders_in_scope:2}}};
         if (url.endsWith('/import-check')) return { data: { status: 'ready', message: 'Document import is ready.' } };
         if (url.endsWith('/vault-adoption')) return { data: { candidate: null } };
         if (url.endsWith('/api/agents')) return { data: [{ slug: 'desk', display_name: 'Desk agent' }] };
@@ -103,6 +107,7 @@ describe('Knowledge workspace', () => {
         await screen.findByRole('button', { name: 'Hours' });
         expect(screen.queryByRole('button', { name: 'New note' })).toBeNull();
         expect(screen.queryByLabelText('Upload a file')).toBeNull();
+        fireEvent.click(screen.getByRole('tab',{name:'Test a question'}));
         fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'When is the desk open?' } });
         fireEvent.click(screen.getByRole('button', { name: 'Test question' }));
         expect(await screen.findByText('Open on Friday')).toBeTruthy();
@@ -128,7 +133,10 @@ describe('Knowledge workspace', () => {
             })
             .mockResolvedValueOnce({ data: { path: 'Desk/Prices.md', revision: 8 } });
         mount();
-        fireEvent.change(await screen.findByLabelText('Upload a file'), { target: { files: [file] } });
+        fireEvent.click(await screen.findByRole('tab',{name:'Import a document'}));
+        fireEvent.click(await screen.findByRole('tab',{name:'Import a document'}));
+    fireEvent.change(await screen.findByLabelText('Upload a file'), { target: { files: [file] } });
+        fireEvent.click(screen.getByRole('button',{name:'Upload'}));
         const preview = within(await screen.findByRole('region', { name: 'Upload preview' }));
         expect(preview.getByText('Check page 1.')).toBeTruthy();
         expect(screen.queryByRole('button', { name: 'prices' })).toBeNull();
@@ -203,6 +211,7 @@ it('shows the current mounted note count and uses only the confirmed adoption pr
     });
     vi.mocked(axios.post).mockResolvedValue({ data: { revision: 11, external_revisions: null } });
     mount();
+    fireEvent.click(await screen.findByRole('tab',{name:'Recovery (host administrator)'}));
     expect(await screen.findByText(/different folder with 2 notes/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Use this folder as the knowledge vault' }));
     await waitFor(() =>
@@ -224,25 +233,23 @@ it('shows refusal and discards only the pending upload', async () => {
     });
     vi.mocked(axios.delete).mockResolvedValue({ data: null });
     mount();
+    fireEvent.click(await screen.findByRole('tab',{name:'Import a document'}));
+        fireEvent.click(await screen.findByRole('tab',{name:'Import a document'}));
     fireEvent.change(await screen.findByLabelText('Upload a file'), {
         target: { files: [new File(['fixture'], 'scan.pdf')] },
     });
+    fireEvent.click(screen.getByRole('button',{name:'Upload'}));
     expect(await screen.findByText(/No selectable text/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Accept note' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Discard upload' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith('/api/knowledge/uploads/bad'));
 });
 
-it('shows the measured limits and a way to check local wording', async () => {
+it('renders summary cards without inventing a measured test score',async()=>{
     mount(false);
-    const inspector = await screen.findByRole('region', { name: 'Test a question' });
-    const help = within(inspector).getByText(/87 of 99/);
-    expect(help.closest('details:not([open])')).toBe(null);
-    expect(help.textContent).toMatch(/below the 90% target/);
-    expect(help.textContent).toMatch(/only provider measured/);
-    expect(help.textContent).toMatch(/0 of 23/);
-    expect(help.textContent).toMatch(/OpenAI/);
-    expect(help.textContent).toMatch(/aliases/);
+    expect(await screen.findByText('3 imported docs')).toBeTruthy();
+    expect(screen.getByText('5 agents')).toBeTruthy();
+    expect(screen.getAllByText(/Not measured/).length).toBeGreaterThan(0);
 });
 
 it('uses an Agent grant without also supplying a folder list', async () => {
@@ -256,6 +263,7 @@ it('uses an Agent grant without also supplying a folder list', async () => {
         },
     });
     mount(false);
+    fireEvent.click(await screen.findByRole('tab',{name:'Test a question'}));
     await screen.findByRole('option', { name: 'Desk agent' });
     fireEvent.change(screen.getByLabelText('Search as'), { target: { value: 'desk' } });
     fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'Policy?' } });
@@ -269,13 +277,11 @@ it('uses an Agent grant without also supplying a folder list', async () => {
     );
 });
 
-it('opens the bundled recovery instructions from the import result link',async()=>{
-  window.location.hash='#restore';
-  try {
+it('keeps recovery concise and links to the restore guide',async()=>{
     mount();
-    expect(await screen.findByRole('heading',{name:'Restore knowledge from a configuration backup'})).toBeTruthy();
-    expect(document.getElementById('restore')).toHaveProperty('open',true);
-  } finally { window.location.hash=''; }
+    fireEvent.click(await screen.findByRole('tab',{name:'Recovery (host administrator)'}));
+    expect(screen.getByRole('link',{name:'Restore guide'}).getAttribute('href')).toContain('docs/knowledge-restore.md');
+    expect(document.querySelector('pre')).toBeNull();
 });
 
 it('explains why a hosted Agent cannot answer from assigned notes', async () => {
@@ -283,6 +289,7 @@ it('explains why a hosted Agent cannot answer from assigned notes', async () => 
         status: 'inactive', reason: 'hosted_prompt_required', passages: [], considered: [],
     }});
     mount(false);
+    fireEvent.click(await screen.findByRole('tab',{name:'Test a question'}));
     await screen.findByRole('option', {name: 'Desk agent'});
     fireEvent.change(screen.getByLabelText('Search as'), {target: {value: 'desk'}});
     fireEvent.change(screen.getByLabelText('Question'), {target: {value: 'Policy?'}});
@@ -291,13 +298,41 @@ it('explains why a hosted Agent cannot answer from assigned notes', async () => 
     expect(screen.getByText(/local prompt/i)).toBeTruthy();
     expect(screen.queryByText('No matching passages.')).toBeNull();
 });
-it('displays numbered upload and restore instructions at each Knowledge entry',async()=>{
+it('syncs all four tabs with the URL',async()=>{
     mount();
-    await screen.findByRole('button',{name:'Hours'});
-    const upload=screen.getByText('How to import a document',{selector:'summary'}).closest('details')!;
-    expect(upload.querySelectorAll('ol li').length).toBeGreaterThan(5);
-    expect(upload.textContent).toContain('Accept note');
-    const restore=document.querySelector('details#restore')!;
-    expect(restore.querySelectorAll('ol li').length).toBeGreaterThan(5);
-    expect(restore.textContent).toContain('Checked on');
+    for(const name of ['Import a document','Test a question','Recovery (host administrator)','Notes']) {
+        const tab=await screen.findByRole('tab',{name});fireEvent.click(tab);
+        expect(tab.getAttribute('aria-selected')).toBe('true');
+        const expected={'Notes':'notes','Import a document':'import','Test a question':'test','Recovery (host administrator)':'recovery'}[name];
+        expect(screen.getByTestId('location').textContent).toBe('/knowledge?tab='+expected);
+    }
+});
+
+it('loads a note directly from its folder path and links back to knowledge',async()=>{
+    mount(true,'/knowledge/note/Desk/Hours.md');
+    expect(await screen.findByLabelText('Markdown')).toHaveProperty('value','Open Friday.');
+    expect(screen.getByRole('link',{name:'Back to knowledge'})).toBeTruthy();
+    expect(screen.getByText('Saved notes are searchable after the index rebuilds.')).toBeTruthy();
+    expect(screen.queryByRole('tab',{name:'Import a document'})).toBeNull();
+});
+it('keeps a selected import file when switching tabs',async()=>{
+    mount();
+    fireEvent.click(await screen.findByRole('tab',{name:'Import a document'}));
+    const picker=await screen.findByLabelText('Upload a file');
+    fireEvent.change(picker,{target:{files:[new File(['sample'],'sample.txt')]}});
+    fireEvent.click(screen.getByRole('tab',{name:'Notes'}));
+    fireEvent.click(screen.getByRole('tab',{name:'Import a document'}));
+    expect(screen.getByRole('button',{name:'Upload'})).toHaveProperty('disabled',false);
+    expect(screen.getByLabelText('Upload a file')).toBe(picker);
+});
+
+it('finishes a new-note save before navigating through the settings guard',async()=>{
+    vi.mocked(axios.post).mockResolvedValue({data:{path:'Desk/New.md',sha256:hash,revision:9}});
+    const router=createMemoryRouter([{element:<><SettingsNavigationGuard/><Outlet/></>,children:[{path:'/knowledge/*',element:<KnowledgePage isAdmin/>}]}],{initialEntries:['/knowledge/note/new']});
+    render(<RouterProvider router={router}/>);
+    fireEvent.change(await screen.findByLabelText('Title'),{target:{value:'New'}});
+    fireEvent.change(screen.getByLabelText('Folder'),{target:{value:'Desk'}});
+    fireEvent.change(screen.getByLabelText('Markdown'),{target:{value:'Saved body'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(router.state.location.pathname).toBe('/knowledge/note/Desk/New.md'));
 });

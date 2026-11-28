@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Knowledge now has notes, document import, question testing and recovery tabs, summary cards and dedicated note pages, preserving version checks, metadata, Agent search scope and reviewed imports.
+
 - Call summaries and lists share exact window boundaries and call categories; content-authorized rows keep caller names and recorded turn timing. Provider rollups distinguish full-agent and measured modular stages, with unavailable measurements left explicit.
 
 - Agents now share a period-aware directory with attention filtering, median call metrics and an action overflow. Defaults reuse the existing greeting/prompt save lifecycle, Runtime links to the moved fields, and editor tabs keep existing fields and save receipts. Metric help uses valid HTML without changing its appearance.

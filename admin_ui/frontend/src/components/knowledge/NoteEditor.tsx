@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select, TextArea, TextInput } from '../ui';
+import { SettingsPage } from '../shell/SettingsPage';
 import { SaveBar } from '../ui/SaveBar';
 import { useSettingsForm } from '../../hooks/useSettingsForm';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
@@ -58,6 +59,7 @@ export function NoteEditor({
     const [copy, setCopy] = useState<{ copy: Copy; text: string } | null>(null);
     const [acknowledged, setAcknowledged] = useState<string[]>([]);
     const saved = useRef<Draft | null>(null);
+    const [nextPath, setNextPath] = useState<string | null | undefined>();
     const form = useSettingsForm<Draft>({
         load: async () =>
             draft(
@@ -92,7 +94,7 @@ export function NoteEditor({
                     path: result.data.path || path || filename(d.folder, d.title),
                 });
                 onChanged();
-                if (!path) onSelect(saved.current.note.path);
+                if (!path) setNextPath(saved.current.note.path);
                 return { revision: result.data.revision };
             } catch (e) {
                 const outside = (e as { response?: { data?: { detail?: Conflict & { code?: string } } } })
@@ -103,6 +105,11 @@ export function NoteEditor({
         },
         acceptedValue: d => saved.current ?? d,
     });
+    useEffect(() => {
+        if (nextPath === undefined || form.saving || form.dirty) return;
+        setNextPath(undefined);
+        onSelect(nextPath);
+    }, [nextPath, form.saving, form.dirty, onSelect]);
     const d = form.value;
     async function operate(fn: () => Promise<void>) {
         setBusy(true);
@@ -128,23 +135,44 @@ export function NoteEditor({
         c => !acknowledged.includes(c.id)
     );
     return (
-        <section aria-label="Note editor" className="min-w-0 space-y-4 rounded-xl border border-border p-4">
-            <h2 className="break-words text-lg font-semibold">{path ? d.note.title : 'New note'}</h2>
+        <section onClickCapture={async event => {
+            const link = (event.target as HTMLElement).closest('a');
+            if (link?.getAttribute('href') !== '/knowledge') return;
+            event.preventDefault(); event.stopPropagation();
+            if (form.saving || busy) return;
+            if (form.dirty && !await confirm({title:'Discard unsaved changes?',description:'Leave this note and discard the current draft.',confirmText:'Discard'})) return;
+            form.reset();
+            setNextPath(null);
+        }} aria-label="Note editor" className="min-w-0 space-y-4 rounded-xl border border-border p-4">
+            <SettingsPage back={{to:'/knowledge',label:'Back to knowledge'}} eyebrow="Note" name={path ? d.note.title : 'New note'} description="Saved notes are searchable after the index rebuilds." tabs={[]} onSave={()=>void form.save()} actions={isAdmin ? (
+                <SaveBar
+                    dirty={form.dirty}
+                    saving={form.saving}
+                    disabled={!!conflict || busy || !d.title.trim()}
+                    error={form.error}
+                    lastResult={form.lastResult}
+                    onSave={form.save}
+                    onReset={() => {
+                        form.reset();
+                        setConflict(null);
+                    }}
+                />
+            ) : <span/>}>
             {d.note.warnings.map((w, i) => (
                 <p key={i} role="status" className="text-warning">
                     {w}
                 </p>
             ))}
-            {!path && (
-                <Field label="Folder">
-                    <Select value={d.folder} onChange={e => edit({ folder: e.target.value })}>
+            {(
+                <Field label="Folder" help="Choose the folder agents may search.">
+                    <Select disabled={!!path || readOnly} value={d.folder} onChange={e => edit({ folder: e.target.value })}>
                         {folders.map(f => (
                             <option key={f}>{f}</option>
                         ))}
                     </Select>
                 </Field>
             )}
-            <Field label="Title">
+            <Field label="Title" help="The note name shown in the vault.">
                 <TextInput
                     readOnly={readOnly || !!path}
                     maxLength={77}
@@ -153,14 +181,14 @@ export function NoteEditor({
                 />
             </Field>
             <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Source label">
+                <Field label="Source label" help="A short label identifying where this information came from.">
                     <TextInput
                         readOnly={readOnly || d.raw}
                         value={d.source}
                         onChange={e => edit({ source: e.target.value })}
                     />
                 </Field>
-                <Field label="Effective date">
+                <Field label="Effective date" help="The date this information starts to apply. AVA can mention it when answering.">
                     <TextInput
                         type="date"
                         readOnly={readOnly || d.raw}
@@ -170,7 +198,7 @@ export function NoteEditor({
                 </Field>
             </div>
             <Field
-                label="Markdown"
+                label="Markdown" help="Reference text agents can search during calls."
                 hint={
                     d.raw
                         ? 'AVA could not fill in the note details automatically. Edit the lines between the dashes at the top of the note, then save.'
@@ -230,25 +258,11 @@ export function NoteEditor({
                     </Button>
                 </div>
             )}
-            {isAdmin && (
-                <SaveBar
-                    dirty={form.dirty}
-                    saving={form.saving}
-                    disabled={!!conflict || busy || !d.title.trim()}
-                    error={form.error}
-                    lastResult={form.lastResult}
-                    onSave={form.save}
-                    onReset={() => {
-                        form.reset();
-                        setConflict(null);
-                    }}
-                />
-            )}
             {isAdmin && path && (
                 <details>
                     <summary>Manage note</summary>
                     <div className="space-y-3 pt-3">
-                        <Field label="New title">
+                        <Field label="New title" help="Rename this note without changing its contents.">
                             <TextInput
                                 value={rename}
                                 maxLength={77}
@@ -351,6 +365,7 @@ export function NoteEditor({
                 </section>
             )}
             {otherError && <p role="alert">{otherError}</p>}
+            </SettingsPage>
         </section>
     );
 }

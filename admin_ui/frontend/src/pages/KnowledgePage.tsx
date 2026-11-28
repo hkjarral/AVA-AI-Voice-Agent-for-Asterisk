@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import ReactMarkdown from 'react-markdown';
-import recoveryGuide from '../content/knowledge-restore.md?raw';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { TabStrip } from '../components/shell/TabStrip';
+import HelpTooltip from '../components/ui/HelpTooltip';
 import { Button, Field, PageHeader, TextInput } from '../components/ui';
 import { NoteEditor } from '../components/knowledge/NoteEditor';
 import { QuestionInspector } from '../components/knowledge/QuestionInspector';
@@ -11,12 +12,24 @@ import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { hasActiveSave, hasPendingSettings } from '../hooks/settingsNavigation';
 
 export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
+    const navigate = useNavigate();
+    const location = useLocation();
+    const [params] = useSearchParams();
+    const tab = ['notes','import','test','recovery'].includes(params.get('tab') || '') ? params.get('tab')! : 'notes';
+    const routePath = location.pathname.startsWith('/knowledge/note/') ? decodeURIComponent(location.pathname.slice('/knowledge/note/'.length)) : undefined;
+    const [summary, setSummary] = useState<{notes:number|null;folders:number|null;imported_docs:number|null;index:{status:string;rebuilt_at:string|null;chunks:number}|null;last_test:null;used_by:{agents:number;folders_in_scope:number|null}|null}|null>(null);
+    const since = (value: string | null | undefined) => {
+        if (!value) return 'not yet';
+        const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(value)) / 60000));
+        if (!Number.isFinite(minutes)) return 'unavailable';
+        return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.floor(minutes / 60)} h ago` : `${Math.floor(minutes / 1440)} d ago`;
+    };
     const { confirm } = useConfirmDialog();
     const [tree, setTree] = useState<Tree | null>(null),
         [error, setError] = useState(''),
         [epoch, reload] = useState(0);
-    const [path, setPath] = useState<string | null | undefined>(),
-        [folder, setFolder] = useState('');
+    const path = routePath === 'new' ? null : routePath;
+    const [folder, setFolder] = useState('');
     const [candidate, setCandidate] = useState<{ note_count: number; proof: string } | null>(null);
     const [busy, setBusy] = useState(''),
         [notice, setNotice] = useState('');
@@ -36,6 +49,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                     setError(detail(e, 'Could not load the knowledge vault.'));
                 }
             });
+        axios.get(api + '/summary').then(r => {if (n === version.current) setSummary(r.data);}).catch(() => {if (n === version.current) setSummary(null);});
         setCandidate(null);
         if (isAdmin)
             axios
@@ -59,7 +73,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
             }))
         )
             return;
-        setPath(next);
+        navigate(next === undefined ? '/knowledge' : next === null ? '/knowledge/note/new' : '/knowledge/note/' + next.split('/').map(encodeURIComponent).join('/'));
     }
     async function mutate(label: string, fn: () => Promise<void>) {
         setBusy(label);
@@ -83,13 +97,12 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
     }
     return (
         <div className="mx-auto max-w-7xl space-y-5">
-            <PageHeader
+            {path === undefined && <><PageHeader
                 eyebrow="Core configuration"
                 title="Knowledge"
-                description="Manage the reference notes your agents can use during calls."
+                description={`${summary?.notes ?? '—'} notes · ${summary?.folders ?? '—'} folders · Index rebuilt ${since(summary?.index?.rebuilt_at)} · Last test: Not measured (target 90%)`}
                 actions={
-                    isAdmin &&
-                    tree && (
+                    isAdmin && tree && (<div className="flex gap-2">
                         <Button
                             variant="secondary"
                             disabled={!!busy}
@@ -101,10 +114,19 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                             }
                         >
                             Rebuild index
-                        </Button>
+                        </Button><Button disabled={!!busy} onClick={()=>void select(null)}>New note</Button></div>
                     )
                 }
             />
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {[
+                    {title:'Notes',help:'How many notes and folders agents can search, and how many came from imported files.',body:<><p>{summary?.notes ?? '—'} notes · {summary?.folders ?? '—'} folders</p><p>{summary?.imported_docs ?? '—'} imported docs</p><p>Agents answer from these notes during calls.</p></>},
+                    {title:'Index',help:'Whether the search index is ready, and when it was last rebuilt.',body:<><p>{summary?.index?.status ?? 'Unavailable'}</p><p>{summary?.index?.chunks ?? '—'} chunks</p><p>{since(summary?.index?.rebuilt_at)}</p><p>Rebuild after importing or editing many notes.</p></>},
+                    {title:'Test score',help:'Share of test questions where AVA found the right passage, measured on the last test run.',body:<><p>Not measured · target 90%</p><p>Unsupported facts: —</p><p>Answerable questions: —</p></>},
+                    {title:'Used by',help:'Agents that search the vault, and the folders they may read.',body:<><p>{summary?.used_by?.agents ?? '—'} agents</p><p>{summary?.used_by?.folders_in_scope ?? '—'} folders in scope</p><p>Per-agent folder scope is set in Agents → Knowledge.</p></>},
+                ].map(card=><section key={card.title} className="rounded-lg border bg-card p-4"><h2 className="mb-2 flex items-center gap-2 font-semibold">{card.title}<HelpTooltip content={card.help}/></h2><div className="space-y-1 text-sm text-muted-foreground">{card.body}</div></section>)}
+            </div>
+            <TabStrip tabs={[{id:'notes',label:'Notes'},{id:'import',label:'Import a document'},{id:'test',label:'Test a question'},{id:'recovery',label:'Recovery (host administrator)'}]}/></>}
             {busy === 'rebuild' && <p role="status">Rebuilding the search index…</p>}
             {notice && <p role="status">{notice}</p>}
             {error && (
@@ -115,7 +137,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                     </Button>
                 </div>
             )}
-            {candidate && isAdmin && (
+            {path === undefined && tab === 'recovery' && candidate && isAdmin && (
                 <section className="space-y-2 rounded-xl border border-warning p-4">
                     <h2 className="font-semibold">Review replacement vault</h2>
                     <p>
@@ -151,33 +173,29 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                     </Button>
                 </section>
             )}
-            <details id="restore" open={window.location.hash === '#restore' || undefined} className="min-w-0 rounded-xl border border-border p-4">
-        <summary className="cursor-pointer font-medium">Recovery steps</summary>
-        <div className="prose mt-3 max-w-none text-foreground dark:prose-invert [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6 [&_pre]:max-w-full [&_pre]:overflow-x-auto">
-          <ReactMarkdown>{recoveryGuide}</ReactMarkdown>
-        </div>
-      </details>
+            {path === undefined && tab === 'recovery' && <section className="space-y-2 rounded-lg border bg-card p-4">
+                <p>Restore the knowledge vault from a configuration backup.</p>
+                <p>A host administrator restores the vault folder and permissions.</p>
+                <p>Review a replacement folder before adopting it.</p>
+                <p>Rebuild the index and test a question after restoring.</p>
+                <a className="inline-flex rounded border px-3 py-2 text-sm hover:bg-accent" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/knowledge-restore.md" target="_blank" rel="noreferrer">Restore guide</a>
+            </section>}
       {!tree && !error && <p role="status">Loading knowledge vault…</p>}
             {tree && (
                 <>
-                    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">
-                        <aside
+                    <div className="min-w-0 space-y-4">
+                        {path === undefined && tab === 'notes' && <aside
                             className="space-y-4 rounded-xl border border-border p-4"
                             aria-label="Folders and notes"
                         >
                             <h2 className="text-lg font-semibold">Folders and notes</h2>
-                            {isAdmin && (
-                                <Button disabled={!!busy} onClick={() => select(null)}>
-                                    New note
-                                </Button>
-                            )}
                             {!tree.notes.length && (
                                 <p className="text-sm text-muted-foreground">The vault has no notes yet.</p>
                             )}
                             {tree.folders.map((f, i) => (
                                 <section key={f} className="space-y-1">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <h3 className="mr-auto break-words font-medium">{f}</h3>
+                                        <h3 className="mr-auto break-words font-medium">{f}</h3><Button size="sm" variant="ghost" onClick={()=>document.getElementById('folder-'+f)?.scrollIntoView?.()}>Open ›</Button>
                                         {isAdmin && (
                                             <>
                                                 <Button
@@ -201,7 +219,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                             </>
                                         )}
                                     </div>
-                                    <ul>
+                                    <ul id={'folder-'+f}>
                                         {tree.notes
                                             .filter(n => n.folder === f)
                                             .map(n => (
@@ -230,7 +248,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                             });
                                     }}
                                 >
-                                    <Field label="Folder name">
+                                    <Field label="Folder name" help="Create a folder to organize notes and assign an agent’s search scope.">
                                         <TextInput
                                             value={folder}
                                             maxLength={80}
@@ -246,7 +264,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                     </Button>
                                 </form>
                             )}
-                        </aside>
+                        </aside>}
                         <div className="min-w-0 space-y-4">
                             {path !== undefined ? (
                                 <NoteEditor
@@ -255,25 +273,19 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                     isAdmin={isAdmin}
                                     folders={tree.folders}
                                     onChanged={refresh}
-                                    onSelect={p => setPath(p ?? undefined)}
+                                    onSelect={p => {navigate(p ? '/knowledge/note/' + p.split('/').map(encodeURIComponent).join('/') : '/knowledge');}}
                                 />
-                            ) : (
-                                tree.notes.length > 0 && (
-                                    <p className="text-sm text-muted-foreground">
-                                        Select a note to read its source and Markdown.
-                                    </p>
-                                )
-                            )}
-                            {isAdmin && (
+                            ) : null}
+                            {isAdmin && (<div hidden={path !== undefined || tab !== 'import'}>
                                 <UploadPreview
                                     folders={tree.folders}
                                     onAccepted={p => {
                                         refresh();
-                                        if (!hasPendingSettings()) setPath(p);
+                                        if (!hasPendingSettings()) void select(p);
                                     }}
                                 />
-                            )}
-                            <QuestionInspector folders={tree.folders} />
+                            </div>)}
+                            <div hidden={path !== undefined || tab !== 'test'}><QuestionInspector folders={tree.folders} /></div>
                         </div>
                     </div>
                 </>
