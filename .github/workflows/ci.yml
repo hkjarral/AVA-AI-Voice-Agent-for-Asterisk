@@ -186,7 +186,7 @@ jobs:
       - name: Run Admin backend tests
         run: |
           cd admin_ui/backend
-          PYTHONPATH=. pytest tests ../../tests/test_admin_call_recordings.py -q
+          PYTHONPATH=${{ github.workspace }}/admin_ui/backend:${{ github.workspace }} pytest tests ../../tests/test_admin_call_recordings.py -q
 
   # Frontend checks must gate pull requests. The extended regression workflow
   # runs after pushes to main, which is too late to stop a broken
