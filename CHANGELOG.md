@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Outbound read endpoints expose global queue and campaign summaries, exact attention/outcome filters, and VICIdial summary/login availability using the engine’s existing calling-window rules.
 
-- Read-only call-history summaries provide period and agent rollups, median timing, hang-up classifications, recording availability and transcript/note search without exposing protected call content to summary-only accounts.
+- Read-only call-history summaries provide period and agent rollups, median timing, hang-up classifications, recording availability and transcript/note search without exposing protected call content to summary-only accounts; period medians and the Dashboard latency fall back to the stored per-call average for calls recorded before 8.0; by-agent figures match legacy context names by slug.
 - Admin diagnostics add container/host readings, update impact and rollback information, saved-versus-running environment/transport/VAD status, knowledge counts and provider cost-availability metadata.
 
 - Audio profile controls now share one settings panel with profile usage, support badges and help for each summary value. Default and in-use profiles keep their reset and editing controls while deletion stays unavailable in both the list and editor.

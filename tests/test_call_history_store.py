@@ -466,3 +466,27 @@ async def test_operator_stats_exclude_system_phone_but_history_keeps_the_attempt
         stats = await store.get_stats(summary_only=summary)
         assert stats["outcomes"] == {"completed": 1}
         assert stats["total_calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_call_measures_fall_back_to_stored_average_for_pre_8_0_calls(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    from src.core.call_history import CallHistoryStore, CallRecord
+
+    store = CallHistoryStore(db_path=str(tmp_path / "measures.db"))
+    now = datetime.now(timezone.utc)
+    stored = {"legacy": 820.0, "turned": 820.0, "zero": 0.0, "none": None, "nan": float("nan")}
+    for call_id, avg in stored.items():
+        record = CallRecord(call_id=call_id, start_time=now, end_time=now + timedelta(seconds=5))
+        record.avg_turn_latency_ms = avg
+        turns = [{"turn_index": n, "total_ms": v, "stack": "s"} for n, v in enumerate([100, 300, 400])]
+        assert await store.save(record, turns=turns if call_id == "turned" else None) is True
+
+    rows = {row["call_id"]: row for row in await store.call_measures()}
+
+    assert rows["legacy"]["median_latency_ms"] == 820
+    assert rows["turned"]["median_latency_ms"] == 300
+    assert rows["zero"]["median_latency_ms"] is None
+    assert rows["none"]["median_latency_ms"] is None
+    assert rows["nan"]["median_latency_ms"] is None
+    assert all("avg_turn_latency_ms" not in row for row in rows.values())
