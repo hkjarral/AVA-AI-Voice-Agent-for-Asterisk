@@ -8,7 +8,7 @@ import asyncio
 from collections import OrderedDict
 from functools import lru_cache
 import docker
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel
 import psutil
 import os
@@ -2858,6 +2858,7 @@ def _collect_system_metrics() -> dict:
         },
         "disk": {
             "total": disk.total,
+            "used": disk.used,
             "free": disk.free,
             "percent": disk.percent
         }
@@ -2874,6 +2875,168 @@ async def get_system_metrics():
         return _collect_system_metrics()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+_DOCKER_STATS_TIMEOUT_SEC = 3.0
+
+
+def _parse_docker_time(value):
+    """Docker ISO-8601 (nanoseconds, Z or offset) -> aware datetime; None for unset/invalid."""
+    from datetime import datetime
+
+    if not isinstance(value, str) or not value or value.startswith("0001-01-01"):
+        return None
+    match = re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$", value)
+    if not match:
+        return None
+    frac = (match.group(2) or "0")[:6].ljust(6, "0")
+    tz = match.group(3) or "+00:00"
+    try:
+        return datetime.fromisoformat(f"{match.group(1)}.{frac}{'+00:00' if tz == 'Z' else tz}")
+    except ValueError:
+        return None
+
+
+def _docker_overview_snapshot(container) -> dict:
+    """Blocking Docker SDK reads for one container; runs off the event loop. Never copies
+    environment, mounts, labels or healthcheck output."""
+    attrs = container.attrs or {}
+    state = attrs.get("State") or {}
+    try:
+        image_created_at = (container.image.attrs or {}).get("Created")
+    except Exception:
+        image_created_at = None
+    health = (state.get("Health") or {}).get("Status")
+    finished_at = state.get("FinishedAt")
+    started_at = state.get("StartedAt")
+    return {
+        "id": container.id,
+        "name": container.name,
+        "image": _safe_container_image_name(container),
+        "image_created_at": image_created_at,
+        "state": state.get("Status") or container.status,
+        "health": health if health in ("healthy", "unhealthy", "starting") else None,
+        "started_at": started_at if _parse_docker_time(started_at) else None,
+        "restart_count": int(attrs.get("RestartCount") or 0),
+        "last_exit": (
+            {"code": state.get("ExitCode"), "oom_killed": bool(state.get("OOMKilled")), "finished_at": finished_at}
+            if _parse_docker_time(finished_at)
+            else None
+        ),
+    }
+
+
+def _collect_docker_overview_containers() -> list:
+    """Blocking Docker SDK listing; runs off the event loop."""
+    client = docker.from_env()
+    return [(c, _docker_overview_snapshot(c)) for c in client.containers.list(all=True)]
+
+
+async def _docker_overview_stats(container) -> Optional[dict]:
+    try:
+        raw = await asyncio.wait_for(
+            asyncio.to_thread(container.stats, stream=False), timeout=_DOCKER_STATS_TIMEOUT_SEC
+        )
+        cpu, pre, mem = raw.get("cpu_stats") or {}, raw.get("precpu_stats") or {}, raw.get("memory_stats") or {}
+        cpu_delta = (cpu.get("cpu_usage") or {}).get("total_usage", 0) - (pre.get("cpu_usage") or {}).get("total_usage", 0)
+        system_delta = (cpu.get("system_cpu_usage") or 0) - (pre.get("system_cpu_usage") or 0)
+        online = cpu.get("online_cpus") or len((cpu.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+        cpu_percent = round(cpu_delta / system_delta * online * 100.0, 1) if system_delta > 0 and cpu_delta >= 0 else 0.0
+        mem_stats = mem.get("stats") or {}
+        inactive = mem_stats.get("inactive_file", mem_stats.get("total_inactive_file", 0)) or 0
+        usage = mem.get("usage")
+        return {
+            "cpu_percent": cpu_percent,
+            "memory_bytes": max(int(usage) - int(inactive), 0) if usage is not None else None,
+            "memory_limit_bytes": mem.get("limit"),
+        }
+    except Exception:
+        logger.debug("Docker stats unavailable for %s", getattr(container, "name", "<unknown>"), exc_info=True)
+        return None
+
+
+def _last_successful_update_at() -> Optional[str]:
+    """finished_at of the newest successful update job (updater job records); blocking file reads."""
+    import glob
+
+    newest = None
+    for path in glob.glob(os.path.join(_updates_jobs_dir(), "*.json")):
+        try:
+            job, _state_path, _log_path = _read_update_job(os.path.splitext(os.path.basename(path))[0])
+        except Exception:
+            continue
+        when = _parse_docker_time(job.get("finished_at")) if job.get("status") == "success" else None
+        if when and (newest is None or when > newest[0]):
+            newest = (when, job["finished_at"])
+    return newest[1] if newest else None
+
+
+def _running_release() -> dict:
+    version = str(_detect_project_version(os.getenv("PROJECT_ROOT", "/app/project")).get("version") or "unknown")
+    return {"version": version[1:] if version.startswith("v") else version, "updated_at": _last_successful_update_at()}
+
+
+@router.get("/docker/overview")
+async def get_docker_overview():
+    """One round trip for the Docker page: host, calls in progress, release and containers."""
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    try:
+        # Inline on the loop thread, as /metrics does (psutil per-thread cpu baseline).
+        m = _collect_system_metrics()
+        host = {
+            "cpu_percent": m["cpu"]["percent"], "cpu_count": m["cpu"]["count"],
+            "memory_total_bytes": m["memory"]["total"], "memory_used_bytes": m["memory"]["used"],
+            "memory_percent": m["memory"]["percent"],
+            "disk_total_bytes": m["disk"]["total"], "disk_used_bytes": m["disk"]["used"],
+            "disk_free_bytes": m["disk"]["free"], "disk_percent": m["disk"]["percent"],
+        }
+    except Exception:
+        logger.debug("Host metrics unavailable for docker overview", exc_info=True)
+        host = None
+
+    listing, calls, release = await asyncio.gather(
+        asyncio.to_thread(_collect_docker_overview_containers),
+        _check_active_calls(),
+        asyncio.to_thread(_running_release),
+        return_exceptions=True,
+    )
+    if isinstance(listing, BaseException):
+        logger.warning("Docker overview: Docker unavailable: %s", listing)
+        raise HTTPException(status_code=503, detail="Docker is not reachable from the Admin UI")
+    if isinstance(calls, BaseException):
+        calls = {"active_calls": 0, "reachable": False}
+    if isinstance(release, BaseException):
+        release = {"version": "unknown", "updated_at": None}
+
+    stats = await asyncio.gather(*[
+        _docker_overview_stats(c) if snap["state"] == "running" else asyncio.sleep(0, None)
+        for c, snap in listing
+    ])
+    release_at = _parse_docker_time(release.get("updated_at"))
+    containers = []
+    for (_c, snap), stat in zip(listing, stats):
+        image_at = _parse_docker_time(snap["image_created_at"])
+        started = _parse_docker_time(snap["started_at"])
+        containers.append({
+            **snap,
+            "image_older_than_release": bool(image_at and release_at and image_at < release_at),
+            "uptime_seconds": max(int((now - started).total_seconds()), 0) if started and snap["state"] == "running" else None,
+            "cpu_percent": stat["cpu_percent"] if stat else None,
+            "memory_bytes": stat["memory_bytes"] if stat else None,
+            "memory_limit_bytes": stat["memory_limit_bytes"] if stat else None,
+            "stats_available": stat is not None,
+        })
+
+    return {
+        "sampled_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "host": host,
+        "calls_in_progress": calls.get("active_calls") if calls.get("reachable") else None,
+        "calls_in_progress_known": bool(calls.get("reachable")),
+        "running_release": release,
+        "containers": containers,
+    }
 
 
 @router.get("/docker/disk-usage")
@@ -7042,6 +7205,24 @@ class UpdatePlanResponse(BaseModel):
     plan: dict
 
 
+# Latest successful preview per (ref, include_ui), read by /updates/impact. In-memory only.
+_update_previews: "OrderedDict[tuple, dict]" = OrderedDict()
+_UPDATE_PREVIEWS_MAX = 8
+
+
+def _remember_update_preview(ref: str, include_ui: bool, plan: dict) -> None:
+    key = (ref, bool(include_ui))
+    _update_previews.pop(key, None)
+    _update_previews[key] = {
+        "services": list(dict.fromkeys(
+            [s for s in (plan.get("services_rebuild") or []) if isinstance(s, str)]
+            + [s for s in (plan.get("services_restart") or []) if isinstance(s, str)])),
+        "current_branch": plan.get("current_branch") if isinstance(plan.get("current_branch"), str) else None,
+    }
+    while len(_update_previews) > _UPDATE_PREVIEWS_MAX:
+        _update_previews.popitem(last=False)
+
+
 class UpdateBranchesResponse(BaseModel):
     branches: list[str]
     error: Optional[str] = None
@@ -7208,6 +7389,8 @@ async def updates_plan(
             raise HTTPException(409, str(e)) from e
         plan["retry_binding"] = retry_binding.model_dump()
         plan["retry_runner_image"] = retry_image
+    else:
+        _remember_update_preview(ref, include_ui, plan)
     return UpdatePlanResponse(plan=plan)
 
 
@@ -7864,6 +8047,136 @@ async def updates_history(limit: int = 10):
     return UpdateHistoryResponse(jobs=selected)
 
 
+_ROLLBACK_POINT_COVERS = ["config", "compose"]
+_ROLLBACK_POINT_EXCLUDES = "Call history and recordings are not touched."
+_DEFAULT_UPDATE_DOWNTIME_SECONDS = 120
+
+
+def _list_update_job_ids(jobs_dir: str) -> list[str]:
+    return [n[:-5] for n in os.listdir(jobs_dir) if n.endswith(".json")]
+
+
+def _successful_update_jobs() -> list[dict]:
+    """Successful update (not rollback) jobs, newest first. Blocking; OSError if unreadable."""
+    jobs_dir = _updates_jobs_dir()
+    if not os.path.isdir(jobs_dir):
+        return []
+    found = []
+    for job_id in _list_update_job_ids(jobs_dir):
+        job, _state_path, _log_path = _read_update_job(job_id)
+        if job.get("status") != "success" or job.get("type", "update") != "update":
+            continue
+        when = _parse_update_dt(job.get("finished_at")) or _parse_update_dt(job.get("started_at"))
+        if when is not None:
+            found.append((when.timestamp(), job))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [job for _, job in found]
+
+
+def _release_tag_for_sha(sha: str) -> Optional[str]:
+    root = os.getenv("PROJECT_ROOT", "/app/project")
+    try:
+        proc = subprocess.run(
+            ["git", "-c", f"safe.directory={root}", "-C", root, "describe", "--tags", "--abbrev=0", "--match", "v*", sha],
+            capture_output=True, text=True, timeout=1.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    tag = (proc.stdout or "").strip()
+    return tag if proc.returncode == 0 and _parse_semver_tag(tag) else None
+
+
+def _rollback_point() -> dict:
+    root = os.getenv("PROJECT_ROOT", "/app/project")
+    for job in _successful_update_jobs():
+        rel, branch, sha = job.get("backup_dir_rel"), job.get("pre_update_branch"), job.get("pre_update_sha")
+        if not (isinstance(rel, str) and rel and isinstance(branch, str) and branch.strip()):
+            continue
+        if os.path.isabs(rel) or ".." in rel.split("/") or not os.path.isdir(os.path.join(root, rel)):
+            continue
+        tag = _release_tag_for_sha(sha) if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+        return {
+            "available": True,
+            "job_id": job.get("job_id"),
+            "restores_version": tag[1:] if tag else None,
+            "restores_ref": branch.strip(),
+            "taken_at": job.get("started_at"),
+            "covers": list(_ROLLBACK_POINT_COVERS),
+            "excludes_note": _ROLLBACK_POINT_EXCLUDES,
+        }
+    return {"available": False, "job_id": None, "restores_version": None, "restores_ref": None,
+            "taken_at": None, "covers": None, "excludes_note": None}
+
+
+def _expected_update_downtime_seconds() -> int:
+    """Last successful update's measured engine restart, rounded up to 30 s; else about 2 minutes."""
+    jobs = _successful_update_jobs()
+    measured = jobs[0].get("engine_restart_seconds") if jobs else None
+    if isinstance(measured, (int, float)) and not isinstance(measured, bool) and measured > 0:
+        return int(-(-measured // 30) * 30)
+    return _DEFAULT_UPDATE_DOWNTIME_SECONDS
+
+
+@router.get("/updates/rollback-point")
+async def updates_rollback_point():
+    """The backup the updater saved for the most recent successful update job."""
+    try:
+        return await asyncio.to_thread(_rollback_point)
+    except Exception:
+        logger.warning("Update rollback point unavailable", exc_info=True)
+        raise HTTPException(status_code=503, detail="Update status is not available") from None
+
+
+@router.get("/updates/impact")
+async def updates_impact(
+    target: Literal["stable", "main", "custom"] = "main",
+    ref: Optional[str] = None,
+    include_ui: bool = False,
+    include_cli: bool = False,
+):
+    """Read-only summary for the Proceed confirm, from the last matching preview."""
+    if target == "main":
+        target_ref = "main"
+    elif not ref:
+        raise HTTPException(status_code=422, detail="ref is required for this target")
+    else:
+        try:
+            target_ref = _validate_git_ref(ref)
+        except HTTPException:
+            raise HTTPException(status_code=422, detail="Invalid ref") from None
+        if target == "stable" and not _parse_semver_tag(target_ref):
+            raise HTTPException(status_code=422, detail="Stable target must be a release tag")
+
+    try:
+        downtime = await asyncio.to_thread(_expected_update_downtime_seconds)
+    except Exception:
+        logger.warning("Update history unavailable for impact", exc_info=True)
+        raise HTTPException(status_code=503, detail="Update status is not available") from None
+    calls, head, release = await asyncio.gather(
+        _check_active_calls(),
+        asyncio.to_thread(_current_project_head_sha),
+        asyncio.to_thread(_running_release),
+        return_exceptions=True,
+    )
+    if isinstance(calls, BaseException):
+        calls = {"active_calls": 0, "reachable": False}
+    preview = _update_previews.get((target_ref, bool(include_ui)))
+    return {
+        "target_version": target_ref[1:] if target == "stable" else None,
+        "target_source": target,
+        "target_ref": target_ref,
+        "from_version": None if isinstance(release, BaseException) or release.get("version") == "unknown" else release.get("version"),
+        "from_ref": preview["current_branch"] if preview else None,
+        "from_commit": head[:7] if isinstance(head, str) and head else None,
+        "containers_restarting": list(preview["services"]) if preview else [],
+        "calls_in_progress": calls.get("active_calls") if calls.get("reachable") else None,
+        "calls_in_progress_known": bool(calls.get("reachable")),
+        "rollback_point_taken_first": True,
+        "expected_downtime_seconds": downtime,
+        "preview_available": preview is not None,
+    }
+
+
 @router.get("/updates/jobs/{job_id}", response_model=UpdateJobResponse)
 async def updates_job(job_id: str):
     job_id_raw = (job_id or "").strip()
@@ -7997,19 +8310,8 @@ def _resolve_app_name() -> str:
     )
 
 
-async def _engine_health_ari_connected() -> Optional[bool]:
-    """
-    Read the AI engine's authoritative, reconnect-supervised ARI connection state
-    from its `/health` endpoint (top-level `ari_connected`).
-
-    This is the same sticky flag the engine derives from its ARI reconnect supervisor
-    (`src/ari_client.py`), so it does not flap on a single transient REST hiccup the way
-    a fresh per-poll probe to Asterisk's ARI port does.
-
-    Returns:
-      - True/False: the engine's reported ARI state
-      - None: the engine health was unavailable (caller should fall back to a direct probe)
-    """
+async def _engine_health_payload() -> Optional[dict]:
+    """Return the AI engine `/health` JSON object, or None when no candidate answers."""
     import httpx
 
     env_url = ((await asyncio.to_thread(_dotenv_value, "HEALTH_CHECK_AI_ENGINE_URL")) or "").strip()
@@ -8038,18 +8340,33 @@ async def _engine_health_ari_connected() -> Optional[bool]:
                     resp = await client.get(url)
                     if resp.status_code == 200:
                         data = resp.json()
-                        val = data.get("ari_connected")
-                        if isinstance(val, bool):
-                            return val
-                        # 200 but the field is missing/invalid (schema drift): don't
-                        # assert "disconnected" — signal unknown so the caller falls
-                        # back to the direct probe instead of mis-reporting.
-                        return None
+                        if isinstance(data, dict):
+                            return data
                 except Exception:
                     continue
     except Exception as e:
-        logger.debug("Engine health ARI state unavailable: %s", e)
+        logger.debug("Engine health unavailable: %s", e)
     return None
+
+
+async def _engine_health_ari_connected() -> Optional[bool]:
+    """
+    Read the AI engine's authoritative, reconnect-supervised ARI connection state
+    from its `/health` endpoint (top-level `ari_connected`).
+
+    This is the same sticky flag the engine derives from its ARI reconnect supervisor
+    (`src/ari_client.py`), so it does not flap on a single transient REST hiccup the way
+    a fresh per-poll probe to Asterisk's ARI port does.
+
+    Returns:
+      - True/False: the engine's reported ARI state
+      - None: the engine health was unavailable (caller should fall back to a direct probe)
+    """
+    data = await _engine_health_payload()
+    val = data.get("ari_connected") if data else None
+    # 200 but the field is missing/invalid (schema drift): don't assert "disconnected" —
+    # signal unknown so the caller falls back to the direct probe instead of mis-reporting.
+    return val if isinstance(val, bool) else None
 
 
 async def _probe_asterisk_ari(settings: dict, live: dict) -> None:
@@ -8232,6 +8549,117 @@ async def asterisk_status():
     live.pop("_app_registration_checked", None)  # internal signal — keep out of the response
     _set_websocket_capability(live)
     return {"mode": mode, "manifest": manifest, "live": live}
+
+
+def _saved_transport_status() -> dict:
+    """Saved transport block, listener and secret presence; never a secret value."""
+    merged = _read_merged_config_dict_for_system()
+    transport = merged.get("audio_transport") or _dotenv_value("AUDIO_TRANSPORT") or os.getenv("AUDIO_TRANSPORT")
+    if transport not in {"externalmedia", "audiosocket", "websocket"}:
+        transport = "externalmedia"
+    saved = {"transport": transport, "listener": None, "control_format": None, "output_pacing": None}
+    secret = {"env_var": None, "present_in_saved_env": False}
+    tls_enabled = False
+    if transport == "websocket":
+        from src.config import WebSocketMediaConfig
+
+        try:
+            ws = WebSocketMediaConfig.model_validate(merged.get("websocket_media") or {})
+        except Exception:
+            ws = None
+        if ws is not None:
+            saved.update(listener=f"{ws.bind_host}:{ws.port}", control_format=ws.control_format,
+                         output_pacing=ws.output_pacing)
+            tls_enabled = ws.tls.enabled
+            if ws.auth.required:
+                key = ws.auth.password_env
+                secret = {"env_var": key, "present_in_saved_env": bool((_dotenv_value(key) or "").strip())}
+    else:
+        section = merged.get(transport if transport == "audiosocket" else "external_media") or {}
+        host = section.get("host" if transport == "audiosocket" else "rtp_host") or "127.0.0.1"
+        port = section.get("port" if transport == "audiosocket" else "rtp_port") or (
+            8090 if transport == "audiosocket" else 18080)
+        saved["listener"] = f"{host}:{port}"
+    return {"saved": saved, "secret": secret, "tls_enabled": tls_enabled}
+
+
+def _running_transport_status(health: dict) -> dict:
+    transport = health.get("audio_transport")
+    ws = health.get("websocket_media") or {}
+    running = {"transport": transport, "listener": None, "listener_bound": None,
+               "control_format": None, "output_pacing": None}
+    if transport == "websocket":
+        address = ws.get("address")
+        if isinstance(address, (list, tuple)) and len(address) == 2:
+            running["listener"] = f"{address[0]}:{address[1]}"
+        running.update(listener_bound=bool(ws.get("listening")),
+                       control_format=ws.get("effective_control_format"), output_pacing=ws.get("output_pacing"))
+    elif transport == "audiosocket":
+        block = health.get("audiosocket") or {}
+        if block.get("port"):
+            running["listener"] = f"{block.get('bind_host')}:{block.get('port')}"
+        running["listener_bound"] = bool(block.get("listening"))
+    elif transport == "externalmedia":
+        block = health.get("external_media") or {}
+        if block.get("rtp_port"):
+            running["listener"] = f"{block.get('bind_host')}:{block.get('rtp_port')}"
+        running["listener_bound"] = bool(health.get("rtp_server_running"))
+    return running
+
+
+def _transport_differences(saved: dict, running: dict, requested_control: Optional[str]) -> list:
+    def split(listener):
+        host, _, port = (listener or "").rpartition(":")
+        return host or None, port or None
+
+    pairs = [("transport", saved["transport"], running["transport"])]
+    if running["listener"] is not None:
+        (saved_host, saved_port), (run_host, run_port) = split(saved["listener"]), split(running["listener"])
+        pairs += [("listener_host", saved_host, run_host), ("listener_port", saved_port, run_port)]
+    if saved["transport"] == running["transport"] == "websocket":
+        pairs += [("control_format", saved["control_format"], requested_control),
+                  ("output_pacing", saved["output_pacing"], running["output_pacing"])]
+    return [{"field": field, "saved": a, "running": b} for field, a, b in pairs
+            if b is not None and a != b]
+
+
+@router.get("/transport-status")
+async def get_transport_status():
+    """Saved vs running media transport, Asterisk version gate, module probe and secret presence."""
+    from src.media_transport_capabilities import resolve_media_websocket_control
+
+    status = await asyncio.to_thread(_saved_transport_status)
+    saved = status["saved"]
+    health = await _engine_health_payload()
+    ws = (health or {}).get("websocket_media") or {}
+    running = _running_transport_status(health) if health else None
+    differences = _transport_differences(saved, running, ws.get("requested_control_format")) if running else []
+
+    version = ws.get("asterisk_version") or None
+    gate = "unknown"
+    if version:
+        gate = "passed" if resolve_media_websocket_control(version, saved["control_format"] or "json") else "failed"
+
+    if saved["transport"] != "websocket":
+        modules = {"required": [], "found": [], "probe": "not_applicable"}
+    elif health is None or not ws.get("module_inventory_available"):
+        modules = None
+    else:
+        required = _required_modules_for_transport("websocket")
+        absent = set(ws.get("missing_modules") or []) | set(ws.get("non_running_modules") or [])
+        modules = {"required": required, "found": [m for m in required if m not in absent],
+                   "probe": "ok" if ws.get("modules_ready") and not absent else "failed"}
+
+    return {
+        "saved": saved,
+        "running": running,
+        "saved_matches_running": (not differences) if running else None,
+        "differences": differences,
+        "asterisk": {"version": version, "media_ws_gate": gate},
+        "modules": modules,
+        "secret": status["secret"],
+        "tls_enabled": status["tls_enabled"],
+    }
 
 
 _CONFIG_STATE_SAFE_FALLBACK = {

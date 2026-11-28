@@ -38,6 +38,7 @@ OFFLINE_STATUS = {
     "/api/system/ari/endpoints": 502,
     "/api/system/containers": 500,
     "/api/system/docker/disk-usage": 500,
+    "/api/system/docker/overview": 503,
     "/api/system/updates/branches": 500,
     "/api/system/updates/plan": 500,
 }
@@ -348,6 +349,7 @@ async def _scan_docker_success(app, token, client, report):
     samples = {
         "/api/system/containers": lambda data: data[0]["id"] == PUBLIC,
         "/api/system/docker/disk-usage": lambda data: data["images"]["size"] == "4.0KB",
+        "/api/system/docker/overview": lambda data: data["containers"][0]["id"] == PUBLIC,
         "/api/system/updates/branches": lambda data: data["branches"] == [PUBLIC],
         "/api/system/updates/plan": lambda data: data["plan"]["target"] == PUBLIC,
     }
@@ -982,7 +984,7 @@ async def _scan(root, report):
             credential = {"/v1/models": os.environ["AAVA_SPEECH_API_KEY"],
                           "/api/assistant/tools": assistant_token}.get(path, token)
             query = {key: query_samples[key] for key in required}
-            boundary = patch("docker.from_env", return_value=docker_client) if path == "/api/config/env/status" else nullcontext()
+            boundary = patch("docker.from_env", return_value=docker_client) if path in {"/api/config/env/status", "/api/config/env/pending"} else nullcontext()
             if path == "/api/config/state":
                 # The scanner already runs with its own synthetic dotenv, stores, and network
                 # guard. Execute the real read projection here because the guard forbids children.

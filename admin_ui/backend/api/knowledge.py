@@ -1,9 +1,11 @@
 """Read and edit the installation's Markdown knowledge vault."""
 import asyncio
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 from dataclasses import asdict
+import os
 import re
+import sqlite3
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -213,6 +215,73 @@ def adopt(document: Adoption, principal=Depends(get_principal)):
 def rebuild():
     with errors():
         return knowledge_scan.reconcile()
+
+
+def _agent_grants():
+    """Folder lists granted to each active Agent with knowledge access."""
+    from services.agent_writes import _agent_reader
+    grants = []
+    with _agent_reader() as db:
+        if db is None:
+            return []
+        for row in db.execute("SELECT tool_configs_json FROM agents WHERE is_active=1"):
+            try:
+                folders = agent_folders(row["tool_configs_json"])
+            except ValueError:
+                continue
+            if folders:
+                grants.append(folders)
+    return grants
+
+
+def _index_state(location, notes):
+    if not location.index.exists():
+        return {"status": "missing", "rebuilt_at": None, "chunks": 0}
+    # WAL commits land in index.db-wal first; the later of the two is the last index write.
+    written = max(os.stat(path).st_mtime_ns for path in (location.index, location.index.with_name("index.db-wal"))
+                  if path.exists())
+    rebuilt_at = datetime.fromtimestamp(written / 1e9, timezone.utc).isoformat()
+    backend = FTSBackend(location.index)
+    try:
+        chunks = backend.stats()["passages"]
+        indexed = backend.indexed_notes()
+    except sqlite3.DatabaseError:
+        return {"status": "stale", "rebuilt_at": rebuilt_at, "chunks": 0}
+    current = indexed.keys() == {note.path for note in notes} and all(note.mtime_ns <= written for note in notes)
+    return {"status": "ready" if current else "stale", "rebuilt_at": rebuilt_at, "chunks": chunks}
+
+
+@router.get("/summary")
+@policy(cap("config.read"))
+def summary():
+    """Card counts: notes, folders, imported documents, index state and Agent scope. No note text."""
+    location = writes._layout()
+    folders = None
+    body = {"notes": None, "folders": None, "imported_docs": None, "index": None, "last_test": None}
+    try:
+        with knowledge_scan.verified_directory() as directory:
+            folders = knowledge_scan.available_folders(directory)
+            notes = vault.list_notes(root_fd=directory)
+            imported = 0
+            for folder in folders:
+                try:
+                    with uploads._originals(directory, folder, create=False) as originals:
+                        imported += sum(name.endswith(".json") for name in os.listdir(originals))
+                except FileNotFoundError:
+                    pass
+        body.update(notes=len(notes), folders=len(folders), imported_docs=imported,
+                    index=_index_state(location, notes))
+    except (OSError, ValueError, sqlite3.DatabaseError):
+        folders = None
+    try:
+        grants = _agent_grants()
+    except (OSError, sqlite3.DatabaseError):
+        body["used_by"] = None
+    else:
+        scope = {name for grant in grants for name in grant}
+        body["used_by"] = {"agents": len(grants),
+                           "folders_in_scope": len(scope & set(folders)) if folders is not None else None}
+    return body
 
 
 class Question(BaseModel):
