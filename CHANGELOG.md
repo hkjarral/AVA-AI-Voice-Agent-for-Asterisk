@@ -214,6 +214,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Call scheduling omits the unsupported retries-exhausted figure, explains projected finish using the last-hour observed pace, and removes obsolete scheduling/VICIdial tooltip exceptions after auditing the retained controls.
+
 - Call history keeps all-time bucket bars within their card while retaining keyboard-accessible bucket help, and labels hang-up ownership and median exchanges accurately. The Tools route regression uses a named hook-owning test component.
 
 - Restart confirmations explain which calls the calls-in-progress figure includes.

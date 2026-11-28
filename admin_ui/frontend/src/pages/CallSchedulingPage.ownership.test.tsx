@@ -507,6 +507,25 @@ it('offers Restore for ignored rows and retains the reversible recycle confirmat
 });
 
 describe('scheduling summary and lead filters', () => {
+    it('retains the nineteen baseline campaign controls in their current locations without mutation',async()=>{
+        loadLeads=async()=>({data:{leads:[{...lead('A'),last_call_history_call_id:'synthetic-history-proof'}],total_pages:2}});
+        render(<MemoryRouter><CallSchedulingPage/></MemoryRouter>);
+        await screen.findByText('Synthetic lead A');
+        for(const name of ['Refresh','New Campaign','Edit','Clone','Archive','Start','Prev','Next'])expect(screen.getByRole('button',{name})).toBeVisible();
+        expect(screen.getByRole('tab',{name:'AVA campaigns'})).toBeVisible();
+        expect(screen.getByRole('tab',{name:'VICIdial Remote Agents'})).toBeVisible();
+        expect(screen.getByRole('checkbox',{name:'Show archived'})).toBeVisible();
+        expect(screen.getByRole('button',{name:/Fixture campaign A/})).toBeVisible();
+        expect(screen.getByRole('textbox',{name:'Search campaign leads'})).toBeVisible();
+        expect(screen.getByRole('combobox',{name:'Lead state filter'})).toBeVisible();
+        const row=screen.getByText('Synthetic lead A').closest('tr')!;
+        for(const name of ['Details','Recycle','Ignore','Delete'])expect(within(row).getByRole('button',{name})).toBeVisible();
+        expect(screen.getAllByRole('button',{name:'Delete'}).find(button=>!button.closest('tr'))).toBeVisible();
+        fireEvent.click(within(row).getByRole('button',{name:'Details'}));
+        expect(screen.getByRole('button',{name:'Open Call History'})).toBeVisible();
+        expect(axios.post).not.toHaveBeenCalled();expect(axios.delete).not.toHaveBeenCalled();
+    });
+
     it('uses repeatable last_outcome and server attention filters with search and paging', async () => {
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await screen.findByText('Synthetic lead A');
@@ -520,7 +539,12 @@ describe('scheduling summary and lead filters', () => {
     it('uses global queue figures without inventing automatic retries', async () => {
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await waitFor(() => expect(screen.getByRole('region', { name: 'Queue' })).toHaveTextContent('9 of 20 leads done'));
-        expect(screen.getByRole('region', { name: 'Needs attention' })).toHaveTextContent('Not available');
+        const attention=screen.getByRole('region', { name: 'Needs attention' });
+        expect(within(attention).queryByText('Retries exhausted')).toBeNull();
+        expect(within(attention).queryByText('Not available')).toBeNull();
+        for(const caption of ['Consent declined','Dial errors','Unreachable'])expect(within(attention).getByText(caption)).toBeVisible();
+        fireEvent.focus(screen.getByRole('button',{name:'Projected finish help'}));
+        expect(screen.getByRole('tooltip')).toHaveTextContent('When the queue would empty if dialing continues at the last-hour observed pace.');
         expect(axios.get).toHaveBeenCalledWith('/api/outbound/summary', expect.objectContaining({ signal: expect.any(AbortSignal) }));
         expect(axios.get).toHaveBeenCalledWith('/api/outbound/campaigns/A/summary', expect.anything());
     });

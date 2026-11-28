@@ -423,6 +423,19 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect(screen.getByLabelText('callback VICIdial status')).toHaveValue('CALLBK');
     });
 
+    it('keeps activity review and retired-route controls reachable with synthetic rows and no mutation',async()=>{
+        retiredRoutes.push({id:'retired-route-proof',mapping_id:'mapping-old',trusted_context:'from-vicidial-old',conf_exten:'8370',trusted_endpoint:'vicidial-old',deleted_at:'2026-07-20T22:00:00Z'});
+        const postCount=vi.mocked(axios.post).mock.calls.length;
+        const deleteCount=vi.mocked(axios.delete).mock.calls.length;
+        render(<VicidialRemoteAgentsTab/>);
+        expect(await screen.findByRole('link',{name:'Details'})).toHaveAttribute('href','/history?id=record-1');
+        const review=screen.getByText('Review 1 retired PBX routes',{selector:'summary'});
+        expect(review.closest('details')).not.toHaveAttribute('open');
+        fireEvent.click(review);expect(review.closest('details')).toHaveAttribute('open');
+        expect(screen.getByRole('button',{name:'Confirm PBX route removed'})).toBeVisible();
+        expect(vi.mocked(axios.post).mock.calls.length).toBe(postCount);expect(vi.mocked(axios.delete).mock.calls.length).toBe(deleteCount);
+    });
+
     it('retires fail-closed route protection only after explicit PBX confirmation', async () => {
         retiredRoutes.push({
             id: 'retired-route-1',
