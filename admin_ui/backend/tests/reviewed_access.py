@@ -13,6 +13,8 @@ NON_READ_CAPABILITIES = {
     ("PUT", "/api/chat/alert-settings"): "An administrator session with configuration approval saves version-checked operator alert kinds, eligible transfer extensions and bounded thresholds through the access audit outbox.",
     ("PUT", "/api/chat/business-profile"): "An administrator saves a version-checked operator profile through Change History.",
     ("DELETE", "/api/chat/me/notes/{number}"): "A named operator may delete only their own saved note.",
+    ("POST", "/api/notices/{notice_id}/read"): "A signed-in account marks one current notice read in its own UI preferences.",
+    ("POST", "/api/notices/{notice_id}/dismiss"): "A signed-in account hides one current What's new notice in its own UI preferences.",
     ("POST", "/api/calls/{record_id}/notes"): "A named content-granted operator may create a note on a live ordinary call.",
     ("PATCH", "/api/calls/{record_id}/notes/{note_id}"): "Authors and named administrators may edit a live ordinary call note with a matching version.",
     ("PUT", "/api/chat/actions/master"): "Administrator changes the installation chat action master switch.",

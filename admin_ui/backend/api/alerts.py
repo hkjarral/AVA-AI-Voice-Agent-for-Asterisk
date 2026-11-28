@@ -1,7 +1,7 @@
 """Home alerts from the shared durable evaluator."""
 import asyncio
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -79,12 +79,18 @@ async def home_activity():
 
 @router.get("/home/overview")
 @policy(cap("config.read"))
-async def home_overview(minutes: int = Query(5), section: Literal['all', 'history', 'agents'] = Query('all'),
+async def home_overview(minutes: Optional[int] = Query(None), section: Literal['all', 'history', 'agents'] = Query('all'),
+                        window: Literal['24h', '7d', '30d', 'all'] = Query('24h'),
+                        calls_window: Optional[Literal['30m', '1h', '3h', '6h', '12h', '24h']] = Query(None),
                         principal: Principal = Depends(get_principal)):
-    if minutes not in (5,30):
+    if minutes is not None and minutes not in (5,30):
         raise HTTPException(422, "Arrivals window must be 5 or 30 minutes.")
+    if minutes is not None and calls_window is not None:
+        raise HTTPException(422, "Choose either minutes or calls_window.")
+    if minutes is None and calls_window is None:
+        calls_window = '24h'
     from services.dashboard import overview
-    return await asyncio.to_thread(overview, principal, minutes, section=section)
+    return await asyncio.to_thread(overview, principal, minutes or 5, section=section, window=window, calls_window=calls_window)
 
 
 @router.get("/home/topology")

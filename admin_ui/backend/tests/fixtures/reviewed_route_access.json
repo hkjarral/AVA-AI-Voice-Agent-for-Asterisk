@@ -14,7 +14,9 @@
     "GET /api/auth/me",
     "GET /api/system/live-status/stream",
     "GET /api/v1/openapi.json",
-    "POST /api/auth/change-password"
+    "POST /api/auth/change-password",
+    "GET /api/ui/preferences",
+    "PUT /api/ui/preferences"
   ],
   "cap(calls.content)": [
     "GET /api/frogman/ring-groups/{group_id}/members",
@@ -70,6 +72,9 @@
     "GET /api/home/checklist",
     "GET /api/home/overview",
     "GET /api/home/topology",
+    "GET /api/notices",
+    "POST /api/notices/{notice_id}/read",
+    "POST /api/notices/{notice_id}/dismiss",
     "GET /api/pbx/audio-confirmation",
     "GET /api/pbx/catalog/settings",
     "GET /api/pbx/detect",

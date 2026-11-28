@@ -383,6 +383,9 @@ include_admin_router(system.router, prefix="/api/system", tags=["system"], depen
 include_admin_router(live_status.publish_router, prefix="/api/system", tags=["system"])
 from api import alerts as home_alerts
 include_admin_router(home_alerts.router, prefix="/api", tags=["home"])
+from api import notices, ui_preferences
+include_admin_router(ui_preferences.router, prefix="/api", tags=["home"])
+include_admin_router(notices.router, prefix="/api", tags=["home"])
 include_admin_router(live_status.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(wizard.router, prefix="/api/wizard", tags=["wizard"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(logs.router, prefix="/api/logs", tags=["logs"], dependencies=[Depends(auth.config_actor_dependency)])

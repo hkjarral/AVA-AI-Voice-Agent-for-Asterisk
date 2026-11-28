@@ -40,7 +40,7 @@ def test_history_section_never_runs_configuration_or_agent_catalog(source, monke
     monkeypatch.setattr(dashboard, 'effective_config', blocked)
     monkeypatch.setattr(dashboard, 'agent_catalog', blocked)
     result = dashboard.overview(ADMIN, now=END, section='history')
-    assert set(result) == {'window', 'observed_at', 'history', 'arrivals'}
+    assert set(result) == {'window', 'observed_at', 'history', 'arrivals', 'period_counts'}
     assert result['history']['state'] == 'ready'
     assert result['history']['total'] == 1
     assert result['history']['recent_calls'][0]['agent_name'] == 'Sales'
@@ -75,7 +75,7 @@ def test_default_all_payload_and_existing_permission_boundaries(source):
     dashboard, _, _ = source
     assert dashboard.overview(ADMIN, now=END) == dashboard.overview(ADMIN, now=END, section='all')
     with TestClient(app_for()) as client:
-        assert set(client.get('/api/home/overview').json()) == {'window', 'observed_at', 'history', 'arrivals', 'agents'}
+        assert set(client.get('/api/home/overview').json()) == {'window', 'observed_at', 'history', 'arrivals', 'period_counts', 'agents'}
         assert client.get('/api/home/overview?section=unknown').status_code == 422
     with TestClient(app_for(COUNTS)) as client:
         history = client.get('/api/home/overview?section=history').json()
