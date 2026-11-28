@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { Select, TextInput } from '@/components/ui';
 import React, { useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
@@ -91,7 +92,7 @@ const ResourceAccessEditor: React.FC<Props> = ({
                     ) : (
                         <div className="max-h-48 overflow-y-auto rounded-md border border-border bg-background divide-y divide-border">
                             {options.map(option => (
-                                <label
+                                <div key={option.key} className="flex items-center gap-1"><label
                                     key={option.key}
                                     className="flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-accent/40"
                                 >
@@ -108,7 +109,7 @@ const ResourceAccessEditor: React.FC<Props> = ({
                                             {option.key}{option.detail ? ` · ${option.detail}` : ''}
                                         </span>
                                     </span>
-                                </label>
+                                </label><HelpTooltip ariaLabel="Help for this setting" content="Allow this agent to use this configured resource."/></div>
                             ))}
                         </div>
                     )}

@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { Select, TextInput, Toggle } from '@/components/ui';
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Search } from 'lucide-react';
@@ -91,7 +92,7 @@ const TransferAccessEditor: React.FC<Props> = ({ destinations, state, onChange }
                     ) : (
                         <div className="max-h-48 overflow-y-auto rounded-md border border-border bg-background divide-y divide-border">
                             {filtered.map(destination => (
-                                <label
+                                <div key={destination.key} className="flex items-center gap-1"><label
                                     key={destination.key}
                                     className="flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-accent/40"
                                 >
@@ -114,7 +115,7 @@ const TransferAccessEditor: React.FC<Props> = ({ destinations, state, onChange }
                                                 : ''}
                                         </span>
                                     </span>
-                                </label>
+                                </label><HelpTooltip ariaLabel="Help for this setting" content="Allow this agent to use this saved transfer destination."/></div>
                             ))}
                         </div>
                     )}

@@ -52,10 +52,10 @@ export default function McpAccessControl() {
             <HelpTooltip content="External MCP clients can use this URL with a token that has the MCP scope and the read permissions they need."/>
         </div>
         <div className="mt-3 flex flex-wrap items-end gap-2">
-            <label className="min-w-0 flex-1 text-sm">MCP client URL
+            <div  className="flex items-center gap-1"><label className="min-w-0 flex-1 text-sm">MCP client URL
                 <TextInput type="url" readOnly value={url} className="mt-1"
                     onFocus={event => event.currentTarget.select()} />
-            </label>
+            </label><HelpTooltip ariaLabel="Help for this setting" content="Address to copy into your MCP client. Keep access credentials private."/></div>
             <Button variant="secondary" onClick={async () => {
                 try {
                     await navigator.clipboard.writeText(url);

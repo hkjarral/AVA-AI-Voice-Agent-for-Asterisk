@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Nested operator controls now provide contextual help while preserving existing styling, label associations and permissions.
+
 - AVA Bot exposes a read-only UTC-day summary of chat activity, approval usage, connection and license state without account identifiers or message content.
 
 - Setup now combines Asterisk detection and checks with status and release checklist tabs, preserving existing connection, PBX and handset controls and legacy links.

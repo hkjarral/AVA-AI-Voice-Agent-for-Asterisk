@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import {useEffect, useState} from 'react';
 import {Button, Field, Select, TextInput, Toggle} from '../ui';
@@ -168,33 +169,33 @@ export default function ReportsPanel({named,admin,capabilities=[]}:ReportAccess)
         {canReadCalls && links.length>0 && !editor && <Button onClick={()=>open(null)}>Schedule report</Button>}
         {canReadCalls && editor && <div className="space-y-3 border-t pt-4">
             <h3 className="font-medium">{editor.row?'Edit report':'New report'}</h3>
-            <Field label="Report type"><Select value={kind} onChange={e=>change({kind:e.target.value as Kind})}>
+            <Field help="Choose which report or alert this schedule delivers." label="Report type"><Select value={kind} onChange={e=>change({kind:e.target.value as Kind})}>
                 {(Object.keys(reportNames) as Kind[]).filter(k=>k!=='alert' || alertAllowed || k===kind).map(k=><option key={k} value={k}>{reportNames[k]}</option>)}
             </Select></Field>
-            <Field label="Linked account"><Select disabled={!!editor.row} value={editor.schedule.link_id} onChange={e=>change({link_id:e.target.value,group_id:null})}>
+            <Field help="Linked chat account that owns this report delivery." label="Linked account"><Select disabled={!!editor.row} value={editor.schedule.link_id} onChange={e=>change({link_id:e.target.value,group_id:null})}>
                 {!selected && <option value="">Choose a current link</option>}
                 {links.map(l=><option key={l.id} value={l.id}>{names[l.channel]} · {l.external_id}</option>)}</Select></Field>
-            {kind!=='alert' && matchingGroups.length>0 && <Field label="Approved group"><Select disabled={!!editor.row} value={editor.schedule.group_id||''}
+            {kind!=='alert' && matchingGroups.length>0 && <Field help="Approved group destination, or your direct chat. The selected group audience limits delivered content." label="Approved group"><Select disabled={!!editor.row} value={editor.schedule.group_id||''}
                 onChange={e=>change({group_id:e.target.value||null})}><option value="">My direct chat</option>
                 {matchingGroups.map(g=><option key={g.group_id} value={g.group_id}>{g.group_id} · {g.audience==='counts'?'Counts only':'Call content'}</option>)}</Select></Field>}
             {kind==='after_call' && countsOnly && <p>This destination receives counts only.</p>}
             {kind==='after_call' && <>
-                <Field label="Agent filter" hint="Enter an agent slug, or leave blank for all agents.">
+                <Field help="Restrict this report to one agent slug; leave blank to include all agents." label="Agent filter" hint="Enter an agent slug, or leave blank for all agents.">
                     <TextInput value={editor.schedule.agent||''} onChange={e=>change({agent:e.target.value})}/></Field>
-                <Field label="Call outcome"><Select value={editor.schedule.outcome||'all'} onChange={e=>change({outcome:e.target.value as Outcome})}>
+                <Field help="Restrict after-call reports to the selected result." label="Call outcome"><Select value={editor.schedule.outcome||'all'} onChange={e=>change({outcome:e.target.value as Outcome})}>
                     <option value="all">All outcomes</option><option value="failed">Failed</option><option value="transferred">Transferred</option>
                 </Select></Field>
             </>}
             {kind==='alert' && <fieldset className="space-y-2"><legend>Optional quiet hours · {selected?.report?.timezone||'site time'}</legend>
-                <Field label="Quiet hours start"><TextInput type="time" value={editor.schedule.quiet_start||''}
+                <Field help="Local start time for pausing alert delivery in the displayed time zone." label="Quiet hours start"><TextInput type="time" value={editor.schedule.quiet_start||''}
                     onChange={e=>change({quiet_start:e.target.value})}/></Field>
-                <Field label="Quiet hours end"><TextInput type="time" value={editor.schedule.quiet_end||''}
+                <Field help="Local end time for resuming alert delivery in the displayed time zone." label="Quiet hours end"><TextInput type="time" value={editor.schedule.quiet_end||''}
                     onChange={e=>change({quiet_end:e.target.value})}/></Field>
             </fieldset>}
             {kind==='scheduled' && <><fieldset className="flex flex-wrap gap-3"><legend>Delivery days</legend>{days.map((name,day)=>
-                <label key={name} className="flex items-center gap-1"><Toggle role="checkbox" checked={editor.schedule.weekdays.includes(day)}
-                    onChange={e=>change({weekdays:e.target.checked?[...editor.schedule.weekdays,day].sort():editor.schedule.weekdays.filter(v=>v!==day)})}/>{name}</label>)}</fieldset>
-            <Field label="Local delivery time" hint={'Installation time zone · '+(selected?.report?.timezone||'site time')}>
+                <div key={name} className="flex items-center gap-1"><label key={name} className="flex items-center gap-1"><Toggle role="checkbox" checked={editor.schedule.weekdays.includes(day)}
+                    onChange={e=>change({weekdays:e.target.checked?[...editor.schedule.weekdays,day].sort():editor.schedule.weekdays.filter(v=>v!==day)})}/>{name}</label><HelpTooltip content="Choose this weekday for scheduled report delivery."/></div>)}</fieldset>
+            <Field help="Local time to send this report on the selected weekdays." label="Local delivery time" hint={'Installation time zone · '+(selected?.report?.timezone||'site time')}>
                 <TextInput type="time" value={editor.schedule.local_time} onChange={e=>change({local_time:e.target.value})}/></Field></>}
             {selected?.report?.mode==='WHATSAPP-BUSINESS' && <p>After 24 hours without an incoming customer message, WhatsApp requires an approved notification template. {selected.report.template_verified?'The configured template has been verified.':'Template delivery has not yet been verified. Unavailable deliveries are held.'}</p>}
             <div className="flex gap-2"><Button disabled={busy||!selected||invalidAgent||invalidTime||(kind==='alert'&&!alertAllowed)||!!(editor.schedule.group_id&&!matchingGroups.some(g=>g.group_id===editor.schedule.group_id))} onClick={save}>Save schedule</Button>

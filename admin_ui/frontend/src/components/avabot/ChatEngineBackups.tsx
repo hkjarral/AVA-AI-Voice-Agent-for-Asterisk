@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import {useEffect,useState} from 'react';
 import {Button,Select} from '../ui';
@@ -46,14 +47,14 @@ export default function ChatEngineBackups(){
         {error&&<p role="alert">{error}</p>}
         {status&&<p role="status">{status}</p>}
         {data&&<>
-            <label className="block">Default backup engine
+            <div className="flex items-center gap-1"><label className="block">Default backup engine
                 <Select className="ml-2" aria-label="Default backup engine" disabled={busy}
                     value={data.default??''} onChange={event=>setData({...data,default:event.target.value||null})}>
                     <option value="">No default backup</option>
                     {data.engines.map(engine=><option key={engine} value={engine}>{engine}</option>)}
                 </Select>
-            </label>
-            {data.agents.map(agent=><label className="block" key={agent}>Backup engine for {agent}
+            </label><HelpTooltip content="Fallback engine used when an agent has no specific backup."/></div>
+            {data.agents.map(agent=><div key={agent} className="flex items-center gap-1"><label className="block" key={agent}>Backup engine for {agent}
                 <Select className="ml-2" aria-label={'Backup engine for '+agent} disabled={busy}
                     value={data.overrides[agent]??''} onChange={event=>{
                         const overrides={...data.overrides};
@@ -63,7 +64,7 @@ export default function ChatEngineBackups(){
                     <option value="">Use default backup</option>
                     {data.engines.map(engine=><option key={engine} value={engine}>{engine}</option>)}
                 </Select>
-            </label>)}
+            </label><HelpTooltip content="Backup for this agent; overrides the default backup engine."/></div>)}
             <Button variant="secondary" disabled={busy} onClick={()=>void save()}>Save backup engines</Button>
             <p>To restore an engine change, ask AVA in your linked direct chat using its revision. Any administrator with configuration approval can review the switch back. Later edits require a fresh review.</p>
             {data.switch_revisions.map(rev=><p key={rev}>Switch back engine change revision {rev}</p>)}

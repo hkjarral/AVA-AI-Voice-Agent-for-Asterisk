@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -82,7 +83,7 @@ export default function AssistantActivity() {
             {error && <p role="alert">{error}</p>}
             {capture !== null && (
                 <div className="space-y-1">
-                    <label className="flex items-center gap-2">
+                    <div className="flex items-center gap-1"><label className="flex items-center gap-2">
                         <Toggle
                             role="checkbox"
                             checked={capture}
@@ -90,7 +91,7 @@ export default function AssistantActivity() {
                             onChange={updateCapture}
                         />
                         Capture message text for troubleshooting
-                    </label>
+                    </label><HelpTooltip content="Capture linked chat message text for troubleshooting. Captured text may contain customer details."/></div>
                     <p className="text-sm text-muted-foreground">
                         Capture includes linked chat messages and may contain customer details.
                         Turning it off clears previously captured text.

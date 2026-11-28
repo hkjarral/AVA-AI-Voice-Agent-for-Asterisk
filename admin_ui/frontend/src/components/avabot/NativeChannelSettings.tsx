@@ -103,7 +103,7 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
             <ExternalSetupGuide title="Connect a Slack workspace"/>
             {status.installation_epoch != null && <p>{status.proactive?'Proactive Slack delivery is available.':'This token permits replies. Proactive Slack delivery is unavailable.'}</p>}
         </div> : <>
-            <Field label="Evolution hosting"><Select value={local?'local':'existing'} onChange={e=>{
+            <Field help="Choose the existing Evolution server or the managed local Compose profile." label="Evolution hosting"><Select value={local?'local':'existing'} onChange={e=>{
                 const managed=e.target.value==='local';
                 setLocal(managed);setAck(false);update('url',managed?localOrigin:'');
                 if(managed)setMode(linked);
@@ -111,7 +111,7 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
                 <option value="existing">Existing Evolution server</option><option value="local">Local Compose profile</option>
             </Select></Field>
             {local && <ExternalSetupGuide title="Prepare a local Evolution instance" expanded/>}
-            <Field label="Connection mode"><Select value={mode} onChange={e=>{setMode(e.target.value);setAck(false);}}>
+            <Field help="Choose dedicated linked-device pairing or the official Cloud API connection." label="Connection mode"><Select value={mode} onChange={e=>{setMode(e.target.value);setAck(false);}}>
                 <option value={linked}>Linked device</option><option value={cloud} disabled={local}>Official Cloud API</option></Select></Field>
             <ExternalSetupGuide title={mode===linked?'Pair a dedicated WhatsApp number':'Connect WhatsApp Cloud through Evolution'}/>
             {mode===linked ? <p className="text-sm">Linked-device pairing is unofficial. The number can be banned. Use a dedicated WhatsApp number.</p> :
@@ -120,22 +120,22 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
                 <p>{status.mode===cloud && status.installation_epoch!=null?'Verified by an inbound customer message.':status.enabled && status.mode===cloud ? 'Set up, not yet verified. Waiting for an authenticated inbound customer message.' : 'An authenticated inbound customer message verifies the configured connection.'}</p>
                 <p>{status.mode===cloud && status.template_verified?'Notification template verified.':'Notification template delivery has not yet been verified.'}</p>
                 <ExternalSetupGuide title="Choose a Cloud notification template"/>
-                <Field label="Approved template name" hint="Choose an existing static notification approved by Meta.">
+                <Field help="Existing static notification template approved by Meta for this connection." label="Approved template name" hint="Choose an existing static notification approved by Meta.">
                     <TextInput value={templateName} onChange={e=>{setTemplateName(e.target.value);setFixedNotice(false);}}/></Field>
-                <Field label="Template language"><TextInput value={language} onChange={e=>{setLanguage(e.target.value);setFixedNotice(false);}}/></Field>
-                <Field label="I confirm this notification has no variables" hint="Use a fixed notice such as “Your report is ready, reply to view.”">
+                <Field help="Language code of the approved notification template." label="Template language"><TextInput value={language} onChange={e=>{setLanguage(e.target.value);setFixedNotice(false);}}/></Field>
+                <Field help="Confirm that this approved notification is fixed text and does not need substituted values." label="I confirm this notification has no variables" hint="Use a fixed notice such as “Your report is ready, reply to view.”">
                     <Toggle role="checkbox" aria-label="I confirm this notification has no variables" checked={fixedNotice} onChange={e=>setFixedNotice(e.target.checked)}/></Field>
                 </div>}
         </>}
         <p className="text-sm">Connection status · {status.channel_state.replace(/_/g,' ')}</p>
-        {fields[channel].filter(([key])=>!(local && key==='url')).map(([key,label])=><Field key={key} label={label}><TextInput value={draft[key] ?? status[key] ?? ''}
+        {fields[channel].filter(([key])=>!(local && key==='url')).map(([key,label])=><Field key={key} label={label} help={key==='url'?'HTTPS address of your Evolution server.':key==='instance'?'Evolution instance assigned to this WhatsApp connection.':key==='sending_number'?'Dedicated sending number or Meta phone number ID for this connection.':`Identifier from the ${name} application settings for this connection.`}><TextInput value={draft[key] ?? status[key] ?? ''}
             onChange={e=>{update(key,e.target.value);if(!isSlack)setAck(false);}}/></Field>)}
         {scopeChanged && status.api_key_set && <p>Enter the key for the new Evolution server and instance before enabling this connection.</p>}
-        {secrets[channel].map(([key,label])=><SecretInput key={key} name={key} label={label}
+        {secrets[channel].map(([key,label])=><SecretInput key={key} name={key} label={label} tooltip={`Credential for this ${name} connection. Saved privately; leave unchanged to keep the current value.`}
             value={draft[key] || (!scopeChanged && status[`${key}_set`] ? {set:true} : '')} onChange={v=>update(key,v)}/>)}
-        {!isSlack && mode===linked && <Field label="Acknowledge linked-device pairing risk"><Toggle role="checkbox"
+        {!isSlack && mode===linked && <Field help="Confirm that you accept the risk for this dedicated WhatsApp number before enabling linked-device pairing." label="Acknowledge linked-device pairing risk"><Toggle role="checkbox"
             aria-label="Acknowledge linked-device pairing risk" checked={ack} onChange={e=>setAck(e.target.checked)}/></Field>}
-        <Field label={'Enable '+name}><Toggle role="checkbox" aria-label={'Enable '+name} checked={enabled}
+        <Field label={'Enable '+name} help={`Allow this installation to use the saved ${name} connection.`}><Toggle role="checkbox" aria-label={'Enable '+name} checked={enabled}
             onChange={e=>setEnabled(e.target.checked)}/></Field>
         {error && <p role="alert">{error}</p>}
         <Button disabled={busy || invalidTemplate || (enabled && (!available || (!isSlack && mode===linked && !ack)))} onClick={()=>void save()}>Save {name} settings</Button>

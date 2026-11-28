@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import { useSettingsForm } from '../../hooks/useSettingsForm';
@@ -169,11 +170,11 @@ export default function FrogmanGroups({ canManage, connectionVersion, blocked = 
             {current && !form.loading && <>
                 {!current.connectionReady && <p className="text-sm text-muted-foreground">Enable and save a complete Frogman connection before enabling read groups.</p>}
                 <div className="space-y-3">
-                    {current.groups.map(group => <label key={group.id} className="flex min-w-0 items-start justify-between gap-3">
+                    {current.groups.map(group => <div key={group.id} className="flex items-center gap-1"><label key={group.id} className="flex min-w-0 items-start justify-between gap-3">
                         <span className="min-w-0 break-words text-sm"><span className="block font-medium">{labels[group.id]}</span><span className="block text-muted-foreground">{group.tool_count} reviewed {group.tool_count === 1 ? 'tool' : 'tools'}</span></span>
                         <Toggle aria-label={'Enable ' + labels[group.id]} checked={group.enabled} disabled={disabled}
                             onChange={event => form.setValue(previous => ({ ...previous, groups: previous.groups.map(row => row.id === group.id ? { ...row, enabled: event.target.checked } : row) }))} />
-                    </label>)}
+                    </label><HelpTooltip content="Allow the reviewed read tools in this group. Save a complete connection before enabling groups."/></div>)}
                 </div>
                 {needsReload && <p className="text-sm text-muted-foreground">Read the current saved choices with Reload groups before another save.</p>}
                 <SaveBar dirty={form.dirty} saving={form.saving} disabled={disabled} error={form.error} lastResult={form.lastResult}

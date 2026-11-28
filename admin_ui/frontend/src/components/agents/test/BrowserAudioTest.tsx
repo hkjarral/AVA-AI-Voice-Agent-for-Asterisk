@@ -1,3 +1,4 @@
+import HelpTooltip from '../../ui/HelpTooltip';
 import ReactMarkdown from 'react-markdown';
 import steps from '../../../content/browser-audio.md?raw';
 import { useEffect, useRef, useState } from 'react';
@@ -250,9 +251,9 @@ export default function BrowserAudioTest({ subject, route, onType }: Props) {
             {phase === 'starting' && <p role="status">Connecting microphone and agent…</p>}
             {phase === 'active' && (
                 <div className="flex items-center gap-4">
-                    <label>
+                    <div  className="flex items-center gap-1"><label>
                         Input level <meter min={0} max={1} value={level} />
-                    </label>
+                    </label><HelpTooltip ariaLabel="Help for this setting" content="Microphone sound level during this browser test."/></div>
                     <span aria-label="Elapsed time">
                         {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
                     </span>

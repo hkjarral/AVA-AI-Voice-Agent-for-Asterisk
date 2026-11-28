@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import ProposalCard from './ProposalCard';
@@ -122,9 +123,10 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
                 if (question.trim() && !busy && enabled === true) void submit(question, callId);
             }}
         >
-            <label htmlFor="ask-ava-question" className="block text-sm font-medium">
+            <div className="space-y-2">
+            <div  className="flex items-center gap-1"><label htmlFor="ask-ava-question" className="block text-sm font-medium">
                 Question
-            </label>
+            </label><HelpTooltip ariaLabel="Help for this setting" content="Ask AVA a question about the selected call or current settings."/></div>
             <TextArea
                 ref={composerInput}
                 id="ask-ava-question"
@@ -135,6 +137,7 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
                 rows={2}
                 onChange={event => { pendingPrompt.current = null; setQuestion(event.target.value); }}
             />
+            </div>
             <button
                 disabled={enabled !== true || busy || !question.trim()}
                 className="rounded bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50"

@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { Toggle } from '@/components/ui';
 import { FormSelect } from '../ui/FormComponents';
 
@@ -14,13 +15,13 @@ export default function CompletionSettings({ value = {}, destinations, disabled,
         {disabled && <p className="text-sm text-amber-700">Transfer routing is disabled globally. Completion destinations are unavailable.</p>}
         <fieldset disabled={disabled} className="space-y-2">
             <legend className="text-sm">Allowed next destinations</legend>
-            {available.map(([key, route]) => <label key={key} className="flex gap-2 text-sm">
+            {available.map(([key, route]) => <div key={key} className="flex items-center gap-1"><label key={key} className="flex gap-2 text-sm">
                 <Toggle role="checkbox" checked={keys.includes(key)} onChange={event => {
                     const nextKeys = event.target.checked ? [...keys, key] : keys.filter(item => item !== key);
                     onChange({ ...value, destination_keys: nextKeys, default_next_step: nextKeys.includes(value.default_next_step || '') ? value.default_next_step : 'hangup' });
                 }} />
                 <span>{key} · {route.description || route.type}{route.requires_opt_in ? ' · caller opt-in required' : ''}</span>
-            </label>)}
+            </label><HelpTooltip ariaLabel="Help for this setting" content="Allow this destination after the conversation finishes."/></div>)}
             {!available.length && <p className="text-xs text-muted-foreground">Add a Transfer Destination first. IVRs, surveys and announcements use the Dialplan type.</p>}
         </fieldset>
         {keys.filter(key => !available.some(([known]) => known === key)).map(key => <p key={key} className="text-sm text-amber-700">Unavailable saved destination: {key}. Calls fall back to hangup. <button type="button" onClick={() => onChange({ ...value, destination_keys: keys.filter(item => item !== key), default_next_step: value.default_next_step === key ? 'hangup' : value.default_next_step })}>Remove selection</button></p>)}

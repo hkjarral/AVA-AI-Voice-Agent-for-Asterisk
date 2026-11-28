@@ -1,3 +1,4 @@
+import HelpTooltip from '../../components/ui/HelpTooltip';
 import { TextInput, Toggle } from '@/components/ui';
 import axios from 'axios';
 import McpAccessControl from './McpAccessControl';
@@ -70,18 +71,18 @@ export default function ApiTokensCard(){
         {error && <p role="alert" className="text-destructive">{error} {!data&&<button className={action} onClick={()=>{setError('');setAttempt(n=>n+1);}}>Retry</button>}</p>}
         {!data&&!error && <p role="status">Loading tokens…</p>}
         {requestId&&data&&<form aria-label="Create API token" className="max-w-xl space-y-3" onSubmit={issue}>
-            <fieldset disabled={busy} className="space-y-3"><label className="block">Token name
-                <TextInput required maxLength={128} className={input} value={name} onChange={e=>setName(e.target.value)}/></label>
-                <fieldset><legend className="font-medium">Read scopes</legend>{data.scopes.map(scope=><label key={scope} className="mt-2 flex items-center gap-2">
+            <fieldset disabled={busy} className="space-y-3"><div  className="flex items-center gap-1"><label className="block">Token name
+                <TextInput required maxLength={128} className={input} value={name} onChange={e=>setName(e.target.value)}/></label><HelpTooltip ariaLabel="Help for this setting" content="A name to help you identify this API token."/></div>
+                <fieldset><legend className="font-medium">Read scopes</legend>{data.scopes.map(scope=><div key={scope} className="flex items-center gap-1"><label key={scope} className="mt-2 flex items-center gap-2">
                     <Toggle role="checkbox" checked={scopes.includes(scope)} onChange={e=>setScopes(e.target.checked?[...scopes,scope]:scopes.filter(s=>s!==scope))}/>
-                    {scopeLabels[scope]??scope}</label>)}</fieldset>
-                <label className="block">Expiry (optional, local time)<TextInput type="datetime-local" className={input}
-                    value={expiry} onChange={e=>setExpiry(e.target.value)}/></label></fieldset>
+                    {scopeLabels[scope]??scope}</label><HelpTooltip ariaLabel="Help for this setting" content="Choose only the permissions this token needs."/></div>)}</fieldset>
+                <div  className="flex items-center gap-1"><label className="block">Expiry (optional, local time)<TextInput type="datetime-local" className={input}
+                    value={expiry} onChange={e=>setExpiry(e.target.value)}/></label><HelpTooltip ariaLabel="Help for this setting" content="Optional local date and time when this token expires."/></div></fieldset>
             <div className="flex gap-2"><button className={action} disabled={busy||!scopes.length}>Issue token</button>
                 <button type="button" className={action} disabled={busy} onClick={()=>setRequestId(null)}>Cancel</button></div>
         </form>}
         {revealed && <div className="space-y-2 rounded-md border p-4">
-            <label className="block font-medium">New API token<TextInput readOnly value={revealed} className={input+' font-mono text-sm'}/></label>
+            <div  className="flex items-center gap-1"><label className="block font-medium">New API token<TextInput readOnly value={revealed} className={input+' font-mono text-sm'}/></label><HelpTooltip ariaLabel="Help for this setting" content="Copy the newly created token and store it privately."/></div>
             <p className="text-sm text-muted-foreground">Copy this token now. Closing this view hides it permanently.</p>
             <div className="flex gap-2"><button className={action} onClick={copy}>{copied?'Copied':'Copy token'}</button>
                 <button className={action} onClick={()=>setRevealed('')}>Dismiss token</button></div>

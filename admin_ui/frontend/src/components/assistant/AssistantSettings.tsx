@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import { ModelCheck } from './ModelCheck';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
@@ -44,11 +45,11 @@ export default function AssistantSettings({ onClose, onSave }: {
         <p className="mb-4 text-sm text-muted-foreground">Ask AVA sends questions and permitted call or configuration data, including transcripts when authorized, to the chosen provider. Built-in call findings remain available when model use is off.</p>
         {form.loading ? <p role="status">Loading assistant settings…</p> : !value ? <div role="alert">Assistant settings are unavailable. <Button variant="secondary" onClick={()=>void form.reload()}>Retry</Button></div> :
             <fieldset disabled={form.saving} className="space-y-4">
-                <label className="flex items-center gap-2 text-sm font-medium">
+                <div  className="flex items-center gap-1"><label className="flex items-center gap-2 text-sm font-medium">
                     <Toggle role="checkbox" checked={value.enabled} disabled={!value.enabled && !value.providers.length}
                         onChange={event => form.setValue({...value, enabled:event.target.checked})}/>Enable Ask AVA
-                </label>
-                <Field label="Text provider"><Select value={value.provider ?? ''} disabled={!value.enabled}
+                </label><HelpTooltip ariaLabel="Help for this setting" content="Allow operator questions through AVA using the selected text provider."/></div>
+                <Field label="Text provider" help="Choose the configured text provider used for operator questions."><Select value={value.provider ?? ''} disabled={!value.enabled}
                     onChange={event => form.setValue({...value,provider:event.target.value || null})}>
                     <option value="">{value.providers.length ? 'Choose a provider' : 'No eligible provider'}</option>
                     {value.providers.map(name => <option key={name} value={name}>{name}</option>)}

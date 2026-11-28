@@ -52,7 +52,7 @@ function TestRoutes({subject,onClose}:Props) {
             <Button variant="secondary" aria-pressed={mode==='talk'} onClick={()=>setMode('talk')}>Talk</Button>
         </div>
         {mode==='type'&&<p className="mb-4 text-sm font-medium text-muted-foreground">Typed test · no phone call · tools are not run</p>}
-        {options.size>0 && <Field label="Test route" className="mb-4"><Select value={activeRoute ? routeId : ''} onChange={e=>setRouteId(e.target.value)}>
+        {options.size>0 && <Field label="Test route" className="mb-4" help="Route used for this agent test. This does not change the saved routing."><Select value={activeRoute ? routeId : ''} onChange={e=>setRouteId(e.target.value)}>
             <option value="">Default route</option>
             {Array.from(options.entries()).map(([key,route])=><option key={key} value={key}>{route.selector==='pipeline' ? 'Pipeline' : 'Provider'} · {route.value}</option>)}
         </Select></Field>}
@@ -136,7 +136,7 @@ function Conversation({subject,route}:{subject:TestSubject;route:Route|null}) {
             {error && <div role="alert" className="space-y-2"><p>{error.reason}</p>{error.providers && <Link className="mr-3 text-primary underline" to="/providers">Provider settings</Link>}
                 {!result && <Button variant="secondary" onClick={()=>void request([])}>Retry</Button>}</div>}
             <form aria-label="Send a test message" className="flex flex-wrap items-end gap-2" onSubmit={event=>{event.preventDefault();send();}}>
-                <Field label="Your message" className="min-w-0 flex-1"><TextInput ref={messageInput} value={draft} maxLength={4096} disabled={!result} readOnly={busy || history.length>=40} onChange={event=>setDraft(event.target.value)}/></Field>
+                <Field label="Your message" className="min-w-0 flex-1" help="Type what a caller would say to this agent."><TextInput ref={messageInput} value={draft} maxLength={4096} disabled={!result} readOnly={busy || history.length>=40} onChange={event=>setDraft(event.target.value)}/></Field>
                 <Button type="submit" disabled={busy || !result || !draft.trim() || history.length>=40}>Send</Button>
             </form>
             {history.length>=40 && <p className="text-sm">This test reached its message limit. Close and reopen to start a new conversation.</p>}

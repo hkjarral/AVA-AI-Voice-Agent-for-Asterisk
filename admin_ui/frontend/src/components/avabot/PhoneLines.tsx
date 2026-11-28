@@ -80,10 +80,10 @@ export default function PhoneLines({canName}:{canName:boolean}) {
                 return <li className="space-y-1 border-t pt-3" key={line.id}>
                     <p><strong>{line.name}</strong> · {states[line.status] || 'Status unknown'}</p>
                     {canName && <>
-                        <label htmlFor={'line-'+line.id}>Name this line</label>
+                        <div className="space-y-1"><div className="flex items-center gap-1"><label htmlFor={'line-'+line.id}>Name this line</label><HelpTooltip content="Operator-facing name for this outgoing line. Naming a line does not change its phone-system configuration."/></div>
                         <TextInput id={'line-'+line.id} aria-label={'Name this line — '+line.name}
                             value={editing ? edit!.name ?? line.default_name : line.name} disabled={disabled}
-                            onChange={event=>change(line,event.target.value)}/>
+                            onChange={event=>change(line,event.target.value)}/></div>
                         {line.custom_name && <Button variant="secondary" disabled={disabled}
                             onClick={()=>change(line,null)}>Use default name ({line.default_name})</Button>}
                     </>}

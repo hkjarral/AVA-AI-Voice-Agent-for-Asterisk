@@ -70,14 +70,14 @@ export default function AlertSettings(){
         {!value&&form.error!=null&&<p role="alert">AVA could not read alert settings. Sign in as an administrator with configuration approval, then select Refresh alerts.</p>}
         {value&&<>
             <div>
-                <label className="flex items-center gap-2">
+                <div className="flex items-center gap-1"><label className="flex items-center gap-2">
                     <Toggle aria-label="Check outgoing phone lines" checked={value.registration_reads === true}
                         disabled={form.saving} onChange={event=>{
                             const enabled=event.target.checked;
                             form.setValue(old=>({...old,registration_reads:enabled}));
                         }}/>Check outgoing phone lines
                 </label>
-                <HelpTooltip ariaLabel="About outgoing phone line checks" content="Checks the configured outgoing connection. This does not test incoming calls. Default off unless installation setup enabled it."/>
+                <HelpTooltip ariaLabel="About outgoing phone line checks" content="Checks the configured outgoing connection. This does not test incoming calls. Default off unless installation setup enabled it."/></div>
                 <p className="text-sm text-muted-foreground">Allow AVA to check whether this phone system’s outgoing lines are connected. Authorized operators can ask for the result in chat. Turn this on to supply evidence for line alerts and the daily check.</p>
             </div>
             {value.enabled.daily_all_is_well&&value.daily_status&&<p role="status" className="text-sm text-muted-foreground">{value.daily_status.message}</p>}
@@ -92,10 +92,10 @@ export default function AlertSettings(){
             </fieldset>
             <fieldset className="space-y-2" disabled={form.saving}>
                 <legend className="font-semibold">Daily check schedule</legend>
-                <label className="block">Daily check time
+                <div className="flex items-center gap-1"><label className="block">Daily check time
                     <TextInput aria-label="Daily check time" type="time" value={value.daily_time??''}
                         onChange={event=>form.setValue(old=>({...old,daily_time:event.target.value||null}))}/>
-                </label>
+                </label><HelpTooltip content="Choose when the daily check runs in the installation time zone. AVA retries for five minutes and skips a time the clocks jump over."/></div>
                 <p>Daily time is local to the installation ({value.daily_timezone??'server local time'}). New installations start at 09:00. AVA retries for five minutes and skips a time the clocks jump over.</p>
                 <p>AVA only sends an all-clear after it can check current lines, transfer phones, call history and services. A missing reading keeps the result unknown.</p>
             </fieldset>
@@ -104,14 +104,14 @@ export default function AlertSettings(){
                 <p>Choose specific transfer phones to limit monitoring. Clear every choice to follow changes to agent routes automatically.</p>
                 {!value.extensions_available&&<p role="status">AVA cannot read eligible transfer extensions. Check Agents and refresh alerts before choosing an extension.</p>}
                 {!value.selected_extensions.length&&<p>AVA automatically watches the phones your active agents can transfer to.</p>}
-                {value.eligible_extensions.map(extension=><label className="flex items-center gap-2" key={extension.id}>
+                {value.eligible_extensions.map(extension=><div key={extension.id} className="flex items-center gap-1"><label className="flex items-center gap-2" key={extension.id}>
                     <Toggle role="checkbox" aria-label={'Monitor '+extension.label} checked={value.selected_extensions.includes(extension.id)}
                         onChange={event=>form.setValue(old=>({...old,selected_extensions:event.target.checked?[...old.selected_extensions,extension.id]:old.selected_extensions.filter(id=>id!==extension.id)}))}/>{extension.label}
-                </label>)}
-                {value.selected_extensions.filter(id=>!value.eligible_extensions.some(row=>row.id===id)).map(id=><label className="flex items-center gap-2" key={id}>
+                </label><HelpTooltip content="Choose this transfer phone to include it in alert monitoring. Clear all choices to follow active agent routes automatically."/></div>)}
+                {value.selected_extensions.filter(id=>!value.eligible_extensions.some(row=>row.id===id)).map(id=><div key={id} className="flex items-center gap-1"><label className="flex items-center gap-2" key={id}>
                     <Toggle role="checkbox" checked aria-label={'Remove unavailable extension '+id} onChange={()=>form.setValue(old=>({...old,selected_extensions:old.selected_extensions.filter(row=>row!==id)}))}/>
                     {value.extensions_available?`${id} is not currently an eligible transfer destination. Clear this choice before saving.`:`${id} is saved, but AVA cannot verify it right now. Check Agents and refresh alerts, or clear this choice.`}
-                </label>)}
+                </label><HelpTooltip content="Keep or clear this saved extension choice. An unavailable destination must be cleared before saving."/></div>)}
             </fieldset>
             <fieldset className="grid gap-4 md:grid-cols-2" disabled={form.saving}>
                 <legend className="font-semibold">Thresholds</legend>

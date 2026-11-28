@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import {useEffect,useRef,useState} from 'react';
 import {Button,Toggle} from '../ui';
@@ -66,7 +67,7 @@ export default function CallDraftReview({draftId}:{draftId:string}){
                 <pre className="whitespace-pre-wrap break-words rounded border bg-surface-2 p-3 text-sm">{value}</pre>
             </div>)}
             {expired&&<p role="alert">This draft expired. Request a fresh draft from the original linked chat.</p>}
-            {!result&&<><label className="flex items-start gap-2"><Toggle role="checkbox" checked={reviewed} disabled={busy||expired} onChange={event=>setReviewed(event.target.checked)}/><span>I reviewed the entire draft shown above, including the full instructions.</span></label>
+            {!result&&<><div className="flex items-center gap-1"><label className="flex items-start gap-2"><Toggle role="checkbox" checked={reviewed} disabled={busy||expired} onChange={event=>setReviewed(event.target.checked)}/><span>I reviewed the entire draft shown above, including the full instructions.</span></label><HelpTooltip content="Confirm that you have read the complete displayed draft before approving this exact version for one call."/></div>
                 <Button disabled={!reviewed||busy||expired} onClick={()=>void approve()}>Approve this version and call once</Button></>}
         </>}
         {result&&<dl className="space-y-2" aria-label="Recorded approval result">{result.card.fields.map(([label,value],index)=><div key={index}><dt className="font-medium">{label}</dt><dd className="whitespace-pre-wrap break-words">{value}</dd></div>)}</dl>}

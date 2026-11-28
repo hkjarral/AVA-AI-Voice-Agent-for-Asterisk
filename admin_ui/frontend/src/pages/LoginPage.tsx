@@ -1,3 +1,4 @@
+import HelpTooltip from '../components/ui/HelpTooltip';
 import { TextInput } from '@/components/ui';
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -62,8 +63,8 @@ const LoginPage: React.FC = () => {
 
                 <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
                     <div className="space-y-4">
-                        <div>
-                            <label htmlFor="username" className="sr-only">Username</label>
+                        <div className="relative [&>.inline-block]:absolute [&>.inline-block]:right-3 [&>.inline-block]:top-3 [&>.inline-block]:z-10">
+                            <label htmlFor="username" className="sr-only">Username</label><HelpTooltip ariaLabel="Help for this setting" content="Your AVA operator account name."/>
                             <div className="relative">
                                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                     <User className="h-5 w-5 text-muted-foreground" />
@@ -73,15 +74,15 @@ const LoginPage: React.FC = () => {
                                     name="username"
                                     type="text"
                                     required
-                                    className="appearance-none relative block pl-10 placeholder-muted-foreground text-foreground focus:outline-none focus:border-primary sm:text-sm"
+                                    className="appearance-none relative block pl-10 pr-10 placeholder-muted-foreground text-foreground focus:outline-none focus:border-primary sm:text-sm"
                                     placeholder="Username"
                                     value={username}
                                     onChange={(e) => setUsername(e.target.value)}
                                 />
                             </div>
                         </div>
-                        <div>
-                            <label htmlFor="password" className="sr-only">Password</label>
+                        <div className="relative [&>.inline-block]:absolute [&>.inline-block]:right-3 [&>.inline-block]:top-3 [&>.inline-block]:z-10">
+                            <label htmlFor="password" className="sr-only">Password</label><HelpTooltip ariaLabel="Help for this setting" content="Password for this operator account."/>
                             <div className="relative">
                                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                     <Lock className="h-5 w-5 text-muted-foreground" />
@@ -91,7 +92,7 @@ const LoginPage: React.FC = () => {
                                     name="password"
                                     type="password"
                                     required
-                                    className="appearance-none relative block pl-10 placeholder-muted-foreground text-foreground focus:outline-none focus:border-primary sm:text-sm"
+                                    className="appearance-none relative block pl-10 pr-10 placeholder-muted-foreground text-foreground focus:outline-none focus:border-primary sm:text-sm"
                                     placeholder="Password"
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}

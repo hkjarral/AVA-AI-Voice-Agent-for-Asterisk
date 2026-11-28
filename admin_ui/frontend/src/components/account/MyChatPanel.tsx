@@ -237,7 +237,7 @@ export default function MyChatPanel({ named, telegramOnly = false, capabilities 
                     </p>
                     <ExternalSetupGuide title="Link your own chat account"/>
                     <div className="flex flex-wrap items-end gap-3">
-                        <Field label="Chat app">
+                        <Field label="Chat app" help="Choose the chat service to link to this operator account.">
                             <Select
                                 value={channel}
                                 disabled={busy}

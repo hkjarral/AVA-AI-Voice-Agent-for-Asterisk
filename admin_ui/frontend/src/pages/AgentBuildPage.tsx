@@ -77,7 +77,7 @@ function CreatedAgent({ result }: { result: Result }) {
                     </p>
                 ))}
                 {dialplan ? (
-                    <Field label="Dialplan">
+                    <Field label="Dialplan" help="PBX dialplan used to route calls to this agent.">
                         <TextArea readOnly rows={5} value={dialplan} className="font-mono" />
                     </Field>
                 ) : (
@@ -329,7 +329,7 @@ function Builder() {
                                         void describe();
                                     }}
                                 >
-                                    <Field label="Describe your agent">
+                                    <Field label="Describe your agent" help="Describe the agent’s purpose, caller flow, and permitted actions.">
                                         <TextArea
                                             rows={5}
                                             maxLength={3800}
@@ -355,7 +355,7 @@ function Builder() {
                                     . You can still build and test a draft here.
                                 </p>
                             )}
-                            <Field label="Template">
+                            <Field label="Template" help="Start from one of the available agent templates.">
                                 <Select
                                     value={template}
                                     disabled={!!busy || uncertain}

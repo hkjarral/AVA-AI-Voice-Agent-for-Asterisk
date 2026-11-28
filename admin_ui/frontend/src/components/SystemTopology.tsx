@@ -1,3 +1,4 @@
+import HelpTooltip from './ui/HelpTooltip';
 import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Link} from 'react-router-dom';
 import {createPortal} from 'react-dom';
@@ -201,7 +202,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
         {!selected&&<span className="topology-follow-hint">Select an agent to follow a call.</span>}
     </div>;
     return <FullscreenPanel titleNode={toolbar} headerRight={controls} headerClassName="topology-compact-header">
-        {customizing&&<fieldset className="topology-customize"><legend>Visible groups</legend>{groups.filter(g=>g.configured).map(g=><label key={g.id}><Toggle role="checkbox" checked={!hidden.includes(g.id)} onChange={()=>changeHidden(g.id)}/>{groupLabel(g)}</label>)}</fieldset>}
+        {customizing&&<fieldset className="topology-customize"><legend>Visible groups</legend>{groups.filter(g=>g.configured).map(g=><div key={g.id} className="flex items-center gap-1"><label key={g.id}><Toggle role="checkbox" checked={!hidden.includes(g.id)} onChange={()=>changeHidden(g.id)}/>{groupLabel(g)}</label><HelpTooltip ariaLabel="Help for this setting" content="Show or hide this group on the topology map. Active calls may temporarily reveal a hidden group."/></div>)}</fieldset>}
         {(hiddenCount>0||forced.length>0)&&<p className="topology-notice">{hiddenCount>0?`${hiddenCount} group${hiddenCount===1?'':'s'} hidden. `:''}{forced.length>0?`${forced.length} group${forced.length===1?'':'s'} temporarily shown because calls need them. `:''}<button className="underline" onClick={()=>{setHidden([]);try{localStorage.removeItem(storageKey);}catch{ /* optional */ }}}>Restore all</button></p>}
         {!fresh&&<p className="topology-notice">Last-known activity · waiting for a current call update; animation is paused.</p>}
         {selected&&!currentSelected&&<p className="topology-notice">This call was not included in the latest update. Its earlier route is shown.</p>}

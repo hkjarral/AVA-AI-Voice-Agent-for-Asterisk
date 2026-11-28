@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Button, Toggle } from '../ui';
@@ -54,11 +55,11 @@ export function ModelCheck({provider}: {provider: string}) {
             <p role="status">{gate.open ? 'AVA can propose changes with this model.'
                 : 'AVA can explain calls. Proposing changes is off until this model passes the check.'}</p>
             <p>The check sends stage evidence from 36 synthetic calls and uses up to 72 model requests to {provider} ({gate.model}). Provider charges may apply.</p>
-            <label className="flex items-center gap-2">
+            <div  className="flex items-center gap-1"><label className="flex items-center gap-2">
                 <Toggle role="checkbox" checked={runAll} disabled={working}
                     onChange={event=>setRunAll(event.target.checked)}/>
                 Run all cases even if one fails
-            </label>
+            </label><HelpTooltip ariaLabel="Help for this setting" content="Continue through every test case even if an earlier case fails."/></div>
             <Button variant="secondary" disabled={working} onClick={()=>void check()}>
                 {working ? 'Checking model…' : 'Check this model'}</Button>
             {gate.last_run && <p>Last check passed {gate.last_run.passed} of {gate.last_run.total}.

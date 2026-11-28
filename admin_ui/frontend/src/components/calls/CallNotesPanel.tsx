@@ -190,11 +190,11 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
                     due_at:draft.kind === 'note' ? null : due},editing);
             }}>
                 {atCapacity && <p role="status">This call has 100 notes. Edit an existing note if you have permission.</p>}
-                <Field label={draft.id ? 'Edit note' : 'New note'}>
+                <Field label={draft.id ? 'Edit note' : 'New note'} help="Record an operator note or follow-up for this call.">
                     <TextArea maxLength={2000} value={draft.text} disabled={busy || atCapacity}
                         onChange={event => setDraft({...draft,text:event.target.value})}/>
                 </Field>
-                <Field label="Entry type">
+                <Field label="Entry type" help="Choose an operator note, follow-up, or callback request.">
                     <Select value={draft.kind} disabled={busy || atCapacity}
                         onChange={event => {
                             const kind = event.target.value as Kind;
@@ -206,11 +206,11 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
                     </Select>
                 </Field>
                 {draft.kind === 'call_back' && <Field label="Callback number (optional)"
-                    hint="Include the country code, for example +12025550110. An operator handles the request.">
+                    hint="Include the country code, for example +12025550110. An operator handles the request." help="Callback destination in international format. An operator handles the request.">
                     <TextInput type="tel" pattern="[+][1-9][0-9]{1,14}" maxLength={16} value={draft.number}
                         disabled={busy || atCapacity} onChange={event => setDraft({...draft,number:event.target.value})}/>
                 </Field>}
-                {draft.kind !== 'note' && <Field label="Due time (optional)" hint="Use your local date and time.">
+                {draft.kind !== 'note' && <Field label="Due time (optional)" hint="Use your local date and time." help="Optional follow-up time in your local time zone.">
                     <TextInput type="datetime-local" value={draft.due} disabled={busy || atCapacity}
                         onChange={event => setDraft({...draft,due:event.target.value})}/>
                 </Field>}

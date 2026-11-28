@@ -164,7 +164,7 @@ export function ImportAgentModal({onClose,onImported}:{onClose:()=>void;onImport
             <Link className="block break-words text-primary underline" to={'/agents/'+encodeURIComponent(created.slug)+'/edit'}>Open {created.display_name}</Link>
             <Link className="text-sm text-primary underline" to={'/changes?rev='+created.revision}>Recorded in Change History</Link>
         </div> : <div className="space-y-4">
-            <Field label="Agent file" hint="Choose an exported AVA agent JSON file, up to 256 KB."><TextInput type="file" accept=".json,application/json" disabled={saving}
+            <Field label="Agent file" hint="Choose an exported AVA agent JSON file, up to 256 KB." help="Choose an exported agent file to review before creating an agent."><TextInput type="file" accept=".json,application/json" disabled={saving}
                 onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';void inspect(file);}}/></Field>
             {inspecting && <p role="status">Inspecting agent file…</p>}
             {error && <p role="alert" className="text-sm text-danger">{error}</p>}

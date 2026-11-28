@@ -386,14 +386,14 @@ export default function FrogmanConnection({
                 <>
                     {canManage ? (
                         <fieldset disabled={disabled} className="min-w-0 space-y-3">
-                            <label className="flex items-center gap-2">
+                            <div className="flex items-center gap-1"><label className="flex items-center gap-2">
                                 <Toggle
                                     checked={value.enabled}
                                     onChange={event => change({ enabled: event.target.checked })}
                                 />{' '}
                                 Enable Frogman connection checks
-                            </label>
-                            <label className="block text-sm">
+                            </label><HelpTooltip content="Allow AVA to run the configured read-only connection checks."/></div>
+                            <div className="flex items-center gap-1"><label className="block text-sm">
                                 PBX HTTPS origin
                                 <TextInput
                                     value={value.origin}
@@ -402,7 +402,7 @@ export default function FrogmanConnection({
                                     autoComplete="off"
                                     onChange={event => change({ origin: event.target.value })}
                                 />
-                            </label>
+                            </label><HelpTooltip content="Enter the PBX HTTPS server name and optional port, without a login or page path. A trusted certificate is required."/></div>
                             <p className="text-sm">
                                 Enter only https:// followed by the server name and optional port, without a login or page path. AVA requires a trusted certificate and does not follow redirects.
                             </p>
@@ -419,13 +419,13 @@ export default function FrogmanConnection({
                             />
                             {value.ca_supported ? <div className="min-w-0 space-y-2">
                                 <p className="text-sm">{value.trusted_ca_set && !removeCA ? 'Private CA certificate saved' : 'Using system trusted certificates'}</p>
-                                <label className="block text-sm">
+                                <div className="flex items-center gap-1"><label className="block text-sm">
                                     Trusted CA certificate (PEM)
                                     <TextArea aria-label="Trusted CA certificate (PEM)" name="frogman_ca" value={caPem}
                                         maxLength={65536} rows={4} autoComplete="off" spellCheck={false}
                                         placeholder="-----BEGIN CERTIFICATE-----"
                                         onChange={event => {setCaPem(event.target.value);setRemoveCA(false);setCheck(null);setTestError('');}}/>
-                                </label>
+                                </label><HelpTooltip content="Optional public CA certificates for this PBX. Never paste a private key; leave empty to keep the saved choice."/></div>
                                 <p className="text-sm">Optional: paste only public certificates, never a private key. Leave this empty to keep the saved choice. Up to 8 certificates, 64 KiB total.</p>
                                 {caPem && !validCA(caPem) && <p role="alert">Use a public PEM certificate with matching BEGIN/END CERTIFICATE lines, at most 8 certificates and 64 KiB. Never paste a private key.</p>}
                                 {value.trusted_ca_set && <Button variant="secondary" onClick={()=>{setRemoveCA(true);setCaPem('');setCheck(null);}}>Use system trusted certificates</Button>}

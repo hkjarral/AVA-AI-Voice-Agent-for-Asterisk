@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import { Button, TextInput } from '../ui';
@@ -42,13 +43,13 @@ export default function FrogmanMembers({ connectionVersion, groupVersion }: Prop
     return <section aria-labelledby="frogman-members-title" className="space-y-3 rounded-lg border bg-card p-4">
         <h3 id="frogman-members-title" className="font-semibold">Change ring group members in FreePBX</h3>
         {connectionVersion && groupVersion ? <form className="flex flex-wrap items-end gap-3" onSubmit={event => {event.preventDefault(); void lookup();}}>
-            <label>Ring group number<TextInput inputMode="numeric" maxLength={6} value={number} onChange={event => {
+            <div className="flex items-center gap-1"><label>Ring group number<TextInput inputMode="numeric" maxLength={6} value={number} onChange={event => {
                 request.current?.abort();
                 setNumber(event.target.value);
                 setMembers(null);
                 setError('');
                 setBusy(false);
-            }} /></label>
+            }} /></label><HelpTooltip content="Enter the ring group number whose members you want to inspect before preparing a change."/></div>
             <Button type="submit" disabled={busy || !/^[0-9]{1,6}$/.test(number)}>Show current members</Button>
         </form> : <p>To look up members here, save the connection and enable Ring groups.</p>}
         {members !== null && <p role="status">Current members of {number}: <strong>{members.join(', ') || 'None'}</strong></p>}

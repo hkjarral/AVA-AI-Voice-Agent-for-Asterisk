@@ -1,3 +1,4 @@
+import HelpTooltip from '../../components/ui/HelpTooltip';
 import { Select } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -196,13 +197,13 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
         {data?.history_incomplete && <p role="alert">Change History is incomplete. A configuration save could not be recorded.</p>}
         <header className="flex flex-wrap items-end justify-between gap-4">
             <h1 className="text-3xl font-bold tracking-tight">Change History</h1>
-            <label className="flex items-center gap-2 text-sm font-medium">Status
+            <div  className="flex items-center gap-1"><label className="flex items-center gap-2 text-sm font-medium">Status
                 <Select className="border-border" value={filter}
                     onChange={event => { setFilter(event.target.value); setPage([]); }}>
                     <option value="">All statuses</option>
                     <option value="committed">Committed</option><option value="pending">Pending</option><option value="failed">Failed</option>
                 </Select>
-            </label>
+            </label><HelpTooltip ariaLabel="Help for this setting" content="Filter recorded configuration changes by save status."/></div>
         </header>
         {!readOnly && <div className="space-y-3">
             <button type="button" className="rounded border px-3 py-2 text-sm" aria-expanded={showActivity} onClick={() => setShowActivity(v => !v)}>

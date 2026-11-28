@@ -141,15 +141,15 @@ export default function CallAvaPanel({isAdmin}:{isAdmin:boolean}) {
                     <Button variant="secondary" disabled={busy} aria-label={'Clear lock for '+lock.extension}
                         onClick={()=>void clearLock(lock.id)}>Clear lock</Button>
                 </div>)}
-                <Field label="Enable Call AVA"><Toggle checked={enabled} disabled={busy} onChange={e=>setEnabled(e.target.checked)}/></Field>
-                <Field label="Voice engine"><Select value={engine} disabled={busy} onChange={e=>setEngine(e.target.value)}>
+                <Field label="Enable Call AVA" help="Enable calls to AVA through this feature."><Toggle checked={enabled} disabled={busy} onChange={e=>setEnabled(e.target.checked)}/></Field>
+                <Field label="Voice engine" help="Choose the configured engine used for Call AVA."><Select value={engine} disabled={busy} onChange={e=>setEngine(e.target.value)}>
                     <option value="">Default Agent’s voice engine</option>
                     {saved.engine && !options.some(o=>key(o)===key(saved.engine)) &&
                         <option value={key(saved.engine)} disabled>{saved.engine.name} (unavailable)</option>}
                     {options.map(o=><option key={key(o)} value={key(o)}>{o.name} ({o.kind})</option>)}
                 </Select></Field>
                 <Field label="Allowed extensions" hint="Separate extensions with commas. Leave empty to ask every caller for the PIN."
-                    error={invalid?'Enter up to 256 numeric extensions, each with up to 32 digits.':undefined}>
+                    error={invalid?'Enter up to 256 numeric extensions, each with up to 32 digits.':undefined} help="Extensions allowed to reach AVA through this feature.">
                     <TextInput value={allowlist} disabled={busy} onChange={e=>setAllowlist(e.target.value)}/>
                 </Field>
                 <div className="flex flex-wrap items-center gap-2">

@@ -99,3 +99,17 @@ it.each([
     expect(guide).toHaveTextContent(/if it doesn't work/i);
     expect(guide.querySelector('a[href^="https://"]')).toBeTruthy();
 });
+
+it('offers keyboard help for channel credentials without changing the enable control or saving',async()=>{
+    render(<NativeChannelSettings channel="slack" status={{...base,app_token_set:true,bot_token_set:true}} refresh={vi.fn()}/>);
+    const enable=screen.getByRole('checkbox',{name:'Enable Slack'});
+    fireEvent.focus(screen.getByRole('button',{name:'Help for Enable Slack'}));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('saved Slack connection');
+    fireEvent.click(screen.getByRole('button',{name:'Help for Enable Slack'}));
+    expect(enable).not.toBeChecked();expect(axios.put).not.toHaveBeenCalled();
+    fireEvent.blur(screen.getByRole('button',{name:'Help for Enable Slack'}));
+    fireEvent.focus(screen.getByRole('button',{name:'Help for App-level token'}));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Saved privately');
+    expect(screen.getByRole('button',{name:'Replace App-level token'})).toBeVisible();
+    expect(axios.put).not.toHaveBeenCalled();
+});
