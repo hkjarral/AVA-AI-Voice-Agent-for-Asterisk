@@ -183,6 +183,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Settings drafts can explicitly preserve URL tab and section navigation without bypassing resource, query, unload or save guards; provider and pipeline editors opt in. Shared settings pages support workflow-specific description copy.
+
 - Upgrade verification now clears call-history filters, selects All time, and compares the current unfiltered footer total with the saved database count.
 
 - CI test environments now combine the complete declared root and Admin requirements with explicit root pin precedence. DOCX preview pins the compatible XML parser and tests a complete Word package. Recovery help requires a corrected release helper; release checks allow its verified-tag placeholder only with unreleased changes and require the actual tag when cutting a release.

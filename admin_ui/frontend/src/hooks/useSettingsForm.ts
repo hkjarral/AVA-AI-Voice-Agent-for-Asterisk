@@ -15,6 +15,8 @@ export interface FormOptions<T> {
     /** A focused child may hold an edit until blur. Guard navigation and allow the save shortcut. */
     uncommitted?: boolean;
     active?: boolean;
+    /** Opt in only when URL tabs/sections retain this mounted draft. */
+    preservesSectionNavigation?: boolean;
     save: (value: T) => Promise<SaveResult | void>;
     equals?: (left: T, right: T) => boolean;
     invalidate?: readonly string[];
@@ -109,7 +111,7 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
     }, [store]);
     const key = useRef(Symbol());
     useLayoutEffect(() => options.active === false ? undefined : registerSettingsDraft(key.current,
-        {pending: () => pending.current, writing: () => writing.current}), [options.active]);
+        {pending: () => pending.current, writing: () => writing.current, preservesSectionNavigation: options.preservesSectionNavigation}), [options.active, options.preservesSectionNavigation]);
     useEffect(() => {
         const warn = (event: BeforeUnloadEvent) => {if (pending.current) {event.preventDefault(); event.returnValue='';}};
         const shortcut = (event: KeyboardEvent) => {

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { SettingsPage } from './SettingsPage';
+afterEach(cleanup);
 it('renders the supplied lifecycle actions instead of its fallback Save', () => {
     render(
         <MemoryRouter>
@@ -38,4 +39,15 @@ it('keeps the default Save for existing settings pages', () => {
         </MemoryRouter>
     );
     expect(screen.getByRole('button', { name: 'Save' })).toBeVisible();
+    expect(screen.getByText('Changes apply to new calls after saving.')).toBeVisible();
+});
+
+it('renders custom description content for other settings workflows', () => {
+    render(<MemoryRouter><SettingsPage back={{to: '/knowledge', label: 'Back'}} eyebrow="Note"
+        name="Support" onSave={vi.fn()} tabs={[]}
+        description={<span>Saved notes are searchable after the index rebuilds.</span>}>
+        <p>Note fields</p>
+    </SettingsPage></MemoryRouter>);
+    expect(screen.getByText('Saved notes are searchable after the index rebuilds.')).toBeVisible();
+    expect(screen.queryByText('Changes apply to new calls after saving.')).not.toBeInTheDocument();
 });

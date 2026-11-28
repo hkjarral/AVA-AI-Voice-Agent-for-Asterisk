@@ -1,4 +1,4 @@
-type Draft = {pending: () => boolean; writing: () => boolean};
+type Draft = {pending: () => boolean; writing: () => boolean; preservesSectionNavigation?: boolean};
 const active = new Map<symbol, Draft>();
 const listeners = new Set<() => void>();
 const publish = () => { for (const change of listeners) change(); };
@@ -14,3 +14,7 @@ export function registerSettingsDraft(key: symbol, draft: Draft) {
 }
 export function hasPendingSettings() { return Array.from(active.values()).some(draft => draft.pending()); }
 export function hasActiveSave() { return Array.from(active.values()).some(draft => draft.writing()); }
+
+export function preservesPendingSections() {
+    return Array.from(active.values()).filter(draft => draft.pending()).every(draft => draft.preservesSectionNavigation === true);
+}
