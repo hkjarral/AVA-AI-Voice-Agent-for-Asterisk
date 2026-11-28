@@ -58,8 +58,16 @@ it('saves a configured provider alias from Providers without resending other sha
         const action = key === 'SALES_PROVIDER_CREDENTIAL' ? 'Replace' : 'Add';
         expect(screen.getByRole('button', {name: action + ' ' + label})).toBeInTheDocument();
     }
-    fireEvent.click(alias);fireEvent.change(screen.getByLabelText('SALES_PROVIDER_CREDENTIAL'),{target:{value:'synthetic-input'}});
-    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    fireEvent.click(alias);
+    const input=await screen.findByLabelText('SALES_PROVIDER_CREDENTIAL',{selector:'input[type="password"]'});
+    fireEvent.change(input,{target:{value:'synthetic-input'}});
+    const save=screen.getByRole('button',{name:'Save Changes'});
+    await waitFor(()=>{
+        expect(input).toBeInTheDocument();
+        expect(input).toHaveValue('synthetic-input');
+        expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/env',{SALES_PROVIDER_CREDENTIAL:'synthetic-input'}));
     await screen.findByRole('button',{name:'Replace SALES_PROVIDER_CREDENTIAL'});
 });
