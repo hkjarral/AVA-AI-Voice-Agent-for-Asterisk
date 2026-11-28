@@ -7,11 +7,16 @@ Endpoints for:
 - Getting current model status
 """
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
-from typing import List, Dict, Optional, Any
+from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel, Field
+from typing import List, Dict, Optional, Any, Literal
 import os
 import json
+import base64
+import math
+import re
+import uuid
+import struct
 import yaml
 import asyncio
 import websockets
@@ -1921,3 +1926,318 @@ async def get_backend_schema(backend_type: str, backend_name: str):
     if "error" in response:
         raise HTTPException(status_code=404, detail=response["error"])
     return response
+
+
+# ============== Models page: fit, downloads, TTS sample ==============
+
+_GIB = 1024 * 1024 * 1024
+LLM_RAM_FACTOR = 1.5  # RAM needed for an LLM = file size x 1.5, rounded up to 0.5 GB
+LLM_RAM_STEP_BYTES = _GIB // 2
+GPU_SIZE_THRESHOLD_BYTES = 4 * _GIB  # bigger models need a GPU on a CPU-only host
+TTS_SAMPLE_TIMEOUT_SECONDS = 15
+TTS_SAMPLE_DEFAULT_TEXT = "Hello, thanks for calling. How can I help you today?"
+_QUALITY_LABELS = {"x_low": "Faster", "low": "Faster", "medium": "Natural", "high": "Clearer"}
+_LOCAL_AI_UNREACHABLE = "Local AI server is not reachable"
+
+
+def _gb(num_bytes: int) -> str:
+    return f"{round(num_bytes / _GIB, 1):g} GB"
+
+
+def _model_fit(
+    model_type: str,
+    model: Dict[str, Any],
+    *,
+    free_disk_bytes: Optional[int],
+    memory_bytes: Optional[int],
+    gpu_available: Optional[bool],
+    installed: bool,
+) -> Dict[str, Any]:
+    """Fit verdict for one catalog row on this server."""
+    from api.wizard import DISK_BLOCK_BYTES
+
+    size = int((model.get("size_mb") or 0) * 1024 * 1024)
+    if size <= 0:
+        return {"status": "unknown", "label": "Size unknown", "needed_ram_bytes": None}
+    needed_ram = None
+    if model_type == "llm":
+        needed_ram = math.ceil(size * LLM_RAM_FACTOR / LLM_RAM_STEP_BYTES) * LLM_RAM_STEP_BYTES
+    if gpu_available is False and (model.get("gpu_recommended") or size > GPU_SIZE_THRESHOLD_BYTES):
+        return {"status": "needs_gpu", "label": "Needs GPU", "needed_ram_bytes": needed_ram}
+    if needed_ram is not None:
+        if memory_bytes is None:
+            return {"status": "unknown", "label": "Memory unknown", "needed_ram_bytes": needed_ram}
+        if needed_ram > memory_bytes:
+            return {
+                "status": "needs_ram",
+                "label": f"Needs {_gb(needed_ram)} RAM · {_gb(memory_bytes)} available",
+                "needed_ram_bytes": needed_ram,
+            }
+    if not installed and free_disk_bytes is not None:
+        # Same rule as the wizard download preflight: archives need room to extract.
+        url = str(model.get("download_url") or "").lower()
+        is_archive = model.get("is_archive") or any(x in url for x in (".zip", ".tar", ".tgz"))
+        if free_disk_bytes < max(DISK_BLOCK_BYTES, size * (3 if is_archive else 2)):
+            return {"status": "needs_disk", "label": f"Needs disk · {_gb(free_disk_bytes)} free", "needed_ram_bytes": needed_ram}
+    label = model.get("size_display") or _format_bytes(size)
+    return {"status": "fits", "label": f"Fits · {label}", "needed_ram_bytes": needed_ram}
+
+
+def _free_disk_bytes(path: str) -> Optional[int]:
+    try:
+        return int(shutil.disk_usage(path if os.path.exists(path) else os.path.dirname(path)).free)
+    except Exception:
+        return None
+
+
+def _local_ai_memory_bytes() -> Optional[int]:
+    """local_ai_server container memory limit, or host RAM when it has none."""
+    try:
+        import docker
+
+        limit = docker.from_env().containers.get("local_ai_server").attrs.get("HostConfig", {}).get("Memory") or 0
+        if int(limit) > 0:
+            return int(limit)
+    except Exception:
+        pass
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _installed_model_ids(model_type: str, rows: List[Dict[str, Any]], models_dir: str) -> set:
+    installed = set()
+    for row in rows:
+        path = row.get("model_path")
+        if not path:
+            continue
+        candidates = [os.path.join(models_dir, model_type, path), os.path.join(models_dir, "kroko", path)]
+        if any(os.path.exists(c) for c in candidates):
+            installed.add(row["id"])
+    return installed
+
+
+def _source_page_url(download_url: Optional[str]) -> Optional[str]:
+    if not download_url:
+        return None
+    hf = re.match(r"^(https://huggingface\.co/[^/]+/[^/]+)/(?:resolve|blob)/", download_url)
+    if hf:
+        return hf.group(1)
+    gh = re.match(r"^(https://github\.com/[^/]+/[^/]+)/releases/download/([^/]+)/", download_url)
+    if gh:
+        return f"{gh.group(1)}/releases/tag/{gh.group(2)}"
+    return None
+
+
+def _gpu_setting() -> Optional[bool]:
+    from settings import get_setting
+
+    raw = (get_setting("GPU_AVAILABLE", "") or "").strip()
+    return _truthy(raw) if raw else None
+
+
+async def _local_ai_exchange(messages: List[Dict[str, Any]], timeout: float) -> List[Dict[str, Any]]:
+    """Send messages over one authenticated connection; return the matching *_response for each."""
+    from settings import get_setting
+
+    ws_url = get_setting("HEALTH_CHECK_LOCAL_AI_URL", "ws://127.0.0.1:8765")
+    auth_token = (get_setting("LOCAL_WS_AUTH_TOKEN", "") or "").strip()
+
+    async def run() -> List[Dict[str, Any]]:
+        async with websockets.connect(ws_url, open_timeout=5, close_timeout=5, proxy=None) as ws:
+            if auth_token:
+                await ws.send(json.dumps({"type": "auth", "auth_token": auth_token}))
+                auth = json.loads(await ws.recv())
+                if auth.get("type") != "auth_response" or auth.get("status") != "ok":
+                    raise ConnectionError("Local AI authentication failed")
+            replies = []
+            for message in messages:
+                await ws.send(json.dumps(message))
+                expected = message["type"].replace("_request", "") + "_response"
+                while True:
+                    reply = json.loads(await ws.recv())
+                    if reply.get("type") == expected:
+                        replies.append(reply)
+                        break
+            return replies
+
+    try:
+        return await asyncio.wait_for(run(), timeout=timeout)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Local AI server did not answer in time")
+    except Exception:
+        raise HTTPException(status_code=503, detail=_LOCAL_AI_UNREACHABLE)
+
+
+def _active_paths(status: Dict[str, Any]) -> set:
+    models = status.get("models") or {}
+    paths = [(models.get(kind) or {}).get("path") for kind in ("stt", "tts", "llm")]
+    paths += [(status.get(key) or {}).get("model_path") for key in ("kroko", "kokoro")]
+    return {os.path.basename(str(p).rstrip("/")) for p in paths if p}
+
+
+def _catalog_row(model_type: str, model: Dict[str, Any], **state: Any) -> Dict[str, Any]:
+    language = model.get("language")
+    languages = model.get("supported_languages") or ([language] if language and language != "multi" else [])
+    return {
+        "id": model["id"],
+        "type": model_type,
+        "name": model.get("name") or model["id"],
+        "backend": model.get("backend") or ("llama_cpp" if model_type == "llm" else None),
+        "size_bytes": int((model.get("size_mb") or 0) * 1024 * 1024),
+        "language": language,
+        "languages": list(languages),
+        "gender": model.get("gender"),
+        "speaker": model.get("speaker"),
+        "description": model.get("description"),
+        "quality": model.get("quality"),
+        "quality_label": _QUALITY_LABELS.get(model.get("quality")),
+        "recommended": bool(model.get("recommended")),
+        "download_url": model.get("download_url"),
+        "source_page_url": _source_page_url(model.get("download_url")),
+        **state,
+    }
+
+
+def _language_matches(model: Dict[str, Any], language: str) -> bool:
+    from api.models_catalog import _multi_model_supports
+
+    model_language = str(model.get("language") or "")
+    if model_language == "multi":
+        return _multi_model_supports(model, language)
+    wanted = language.strip().lower()
+    have = model_language.lower()
+    return have == wanted or have.split("-", 1)[0] == wanted.split("-", 1)[0] and "-" not in wanted
+
+
+@router.get("/catalog/fit")
+async def get_catalog_fit(model_type: Literal["stt", "tts", "llm"] = Query(..., alias="type"), language: Optional[str] = None):
+    """Catalog rows with installed/active state and a fit verdict for this server, recommended first."""
+    from api import models_catalog
+    from settings import PROJECT_ROOT
+
+    rows = models_catalog.get_full_catalog().get(model_type, [])
+    if language:
+        rows = [row for row in rows if _language_matches(row, language)]
+    models_dir = os.path.join(PROJECT_ROOT, "models")
+    free_disk = await asyncio.to_thread(_free_disk_bytes, models_dir)
+    memory = await asyncio.to_thread(_local_ai_memory_bytes)
+    installed = await asyncio.to_thread(_installed_model_ids, model_type, rows, models_dir)
+    gpu = _gpu_setting()
+    try:
+        active = _active_paths((await _local_ai_exchange([{"type": "status"}], timeout=5))[0])
+    except HTTPException:
+        active = set()
+
+    models = []
+    for row in rows:
+        is_installed = row["id"] in installed
+        models.append(_catalog_row(
+            model_type, row,
+            installed=is_installed,
+            active=bool(row.get("model_path")) and os.path.basename(str(row["model_path"]).rstrip("/")) in active,
+            fit=_model_fit(model_type, row, free_disk_bytes=free_disk, memory_bytes=memory,
+                           gpu_available=gpu, installed=is_installed),
+        ))
+    models.sort(key=lambda m: (not m["recommended"], not m["installed"], m["name"].lower()))
+    return {
+        "free_disk_bytes": free_disk,
+        "container_memory_available_bytes": memory,
+        "gpu_available": gpu,
+        "models": models,
+    }
+
+
+def _download_error(message: str) -> Dict[str, Any]:
+    status = re.search(r"HTTP Error (\d{3})", message)
+    low = message.lower()
+    if status:
+        reason = "http_status"
+    elif "no space left" in low or "errno 28" in low or "disk space" in low:
+        reason = "disk_space"
+    elif "urlopen error" in low or "timed out" in low or "connection" in low or "name or service" in low:
+        reason = "network"
+    else:
+        reason = "other"
+    return {"reason": reason, "http_status": int(status.group(1)) if status else None, "message": message}
+
+
+def _iso(ts: Optional[float]) -> Optional[str]:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts else None
+
+
+@router.get("/downloads")
+async def list_downloads():
+    """Latest wizard download job per model, with queued/downloading/done/failed state."""
+    from api import wizard
+
+    with wizard._download_jobs_lock:
+        jobs = sorted(wizard._download_jobs.values(), key=lambda j: j.created_at)
+        snapshot = [(j, dict(j.progress)) for j in jobs]
+    latest: Dict[str, Dict[str, Any]] = {}
+    attempts: Dict[str, int] = {}
+    for job, progress in snapshot:
+        model_id = progress.get("current_file") or job.kind
+        attempts[model_id] = attempts.get(model_id, 0) + 1
+        done, total = int(progress.get("bytes_downloaded") or 0), int(progress.get("total_bytes") or 0)
+        if job.completed:
+            state = "done"
+        elif not job.running:
+            state = "failed"
+        else:
+            state = "downloading" if done or total else "queued"
+        latest[model_id] = {
+            "model_id": model_id,
+            "state": state,
+            "percent": int(progress.get("percent") or 0),
+            "bytes_done": done,
+            "bytes_total": total,
+            "error": _download_error(job.error or "Download failed") if state == "failed" else None,
+            "attempts": attempts[model_id],
+            "started_at": _iso(progress.get("start_time") or job.created_at),
+            "finished_at": _iso(job.finished_at),
+        }
+    return {"downloads": list(latest.values())}
+
+
+class TTSSampleRequest(BaseModel):
+    model_id: str
+    text: Optional[str] = Field(default=None, max_length=200)
+
+
+def _pcm16_wav(pcm: bytes, sample_rate: int) -> bytes:
+    """Mono 16-bit PCM WAV built in memory."""
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1,
+        sample_rate, sample_rate * 2, 2, 16, b"data", len(pcm),
+    )
+    return header + pcm
+
+
+@router.post("/tts-sample")
+async def tts_sample(request: TTSSampleRequest):
+    """Speak a short sample with an installed, loaded TTS voice on the local AI server."""
+    from api import models_catalog
+    from settings import PROJECT_ROOT
+
+    rows = models_catalog.get_full_catalog().get("tts", [])
+    model = next((row for row in rows if row["id"] == request.model_id), None)
+    installed = await asyncio.to_thread(_installed_model_ids, "tts", [model] if model else [], os.path.join(PROJECT_ROOT, "models"))
+    if not model or model["id"] not in installed:
+        raise HTTPException(status_code=404, detail="TTS model is not installed")
+
+    text = (request.text or "").strip() or TTS_SAMPLE_DEFAULT_TEXT
+    status_reply = await _local_ai_exchange([{"type": "status"}], timeout=5)
+    if os.path.basename(str(model["model_path"]).rstrip("/")) not in _active_paths(status_reply[0]):
+        raise HTTPException(status_code=409, detail="Switch to this voice before playing a sample")
+    reply = (await _local_ai_exchange([{
+        "type": "tts_request", "text": text, "call_id": "admin-tts-sample",
+        "request_id": f"tts-sample-{uuid.uuid4().hex[:8]}", "encoding": "linear16", "sample_rate_hz": 16000,
+    }], timeout=TTS_SAMPLE_TIMEOUT_SECONDS))[0]
+    if str(reply.get("encoding")).lower() not in {"linear16", "pcm16", "slin16"}:
+        raise HTTPException(status_code=502, detail="Local AI server returned an unsupported audio format")
+    pcm = base64.b64decode(reply.get("audio_data") or "")
+    return Response(content=_pcm16_wav(pcm, int(reply.get("sample_rate_hz") or 16000)), media_type="audio/wav")
