@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dashboard overview accepts a history period (24 hours, 7 days, 30 days or all time) and a Calls card window (30 minutes to 24 hours, 60 buckets), and reports call counts per period and who hung up.
+- Admin UI display choices are remembered per account through a small preferences store in the account database.
+- A notification feed lists agents and providers that need attention, available updates and release notes, with per-account read state; release notes can be dismissed.
+
 - Nested operator controls now provide contextual help while preserving existing styling, label associations and permissions.
 
 - AVA Bot exposes a read-only UTC-day summary of chat activity, approval usage, connection and license state without account identifiers or message content.
