@@ -1,2 +1,4 @@
 # Independent client interoperability check. Admin runtime has no MCP SDK dependency.
 mcp==2.3.0
+# The interoperability client supplies its own httpx.AsyncClient.
+httpx==0.28.1
