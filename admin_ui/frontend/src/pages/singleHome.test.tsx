@@ -15,13 +15,17 @@ vi.mock('../auth/AuthContext',()=>({useAuth:()=>({token:'synthetic',loading:fals
 vi.mock('axios');
 vi.mock('../hooks/useRestartRequired',()=>({useRestartRequired:()=>({restartRequired:false,refetch:vi.fn()})}));
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:vi.fn()})}));
-beforeEach(()=>{vi.resetAllMocks();vi.mocked(axios.get).mockResolvedValue({data:{content:'no_input:\n  initial_timeout_sec: 37\nvad:\n  fallback_enabled: true\n'}});});
+beforeEach(()=>{vi.resetAllMocks();vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/config/vad/resolved'?{
+    transport:'audiosocket',vad_mode:'auto',vad_resolved:[],barge_in_resolved:[],inactivity_overrides:{count:0,total_agents:1,agents:[]},
+}:{content:'no_input:\n  initial_timeout_sec: 37\nvad:\n  fallback_enabled: true\n'}}));});
 it('keeps inherited inactivity timing visible on VAD and its editor on Agents',async()=>{
     render(<MemoryRouter><VADPage/></MemoryRouter>);
     await screen.findByText('Caller Inactivity');
     expect(screen.queryByRole('spinbutton',{name:/Initial Timeout/i})).toBeNull();
     expect(screen.getByRole('link',{name:'Manage caller inactivity on Agents'})).toHaveAttribute('href','/agents');
     expect(screen.getByText(/37 seconds/)).toBeVisible();
+    expect(screen.getByText('Initial silence')).toBeVisible();
+    expect(screen.getByText(/0 of 1 agents override them/)).toBeVisible();
     expect(axios.post).not.toHaveBeenCalled();
 });
 

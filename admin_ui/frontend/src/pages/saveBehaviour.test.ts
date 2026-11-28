@@ -27,6 +27,7 @@ function inspect(file:string) {
     const source = sources['/src/'+file+'.tsx'];
     const ast = ts.createSourceFile(file+'.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
     const bars:string[] = [];
+    const headers:string[] = [];
     const buttons:string[] = [];
     function collect(node:ts.Node) {
         if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -37,6 +38,8 @@ function inspect(file:string) {
                 let next:ts.Node|undefined=node.parent;
                 while(next && !ts.isJsxAttribute(next)) next=next.parent;
                 bars.push(next?.name.getText(ast) ?? 'outside a header');
+                const owner=next?.parent?.parent;
+                headers.push(owner && (ts.isJsxOpeningElement(owner)||ts.isJsxSelfClosingElement(owner)) ? owner.tagName.getText(ast) : 'outside a header');
             }
             if (['button','Button','IconButton'].includes(tag)) {
                 const check=(text:string) => {
@@ -65,14 +68,15 @@ function inspect(file:string) {
         ts.forEachChild(node,collect);
     }
     collect(ast);
-    return {bars,buttons};
+    return {bars,buttons,headers};
 }
 
 it.each(Object.keys(allowed))('%s routes settings writes through its header save bar', file=>{
-    const {bars,buttons} = inspect(file);
+    const {bars,buttons,headers} = inspect(file);
     if (file==='pages/System/UsersPage') expect(bars).toEqual([]);
-    else if (file==='pages/PipelinesPage') expect(bars.sort()).toEqual(['actions','headerActions']);
+    else if (file==='pages/PipelinesPage') expect(bars).toEqual(['actions','actions']);
     else expect(bars).toEqual([['pages/ProvidersPage','pages/ProfilesPage'].includes(file)?'headerActions':'actions']);
+    if(file==='pages/PipelinesPage')expect(headers).toEqual(['PageHeader','SettingsPage']);
     expect(buttons.filter(name=>!allowed[file].includes(name))).toEqual([]);
 });
 

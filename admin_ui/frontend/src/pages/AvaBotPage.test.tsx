@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import AvaBotPage from './AvaBotPage';
+import actualSummary from './__payloads__/avaBotSummary.json';
 
 const confirmLeave=vi.hoisted(()=>vi.fn(async()=>false));
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirmLeave})}));
@@ -199,4 +200,26 @@ it.each(['online','offline','not_installed'])('shows summary connection %s and t
     expect(await screen.findByText('Telegram · '+connection.replace(/_/g,' '))).toBeVisible();
     expect(screen.getByRole('region',{name:'License'})).toHaveTextContent('licensed');
     expect(screen.getByRole('region',{name:'License'})).toHaveTextContent('Expires: 2027-01-01T00:00:00Z');
+});
+
+
+it.each(Object.entries(actualSummary))('renders the captured summary response %s without changing its meaning',async (_scenario, summary)=>{
+    window.history.replaceState(null,'','/ava-bot');
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready',license_state:'trial',days_remaining:27}}));
+    render(<AvaBotPage named/>);
+    const chat=await screen.findByRole('region',{name:'Chat today (UTC day)'});
+    expect(await screen.findByText('Requests: '+summary.today.requests)).toBeVisible();
+    expect(chat).not.toHaveTextContent('All time requests:');
+    expect(chat).not.toHaveTextContent('Replies delivered: null');
+    if(summary.lifetime.replies_delivered!==null) expect(chat).toHaveTextContent('All time delivered replies: '+summary.lifetime.replies_delivered);
+    const approval=screen.getByRole('region',{name:'Chat approval summary'});
+    expect(approval).toHaveTextContent('Used today: '+summary.approvals.used_today+' of '+summary.approvals.limit);
+    if(summary.approvals.undo_available) expect(approval).toHaveTextContent('Undo window open until '+summary.approvals.undo_expires_at);
+    const license=screen.getByRole('region',{name:'License'});
+    expect(license).toHaveTextContent(summary.license.state);
+    if(summary.license.expires_at) expect(license).toHaveTextContent('Expires: '+summary.license.expires_at);
+    expect(screen.getByRole('region',{name:'Connection'})).not.toHaveTextContent('null');
+    if(summary.connection.channel===null) expect(screen.getByRole('region',{name:'Connection'})).toHaveTextContent('No channel configured · '+summary.connection.status.replace(/_/g,' '));
+    expect(screen.getByRole('region',{name:'Connection'})).toHaveTextContent(summary.connection.status.replace(/_/g,' '));
+    expect(axios.post).not.toHaveBeenCalled();
 });

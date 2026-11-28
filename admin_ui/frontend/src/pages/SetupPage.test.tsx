@@ -14,9 +14,10 @@ vi.mock('../components/pbx/CuratedReads', () => ({default: () => <p>Existing cur
 vi.mock('./System/CallAvaPanel', () => ({default: () => <p>Existing handset controls</p>}));
 vi.mock('../components/config/ConnectionSettings', async () => {
     const {useSettingsForm}=await import('../hooks/useSettingsForm');
+    const {TextInput}=await import('../components/ui/TextInput');
     return {ConnectionSettings: ({preservesSectionNavigation}:{preservesSectionNavigation?:boolean}) => {
         const form=useSettingsForm({initial:()=> 'original',load:async()=> 'original',save:async()=>{},preservesSectionNavigation});
-        return <input aria-label="Existing connection draft" value={form.value} onChange={event=>form.setValue(event.target.value)}/>;
+        return <TextInput aria-label="Existing connection draft" value={form.value} onChange={event=>form.setValue(event.target.value)}/>;
     }};
 });
 const checks = [

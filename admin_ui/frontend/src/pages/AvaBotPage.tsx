@@ -22,11 +22,11 @@ import { Button, PageHeader, Tabs } from '../components/ui';
 import HelpTooltip from '../components/ui/HelpTooltip';
 import { SecretInput } from '../components/ui/SecretInput';
 
-const channelLabel = (channel:string) => (({telegram:'Telegram',slack:'Slack',whatsapp:'WhatsApp'} as Record<string,string>)[channel] || channel);
+const channelLabel = (channel:string|null) => channel === null ? 'No channel configured' : (({telegram:'Telegram',slack:'Slack',whatsapp:'WhatsApp'} as Record<string,string>)[channel] || channel);
 const licenseExtension = (status:BotStatus) => 'mailto:support@jugaar.llc?subject='+encodeURIComponent('AVA Bot license extension')+'&body='+encodeURIComponent('Installation ID: '+status.install_id+'\nCore version: '+status.core_version);
 
 type BotSummary = {
-    connection:{channel:string;status:string;last_report_at:string|null};
+    connection:{channel:string|null;status:string;last_report_at:string|null};
     today:{requests:number|null;replies_delivered:number|null};
     lifetime:{requests:number|null;replies_delivered:number|null};
     approvals:{enabled:boolean|null;used_today:number|null;limit:number;undo_available:boolean|null;undo_expires_at:string|null};
@@ -105,7 +105,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
         finally {setRetrying(false);}
     }
     const approvalState=approvalEnabled ?? summary?.approvals.enabled;
-    const channel=channelLabel(summary?.connection.channel || 'telegram');
+    const channel=channelLabel(summary ? summary.connection.channel : 'telegram');
     const connectionState=summary?.connection.status.replace(/_/g,' ') || status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status';
     return <div className="space-y-5">
         <PageHeader title="AVA Bot" description={`${channel} · ${connectionState} · Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}${summary?.today.requests != null ? ` · ${summary.today.requests} requests today (UTC)` : ''} · ${status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status'}`} actions={<>

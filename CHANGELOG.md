@@ -217,6 +217,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AVA Bot clearly labels installations with no channel configured; integration tests preserve routed settings, deletion guards, read-only permissions and shared form controls.
+
 - Agent Defaults now keeps fallback greeting and prompt editable even when no agents inherit them, saves those edits without dropping unused fallback keys, and shows one usage line per field; agent filters share one desktop toolbar row.
 
 - Call scheduling omits the unsupported retries-exhausted figure, explains projected finish using the last-hour observed pace, and removes obsolete scheduling/VICIdial tooltip exceptions after auditing the retained controls.
