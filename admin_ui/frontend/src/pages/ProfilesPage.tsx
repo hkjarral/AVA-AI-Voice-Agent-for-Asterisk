@@ -13,7 +13,7 @@ import { sanitizeConfigForSave } from '../utils/configSanitizers';
 import { Settings, Radio, Star, AlertCircle, RefreshCw, Loader2, Plus, Trash2, Copy } from 'lucide-react';
 import { IconButton } from '../components/ui/IconButton';
 import { YamlErrorBanner, YamlErrorInfo } from '../components/ui/YamlErrorBanner';
-import { ConfigSection } from '../components/ui/ConfigSection';
+import HelpTooltip from '../components/ui/HelpTooltip';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { Modal } from '../components/ui/Modal';
 import { FormInput, FormSelect } from '../components/ui/FormComponents';
@@ -341,6 +341,7 @@ const ProfilesPage = () => {
         if (profileName === 'telephony_enhanced_8k') return 'enhanced';
         if (profileName === 'telephony_ulaw_8k' || profileName === 'telephony_responsive') return 'ga';
         if (profileName === 'wideband_pcm_16k') return 'wideband';
+        if (profileName === 'openai_realtime_24k') return 'experimental';
         const wireRate = Number(profile?.transport_out?.sample_rate_hz || 0);
         if (wireRate > 8000) return 'experimental';
         const providerRate = Number(profile?.provider_pref?.output_sample_rate_hz || profile?.internal_rate_hz || 0);
@@ -391,6 +392,7 @@ const ProfilesPage = () => {
 			return;
 		}
 
+        if (currentDefaultProfile === profileName) return;
         const contextsUsing = getContextsUsingProfile(profileName);
         const agentsUsing = getAgentsUsingProfile(profileName);
         if (agentsUsing.length > 0) {
@@ -525,7 +527,7 @@ const ProfilesPage = () => {
             )}
             <AudioEnvironmentOverrideWarning />
 			<PageHeader title="Audio Profiles"
-                description="Audio encoding and sampling configurations for different scenarios and providers."
+                description={`${profileKeys.length} profiles · Default: ${defaultProfile} · ${agentsLoading ? 'Loading' : agentsLoadFailed ? 'Unknown' : agents.length} agents assigned`}
                 actions={<button
 					onClick={handleAddProfile}
 					className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
@@ -534,23 +536,22 @@ const ProfilesPage = () => {
 					Add Profile
 				</button>} />
 
-	            <ConfigSection title="Audio Profiles" description="Click a profile card to edit its settings.">
+	            <ConfigCard>
+                    <p className="text-sm text-muted-foreground mb-4">Encoding and sampling per call path · agents pick a profile in Agents → Voice &amp; audio</p>
 	                <div className="grid grid-cols-1 gap-4">
 	                    {profileKeys.map((profileName) => {
 	                        const profile = profiles[profileName];
 	                        const agentsUsing = getAgentsUsingProfile(profileName);
 	                        const isDefault = defaultProfile === profileName;
 	                        const support = getProfileSupport(profileName, profile);
-                            const canDelete = profileKeys.length > 1 && !agentsLoading && !agentsLoadFailed;
+                            const canDelete = profileKeys.length > 1 && !agentsLoading && !agentsLoadFailed && !isDefault && agentsUsing.length === 0;
 	                        
 	                        return (
-	                            <div 
+	                            <article
 	                                key={profileName}
-	                                onClick={() => handleEditProfile(profileName)}
+	                                onClick={(event) => { if (!(event.target as HTMLElement).closest('button')) handleEditProfile(profileName); }}
                             >
-                            <ConfigCard 
-                                className="group relative hover:border-primary/50 transition-colors cursor-pointer"
-                            >
+                            <div className="group relative border-b border-border pb-6">
                                 <div className="flex flex-col items-start gap-2 md:flex-row md:justify-between">
                                     <div className="flex min-w-0 max-w-full items-start gap-3 mb-2">
                                         <div className="p-2 bg-secondary rounded-md">
@@ -578,15 +579,15 @@ const ProfilesPage = () => {
                                                             : 'bg-secondary text-muted-foreground'
                                                 ].join(' ')}>
                                                     {support === 'ga'
-                                                        ? 'GA Telephony'
+                                                        ? 'GA telephony'
                                                         : support === 'enhanced'
-                                                            ? 'Enhanced Telephony'
+                                                            ? 'Enhanced · opt-in'
                                                         : support === 'wideband'
-                                                            ? 'Opt-in Wideband · Asterisk 20.17+'
+                                                            ? 'Wideband · opt-in · Asterisk 20.17+'
                                                         : support === 'experimental'
-                                                            ? 'Experimental Wideband'
+                                                            ? 'Experimental'
                                                             : support === 'provider-native'
-                                                                ? 'Provider Native · 8 kHz Wire'
+                                                                ? 'Provider native'
                                                                 : 'Custom'}
                                                 </span>
                                             </div>
@@ -595,7 +596,7 @@ const ProfilesPage = () => {
                                             </p>
                                         </div>
                                     </div>
-	                                    <div className="flex flex-wrap items-center gap-1 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
+	                                    <div className="flex flex-wrap items-center gap-1 ">
 	                                        <AudioResetButton
 	                                            scope="profile"
 	                                            target={profileName}
@@ -636,7 +637,9 @@ const ProfilesPage = () => {
                                                 title={!canDelete
                                                     ? agentsLoading || agentsLoadFailed
                                                         ? 'Agent usage must be verified before deleting a profile'
-                                                        : 'Cannot delete the last remaining audio profile'
+                                                        : isDefault || agentsUsing.length > 0
+                                                            ? 'The default profile or a profile in use cannot be deleted. Move its agents first.'
+                                                            : 'Cannot delete the last remaining audio profile'
                                                     : undefined}
                                                 className={[
                                                     "p-2 rounded-md",
@@ -650,39 +653,40 @@ const ProfilesPage = () => {
 
                                 <div className="grid grid-cols-2 gap-3 break-words text-sm md:grid-cols-6">
                                     <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Internal Rate</span>
+                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Internal rate <HelpTooltip ariaLabel="Internal rate help" content="Sample rate AVA uses inside the engine." /></span>
                                         <p className="text-foreground font-mono">{profile.internal_rate_hz || 8000} Hz</p>
                                     </div>
                                     <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Chunk</span>
-                                        <p className="text-foreground font-mono">{profile.chunk_ms || 'auto'} ms</p>
+                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Chunk <HelpTooltip ariaLabel="Chunk help" content="Audio packet length; auto lets AVA choose." /></span>
+                                        <p className="text-foreground font-mono">{profile.chunk_ms == null || profile.chunk_ms === 'auto' ? 'auto' : `${profile.chunk_ms} ms`}</p>
                                     </div>
                                     <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Provider In</span>
+                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Provider in <HelpTooltip ariaLabel="Provider in help" content="Format sent to the AI provider." /></span>
                                         <p className="text-foreground font-mono">{profile.provider_pref?.input_encoding || 'mulaw'}</p>
                                     </div>
                                     <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Transport Out</span>
+                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Transport out <HelpTooltip ariaLabel="Transport out help" content="Format sent back to Asterisk." /></span>
                                         <p className="text-foreground font-mono">{profile.transport_out?.encoding || 'slin'}</p>
                                     </div>
                                     <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Downsampling</span>
+                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Downsampling <HelpTooltip ariaLabel="Downsampling help" content="How AVA lowers the sample rate for the phone line." /></span>
                                         <p className="text-foreground font-mono">
                                             {profile.output_resampler === 'bandlimited' ? 'Alias-safe' : 'Compatibility'}
                                         </p>
                                     </div>
                                     <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Barge DSP</span>
+                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Barge DSP <HelpTooltip ariaLabel="Barge DSP help" content="Signal level that counts as the caller speaking over AVA." /></span>
                                         <p className="text-foreground font-mono">
                                             {profile.talk_detect_talking_threshold ?? config.barge_in?.pipeline_talk_detect_talking_threshold ?? 256}
                                         </p>
                                     </div>
                                 </div>
 
-                                {agentsUsing.length > 0 && (
+                                {(
                                     <div className="mt-3">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block mb-2">Used By Agents</span>
+                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block mb-2">Used by <HelpTooltip ariaLabel="Used by help" content="Agents assigned this profile." /></span>
                                         <div className="flex flex-wrap gap-1.5">
+                                            {agentsUsing.length === 0 && <span className="text-sm text-muted-foreground">{agentsLoading ? 'Loading agent usage…' : agentsLoadFailed ? 'Agent usage unavailable' : 'Not used by any agent'}</span>}
                                             {agentsUsing.map((agent, index) => (
                                                 <span key={`${agent}-${index}`} className="px-2 py-1 rounded-md text-xs bg-accent text-accent-foreground font-medium border border-accent-foreground/10">
                                                     {agent}
@@ -691,12 +695,13 @@ const ProfilesPage = () => {
                                         </div>
                                     </div>
                                 )}
-                            </ConfigCard>
                             </div>
+                            </article>
                         );
                     })}
                 </div>
-            </ConfigSection>
+                <p className="mt-4 text-sm text-muted-foreground">Which profile? 8 kHz μ-law for ordinary phone lines · wideband only when the whole call path is G.722 · the experimental profile only when a provider asks for 24 kHz. <HelpTooltip ariaLabel="Which profile help" content="A short guide to choosing the right profile." /></p>
+            </ConfigCard>
 
 				<Modal
 					isOpen={!!editingProfile}
@@ -725,10 +730,12 @@ const ProfilesPage = () => {
                                                 handleDeleteProfile(editingProfile);
                                             }
                                         }}
-                                        disabled={!editingProfile || profileKeys.length <= 1 || agentsLoading || agentsLoadFailed}
+                                        disabled={!editingProfile || profileKeys.length <= 1 || agentsLoading || agentsLoadFailed || editingProfile === defaultProfile || getAgentsUsingProfile(editingProfile).length > 0}
                                         title={agentsLoading || agentsLoadFailed
                                             ? 'Agent usage must be verified before deleting a profile'
-                                            : profileKeys.length <= 1
+                                            : editingProfile && (editingProfile === defaultProfile || getAgentsUsingProfile(editingProfile).length > 0)
+                                                ? 'The default profile or a profile in use cannot be deleted. Move its agents first.'
+                                                : profileKeys.length <= 1
                                                 ? 'Cannot delete the last remaining audio profile'
                                                 : undefined}
                                         className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border border-destructive/30 text-destructive hover:bg-destructive/10 h-9 px-4 py-2"

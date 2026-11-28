@@ -95,19 +95,36 @@ describe('ProfilesPage audio contract safety', () => {
 
         render(<ProfilesPage />);
 
-        expect(await screen.findByText('Provider Native · 8 kHz Wire')).toBeInTheDocument();
-        expect(screen.getByText('Enhanced Telephony')).toBeInTheDocument();
+        expect(await screen.findByText('Experimental')).toBeInTheDocument();
+        expect(screen.getByText('Enhanced · opt-in')).toBeInTheDocument();
         expect(screen.getByText('Alias-safe')).toBeInTheDocument();
-        expect(screen.getByText('Opt-in Wideband · Asterisk 20.17+')).toBeInTheDocument();
+        expect(screen.getByText('Wideband · opt-in · Asterisk 20.17+')).toBeInTheDocument();
         expect(screen.getByText('1000')).toBeInTheDocument();
-        expect(await screen.findByText('Used By Agents')).toBeInTheDocument();
+        expect(screen.getAllByText('Used by')).toHaveLength(4);
         expect(screen.getByText('Ava Demo')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Delete profile openai_realtime_24k' }));
 
-        await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+        expect(screen.getByRole('button', { name: 'Delete profile openai_realtime_24k' })).toBeDisabled();
         expect(mocks.confirm).not.toHaveBeenCalled();
         expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('shows six config values and help per value in each profile row', async () => {
+        mockProfilePageGets([]);
+        await act(async () => { render(<ProfilesPage />); });
+        expect(screen.getByText('4 profiles · Default: telephony_ulaw_8k · 0 agents assigned')).toBeInTheDocument();
+        const row = screen.getByText('wideband_pcm_16k').closest('article')!;
+        expect(row).toBeInTheDocument();
+        for (const value of ['16000 Hz', 'auto', 'mulaw', 'slin16', 'Compatibility', '1000']) {
+            expect(within(row).getByText(value)).toBeInTheDocument();
+        }
+        for (const label of ['Internal rate', 'Chunk', 'Provider in', 'Transport out', 'Downsampling', 'Barge DSP']) {
+            expect(within(row).getByRole('button', { name: `${label} help` })).toBeInTheDocument();
+        }
+        expect(screen.getAllByText('Not used by any agent')).toHaveLength(4);
+        expect(screen.getByRole('button', {name: 'Delete profile telephony_ulaw_8k'})).toBeDisabled();
+        expect(screen.getByRole('button', {name: 'Delete profile wideband_pcm_16k'})).toBeEnabled();
     });
 
     it('fails closed when Agent usage cannot be loaded', async () => {
@@ -134,7 +151,7 @@ describe('ProfilesPage audio contract safety', () => {
         expect(await screen.findByText('Default Agent')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Delete profile telephony_ulaw_8k' }));
 
-        await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+        expect(screen.getByRole('button', { name: 'Delete profile telephony_ulaw_8k' })).toBeDisabled();
         expect(mocks.confirm).not.toHaveBeenCalled();
         expect(axios.post).not.toHaveBeenCalled();
     });
