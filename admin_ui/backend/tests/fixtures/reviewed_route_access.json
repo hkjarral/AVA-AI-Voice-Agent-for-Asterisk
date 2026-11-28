@@ -134,6 +134,7 @@
     "GET /api/chat/alert-settings",
     "GET /api/chat/approval-settings",
     "GET /api/chat/bot",
+    "GET /api/ava-bot/summary",
     "GET /api/chat/bot/channels/whatsapp/qr",
     "GET /api/chat/business-profile",
     "GET /api/chat/calling",

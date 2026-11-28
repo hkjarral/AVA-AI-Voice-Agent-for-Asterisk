@@ -14,6 +14,7 @@ from services.private_inputs import PrivateInputRoute
 from services.route_policy import AUTHENTICATED, SESSION_APPROVAL, policy
 
 router = APIRouter(route_class=PrivateInputRoute)
+summary_router = APIRouter()
 Channel = Literal["telegram", "slack", "whatsapp"]
 
 
@@ -143,6 +144,13 @@ def remove_group(channel: Channel, group_id: str, expected_epoch: int):
 def bot_settings(admin: str = Depends(own)):
     with storage():
         return bot_control.public(admin)
+
+
+@summary_router.get("/summary")
+@policy(SESSION_APPROVAL)
+def bot_summary(admin: str = Depends(own)):
+    with storage():
+        return bot_control.summary()
 
 
 @router.put("/bot")
