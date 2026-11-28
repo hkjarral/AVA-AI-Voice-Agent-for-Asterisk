@@ -317,9 +317,15 @@ def topology_catalog():
 
 _HISTORY_BUDGET_SECONDS=2.0
 _LATENCY_BUDGET_SECONDS=1.0
+WINDOWS={'24h':24,'7d':168,'30d':720,'all':None}
+# Calls card span in minutes and its bucket width in seconds.
+CALLS_WINDOWS={'30m':(30,60),'1h':(60,120),'3h':(180,300),'6h':(360,600),'12h':(720,1800),'24h':(1440,3600)}
 
 
 def _window_filter(since,until):
+    if since is None:
+        # The all-time period has no lower bound; every ordinary record counts.
+        return '1',()
     # Indexed ISO date bounds with slack retain offset timestamps; julianday
     # remains the exact authority for the frozen UTC interval.
     return ("start_time>=? AND start_time<? AND julianday(start_time)>=julianday(?) AND julianday(start_time)<julianday(?)",
@@ -350,7 +356,7 @@ def _latency(db,where,params):
     return result
 
 
-def _history(path, since, until, minutes, roster, principal):
+def _history(path, since, until, minutes, roster, principal, bucket_seconds=60):
     if not path.is_file(): raise FileNotFoundError('History unavailable')
     with closing(sqlite3.connect(path.absolute().as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
         db.row_factory=sqlite3.Row
@@ -365,6 +371,10 @@ def _history(path, since, until, minutes, roster, principal):
         outcomes=dict.fromkeys(OUTCOMES,0)
         for outcome,count in db.execute(f'SELECT outcome,count(*) FROM call_records WHERE {where} GROUP BY outcome',params):
             outcomes[_outcome(outcome)]+=count
+        periods={}
+        for label,hours in WINDOWS.items():
+            period,period_params=_window_filter(None if hours is None else until-timedelta(hours=hours),until)
+            periods[label]=db.execute(f'SELECT count(*) FROM call_records WHERE {predicate} AND {period}',period_params).fetchone()[0]
         duration={'average_seconds':None,'median_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR}
         if 'duration_seconds' in columns:
             # Divide before summing so individually finite samples cannot
@@ -380,11 +390,12 @@ def _history(path, since, until, minutes, roster, principal):
             duration.update(average_seconds=avg,median_seconds=median,sample_calls=count)
         latency={'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION}
         start=until-timedelta(minutes=minutes)
-        buckets=[{'since':_iso(start+timedelta(minutes=i)),'calls':0} for i in range(minutes)]
+        slots=minutes*60//bucket_seconds
+        buckets=[{'since':_iso(start+timedelta(seconds=i*bucket_seconds)),'calls':0} for i in range(slots)]
         arrival_window,arrival_params=_window_filter(start,until)
-        for slot,count in db.execute(f'SELECT (unixepoch(start_time)-?)/60 AS slot,count(*) FROM call_records WHERE {predicate} AND {arrival_window} GROUP BY slot',
-                                     (int(start.timestamp()),*arrival_params)):
-            if type(slot) is int and 0<=slot<minutes: buckets[slot]['calls']+=count
+        for slot,count in db.execute(f'SELECT (unixepoch(start_time)-?)/? AS slot,count(*) FROM call_records WHERE {predicate} AND {arrival_window} GROUP BY slot',
+                                     (int(start.timestamp()),bucket_seconds,*arrival_params)):
+            if type(slot) is int and 0<=slot<slots: buckets[slot]['calls']+=count
         fields=('id','start_time','duration_seconds','outcome','context_name','caller_name','caller_number')
         select=','.join(name if name in columns else 'NULL AS '+name for name in fields)
         if principal.has('calls.content') and 'conversation_history' in columns:
@@ -415,14 +426,20 @@ def _history(path, since, until, minutes, roster, principal):
         db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
         try: latency=_latency(db,where,params)
         except sqlite3.Error: pass  # Optional measurements cannot discard essential history.
-        return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'duration':duration,'latency':latency,'recent_calls':recent,'attention_calls':attention,'attention_total':outcomes['failed']+outcomes['abandoned']},buckets
+        return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'duration':duration,'latency':latency,'recent_calls':recent,'attention_calls':attention,'attention_total':outcomes['failed']+outcomes['abandoned']},buckets,periods
 
 
-def overview(principal, minutes=5, *, now=None, section='all'):
+def overview(principal, minutes=5, *, now=None, section='all', window='24h', calls_window=None):
     if section not in {'all','history','agents'}: raise ValueError('Unknown Overview section')
-    if minutes not in (5,30): raise ValueError('Arrivals window must be 5 or 30 minutes')
+    if window not in WINDOWS: raise ValueError('Unknown Overview window')
+    if calls_window is None:
+        if minutes not in (5,30): raise ValueError('Arrivals window must be 5 or 30 minutes')
+        bucket_seconds=60
+    elif calls_window in CALLS_WINDOWS: minutes,bucket_seconds=CALLS_WINDOWS[calls_window]
+    else: raise ValueError('Unknown Calls window')
     until=(now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
-    since=until-timedelta(hours=24)
+    hours=WINDOWS[window]
+    since=None if hours is None else until-timedelta(hours=hours)
     try:
         roster=_roster()
         if len(roster)>10000: raise ValueError('Roster exceeds bound')
@@ -448,13 +465,16 @@ def overview(principal, minutes=5, *, now=None, section='all'):
     history={'state':state,'total':None,'outcomes':None,
              'duration':{'average_seconds':None,'median_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
              'latency':{'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION},'recent_calls':[],'attention_calls':[],'attention_total':None}
-    arrivals={'state':state,'minutes':minutes,'bucket_seconds':60,'buckets':[]}
+    arrivals={'state':state,'minutes':minutes,'bucket_seconds':bucket_seconds,'buckets':[]}
+    if calls_window is not None: arrivals['calls_window']=calls_window
+    periods=None
     if principal.has('calls.read'):
         try:
-            history,buckets=_history(Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db'),since,until,minutes,roster or [],principal)
+            history,buckets,periods=_history(Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db'),since,until,minutes,roster or [],principal,bucket_seconds)
             arrivals.update(state='ready',buckets=buckets)
         except (OSError,sqlite3.Error,ValueError,TypeError): pass
-    result={'window':{'since':_iso(since),'until':_iso(until),'hours':24,'timezone':'UTC'},
-            'observed_at':_iso(until),'history':history,'arrivals':arrivals}
+    span={'since':_iso(since),'until':_iso(until),'hours':hours,'timezone':'UTC'} if hours is not None else \
+         {'since':None,'until':_iso(until),'hours':None,'label':window,'timezone':'UTC'}
+    result={'window':span,'observed_at':_iso(until),'history':history,'arrivals':arrivals,'period_counts':periods}
     if section == 'all': result['agents']=agents
     return result
