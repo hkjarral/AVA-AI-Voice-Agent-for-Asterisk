@@ -51,15 +51,14 @@ def test_all_window_has_label_and_no_lower_bound(source):
 
 
 @pytest.mark.parametrize('calls_window,minutes,bucket_seconds,count', [
-    ('30m', 30, 60, 30), ('1h', 60, 120, 30), ('3h', 180, 300, 36),
-    ('6h', 360, 600, 36), ('12h', 720, 1800, 24), ('24h', 1440, 3600, 24)])
+    ('30m', 30, 30, 60), ('1h', 60, 60, 60), ('3h', 180, 180, 60),
+    ('6h', 360, 360, 60), ('12h', 720, 720, 60), ('24h', 1440, 1440, 60)])
 def test_calls_window_sets_arrival_span_and_bucket_size(source, calls_window, minutes, bucket_seconds, count):
     dashboard, _, history = source
     insert(history, at=END-timedelta(seconds=30))
     insert(history, at=END-timedelta(minutes=minutes)+timedelta(seconds=1))
     insert(history, at=END-timedelta(minutes=minutes, seconds=1))
     arrivals = dashboard.overview(ADMIN, now=END, calls_window=calls_window)['arrivals']
-    assert arrivals['calls_window'] == calls_window
     assert arrivals['minutes'] == minutes and arrivals['bucket_seconds'] == bucket_seconds
     assert len(arrivals['buckets']) == count
     assert arrivals['buckets'][0]['since'] == (END-timedelta(minutes=minutes)).isoformat()
@@ -107,13 +106,15 @@ def test_route_passes_selectors_and_defaults_calls_window_to_24h(client):
     seed(history)
     body = test_client.get('/api/home/overview?window=7d&calls_window=1h').json()
     assert body['window']['hours'] == 168 and body['history']['total'] == 2
-    assert body['arrivals']['calls_window'] == '1h' and len(body['arrivals']['buckets']) == 30
+    assert body['arrivals']['minutes'] == 60 and len(body['arrivals']['buckets']) == 60
     assert body['period_counts'] == {'24h': 1, '7d': 2, '30d': 3, 'all': 4}
     default = test_client.get('/api/home/overview').json()
     assert default['window']['hours'] == 24
-    assert default['arrivals']['calls_window'] == '24h' and len(default['arrivals']['buckets']) == 24
+    assert default['arrivals']['minutes'] == 1440 and len(default['arrivals']['buckets']) == 60
+    assert default['arrivals']['bucket_seconds'] == 1440
     legacy = test_client.get('/api/home/overview?minutes=30').json()
-    assert legacy['arrivals']['minutes'] == 30 and 'calls_window' not in legacy['arrivals']
+    assert legacy['arrivals']['minutes'] == 30 and legacy['arrivals']['bucket_seconds'] == 60
+    assert set(legacy['arrivals']) == set(default['arrivals']) == {'state', 'minutes', 'bucket_seconds', 'buckets'}
 
 
 @pytest.mark.parametrize('query', ['window=2d', 'window=', 'calls_window=2h', 'calls_window=24H',
