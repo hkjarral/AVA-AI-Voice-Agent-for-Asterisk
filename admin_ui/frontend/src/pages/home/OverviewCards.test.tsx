@@ -50,3 +50,20 @@ it.each([undefined,NaN,Infinity,-1,'30'])('rejects a missing or malformed durati
  const data={...fixture,history:{...fixture.history,duration:{...fixture.history.duration,median_seconds:median}}};
  expect(parseOverviewHistory(data)).toBeNull();
 });
+
+it.each(['AVA caller-turn processing to first reply audio; median of recorded turns, or the stored per-call average for calls recorded before 8.0','A different API timing definition'])('uses the API latency definition visibly and in help: %s',definition=>{
+ render(<OverviewCards data={{...fixture,history:{...fixture.history,latency:{...fixture.history.latency,definition}}}} activeCalls={0} minutes={5} setMinutes={()=>{}}/>);
+ const quality=within(screen.getByRole('region',{name:'Conversation quality'}));
+ expect(quality.getByText(definition)).toBeVisible();
+ fireEvent.focus(quality.getByRole('button',{name:'Median observed response latency help'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent(definition);
+ expect(quality.queryByText(/Pipeline calls only/)).toBeNull();
+});
+it.each(['','   '])('keeps an empty latency definition honest: %j',definition=>{
+ render(<OverviewCards data={{...fixture,history:{...fixture.history,latency:{...fixture.history.latency,definition}}}} activeCalls={0} minutes={5} setMinutes={()=>{}}/>);
+ const quality=within(screen.getByRole('region',{name:'Conversation quality'}));
+ expect(quality.getByText('Response timing definition unavailable')).toBeVisible();
+ expect(quality.getByText('0.26 s')).toBeVisible();
+ fireEvent.focus(quality.getByRole('button',{name:'Median observed response latency help'}));
+ expect(screen.getByRole('tooltip')).toHaveTextContent('Response timing definition unavailable');
+});
