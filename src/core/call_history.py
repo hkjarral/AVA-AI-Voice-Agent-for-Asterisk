@@ -29,6 +29,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXTERNAL_ACTIVITY_MAX_ROWS = 5000
 
 
+# Stage events whose gaps time the modular pipeline stages (speech recognised, first reply token, first audio).
+STAGE_TIMING_EVENTS = ("caller_frame_first_received", "user_transcript_first_final", "model_output_first",
+                       "reply_audio_first_sent")
+
+
 def ordinary_call_predicate(db):
     """SQL condition for customer-call statistics, including pre-routing histories."""
     columns = db.execute("PRAGMA table_info(call_records)")
@@ -1260,7 +1265,8 @@ class CallHistoryStore:
         return {call_id: statistics.median(values) for call_id, values in samples.items()}
 
     def _measure_rows(self, conn, where: str, params: List[Any], *, search: Optional[str] = None,
-                      include_tools: bool = False, tail: str = "") -> List[Dict[str, Any]]:
+                      include_tools: bool = False, include_providers: bool = False,
+                      tail: str = "") -> List[Dict[str, Any]]:
         """Per-call measures without transcript or caller identity payloads."""
         side = ("CASE WHEN json_valid(diagnostics_snapshot) THEN "
                 "json_extract(diagnostics_snapshot, '$.stage_events.hangup.side') END"
@@ -1275,6 +1281,12 @@ class CallHistoryStore:
         search_params: List[Any] = []
         if include_tools:
             cols.append("tool_calls")
+        if include_providers:
+            cols += ["provider_name", "pipeline_name", "pipeline_components", "error_message"]
+            for event in STAGE_TIMING_EVENTS:
+                cols.append(f"CASE WHEN json_valid(diagnostics_snapshot) THEN json_extract(diagnostics_snapshot, "
+                            f"'$.stage_events.events.{event}.at_ms') END AS {event}_ms"
+                            if "diagnostics_snapshot" in self._columns else f"NULL AS {event}_ms")
         if search:
             sql, search_params = self._search_match(f"%{self._escape_like(search)}%")
             cols.append(f"{sql[0]} AS transcript_match")
@@ -1288,8 +1300,9 @@ class CallHistoryStore:
         return rows
 
     async def call_measures(self, record_ids: Optional[List[str]] = None, *, search: Optional[str] = None,
-                            include_tools: bool = False, **filters: Any) -> List[Dict[str, Any]]:
-        """Measures for the given records, or for every ordinary call matching the history filters."""
+                            include_tools: bool = False, include_providers: bool = False,
+                            **filters: Any) -> List[Dict[str, Any]]:
+        """Measures for the given records, or for every call matching the history filters (as the list counts them)."""
         if not self._enabled:
             return []
 
@@ -1302,9 +1315,10 @@ class CallHistoryStore:
                         return []
                     where = f"id IN ({', '.join('?' for _ in record_ids)})"
                     return self._measure_rows(conn, where, list(record_ids), search=search, include_tools=include_tools)
-                conditions, params = self._build_filter_conditions(normalize_time=True, **filters)
-                conditions.append(ordinary_call_predicate(conn))
-                return self._measure_rows(conn, " AND ".join(conditions), params, include_tools=include_tools)
+                # Same conditions as list()/count() (system-phone calls included), so a summary and its list agree.
+                conditions, params = self._build_filter_conditions(**filters)
+                return self._measure_rows(conn, " AND ".join(conditions) or "1=1", params, include_tools=include_tools,
+                                          include_providers=include_providers)
 
         return await asyncio.to_thread(read)
 

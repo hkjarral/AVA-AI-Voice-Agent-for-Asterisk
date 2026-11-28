@@ -467,7 +467,7 @@ def _record_to_summary_response(record, agent_names: Optional[Dict[str, str]] = 
 
 
 _VIEWER_CALL_FIELDS = {
-    "id", "call_id", "caller_number", "called_number", "start_time", "end_time", "duration_seconds",
+    "id", "call_id", "caller_number", "caller_name", "called_number", "start_time", "end_time", "duration_seconds",
     "provider_name", "pipeline_name", "context_name", "routing_method", "agent_slug", "agent_name",
     "outcome", "avg_turn_latency_ms", "total_turns", "barge_in_count", "created_at",
 }
@@ -485,12 +485,17 @@ def _public_call(principal, record, names, *, detail=False):
     data["call_id"] = call_reference(data["call_id"])
     data["agent_name"] = data.get("agent_slug")
     if detail and principal.has("calls.content"):
+        # Turn timing (ms from call start) is not personal data; the page seeks the recording from it.
         data["conversation_history"] = [
-            {"role": msg["role"], "content": msg["content"]}
+            {"role": msg["role"], "content": msg["content"],
+             **({"at_ms": msg["at_ms"]} if type(msg.get("at_ms")) in (int, float) else {})}
             for msg in record.conversation_history or []
             if isinstance(msg, dict) and msg.get("role") in ("user", "assistant") and isinstance(msg.get("content"), str)
         ]
-    return redact_for(principal, data, source=vars(record))
+    safe = redact_for(principal, data, source=vars(record))
+    if principal.has("calls.content"):
+        safe["caller_name"] = record.caller_name  # Content access sees the name; others keep the identity mask.
+    return safe
 
 
 def _require_filter_grants(principal, filters):
@@ -658,6 +663,20 @@ def call_history_filters(
     }
 
 
+def _call_window(filters, period=None, now=None):
+    """The one window rule for the call list and its summaries.
+
+    Explicit start_date/end_date are used exactly as given (both inclusive). A period only
+    supplies the start when the request names no bound, so equal bounds always mean equal calls.
+    """
+    if period is None or filters["start_date"] is not None or filters["end_date"] is not None:
+        return filters
+    from services.call_history_summary import window
+
+    since = window(period, now or _utcnow())[0]
+    return filters if since is None else {**filters, "start_date": since}
+
+
 @router.get("/calls", response_model=CallListResponse)
 @policy(cap("calls.read"))
 async def list_calls(
@@ -672,6 +691,7 @@ async def list_calls(
     List call history records with pagination and filtering.
     """
     _require_filter_grants(principal, filters)
+    filters = _call_window(filters)
     if not principal.has("calls.content") and order_by in ("caller_name", "caller_number", "called_number"):
         raise HTTPException(403, "Sorting by caller identity requires call content access.")
 
@@ -805,15 +825,13 @@ async def get_call_summary(
     filters: Dict[str, Any] = Depends(call_history_filters),
 ):
     """Cards and bar chart for the Call history page; honours every list filter."""
-    from services.call_history_summary import summarize, window
+    from services.call_history_summary import summarize
 
     if agent and agent != "all":
         filters = {**filters, "context_name": agent}
     _require_filter_grants(principal, filters)
     now = _utcnow()
-    since = window(period, now)[0]
-    if since is not None and (filters["start_date"] is None or filters["start_date"] < since):
-        filters = {**filters, "start_date": since}
+    filters = _call_window(filters, period, now)
     store = await asyncio.to_thread(_get_call_history_store)
     rows = await store.call_measures(include_tools=True, **filters)
     result = await asyncio.to_thread(summarize, rows, period, now)
@@ -844,12 +862,10 @@ async def get_call_summary_by_agent(
     filters: Dict[str, Any] = Depends(call_history_filters),
 ):
     """Per-agent cards for the Agents page; same period and filters as the summary."""
-    from services.call_history_summary import by_agent, window
+    from services.call_history_summary import by_agent
 
     _require_filter_grants(principal, filters)
-    since = window(period, _utcnow())[0]
-    if since is not None and (filters["start_date"] is None or filters["start_date"] < since):
-        filters = {**filters, "start_date": since}
+    filters = _call_window(filters, period, _utcnow())
     store = await asyncio.to_thread(_get_call_history_store)
     rows = await store.call_measures(**filters)
     try:
@@ -860,6 +876,30 @@ async def get_call_summary_by_agent(
     if not principal.is_admin:
         for row in result["agents"]:
             row["agent"] = display_id(row["agent"])
+    return result
+
+
+@router.get("/calls/summary/by-provider")
+@policy(cap("calls.read"))
+async def get_call_summary_by_provider(
+    principal: Principal = Depends(get_principal),
+    period: Literal["24h", "7d", "15d", "30d", "all"] = Query("all"),
+    filters: Dict[str, Any] = Depends(call_history_filters),
+):
+    """Provider cards for the Providers page; same period and filters as the summary."""
+    from assistant.redaction import redact_for
+    from services.call_history_summary import by_provider
+
+    _require_filter_grants(principal, filters)
+    filters = _call_window(filters, period, _utcnow())
+    store = await asyncio.to_thread(_get_call_history_store)
+    result = by_provider(await store.call_measures(include_providers=True, **filters), period)
+    for row in result["full_agents"]:
+        if row["last_error"] is not None:
+            row["last_error"] = redact_for(principal, {"error": row["last_error"]})["error"]
+    if not principal.is_admin:
+        for row in result["full_agents"] + result["modular"]:
+            row["provider"] = display_id(row["provider"])
     return result
 
 

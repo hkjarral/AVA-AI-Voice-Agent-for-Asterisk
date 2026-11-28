@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Call summaries and lists share exact window boundaries and call categories; content-authorized rows keep caller names and recorded turn timing. Provider rollups distinguish full-agent and measured modular stages, with unavailable measurements left explicit.
+
 - Agents now share a period-aware directory with attention filtering, median call metrics and an action overflow. Defaults reuse the existing greeting/prompt save lifecycle, Runtime links to the moved fields, and editor tabs keep existing fields and save receipts. Metric help uses valid HTML without changing its appearance.
 
 - Call scheduling and VICIdial now use coordinated tabs, queue and campaign summaries, compact lead rows with full details, and exact attention/outcome filters. Filtered CSV export preserves all pages and treats spreadsheet formulas as text; existing lifecycle guards, recycle/ignore/restore confirmations and retired-route controls remain available.
