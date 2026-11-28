@@ -445,3 +445,96 @@ def test_system_phone_calls_count_in_the_summary_like_the_list(api):
     assert listed == sum(1 for i in INDEXES if NOW - timedelta(days=1) <= _start(i)) + 1
     assert client.get("/api/calls/summary", params={**params, "period": "24h"}).json()["total"]["count"] == listed
     assert client.get("/api/calls/summary/by-agent", params={**params, "period": "24h"}).json()["totals"]["calls"] == listed
+
+
+# §7 by-provider: a separate synthetic store so provider groups are exact.
+def _events(**at):
+    return {"stage_events": {"v": 1, "events": {name: {"source": "engine", "at_ms": ms} for name, ms in at.items()}}}
+
+
+@pytest.fixture
+def providers(tmp_path, monkeypatch):
+    import asyncio
+    from src.core.call_history import CallHistoryStore, CallRecord
+    from services.principal import Principal, get_principal
+
+    store = CallHistoryStore(str(tmp_path / "providers.db"))
+    hybrid = {"stt": "local_stt", "llm": "openai_llm", "tts": "local_tts"}
+    calls_ = [  # (hours ago, provider, pipeline, components, outcome, error, turn latencies, snapshot)
+        (1, "google_live", None, {}, "completed", None, [800], {}),
+        (2, "google_live", None, {}, "error", "quota exceeded, call +15550100999", [1000, 1200], {}),
+        (3, "google_live", None, {}, "error", "older failure", [], {}),
+        (24 * 40, "openai_realtime", None, {}, "completed", None, [500], {}),
+        (4, "local", "local_hybrid", hybrid, "completed", None, [], _events(
+            caller_frame_first_received=1000, user_transcript_first_final=1400, model_output_first=2000,
+            reply_audio_first_sent=2300)),
+        (5, "local", "mixed", {**hybrid, "stt": "deepgram_stt"}, "completed", None, [], _events(
+            caller_frame_first_received=0, user_transcript_first_final=500, model_output_first=1300)),
+        (6, "local", "local_hybrid", {**hybrid, "tts": "elevenlabs_tts"}, "completed", None, [], {}),
+    ]
+
+    async def seed():
+        for n, (hours, provider, pipeline, components, result, error, lat, snapshot) in enumerate(calls_):
+            start = NOW - timedelta(hours=hours)
+            assert await store.save(CallRecord(
+                call_id=f"syn-prov-{n}", start_time=start, end_time=start + timedelta(seconds=30), duration_seconds=30,
+                provider_name=provider, pipeline_name=pipeline, pipeline_components=components, context_name="sales",
+                routing_method="ai_agent", outcome=result, error_message=error, diagnostics_snapshot=snapshot,
+            ), turns=[{"turn_index": i, "total_ms": v, "stack": "s"} for i, v in enumerate(lat)])
+
+    asyncio.run(seed())
+    monkeypatch.setattr(calls, "_get_call_history_store", lambda: store)
+    monkeypatch.setattr(calls, "_utcnow", lambda: NOW)
+    app = FastAPI()
+    app.include_router(calls.router, prefix="/api")
+
+    def client(*grants, admin=False):
+        app.dependency_overrides[get_principal] = lambda: Principal("user", "fixture", "fixture", frozenset(grants), admin)
+        return TestClient(app)
+    return client
+
+
+def _by_provider(client, **params):
+    body = client.get("/api/calls/summary/by-provider", params=params)
+    assert body.status_code == 200
+    return body.json()
+
+
+def test_by_provider_full_agent_medians_failures_and_last_error(providers):
+    body = _by_provider(providers("calls.read", "calls.content", admin=True), period="30d")
+    assert body["stages"] == {"stt": "speech recognised", "llm": "first reply token", "tts": "first audio"}
+    assert body["full_agents"] == [{"provider": "google_live", "calls": 3, "median_first_reply_ms": 950,
+                                    "measured_calls": 2, "failed_calls": 2,
+                                    "last_error": "quota exceeded, call +15550100999"}]
+
+
+def test_by_provider_last_error_is_redacted_for_masked_users(providers):
+    client = providers("calls.read")
+    text = client.get("/api/calls/summary/by-provider", params={"period": "30d"}).text
+    assert "+15550100999" not in text and "quota exceeded" in text
+
+
+def test_by_provider_attributes_modular_stages_to_configured_providers(providers):
+    rows = {(r["provider"], r["kind"]): r for r in _by_provider(providers("calls.read", admin=True), period="30d")["modular"]}
+    assert set(rows) == {("local_stt", "stt"), ("deepgram_stt", "stt"), ("openai_llm", "llm"),
+                         ("local_tts", "tts"), ("elevenlabs_tts", "tts")}
+    assert rows[("local_stt", "stt")] == {"provider": "local_stt", "kind": "stt", "calls": 2,
+                                          "median_stage_ms": 400, "measured_calls": 1}
+    assert rows[("deepgram_stt", "stt")]["median_stage_ms"] == 500
+    assert (rows[("openai_llm", "llm")]["calls"], rows[("openai_llm", "llm")]["median_stage_ms"]) == (3, 700)
+    assert (rows[("local_tts", "tts")]["median_stage_ms"], rows[("local_tts", "tts")]["measured_calls"]) == (300, 1)
+
+
+def test_by_provider_stage_is_null_when_no_event_exists(providers):
+    rows = {(r["provider"], r["kind"]): r for r in _by_provider(providers("calls.read", admin=True), period="30d")["modular"]}
+    assert rows[("elevenlabs_tts", "tts")] == {"provider": "elevenlabs_tts", "kind": "tts", "calls": 1,
+                                               "median_stage_ms": None, "measured_calls": 0}
+
+
+def test_by_provider_applies_period_and_the_shared_window(providers):
+    client = providers("calls.read", admin=True)
+    assert [r["provider"] for r in _by_provider(client, period="30d")["full_agents"]] == ["google_live"]
+    assert {r["provider"] for r in _by_provider(client, period="all")["full_agents"]} == {"google_live", "openai_realtime"}
+    bounded = _by_provider(client, period="24h", start_date=(NOW - timedelta(hours=2)).isoformat(), end_date=NOW.isoformat())
+    assert bounded["full_agents"][0]["calls"] == 2 and bounded["modular"] == []
+    assert client.get("/api/calls/summary/by-provider", params={"period": "1y"}).status_code == 422

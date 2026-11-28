@@ -165,6 +165,61 @@ def by_agent(rows, catalog_rows, period):
                        **measures(rows)}}
 
 
+PROVIDER_STAGES = {"stt": "speech recognised", "llm": "first reply token", "tts": "first audio"}
+# Each stage is the gap between the event that hands work to it and the event it produces.
+_STAGE_EVENTS = {"stt": ("caller_frame_first_received", "user_transcript_first_final"),
+                 "llm": ("user_transcript_first_final", "model_output_first"),
+                 "tts": ("model_output_first", "reply_audio_first_sent")}
+
+
+def _stage_ms(row, kind):
+    start, end = (row.get(f"{event}_ms") for event in _STAGE_EVENTS[kind])
+    if type(start) is not int or type(end) is not int or end < start:
+        return None
+    return end - start
+
+
+def _components(row):
+    import json
+
+    try:
+        value = json.loads(row.get("pipeline_components") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def by_provider(rows, period):
+    """Provider cards: full agents by first-reply latency, modular providers by their pipeline stage."""
+    full, modular = {}, {}
+    for row in sorted(rows, key=lambda r: r.get("start_utc") or ""):
+        if row.get("pipeline_name"):
+            components = _components(row)
+            for kind in PROVIDER_STAGES:
+                name = components.get(kind)
+                if isinstance(name, str) and name:
+                    modular.setdefault((name, kind), []).append(_stage_ms(row, kind))
+            continue
+        item = full.setdefault(row.get("provider_name") or "unknown", {"calls": [], "last_error": None})
+        item["calls"].append(row)
+        if outcome(row.get("outcome")) == "failed":
+            item["last_error"] = row.get("error_message") or None  # Rows are oldest first: the last one wins.
+    return {
+        "period": period,
+        "full_agents": sorted(({"provider": name, "calls": len(item["calls"]),
+                                "median_first_reply_ms": _median(r.get("median_latency_ms") for r in item["calls"]),
+                                "measured_calls": sum(r.get("median_latency_ms") is not None for r in item["calls"]),
+                                "failed_calls": sum(outcome(r.get("outcome")) == "failed" for r in item["calls"]),
+                                "last_error": item["last_error"]} for name, item in full.items()),
+                               key=lambda p: (-p["calls"], p["provider"])),
+        "modular": sorted(({"provider": name, "kind": kind, "calls": len(values), "median_stage_ms": _median(values),
+                            "measured_calls": sum(v is not None for v in values)}
+                           for (name, kind), values in modular.items()),
+                          key=lambda p: (list(PROVIDER_STAGES).index(p["kind"]), -p["calls"], p["provider"])),
+        "stages": dict(PROVIDER_STAGES),
+    }
+
+
 def row_additions(measures, *, has_recording=None, searched=False):
     """Fields added to each Call history list row."""
     if measures is None:

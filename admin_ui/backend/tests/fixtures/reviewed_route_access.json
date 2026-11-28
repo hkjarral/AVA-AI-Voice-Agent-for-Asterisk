@@ -39,6 +39,7 @@
     "GET /api/calls/stats",
     "GET /api/calls/summary",
     "GET /api/calls/summary/by-agent",
+    "GET /api/calls/summary/by-provider",
     "GET /api/calls/{call_id}/compare",
     "GET /api/calls/{call_id}/stages",
     "GET /api/calls/{record_id}",

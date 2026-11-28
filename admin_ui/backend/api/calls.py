@@ -879,6 +879,30 @@ async def get_call_summary_by_agent(
     return result
 
 
+@router.get("/calls/summary/by-provider")
+@policy(cap("calls.read"))
+async def get_call_summary_by_provider(
+    principal: Principal = Depends(get_principal),
+    period: Literal["24h", "7d", "15d", "30d", "all"] = Query("all"),
+    filters: Dict[str, Any] = Depends(call_history_filters),
+):
+    """Provider cards for the Providers page; same period and filters as the summary."""
+    from assistant.redaction import redact_for
+    from services.call_history_summary import by_provider
+
+    _require_filter_grants(principal, filters)
+    filters = _call_window(filters, period, _utcnow())
+    store = await asyncio.to_thread(_get_call_history_store)
+    result = by_provider(await store.call_measures(include_providers=True, **filters), period)
+    for row in result["full_agents"]:
+        if row["last_error"] is not None:
+            row["last_error"] = redact_for(principal, {"error": row["last_error"]})["error"]
+    if not principal.is_admin:
+        for row in result["full_agents"] + result["modular"]:
+            row["provider"] = display_id(row["provider"])
+    return result
+
+
 @router.get("/calls/filters", response_model=FilterOptionsResponse)
 @policy(cap("calls.read"))
 async def get_filter_options(principal: Principal = Depends(get_principal)):
