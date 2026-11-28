@@ -26,11 +26,12 @@ beforeAll(async()=>{
     }
     ({ApplicationRoutes}=await import('./App'));
 });
-function RedirectLocation(){const location=useLocation();return createElement('output',{'aria-label':'Current route'},location.pathname+location.search);}
+function RedirectLocation(){const location=useLocation();return createElement('output',{'aria-label':'Current route'},location.pathname+location.search+location.hash);}
 it.each(Object.entries(legacyRoutes))('preserves the 7.x deep link %s',async(pattern,page)=>{
-    const view=pattern==='/mcp'?createElement(Fragment,null,createElement(RedirectLocation),createElement(ApplicationRoutes)):createElement(ApplicationRoutes);
+    const view=['/mcp','/barge-in'].includes(pattern)?createElement(Fragment,null,createElement(RedirectLocation),createElement(ApplicationRoutes)):createElement(ApplicationRoutes);
     render(createElement(MemoryRouter,{initialEntries:[pattern.replace(':slug','fixture-agent')]},view));
     if (page==='LegacyContextsRedirect') expect(await screen.findByRole('heading',{name:'Contexts were replaced by Agents'})).toBeTruthy();
     else if(pattern==='/mcp'){expect(await screen.findByText('Mounted ToolsPage')).toBeTruthy();expect(screen.getByLabelText('Current route').textContent).toBe('/tools?tab=mcp');}
+    else if(pattern==='/barge-in'){expect(await screen.findByText('Mounted VADPage')).toBeTruthy();expect(screen.getByLabelText('Current route').textContent).toBe('/vad#barge-in');}
     else expect(await screen.findByText('Mounted '+page)).toBeTruthy();
 });

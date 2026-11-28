@@ -8,7 +8,8 @@ import {useYamlSettings} from '../../hooks/useYamlSettings';
 import { AlertCircle, RefreshCw, Loader2, Clock } from 'lucide-react';
 import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../../components/ui/ConfigSection';
-import { ConfigCard } from '../../components/ui/ConfigCard';
+import { SectionChips } from '../../components/shell/SectionChips';
+import HelpTooltip from '../../components/ui/HelpTooltip';
 import { FormInput, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
 import { greetingRtpSupport, type GreetingAgent } from './greetingSupport';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
@@ -87,15 +88,16 @@ const StreamingPage = () => {
                 await refetch();
                 toast.success('AI Engine restarted! Changes are now active.');
             }
-        } catch (error: any) {
+        } catch (error: unknown) {
+            const failure = error as { response?: { data?: { detail?: unknown } }; message?: string };
             const actionLabel = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
-            toast.error(`Failed to ${actionLabel} AI Engine`, { description: serviceRefusalMessage(error.response?.data?.detail, error.message) });
+            toast.error(`Failed to ${actionLabel} AI Engine`, { description: serviceRefusalMessage(failure.response?.data?.detail, failure.message || 'Request failed') });
         } finally {
             setRestartingEngine(false);
         }
     };
 
-    const updateStreamingConfig = (field: string, value: any) => {
+    const updateStreamingConfig = (field: string, value: unknown) => {
         setConfig({
             ...config,
             streaming: {
@@ -199,13 +201,26 @@ const StreamingPage = () => {
                 </div>
             )}
 
-            <PageHeader title="Streaming Settings" description="Fine-tune real-time audio streaming performance and latency." actions={
-                <SaveBar dirty={form.dirty} saving={form.saving} disabled={invalidGreetingSettings} error={form.error}
-                    lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/>
+            <PageHeader title="Streaming Settings" description={`${config.downstream_mode || 'stream'} · Estimated first-byte latency ~${latencyEstimate.actual.toFixed(1)} s · ${getLatencyLabel(latencyEstimate.actual)} · LLM → TTS overlap ${(streamingConfig.pipeline_streaming_overlap ?? true) ? 'on' : 'off'}`} actions={
+                <><span className="text-xs text-muted-foreground">Applies to new calls</span><SaveBar dirty={form.dirty} saving={form.saving} disabled={invalidGreetingSettings} error={form.error}
+                    lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/></>
             }/>
 
+            <SectionChips sections={[
+                {id:'playback-stream',label:'Playback & stream'}, {id:'greeting-readiness',label:'Greeting readiness'},
+                {id:'normalizer-egress',label:'Normalizer & egress'}, {id:'latency-optimization',label:'Latency optimization'}, {id:'stream-diagnostics',label:'Diagnostics'},
+            ]}/>
+            <div role="status" aria-live="polite" aria-label="Estimated first-byte latency" className={`sticky top-0 z-10 flex flex-wrap items-center gap-3 border-y px-4 py-3 ${getLatencyBg(latencyEstimate.actual)}`}>
+                <Clock className={`h-5 w-5 ${getLatencyColor(latencyEstimate.actual)}`}/>
+                <span className={getLatencyColor(latencyEstimate.actual)}>~{latencyEstimate.actual.toFixed(1)} s · {getLatencyLabel(latencyEstimate.actual)}</span>
+                <HelpTooltip content="A rough estimate of time to AVA's first sound, from the options on this page."/>
+                <span className="text-xs text-muted-foreground">&lt;2 s Fast · 2–3 s Moderate · &gt;3 s Slow</span>
+                <HelpTooltip content="Fast is under 2 s, Moderate 2–3 s, Slow over 3 s."/>
+                {latencyEstimate.fillerEnabled && <span className="text-xs text-muted-foreground">~{latencyEstimate.perceived.toFixed(1)} s perceived (with filler)</span>}
+            </div>
+            <div id="playback-stream"/>
             <ConfigSection title="Playback Mode" description="Choose how AI responses are delivered to callers.">
-                <ConfigCard>
+                <div>
                     <FormSelect
                         label="Downstream Mode"
                         value={config.downstream_mode || 'stream'}
@@ -216,11 +231,11 @@ const StreamingPage = () => {
                         ]}
                         tooltip="Use 'stream' for production (low latency). Use 'file' for debugging playback issues."
                     />
-                </ConfigCard>
+                </div>
             </ConfigSection>
 
             <ConfigSection title="Audio Stream Parameters" description="Core settings for audio packet handling.">
-                <ConfigCard>
+                <div>
                     <div className="space-y-6">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                             <FormInput
@@ -303,7 +318,7 @@ const StreamingPage = () => {
                                     This value is not currently applied by the engine; it is read-only and preserved when saving.
                                 </p>
                             </div>
-                            <div>
+                            {config.audio_transport === 'externalmedia' && <div>
                                 <FormInput
                                     label="Greeting RTP Wait (ms)"
                                     type="number"
@@ -329,7 +344,7 @@ const StreamingPage = () => {
                                     {streamingConfig.greeting_rtp_wait_ms === undefined ? 'Unset — backend default: 1000 ms; no value is added on save. ' : 'Saved configuration. '}
                                     {rtpSupport.help} A saved 0 currently uses 1000 ms at runtime.
                                 </p>
-                            </div>
+                            </div>}
                             <FormInput
                                 label="Empty Backoff Ticks Max"
                                 type="number"
@@ -344,13 +359,15 @@ const StreamingPage = () => {
                             description="Keep the stream open even during silence."
                             checked={streamingConfig.continuous_stream ?? true}
                             onChange={(e) => updateStreamingConfig('continuous_stream', e.target.checked)}
+                        tooltip="Keep the provider audio stream open through silence."
                         />
                     </div>
-                </ConfigCard>
+                </div>
             </ConfigSection>
 
+            <div id="greeting-readiness"/>
             <ConfigSection title="Initial Greeting Media Readiness" description="Optional protection for opening words on AudioSocket and ExternalMedia streaming. File playback, WebSocket, and later responses are unchanged.">
-                <ConfigCard>
+                <div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         {greetingSettings.map(({ key, label, max, fallback, help }) => (
                             <FormInput
@@ -371,17 +388,19 @@ const StreamingPage = () => {
                         ))}
                     </div>
                     <p className="text-xs text-muted-foreground">The caller does not need to speak: valid inbound silence counts as readiness. With delay 0, neither readiness waiting nor silence is added.</p>
-                </ConfigCard>
+                </div>
             </ConfigSection>
 
+            <div id="normalizer-egress"/>
             <ConfigSection title="Audio Normalizer" description="Normalize audio levels for consistent volume.">
-                <ConfigCard>
+                <div>
                     <div className="space-y-6">
                         <FormSwitch
                             label="Enable Normalizer"
                             description="Automatically adjust audio gain."
                             checked={streamingConfig.normalizer?.enabled ?? true}
                             onChange={(e) => updateStreamingConfig('normalizer', { ...streamingConfig.normalizer, enabled: e.target.checked })}
+                        tooltip="Adjust downstream audio gain toward the configured target RMS."
                         />
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                             <FormInput
@@ -402,11 +421,11 @@ const StreamingPage = () => {
                             />
                         </div>
                     </div>
-                </ConfigCard>
+                </div>
             </ConfigSection>
 
             <ConfigSection title="Egress Format" description="Control audio byte ordering and format for downstream playback.">
-                <ConfigCard>
+                <div>
                     <div className="space-y-6">
                         <FormSelect
                             label="Egress Swap Mode"
@@ -427,56 +446,12 @@ const StreamingPage = () => {
                             tooltip="Force μ-law (G.711) encoding for all downstream audio. Enable if Asterisk expects μ-law but provider sends PCM16. Typically needed for telephony compatibility."
                         />
                     </div>
-                </ConfigCard>
+                </div>
             </ConfigSection>
 
-            <ConfigSection title="Estimated Latency" description="Live estimate of first-byte latency based on current settings. Updates as you change options below.">
-                <ConfigCard className={`border ${getLatencyBg(latencyEstimate.actual)}`}>
-                    <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                            <Clock className={`w-6 h-6 ${getLatencyColor(latencyEstimate.actual)}`} />
-                            <div>
-                                <div className="flex items-baseline gap-2">
-                                    <span className={`text-3xl font-bold ${getLatencyColor(latencyEstimate.actual)}`}>
-                                        ~{latencyEstimate.actual.toFixed(1)}s
-                                    </span>
-                                    <span className={`text-sm font-medium ${getLatencyColor(latencyEstimate.actual)}`}>
-                                        {getLatencyLabel(latencyEstimate.actual)}
-                                    </span>
-                                </div>
-                                <p className="text-xs text-muted-foreground mt-0.5">
-                                    Estimated first-byte latency (actual)
-                                </p>
-                            </div>
-                        </div>
-                        {latencyEstimate.fillerEnabled && (
-                            <div className="text-right">
-                                <div className={`text-2xl font-bold ${getLatencyColor(latencyEstimate.perceived)}`}>
-                                    ~{latencyEstimate.perceived.toFixed(1)}s
-                                </div>
-                                <p className="text-xs text-muted-foreground">perceived (with filler)</p>
-                            </div>
-                        )}
-                    </div>
-                    <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-muted-foreground border-t border-border/50 pt-3">
-                        <div className="flex items-center gap-1">
-                            <span className="w-2 h-2 rounded-full bg-green-500 inline-block" />
-                            &lt;2s Fast
-                        </div>
-                        <div className="flex items-center gap-1">
-                            <span className="w-2 h-2 rounded-full bg-yellow-500 inline-block" />
-                            2–3s Moderate
-                        </div>
-                        <div className="flex items-center gap-1">
-                            <span className="w-2 h-2 rounded-full bg-red-500 inline-block" />
-                            &gt;3s Slow
-                        </div>
-                    </div>
-                </ConfigCard>
-            </ConfigSection>
-
+            <div id="latency-optimization"/>
             <ConfigSection title="Latency Optimization" description="Reduce perceived response time with streaming overlap and filler audio.">
-                <ConfigCard>
+                <div>
                     <div className="space-y-6">
                         <FormSwitch
                             label="LLM → TTS Streaming Overlap"
@@ -500,17 +475,19 @@ const StreamingPage = () => {
                             tooltip="Comma-separated list of filler phrases to randomly choose from. One is selected at random before each LLM turn."
                         />
                     </div>
-                </ConfigCard>
+                </div>
             </ConfigSection>
 
+            <div id="stream-diagnostics"/>
             <ConfigSection title="Diagnostics" description="Tools for debugging audio stream issues.">
-                <ConfigCard>
+                <div>
                     <div className="space-y-6">
                         <FormSwitch
                             label="Enable Audio Taps"
                             description="Record raw audio streams to disk for analysis."
                             checked={streamingConfig.diag_enable_taps ?? false}
                             onChange={(e) => updateStreamingConfig('diag_enable_taps', e.target.checked)}
+                        tooltip="Save raw audio streams to the diagnostic output directory for analysis."
                         />
                         <FormInput
                             label="Output Directory"
@@ -538,7 +515,7 @@ const StreamingPage = () => {
                             />
                         </div>
                     </div>
-                </ConfigCard>
+                </div>
             </ConfigSection>
         </div>
     );

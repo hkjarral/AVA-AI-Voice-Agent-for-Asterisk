@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Voice activity settings now combine detection and barge-in controls with saved engine-resolution tables and agent inactivity override counts; streaming settings add transport-aware greeting controls, section links and a live latency strip while preserving existing save behavior.
+
 - Audio transport settings now show saved-versus-running status, transport-specific section links, and call-impact confirmation before recreating AI Engine to load saved configuration and environment values.
 
 - Tools now uses URL-synced in-call, pre-call, post-call, MCP server and catalog tabs, with status and agent-usage details while retaining tool controls, grants and the existing save/reload behavior.

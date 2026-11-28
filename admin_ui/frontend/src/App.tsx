@@ -34,6 +34,7 @@ const MigrationStatusPage = lazy(() => import('./pages/MigrationStatusPage'));
 const LegacyContextsRedirect = lazy(() => import('./pages/LegacyContextsRedirect'));
 const ProfilesPage = lazy(() => import('./pages/ProfilesPage'));
 const AvaBotPage = lazy(() => import('./pages/AvaBotPage'));
+const VADPage = lazy(() => import('./pages/Advanced/VADPage'));
 const StreamingPage = lazy(() => import('./pages/Advanced/StreamingPage'));
 const TransportPage = lazy(() => import('./pages/Advanced/TransportPage'));
 const ChangeHistoryPage = lazy(() => import('./pages/System/ChangeHistoryPage'));
@@ -209,7 +210,7 @@ export function ApplicationRoutes() {
                                 <Route path="/ava-bot" element={<AvaBotPage named={user?.is_recovery === false} capabilities={capabilities} />} />
 
                                 {/* Advanced Settings */}
-                                <Route path="/vad" element={<CompatibilityPage page="vad"/>} />
+                                <Route path="/vad" element={<VADPage/>} />
                                 <Route path="/streaming" element={<StreamingPage />} />
                                 <Route path="/llm" element={<LegacySettingsRedirect to="/models?tab=runtime"/>} />
                                 <Route path="/transport" element={<TransportPage />} />
