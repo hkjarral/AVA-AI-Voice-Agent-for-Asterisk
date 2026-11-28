@@ -1,12 +1,15 @@
+import {ConfirmDialogProvider} from '../../hooks/useConfirmDialog';
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, render as renderBase, screen, waitFor, within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {beforeEach, expect, it, vi} from 'vitest';
 import axios from 'axios';
 import Home from './Home';
 import {QueryContext, QueryStore} from '../../lib/query';
 
+
+const render=(ui:Parameters<typeof renderBase>[0],options?:Parameters<typeof renderBase>[1])=>renderBase(<ConfirmDialogProvider>{ui}</ConfirmDialogProvider>,options);
 vi.mock('axios');
 vi.mock('../../auth/AuthContext',()=>({useAuth:()=>({isAdmin:false,capabilities:['config.read','calls.read'],user:null})}));
 vi.mock('../../components/dashboard/DashboardHealth',()=>({useDashboardHealth:()=>({snapshot:null,loading:false,isStale:true})}));

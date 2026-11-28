@@ -197,6 +197,14 @@ const EMPTY_FILTERS: CallHistoryFilters = {
     call_metadata_value: '',
 };
 
+// Dashboard links carry the exact rolling UTC window and stored failure aliases.
+export function dashboardHistoryFilters(search:string):CallHistoryFilters {
+ const params=new URLSearchParams(search);
+ const outcomes=(params.get('outcome')??'').split(',').filter(outcome=>['failed','error','abandoned'].includes(outcome));
+ const date=(name:string)=>{const value=params.get(name)??'';return value&&Number.isFinite(Date.parse(value))?value:'';};
+ return {...EMPTY_FILTERS,outcomes,start_date:date('start_date'),end_date:date('end_date')};
+}
+
 const SIMPLE_FILTER_KEYS = [
     'caller_number',
     'caller_name',
@@ -275,8 +283,13 @@ const CallHistoryPage = () => {
     const [pageSize] = useState(20);
 
     // Filters
-    const [filters, setFilters] = useState<CallHistoryFilters>(EMPTY_FILTERS);
-    const [showFilters, setShowFilters] = useState(false);
+    const [filters, setFilters] = useState<CallHistoryFilters>(()=>dashboardHistoryFilters(location.search));
+    const [showFilters, setShowFilters] = useState(()=>dashboardHistoryFilters(location.search).outcomes.length>0);
+    const incomingFilters=JSON.stringify(dashboardHistoryFilters(location.search));
+    useEffect(()=>{
+        const next=JSON.parse(incomingFilters) as CallHistoryFilters;
+        if(next.outcomes.length){setFilters(next);setShowFilters(true);setPage(1);}
+    },[incomingFilters]);
 
     // Transcript search with debounce
     const [transcriptSearchInput, setTranscriptSearchInput] = useState('');
@@ -911,20 +924,20 @@ return (
                             </Field>
                         </div>
 <div>
-                            <Field label="From Date">
+                            <Field label="From Date" help="First UTC date included. A Dashboard link retains its exact 24-hour start time until you edit this filter.">
                                 <TextInput
                                     type="date"
-                                    value={filters.start_date}
+                                    value={filters.start_date.slice(0,10)}
                                     onChange={(e) => updateFilters({ start_date: e.target.value })}
                                     className="mt-1"
                                 />
                             </Field>
                         </div>
                         <div>
-                            <Field label="To Date">
+                            <Field label="To Date" help="Last UTC date included. A Dashboard link retains its exact end time until you edit this filter.">
                                 <TextInput
                                     type="date"
-                                    value={filters.end_date}
+                                    value={filters.end_date.slice(0,10)}
                                     onChange={(e) => updateFilters({ end_date: e.target.value })}
                                     className="mt-1"
                                 />

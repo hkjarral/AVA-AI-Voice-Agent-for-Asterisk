@@ -1,9 +1,11 @@
+import {MemoryRouter} from 'react-router-dom';
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { render, screen, within, fireEvent } from '@testing-library/react';
+import { render as renderBase, screen, within, fireEvent } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { OverviewCards } from './OverviewCards';
 import type { Overview } from './types';
+const render=(ui:Parameters<typeof renderBase>[0],options?:Parameters<typeof renderBase>[1])=>renderBase(<MemoryRouter>{ui}</MemoryRouter>,options);
 const fixture: Overview = { window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:21,outcomes:{completed:6,transferred:5,abandoned:4,no_response:3,failed:2,unknown:1},duration:{average_seconds:90,sample_calls:20,denominator:'Recorded durations'},latency:{median_ms:260,sample_calls:4,sample_turns:8,coverage:'pipeline_calls_only',definition:'Processing start to first audio'},recent_calls:[]},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[{since:'2026-01-01T23:59:00Z',calls:2}]},agents:{state:'ready',enabled:4,disabled:2,total:6,issues:1,rows:[]}};
 it('uses all six recorded outcomes and honest pipeline coverage with independent duration samples',()=>{
  render(<OverviewCards data={fixture} activeCalls={0} observedAt={fixture.observed_at} minutes={5} setMinutes={()=>{}}/>);

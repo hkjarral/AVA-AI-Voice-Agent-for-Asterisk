@@ -1,3 +1,4 @@
+import HelpTooltip from '../ui/HelpTooltip';
 import { TextInput } from '@/components/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -140,9 +141,9 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
                     </button>
                     <div className="flex-1 min-w-32">
                         <div className="text-xs truncate">{info.filename} ({Math.ceil(info.file_size_bytes / 1024)} KB)</div>
-                        <TextInput aria-label="Recording position" type="range" min={0} max={Number.isFinite(duration) ? duration : 0}
+                        <div className="flex items-center gap-2"><TextInput aria-label="Recording position" type="range" min={0} max={Number.isFinite(duration) ? duration : 0}
                             step={0.1} value={position} disabled={!duration || !Number.isFinite(duration)} className="w-full"
-                            onChange={event => { if (audio.current) { audio.current.currentTime = Number(event.target.value); setPosition(Number(event.target.value)); } }} />
+                            onChange={event => { if (audio.current) { audio.current.currentTime = Number(event.target.value); setPosition(Number(event.target.value)); } }} /><HelpTooltip ariaLabel="Recording position help" content="Seek within the loaded recording. Playback uses your current authenticated session."/></div>
                         <span className="text-xs text-muted-foreground">{time(position)} / {time(duration)}</span>
                     </div>
                     <button type="button" disabled={busy !== null} onClick={() => void access(true)} className="flex items-center gap-2 text-sm disabled:opacity-50">

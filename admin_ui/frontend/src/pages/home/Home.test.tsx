@@ -1,12 +1,15 @@
+import {ConfirmDialogProvider} from '../../hooks/useConfirmDialog';
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
 import Home from './Home';
 import { QueryContext, QueryStore } from '../../lib/query';
 
+
+const render=(ui:Parameters<typeof renderBase>[0],options?:Parameters<typeof renderBase>[1])=>renderBase(<ConfirmDialogProvider>{ui}</ConfirmDialogProvider>,options);
 vi.mock('axios');
 const live = vi.hoisted(()=>({snapshot:null as any,loading:false,connected:false,mode:'idle',error:null,isStale:true}));
 vi.mock('../../components/dashboard/DashboardHealth',()=>({useDashboardHealth:()=>live}));
@@ -56,7 +59,7 @@ beforeEach(() => {
         return { data: data[String(url)] };
     });
 });
-it('loads only granted Home reads, with real empty states and masked calls; submits to Ask', async () => {
+it('loads only granted Home reads with masked calls and leaves Ask in the shared shell', async () => {
     page();
     expect(await screen.findByText('••••0149')).toBeInTheDocument();
     expect(screen.getByText('Not measured for this agent type')).toBeVisible();
@@ -68,13 +71,10 @@ it('loads only granted Home reads, with real empty states and masked calls; subm
             .mock.calls.map(([url]) => url)
             .sort()
     ).toEqual([...paths].sort());
-    fireEvent.change(screen.getByRole('textbox', { name: /ask ava/i }), {
-        target: { value: 'How are calls doing?' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
-    expect(ask).toHaveBeenCalledWith({ question: 'How are calls doing?', submit: true });
+    expect(screen.queryByRole('textbox',{name:/ask ava/i})).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
 });
-it('dismisses the checklist and acknowledges alerts as administrator, then refreshes', async () => {
+it('dismisses the checklist as administrator while alerts are moved to topology', async () => {
     access.isAdmin = true;
     data[paths[1]] = { items: [{ ...item, state: 'todo' }], dismissed: false };
     vi.mocked(axios.post).mockImplementation(async url => {
@@ -84,8 +84,8 @@ it('dismisses the checklist and acknowledges alerts as administrator, then refre
         return { data: {} };
     });
     page();
-    fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge' }));
-    await waitFor(() => expect(screen.queryByText('Needs attention')).not.toBeInTheDocument());
+    await screen.findByRole('button',{name:'Dismiss checklist'});
+    expect(screen.queryByRole('button',{name:'Acknowledge'})).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss checklist' }));
     await waitFor(() => expect(screen.queryByText('Getting started')).not.toBeInTheDocument());
 });
@@ -206,23 +206,9 @@ it('times out the stalled health read after ten seconds and restores the status 
     } finally {vi.useRealTimers();}
 });
 
-it('lets only an administrator dismiss the optional chat card independently of onboarding', async () => {
-    data[paths[1]] = {items:[], dismissed:true, show_chat_card:true};
-    const viewer = page();
-    expect(await screen.findByRole('region',{name:'Calls'})).toBeInTheDocument();
-    expect(screen.queryByRole('link',{name:'Set up AVA Bot'})).toBeNull();
-    viewer.unmount();
-    access.isAdmin = true;
-    vi.mocked(axios.post).mockImplementation(async url => {
-        if (url === '/api/home/checklist/dismiss?item=chat')
-            data[paths[1]] = {items:[], dismissed:true, show_chat_card:false};
-        return {data:{}};
-    });
-    page();
-    expect(await screen.findByRole('link',{name:'Set up AVA Bot'})).toHaveAttribute('href','/ava-bot');
-    fireEvent.click(screen.getByRole('button',{name:'Dismiss chat card'}));
-    await waitFor(()=>expect(screen.queryByRole('link',{name:'Set up AVA Bot'})).toBeNull());
-    expect(axios.post).toHaveBeenCalledWith('/api/home/checklist/dismiss?item=chat');
+it('removes the separate dismissible chat card without posting a chat dismissal',async()=>{
+ data[paths[1]]={items:[],dismissed:true,show_chat_card:true};page();await screen.findByRole('region',{name:'Calls'});
+ expect(screen.queryByRole('button',{name:'Dismiss chat card'})).toBeNull();expect(axios.post).not.toHaveBeenCalled();
 });
 
 it('keeps the neutral 8.0 card separate from prior Home dismissals and persists its own explicit dismissal', async () => {
@@ -236,11 +222,12 @@ it('keeps the neutral 8.0 card separate from prior Home dismissals and persists 
     });
     page();
     await screen.findByText("What's new in 8.0");
-    expect(screen.getByText('Needs attention').compareDocumentPosition(screen.getByText("What's new in 8.0")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("What's new in 8.0").compareDocumentPosition(screen.getByRole('region',{name:'Calls'})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText('Getting started')).toBeNull();
     expect(screen.getByRole('link', {name: 'Link your own chat'})).toHaveAttribute('href', '/my-chat');
     expect(axios.post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', {name: "Hide for all administrators"}));
+    fireEvent.click(await screen.findByRole('button',{name:'Hide for everyone'}));
     await waitFor(() => expect(screen.queryByText("What's new in 8.0")).toBeNull());
     expect(axios.post).toHaveBeenCalledTimes(1);
 });
@@ -252,6 +239,7 @@ it('keeps failed release dismissal visible and never replaces the existing fresh
     page();
     await screen.findByText("What's new in 8.0");
     fireEvent.click(screen.getByRole('button', {name: "Hide for all administrators"}));
+    fireEvent.click(await screen.findByRole('button',{name:'Hide for everyone'}));
     await screen.findByText('Could not dismiss the 8.0 card. Try again.');
     expect(screen.getByText("What's new in 8.0")).toBeVisible();
     expect(screen.getByText('Getting started')).toBeVisible();
@@ -275,7 +263,7 @@ it('keeps agent review pending until the server confirms acknowledgment and refr
     expect(screen.getByRole('link', {name: 'Review your agents'})).toBeVisible();
     expect(screen.getByRole('button', {name: 'I have reviewed the agent settings'})).toBeDisabled();
     await act(async () => finish());
-    await waitFor(() => expect(screen.queryByText("What's new in 8.0")).toBeNull());
+    await screen.findByText("What's new in 8.0 · all done");
 });
 it('retains the agent review row when acknowledgment fails', async () => {
     access.isAdmin = true;
@@ -288,7 +276,7 @@ it('retains the agent review row when acknowledgment fails', async () => {
     expect(screen.queryByText('private error')).toBeNull();
 });
 
-it.each([[true,false,true],[true,true,false],[false,false,false]])('limits the Phone lines shortcut to the named administrator',async(admin,recovery,visible)=>{
+it.each([[true,false,false],[true,true,false],[false,false,false]])('removes the loose Phone lines shortcut for every account',async(admin,recovery,visible)=>{
     access.isAdmin=admin;
     access.user = {is_recovery: recovery};
     try {
@@ -386,7 +374,7 @@ it('shows a specific verification reason and only read-only inspection in number
 it('uses shared live health and never fetches a second session sample',async()=>{
     live.snapshot={components:{sessions:{state:'ready',freshness:'fresh',details:{active_calls:3,count_scope:'ordinary_agent_calls'},updated_at:'2026-01-02T00:00:00Z'}}};live.isStale=false;
     const p=page();await screen.findByText('••••0149');expect(within(screen.getByRole('region',{name:'Calls'})).getByText('3')).toBeVisible();
-    live.isStale=true;p.rerender(<QueryContext.Provider value={new QueryStore()}><MemoryRouter><Home/></MemoryRouter></QueryContext.Provider>);
+    live.isStale=true;p.rerender(<ConfirmDialogProvider><QueryContext.Provider value={new QueryStore()}><MemoryRouter><Home/></MemoryRouter></QueryContext.Provider></ConfirmDialogProvider>);
     expect(within(screen.getByRole('region',{name:'Calls'})).getByText('Unavailable')).toBeVisible();
     expect(vi.mocked(axios.get).mock.calls.some(([url])=>String(url).includes('/home/activity'))).toBe(false);
 });

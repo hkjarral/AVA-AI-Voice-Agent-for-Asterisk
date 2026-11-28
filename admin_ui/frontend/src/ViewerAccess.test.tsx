@@ -4,6 +4,11 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { ApplicationRoutes } from './App';
+import { ConfirmDialogProvider } from './hooks/useConfirmDialog';
+
+function TestRoutes() {
+    return <ConfirmDialogProvider><ApplicationRoutes /></ConfirmDialogProvider>;
+}
 
 const viewer = vi.hoisted(() => ({
     user: { username: 'observer', role: 'viewer', is_recovery: false },
@@ -49,7 +54,7 @@ it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard'])(
     async path => {
         render(
             <MemoryRouter initialEntries={[path]}>
-                <ApplicationRoutes />
+                <TestRoutes />
             </MemoryRouter>
         );
         expect(await screen.findByText("You don't have access to this page")).toBeTruthy();
@@ -65,7 +70,7 @@ it.each([
 ])('reads only the Home resources allowed by $grants',async({grants,resources})=>{
     viewer.capabilities=grants;
     fixtures(resources);
-    render(<MemoryRouter><ApplicationRoutes/></MemoryRouter>);
+    render(<MemoryRouter><TestRoutes/></MemoryRouter>);
     expect(await screen.findByRole('heading',{name:'Dashboard'})).toBeTruthy();
     await screen.findByText('Fixture engine · ready');
     if (grants.includes('calls.read')) await screen.findByText('••••0149');
@@ -76,7 +81,7 @@ it.each([
 });
 it('preserves viewer topology through its dedicated Home link and Back to Home',async()=>{
     fixtures({...configReads,...callReads,...agentReads,'/api/system/live-status':{components:{ai_engine:{state:'ready'}}}});
-    render(<MemoryRouter><ApplicationRoutes/></MemoryRouter>);
+    render(<MemoryRouter><TestRoutes/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('link',{name:'Live System Topology'}));
     expect(await screen.findByRole('heading',{name:'Live System Topology'})).toBeTruthy();
     await screen.findByText('ai_engine');
@@ -87,7 +92,7 @@ it('preserves viewer topology through its dedicated Home link and Back to Home',
 });
 it('opens a viewer Ask question from the header and keyboard palette without submitting it',async()=>{
     fixtures({'/api/assistant/status':{enabled:true}});
-    render(<MemoryRouter initialEntries={['/users']}><ApplicationRoutes/></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/users']}><TestRoutes/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button',{name:'Ask AVA'}));
     expect(screen.getByRole('dialog',{name:'Ask AVA'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'Close'}));
@@ -112,7 +117,7 @@ it('passes current personal-call grants through the canonical My Chat route with
     vi.mocked(axios.get).mockImplementation(async(url,options)=>({data:url==='/api/chat/me/links'
         ? (options?.params as {include_readiness?:boolean}|undefined)?.include_readiness ? {links,readiness:{telegram:'ready'}} : links
         : []}));
-    render(<MemoryRouter initialEntries={['/my-chat']}><ApplicationRoutes/></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/my-chat']}><TestRoutes/></MemoryRouter>);
     const guide=await screen.findByRole('region',{name:'Completed-call messages'});
     await waitFor(()=>expect(guide.querySelector('code')?.textContent).toBe('feed'));
     expect(within(guide).getByRole('link',{name:'Call History'}).getAttribute('href')).toBe('/history');

@@ -39,6 +39,18 @@ def _name(value, fallback='Unnamed agent'):
     return sanitize_text(str(value or fallback)[:128], mask_phones=True)
 
 
+def _caller_label(number, principal):
+    # Caller names may already be identity placeholders. Only phone-number
+    # characters can become a label; arbitrary imported text is not identity.
+    if not isinstance(number, str): return 'Unknown caller'
+    number = number.strip()
+    if not re.fullmatch(r'\+?[0-9(][0-9(). -]{0,63}', number): return 'Unknown caller'
+    digits = re.sub(r'\D', '', number)
+    if not digits: return 'Unknown caller'
+    if principal.has('calls.content'): return number
+    return 'Caller ending ' + digits[-4:] if len(digits) >= 4 else 'Unknown caller'
+
+
 def _outcome(value):
     if value == 'no_input_timeout': return 'no_response'
     if value in {'error','failed'}: return 'failed'
@@ -368,32 +380,31 @@ def _history(path, since, until, minutes, roster, principal):
             select+=",CASE WHEN json_valid(conversation_history) THEN CASE WHEN json_type(conversation_history)='array' THEN json_array_length(conversation_history)>0 ELSE NULL END ELSE NULL END AS has_transcript"
         else: select+=',NULL AS has_transcript'
         recent=[]
+        attention=[]
         by_slug={row['slug']:row for row in roster}
         by_name={}
         for row in roster:
             key=str(row.get('display_name') or '').casefold()
             by_name[key]=row if key not in by_name else None
-        for raw in db.execute(f'SELECT {select} FROM call_records WHERE {where} ORDER BY julianday(start_time) DESC,id DESC LIMIT 5',params):
+        def project(raw):
             row=dict(raw)
             agent=by_slug.get(row.get('context_name')) or by_name.get(str(row.get('context_name') or '').casefold())
             try: record_id=str(UUID(row.get('id')))
             except (ValueError,TypeError,AttributeError): record_id=None
-            label=None
-            if principal.has('calls.content'):
-                from assistant.redaction import redact_for
-                safe=redact_for(principal,{'caller_name':row.get('caller_name'),'caller_number':row.get('caller_number')})
-                label=safe.get('caller_name') or safe.get('caller_number')
-            recent.append({'record_id':record_id,'start_time':row.get('start_time'),'duration_seconds':_number(row.get('duration_seconds')),
+            label=_caller_label(row.get('caller_number'),principal)
+            return {'record_id':record_id,'start_time':row.get('start_time'),'duration_seconds':_number(row.get('duration_seconds')),
                            'outcome':_outcome(row.get('outcome')),'caller_label':label,
                            'has_transcript':bool(row['has_transcript']) if row.get('has_transcript') is not None else None,'has_recording':None,
                            'agent_slug':canonical_agent_slug(agent['slug']) if agent else None,
                            'agent_name':_name(agent.get('display_name')) if agent else 'Unmatched or removed agent',
-                           'agent_join_state':'matched' if agent else 'unmatched'})
+                           'agent_join_state':'matched' if agent else 'unmatched'}
+        recent=[project(raw) for raw in db.execute(f'SELECT {select} FROM call_records WHERE {where} ORDER BY julianday(start_time) DESC,id DESC LIMIT 5',params)]
+        attention=[project(raw) for raw in db.execute(f"SELECT {select} FROM call_records WHERE {where} AND outcome IN ('failed','error','abandoned') ORDER BY julianday(start_time) DESC,id DESC LIMIT 10",params)]
         deadline=time.monotonic()+_LATENCY_BUDGET_SECONDS
         db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
         try: latency=_latency(db,where,params)
         except sqlite3.Error: pass  # Optional measurements cannot discard essential history.
-        return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'duration':duration,'latency':latency,'recent_calls':recent},buckets
+        return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'duration':duration,'latency':latency,'recent_calls':recent,'attention_calls':attention,'attention_total':outcomes['failed']+outcomes['abandoned']},buckets
 
 
 def overview(principal, minutes=5, *, now=None, section='all'):
@@ -425,7 +436,7 @@ def overview(principal, minutes=5, *, now=None, section='all'):
     state='unavailable' if principal.has('calls.read') else 'forbidden'
     history={'state':state,'total':None,'outcomes':None,
              'duration':{'average_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
-             'latency':{'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION},'recent_calls':[]}
+             'latency':{'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION},'recent_calls':[],'attention_calls':[],'attention_total':None}
     arrivals={'state':state,'minutes':minutes,'bucket_seconds':60,'buckets':[]}
     if principal.has('calls.read'):
         try:

@@ -1,13 +1,10 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
-import { Search } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
-import { openAskAva } from '../../components/assistant/AskAvaDrawer';
-import { Button, Card, Skeleton, TextInput } from '../../components/ui';
+import { Button, Card, Skeleton } from '../../components/ui';
 import { useQuery, useQueryStore } from '../../lib/query';
-import { AlertsCard } from './AlertsCard';
-import { AttentionBanner } from './AttentionBanner';
+import {OverviewAttentionBanner} from './OverviewAttentionBanner';
 import { ChecklistCard } from './ChecklistCard';
 import WhatsNewCard from './WhatsNewCard';
 import { OverviewCards } from './OverviewCards';
@@ -37,7 +34,6 @@ export default function Home() {
     const { isAdmin, capabilities, user } = useAuth();
     const config = isAdmin || capabilities.includes('config.read');
     const calls = isAdmin || capabilities.includes('calls.read');
-    const [question, setQuestion] = useState('');
     const [minutes, setMinutes] = useState<5 | 30>(5);
     const live = useDashboardHealth();
     const [job, setJob] = useState('');
@@ -100,21 +96,18 @@ export default function Home() {
             document.removeEventListener('visibilitychange', onVisible);
         };
     }, [store]);
-    async function update(kind: 'alerts' | 'checklist' | 'chat' | 'whats-new' | 'agents-reviewed', url: string) {
+    async function update(kind: 'checklist' | 'whats-new' | 'agents-reviewed', url: string) {
         if (!isAdmin || job) return;
         setJob(kind);
         setError('');
         try {
             await axios.post(url);
             store.invalidate(
-                kind === 'alerts' ? ['home/alerts', 'home/system'] : ['home/checklist']
+                ['home/checklist']
             );
         } catch {
             setError(
-                kind === 'alerts'
-                    ? 'Could not acknowledge this alert.'
-                    : kind === 'chat' ? 'Could not dismiss the chat card.'
-                    : kind === 'agents-reviewed' ? 'Could not save the agent review acknowledgment. Try again.'
+                kind === 'agents-reviewed' ? 'Could not save the agent review acknowledgment. Try again.'
                     : kind === 'whats-new' ? 'Could not dismiss the 8.0 card. Try again.' : 'Could not dismiss the checklist.'
             );
         } finally {
@@ -137,12 +130,15 @@ export default function Home() {
         ? recoveryItem.host_command : recoveryItem?.inspection_command;
     return (
         <div className="space-y-4">
-            {config && <OverviewCards data={{history:overview.error ? undefined : overview.data?.history, agents:agentOverview.error ? undefined : agentOverview.data?.agents}} loading={overview.loading && !overview.data} agentsLoading={agentOverview.loading && !agentOverview.data} activeLoading={live.loading && !live.snapshot} activeCalls={active}
+            {config && <WhatsNewCard value={checklist.data?.whats_new} access={{isAdmin, capabilities}}
+                named={user?.is_recovery === false} busy={Boolean(job)}
+                dismiss={() => void update('whats-new', '/api/home/checklist/dismiss?item=whats-new-8.0')}
+                acknowledgeAgents={() => void update('agents-reviewed', '/api/home/checklist/dismiss?item=agents-reviewed-8.0')}/>}
+            {config && <OverviewCards canDescribe={isAdmin && capabilities.includes('config.approve')} data={{history:overview.error ? undefined : overview.data?.history, agents:agentOverview.error ? undefined : agentOverview.data?.agents}} loading={overview.loading && !overview.data} agentsLoading={agentOverview.loading && !agentOverview.data} activeLoading={live.loading && !live.snapshot} activeCalls={active}
                 observedAt={session?.updated_at} minutes={minutes} setMinutes={setMinutes}
                 arrivalData={arrivalFailed ? null : arrivalData ?? null} arrivalsLoading={arrivalLoading}/>}
 
             <OnboardingBanner />
-            {isAdmin && user?.is_recovery === false && capabilities.includes('config.read') && <Link className="inline-flex min-h-11 items-center text-sm text-brand-text underline" to="/ava-bot#phone-lines">Phone lines</Link>}
             {isAdmin && !engineRecovery.loading && !engineRecovery.error && recoveryItem && (
                 <Card title="Engine recovery needs attention">
                     <p>{recoveryItem.message}</p>
@@ -183,7 +179,7 @@ export default function Home() {
                     {error}
                 </p>
             )}
-            {config && <AttentionBanner alert={alerts.data?.attention} canUndo={isAdmin}/>}
+            {config && <OverviewAttentionBanner alerts={alerts.data?.alerts} calls={overview.error ? [] : overview.data?.history.attention_calls} total={overview.error ? 0 : overview.data?.history.attention_total} window={overview.data?.window}/>}
             {!agentOverview.error && agentOverview.data?.agents.state === 'ready' && agentOverview.data.agents.rows.some(agent => agent.enabled && agent.issues.length > 0) && <section aria-label="Agent routing attention" className="rounded-xl border border-warning/40 bg-warning/5 p-4 text-sm">
                 <h2 className="font-semibold">Agents need attention</h2>
                 <ul className="mt-2 space-y-2">{agentOverview.data.agents.rows.filter(agent => agent.enabled && agent.issues.length > 0).slice(0,3).map(agent => <li key={agent.slug}><strong>{agent.name}</strong><ul className="mt-1 space-y-1">{agent.issues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.detail} <Link className="text-brand-text underline" to={issue.href}>Review settings</Link></li>)}</ul></li>)}</ul>
@@ -192,77 +188,14 @@ export default function Home() {
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="min-w-0">{calls && <RecentCallsCard calls={overview.data?.history.state === 'ready' ? overview.data.history.recent_calls : []}
                     loading={overview.loading && !overview.data} forbidden={overview.data?.history.state === 'forbidden'}
-                    unavailable={!!overview.error || overview.data?.history.state === 'unavailable'} canContent={isAdmin || capabilities.includes('calls.content')}/>}</div>
+                    unavailable={!!overview.error || overview.data?.history.state === 'unavailable'} total={overview.data?.history.total} observedAt={overview.data?.observed_at} canContent={isAdmin || capabilities.includes('calls.content')}/>}</div>
                 <AvaBotSummary />
             </div>
-            {config && <WhatsNewCard value={checklist.data?.whats_new} access={{isAdmin, capabilities}}
-                named={user?.is_recovery === false} busy={Boolean(job)}
-                dismiss={() => void update('whats-new', '/api/home/checklist/dismiss?item=whats-new-8.0')}
-                acknowledgeAgents={() => void update('agents-reviewed', '/api/home/checklist/dismiss?item=agents-reviewed-8.0')}/>}
-            {isAdmin && checklist.data?.show_chat_card && (
-                <Card title="Put AVA in your chat app" actions={<Button variant="ghost" size="sm" disabled={Boolean(job)}
-                    onClick={() => void update('chat', '/api/home/checklist/dismiss?item=chat')}>Dismiss chat card</Button>}>
-                    <p className="mb-2 text-sm">Link your account to ask about calls in your chat app.</p>
-                    <Link to="/ava-bot" className="text-sm text-brand-text underline">Set up AVA Bot</Link>
-                </Card>
-            )}
-            {(checklist.data || alerts.data) && config && (
-                <div className="grid gap-4 lg:grid-cols-2 lg:[&>:only-child]:col-span-2">
-                    {checklist.data && (
-                        <ChecklistCard
-                            value={checklist.data}
-                            canEdit={isAdmin}
-                            busy={Boolean(job)}
-                            dismiss={() => void update('checklist', '/api/home/checklist/dismiss')}
-                        />
-                    )}
-                    {alerts.data && (
-                        <AlertsCard
-                            rows={alerts.data.alerts}
-                            canEdit={isAdmin}
-                            busy={Boolean(job)}
-                            acknowledge={id =>
-                                void update(
-                                    'alerts',
-                                    '/api/alerts/' + encodeURIComponent(id) + '/acknowledge'
-                                )
-                            }
-                        />
-                    )}
-                </div>
-            )}
+            {checklist.data && config && <ChecklistCard value={checklist.data} canEdit={isAdmin} busy={Boolean(job)}
+                dismiss={() => void update('checklist', '/api/home/checklist/dismiss')}/>}
             {config && (health.data || !!health.error) && (
                 <SystemSummaryCard health={health.data} failed={!!health.error} isAdmin={isAdmin}
                     onRecovered={() => store.invalidate(['home/system'])} noticesOnly/>
-            )}
-            {calls && (
-                <Card title="Ask AVA">
-                    <form
-                        className="flex items-center gap-2"
-                        onSubmit={e => {
-                            e.preventDefault();
-                            if (question.trim())
-                                openAskAva({ question: question.trim(), submit: true });
-                        }}
-                    >
-                        <Search
-                            className="hidden text-muted-foreground sm:block"
-                            size={18}
-                            aria-hidden="true"
-                        />
-                        <TextInput
-                            aria-label="Ask AVA"
-                            placeholder="Ask about your calls or system"
-                            value={question}
-                            maxLength={4000}
-                            onChange={e => setQuestion(e.target.value)}
-                        />
-                        <Button type="submit" disabled={!question.trim()}>
-                            Ask
-                        </Button>
-                    </form>
-                    {isAdmin && capabilities.includes('config.approve') && <Link className="mt-3 inline-flex min-h-11 items-center text-sm text-primary underline" to="/agents/new/describe">Describe an agent</Link>}
-                </Card>
             )}
         </div>
     );

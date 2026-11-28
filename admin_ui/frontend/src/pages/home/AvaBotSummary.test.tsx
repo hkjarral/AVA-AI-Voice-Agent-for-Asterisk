@@ -27,7 +27,7 @@ it.each([
 });
 it('explains that a missing installation must be set up before connection is possible',async()=>{
  vi.mocked(axios.get).mockResolvedValue({data:{...status,installation_epoch:null,channel_state:'offline'}});page();
- expect(await screen.findByText('Not installed yet')).toBeVisible();expect(screen.getByText('Open AVA Bot and complete setup, then connect a chat channel.')).toBeVisible();expect(screen.queryByText('Offline',{exact:true})).toBeNull();
+ expect(await screen.findByText('Put AVA in your chat app')).toBeVisible();expect(screen.getByText('Link your account to ask about calls in your chat app.')).toBeVisible();expect(screen.queryByText('Offline',{exact:true})).toBeNull();
 });
 it('distinguishes a disabled installed bot from an absent installation',async()=>{
  vi.mocked(axios.get).mockResolvedValue({data:{...status,enabled:false}});page();expect(await screen.findByText('Turned off')).toBeVisible();expect(screen.getByText('Open AVA Bot to enable a chat channel.')).toBeVisible();

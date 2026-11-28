@@ -78,6 +78,14 @@ const FullLocationProbe = () => {
 };
 
 describe('CallHistoryPage deep links', () => {
+    it('applies Dashboard failure and UTC-window filters to both list and statistics',async()=>{
+        const since='2026-01-01T10:30:00+00:00', until='2026-01-02T10:30:00+00:00';
+        const params=new URLSearchParams({outcome:'failed,error,abandoned',start_date:since,end_date:until});
+        render(<MemoryRouter initialEntries={['/history?'+params]}><CallHistoryPage/></MemoryRouter>);
+        await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls',expect.objectContaining({params:expect.objectContaining({outcome:'failed,error,abandoned',start_date:since,end_date:until})})));
+        await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/stats',expect.objectContaining({params:expect.objectContaining({outcome:'failed,error,abandoned',start_date:since,end_date:until})})));
+    });
+
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.admin = true;

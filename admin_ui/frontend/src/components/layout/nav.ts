@@ -50,7 +50,7 @@ export const topologyPage: NavItem = {
 
 function AvaBotIcon(props: {className?: string; size?: number | string; 'aria-hidden'?: boolean | 'true' | 'false'}) {
  const {size=16,...rest}=props;
- return createElement('img', {...rest,width:size,height:size,src:'/mascot_transparent.png',alt:''});
+ return createElement('svg', {...rest,width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round'}, createElement('path',{d:'M4 13v-2a8 8 0 0 1 16 0v2 M4 11H2v6h3 M20 11h2v6h-3 M6 8v7a6 6 0 0 0 12 0V8 M6 11h5v3H6z M13 11h5v3h-5z M11 12h2 M9 18l3 2 3-2'}));
 }
 export const NAV: NavGroup[] = [
  {title:'Overview',collapsible:false,items:[

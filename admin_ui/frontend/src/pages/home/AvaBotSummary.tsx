@@ -16,7 +16,7 @@ const states: Record<string, {title:string; guidance:string}> = {
 };
 const licenses: Record<string,string> = {idle:'Not activated',trial:'Trial active',licensed:'Active',grace:'Extension needed',lapsed:'Expired'};
 function connection(status:BotStatus) {
-    if(status.installation_epoch === null) return {title:'Not installed yet',guidance:'Open AVA Bot and complete setup, then connect a chat channel.'};
+    if(status.installation_epoch === null) return {title:'Put AVA in your chat app',guidance:'Link your account to ask about calls in your chat app.'};
     if(!status.enabled) return {title:'Turned off',guidance:'Open AVA Bot to enable a chat channel.'};
     return states[status.channel_state] ?? {title:'Status unknown',guidance:'Open AVA Bot to check its current status.'};
 }
@@ -44,6 +44,6 @@ export function AvaBotSummary() {
             {status.license_state === 'grace' && <p className="mt-2 text-sm">Request a license extension in AVA Bot to keep chat available.</p>}
         </>}
         {allowed && capabilities.includes('config.approve') && <p className="mt-2 text-sm">Approval requests arrive in your linked chat. Answer them there.</p>}
-        {allowed && <Link to="/ava-bot" className="mt-auto inline-flex min-h-11 items-center text-sm text-brand-text underline">Open AVA Bot</Link>}
+        {allowed && <Link to="/ava-bot" className="mt-auto inline-flex min-h-11 items-center text-sm text-brand-text underline">{status?.installation_epoch === null ? 'Set up AVA Bot' : 'Open AVA Bot'}</Link>}
     </DashboardCard>;
 }

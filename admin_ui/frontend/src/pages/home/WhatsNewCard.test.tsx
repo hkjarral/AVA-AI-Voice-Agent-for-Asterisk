@@ -1,10 +1,13 @@
+import {ConfirmDialogProvider} from '../../hooks/useConfirmDialog';
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render as renderBase, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import WhatsNewCard from './WhatsNewCard';
 
+
+const render=(ui:Parameters<typeof renderBase>[0],options?:Parameters<typeof renderBase>[1])=>renderBase(<ConfirmDialogProvider>{ui}</ConfirmDialogProvider>,options);
 const admin = {isAdmin: true, capabilities: ['config.read']};
 afterEach(cleanup);
 function show(props: Partial<Parameters<typeof WhatsNewCard>[0]> = {}) {
@@ -44,19 +47,30 @@ it('offers only destinations allowed by the existing page policy and keeps dismi
     expect(screen.queryByText(/administrator to review the agent settings/)).toBeNull();
     expect(screen.queryByText(/administrator to run the Asterisk checks/)).toBeNull();
 });
-it('dismisses only when explicitly requested and prevents another request while busy', () => {
+it('confirms global impact before dismissal and prevents another request while busy', async () => {
     const view = show();
     expect(view.dismiss).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', {name: "Hide for all administrators"}));
-    expect(view.dismiss).toHaveBeenCalledOnce();
+    expect(view.dismiss).not.toHaveBeenCalled();
+    expect(screen.getByText(/Hidden for every administrator/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
+    expect(view.dismiss).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Hide for all administrators'}));
+    fireEvent.click(screen.getByRole('button',{name:'Hide for everyone'}));
+    await vi.waitFor(()=>expect(view.dismiss).toHaveBeenCalledOnce());
     cleanup();show({busy: true});
     expect(screen.getByRole('button', {name: "Hide for all administrators"})).toBeDisabled();
 });
 
-it.each([undefined, {agents: false, asterisk: false, chat: false}])('hides the card without explicitly pending items', pending => {
-    show({value: {available: true, dismissed: false, pending}});
-    expect(screen.queryByText("What's new in 8.0")).toBeNull();
+it('keeps an explicitly completed checklist until an administrator hides it',()=>{
+ show({value:{available:true,dismissed:false,pending:{agents:false,asterisk:false,chat:false}}});
+ expect(screen.getByText("What's new in 8.0 · all done")).toBeVisible();
+ expect(screen.getByText("Every item on this list is complete. Hide it when you are ready; it stays available under Setup → What's new.")).toBeVisible();
+ expect(screen.getByRole('list',{name:'8.0 review checklist'}).children).toHaveLength(3);
+ expect(screen.getAllByLabelText('Complete')).toHaveLength(3);
+ expect(screen.getByRole('button',{name:'Hide for all administrators'})).toBeVisible();
 });
+it('does not claim unknown checklist state is complete',()=>{show({value:{available:true,dismissed:false}});expect(screen.queryByText(/all done/)).toBeNull();});
 it('shows only the remaining actionable pending row', () => {
     show({value: {available: true, dismissed: false, pending: {agents: true, asterisk: false, chat: false}}});
     expect(screen.getByRole('list', {name: '8.0 review checklist'}).children).toHaveLength(1);

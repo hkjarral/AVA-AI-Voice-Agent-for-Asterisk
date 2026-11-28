@@ -22,3 +22,7 @@ it('shows loading and denied access as separate recent-call states',()=>{
  const p=render(<MemoryRouter><RecentCallsCard calls={[]} loading/></MemoryRouter>);expect(screen.getByText('Loading recent calls…')).toBeVisible();expect(screen.queryByText('Recent calls unavailable.')).toBeNull();
  p.rerender(<MemoryRouter><RecentCallsCard calls={[]} forbidden/></MemoryRouter>);expect(screen.getByText('You do not have access to recent calls.')).toBeVisible();expect(screen.queryByText('No recorded calls.')).toBeNull();
 });
+
+it.each(['[IDENTITY_REDACTED]','[PHONE_REDACTED]',''])('never displays a caller placeholder %s',caller_label=>{
+ render(<MemoryRouter><RecentCallsCard calls={[{...row,caller_label}]}/></MemoryRouter>);expect(screen.getByText('Unknown caller')).toBeVisible();if(caller_label)expect(screen.queryByText(caller_label)).toBeNull();
+});

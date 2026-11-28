@@ -144,7 +144,7 @@ def test_history_section_preserves_content_redaction_and_invalid_selector_reject
         response = client.get('/api/home/overview?section=history')
         assert response.status_code == 200
         row = response.json()['history']['recent_calls'][0]
-        assert row['caller_label'] is None and row['has_transcript'] is None
+        assert row['caller_label'] == 'Caller ending 0123' and row['has_transcript'] is None
         assert 'call_id' not in row and 'conversation_history' not in row
         assert client.get('/api/home/overview?section=agents&minutes=6').status_code == 422
     with pytest.raises(ValueError, match='Unknown Overview section'):

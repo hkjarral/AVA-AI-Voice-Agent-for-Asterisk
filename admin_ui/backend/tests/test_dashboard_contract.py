@@ -303,7 +303,7 @@ def test_transcript_availability_requires_stored_valid_array_and_content_grant(s
     assert sorted(row['has_transcript'] for row in result if row['has_transcript'] is not None)==[False,True]
     assert all(row['has_recording'] is None for row in result)
     reader=Principal('user','reader','Reader',frozenset({'config.read','calls.read'}),False)
-    assert all(row['has_transcript'] is None and row['caller_label'] is None
+    assert all(row['has_transcript'] is None and row['caller_label']=='Unknown caller'
                for row in dashboard.overview(reader,now=END)['history']['recent_calls'])
 
 
