@@ -94,3 +94,12 @@ def test_service_and_token_principals_are_refused(client):
     test_client, actor = client
     actor[0] = Principal('token', 'fixture-token', 'token', frozenset({'config.read'}), False)
     assert test_client.get('/api/ui/preferences').status_code == 403
+
+
+def test_put_cannot_overwrite_server_owned_notice_state(client, store):
+    module, _, _ = store
+    test_client, _ = client
+    module.mutate('fixture-alice', lambda prefs: {**prefs, 'notices': {'read': ['update:v8.0.1'], 'dismissed': []}})
+    for value in ({'read': []}, None):
+        assert test_client.put('/api/ui/preferences', json={'notices': value, 'history': {'period': '7d'}}).status_code == 422
+    assert test_client.get('/api/ui/preferences').json() == {'notices': {'read': ['update:v8.0.1'], 'dismissed': []}}

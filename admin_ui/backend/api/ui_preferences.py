@@ -26,6 +26,8 @@ async def read_preferences(principal: Principal = Depends(get_principal)):
 @router.put("/ui/preferences")
 @policy(AUTHENTICATED)
 async def update_preferences(patch: Dict[str, Any] = Body(...), principal: Principal = Depends(get_principal)):
+    if "notices" in patch:
+        raise HTTPException(422, "Notice state is changed through the notices endpoints.")
     try:
         return await asyncio.to_thread(ui_preferences.update, _owner(principal), patch)
     except ui_preferences.PreferencesTooLarge:

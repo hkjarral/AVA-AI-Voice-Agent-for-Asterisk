@@ -11,7 +11,7 @@ _SOURCE_TIMEOUT = 2.0
 WHATS_NEW = {
     "8.0": {"title": "What's new in AVA 8.0",
             "detail": "Review your agents, check Asterisk readiness and link your own chat.",
-            "href": "/setup?tab=whats-new"},
+            "href": "/updates"},
 }
 
 
