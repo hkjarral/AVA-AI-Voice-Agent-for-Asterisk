@@ -1267,13 +1267,18 @@ class CallHistoryStore:
     def _measure_rows(self, conn, where: str, params: List[Any], *, search: Optional[str] = None,
                       include_tools: bool = False, include_providers: bool = False,
                       tail: str = "") -> List[Dict[str, Any]]:
-        """Per-call measures without transcript or caller identity payloads."""
+        """Per-call measures without transcript or caller identity payloads.
+
+        ``median_latency_ms`` is the per-turn median when turns were recorded, else the
+        stored per-call average (pre-8.0 calls).
+        """
         side = ("CASE WHEN json_valid(diagnostics_snapshot) THEN "
                 "json_extract(diagnostics_snapshot, '$.stage_events.hangup.side') END"
                 if "diagnostics_snapshot" in self._columns else "NULL")
         cols = [
             "id", "call_id", "call_utc(start_time) AS start_utc", "context_name", "outcome", "duration_seconds",
             "total_turns", "barge_in_count",
+            "avg_turn_latency_ms" if "avg_turn_latency_ms" in self._columns else "NULL AS avg_turn_latency_ms",
             f"{side} AS hangup_side",
             "CASE WHEN json_valid(conversation_history) AND json_type(conversation_history) = 'array' "
             "THEN json_array_length(conversation_history) > 0 ELSE 0 END AS has_transcript",
@@ -1296,7 +1301,9 @@ class CallHistoryStore:
         medians = self._turn_medians(conn, where, params) if not tail else self._turn_medians(
             conn, f"id IN ({', '.join('?' for _ in rows)})" if rows else "0", [r["id"] for r in rows])
         for row in rows:
-            row["median_latency_ms"] = medians.get(row["call_id"])
+            average = row.pop("avg_turn_latency_ms")
+            fallback = average if type(average) in (int, float) and math.isfinite(average) and average > 0 else None
+            row["median_latency_ms"] = medians.get(row["call_id"], fallback)
         return rows
 
     async def call_measures(self, record_ids: Optional[List[str]] = None, *, search: Optional[str] = None,

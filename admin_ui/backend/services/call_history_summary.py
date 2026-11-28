@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import math
 import statistics
 
+from agents_store import slugify
 from services.dashboard import _outcome
 
 PERIODS = ("24h", "7d", "15d", "30d", "all")
@@ -142,10 +143,27 @@ def _duration(row):
 
 
 def by_agent(rows, catalog_rows, period):
-    """One row per configured agent; calls whose agent is no longer configured count only in totals."""
+    """One row per configured agent; calls whose agent is no longer configured count only in totals.
+
+    A call matches its agent by exact slug, else by slugified context name (pre-7.0 raw
+    context keys), else by unique display name.
+    """
+    slugs = {agent["slug"] for agent in catalog_rows}
+    names = {}
+    for agent in catalog_rows:
+        key = str(agent.get("name") or "").casefold()
+        if key:
+            names[key] = agent["slug"] if key not in names else None
+
+    def agent_of(context):
+        if context in slugs or not isinstance(context, str) or not context:
+            return context
+        slug = slugify(context)
+        return slug if slug in slugs else names.get(context.casefold())
+
     grouped = {}
     for row in rows:
-        grouped.setdefault(row.get("context_name"), []).append(row)
+        grouped.setdefault(agent_of(row.get("context_name")), []).append(row)
 
     def measures(calls):
         return {"median_duration_s": _median(_duration(r) for r in calls),

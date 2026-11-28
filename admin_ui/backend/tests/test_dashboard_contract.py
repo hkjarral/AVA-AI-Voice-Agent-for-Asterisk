@@ -395,3 +395,19 @@ def test_credential_file_path_environment_reference_is_checked_without_reading(s
     path.write_text('synthetic')
     monkeypatch.setenv('SYNTHETIC_SECRET_PATH',str(path))
     assert dashboard._credential_presence('openai_stt',{'api_key_file':'${SYNTHETIC_SECRET_PATH}'}) is True
+
+
+def test_latency_counts_pre_8_0_calls_by_stored_average(source):
+    dashboard,_,history=source
+    legacy=insert(history)
+    turned=insert(history,pipeline='one')
+    unmeasured=insert(history)
+    with sqlite3.connect(history) as db:
+        db.execute('ALTER TABLE call_records ADD COLUMN avg_turn_latency_ms REAL')
+        db.execute('UPDATE call_records SET avg_turn_latency_ms=820 WHERE call_id=?',(legacy,))
+        db.execute('UPDATE call_records SET avg_turn_latency_ms=999 WHERE call_id=?',(turned,))
+        db.execute('UPDATE call_records SET avg_turn_latency_ms=0 WHERE call_id=?',(unmeasured,))
+        db.executemany('INSERT INTO call_turns VALUES(?,?,?,?)',[(turned,0,100,'one'),(turned,1,200,'one')])
+    sample=dashboard.overview(ADMIN,now=END)['history']['latency']
+    assert sample['median_ms']==200
+    assert sample['sample_calls']==2 and sample['sample_turns']==2

@@ -329,15 +329,23 @@ def _window_filter(since,until):
 def _latency(db,where,params):
     result={'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION}
     columns={row[1] for row in db.execute('PRAGMA table_info(call_turns)')}
-    if not {'call_id','turn_index','total_ms'}<=columns: return result
-    median,turns,calls=db.execute(f"""WITH included_calls AS (
-        SELECT DISTINCT call_id FROM call_records WHERE {where}), eligible AS (
-        SELECT t.call_id,t.turn_index,t.total_ms FROM call_turns t
-        WHERE t.call_id IN (SELECT call_id FROM included_calls)
-        AND typeof(t.total_ms) IN ('real','integer') AND t.total_ms>=0 AND t.total_ms<=1.7976931348623157e308),
+    has_turns={'call_id','turn_index','total_ms'}<=columns
+    has_average='avg_turn_latency_ms' in {row[1] for row in db.execute('PRAGMA table_info(call_records)')}
+    if not has_turns and not has_average: return result
+    observed=f"""SELECT t.call_id,t.turn_index,t.total_ms,1 FROM call_turns t
+        WHERE t.call_id IN (SELECT call_id FROM call_records WHERE {where})
+        AND typeof(t.total_ms) IN ('real','integer') AND t.total_ms>=0 AND t.total_ms<=1.7976931348623157e308""" if has_turns else \
+        "SELECT NULL,NULL,NULL,1 WHERE 0"
+    # Calls recorded before 8.0 have no turns; their stored per-call average is one sample.
+    stored=f"""UNION ALL SELECT DISTINCT call_id,-1,avg_turn_latency_ms,0 FROM call_records WHERE {where}
+        AND typeof(avg_turn_latency_ms) IN ('real','integer') AND avg_turn_latency_ms>0
+        AND avg_turn_latency_ms<=1.7976931348623157e308 AND call_id NOT IN (SELECT call_id FROM turns)""" if has_average else ''
+    median,turns,calls=db.execute(f"""WITH turns(call_id,turn_index,total_ms,observed) AS ({observed}),
+        eligible AS (SELECT * FROM turns {stored}),
         ranked AS(SELECT *,row_number() OVER(ORDER BY total_ms,call_id,turn_index)-1 AS i,count(*) OVER() AS n FROM eligible)
         SELECT sum(CASE WHEN i IN ((n-1)/2,n/2) THEN total_ms / CASE WHEN n%2=0 THEN 2.0 ELSE 1.0 END END),
-               count(*),count(DISTINCT call_id) FROM ranked""",params).fetchone()
+               coalesce(sum(observed),0),count(DISTINCT call_id) FROM ranked""",
+        [*(params if has_turns else ()),*(params if has_average else ())]).fetchone()
     result.update(median_ms=median,sample_turns=turns,sample_calls=calls)
     return result
 

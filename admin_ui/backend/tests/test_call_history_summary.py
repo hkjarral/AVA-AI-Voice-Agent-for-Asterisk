@@ -339,6 +339,29 @@ def test_by_agent_applies_period_and_excludes_unmeasured_from_medians(roster):
     assert client.get("/api/calls/summary/by-agent", params={"period": "1y"}).status_code == 422
 
 
+def test_by_agent_counts_legacy_context_names_by_slug(api, tmp_path, monkeypatch):
+    from src.core.call_history import CallRecord
+    from services import dashboard
+    import asyncio
+
+    client, _ = api
+    store = calls._get_call_history_store()
+    with sqlite3.connect(tmp_path / "agents.db") as db:
+        db.execute("CREATE TABLE agents(slug TEXT, display_name TEXT, provider TEXT, extra_json TEXT, is_active INTEGER)")
+        db.executemany("INSERT INTO agents VALUES(?,?,?,?,?)",
+                       [("sales_east", "East Desk", "local", None, 1), ("sales", "Sales", "local", None, 1)])
+    monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
+    monkeypatch.setattr(dashboard, "effective_config", lambda: {"providers": {"local": {"type": "local"}}, "pipelines": {}})
+    for call_id, context in (("syn-legacy-1", "Sales-East"), ("syn-legacy-2", "East Desk"), ("syn-legacy-3", "sales_east")):
+        record = CallRecord(call_id=call_id, start_time=NOW - timedelta(hours=1), end_time=NOW - timedelta(hours=1),
+                            duration_seconds=30, context_name=context, routing_method="ai_agent", outcome="completed")
+        assert asyncio.run(store.save(record))
+    body = client.get("/api/calls/summary/by-agent", params={"period": "24h"}).json()
+    rows = {row["agent"]: row for row in body["agents"]}
+    assert rows["sales_east"]["calls"] == 3
+    assert body["totals"]["calls"] == len(_in_window(NOW - timedelta(hours=24))) + 3
+
+
 # Probe reproduction: calls exactly on the explicit bounds must count in the list and the summaries alike.
 BOUND_DAYS = {"24h": 1, "7d": 7, "15d": 15, "30d": 30}
 

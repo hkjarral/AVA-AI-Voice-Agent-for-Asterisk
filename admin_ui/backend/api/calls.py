@@ -847,10 +847,10 @@ def _agent_issue_rows():
 
     roster = dashboard._roster()
     try:
-        return [{"slug": row["slug"], "issues": len(row["issues"])}
+        return [{"slug": row["slug"], "name": row["name"], "issues": len(row["issues"])}
                 for row in dashboard.agent_catalog(roster, dashboard.effective_config())["rows"]]
     except Exception:
-        return [{"slug": row["slug"], "issues": None}
+        return [{"slug": row["slug"], "name": row["name"], "issues": None}
                 for row in dashboard.agent_catalog(roster, {"providers": {}, "pipelines": {}})["rows"]]
 
 
