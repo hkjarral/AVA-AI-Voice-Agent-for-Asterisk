@@ -49,6 +49,8 @@ const containers = [
         { type: 'bind', source: '/srv/ava/data', destination: '/app/data', rw: true },
         { type: 'bind', source: '/srv/ava/config', destination: '/app/config', rw: true },
         { type: 'bind', source: '/srv/ava/models', destination: '/app/models', rw: false },
+        { type: 'volume', name: 'asterisk-ai-voice-agent_engine_private', source: '/var/lib/docker/volumes/x/_data', destination: '/var/lib/engine-private', rw: true },
+        { type: 'volume', name: 'asterisk-ai-voice-agent-engine_trust', source: '/var/lib/docker/volumes/y/_data', destination: '/var/lib/engine-trust', rw: false },
     ] },
     { id: 'b2', name: 'admin_ui', image: 'ava-admin:latest', status: 'running', state: 'running', mounts: [] },
     { id: 'c3', name: 'old_job', image: 'busybox', status: 'removing', state: 'removing', mounts: [] },
@@ -117,7 +119,7 @@ it('keeps every V1 control on the page', async () => {
     mockApi();
     mount();
     await screen.findByRole('button', { name: 'Restart container ai_engine' });
-    for (const name of ['Refresh', 'Re-pair engine', 'Clean build cache', 'Clean unused images', 'Refresh disk usage', 'Restart container ai_engine', 'Show all mounts']) {
+    for (const name of ['Refresh', 'Re-pair engine', 'Clean build cache', 'Clean unused images', 'Refresh disk usage', 'Restart container ai_engine', 'Show mounts']) {
         expect(await screen.findByRole('button', { name })).toBeVisible();
     }
     expect(screen.getAllByText('Check or restore engine pairing')[0]).toBeInTheDocument();
@@ -148,13 +150,50 @@ it('shows OOM restart line, health only where defined, image-older note and the 
     expect(within(admin).queryByText(/Restarted/)).toBeNull();
 });
 
-it('expands all mounts inline', async () => {
+it('summarises mounts on one line and expands them into a full-width detail row', async () => {
     mockApi();
     mount();
-    expect(await screen.findByText('+2 more')).toBeVisible();
-    fireEvent.click(await screen.findByRole('button', { name: 'Show all mounts' }));
-    expect(screen.getByText('/app/models')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Hide mounts' })).toBeVisible();
+    await screen.findByRole('button', { name: 'Restart container ai_engine' });
+    const engine = rowOf('ai_engine');
+    expect(within(engine).getByText('5 mounts · 2 volumes')).toBeVisible();
+    expect(within(engine).queryByText('/app/data')).toBeNull();
+    expect(within(engine).queryByRole('button', { name: 'Show all mounts' })).toBeNull();
+    const toggle = within(engine).getByRole('button', { name: 'Show mounts' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    // The actions cell holds Restart and Logs only and never wraps.
+    const actions = within(engine).getByRole('button', { name: 'Restart container ai_engine' }).closest('td') as HTMLElement;
+    expect(actions).toHaveClass('whitespace-nowrap');
+    expect(within(actions).getAllByRole('button').length + within(actions).getAllByRole('link').length).toBe(2);
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveTextContent('Hide mounts');
+    const detail = document.getElementById(toggle.getAttribute('aria-controls') as string) as HTMLElement;
+    expect(detail.tagName).toBe('TR');
+    expect(engine.nextElementSibling).toBe(detail);
+    expect(detail.querySelector('td')).toHaveAttribute('colspan', '6');
+    expect(within(detail).getByText('Bind mounts')).toBeVisible();
+    expect(within(detail).getByText('under /srv/ava')).toBeVisible();
+    expect(within(detail).getByText('config → /app/config')).toBeVisible();
+    expect(within(detail).getByText('models → /app/models')).toBeVisible();
+    expect(within(detail).getByText('Volumes')).toBeVisible();
+    expect(within(detail).getByText('engine_private → /var/lib/engine-private')).toBeVisible();
+    expect(within(detail).getByText('engine_trust → /var/lib/engine-trust')).toBeVisible();
+    expect(within(detail).getAllByText('ro')).toHaveLength(2);
+    expect(within(detail).queryByText('rw')).toBeNull();
+    expect(within(detail).queryByText(/asterisk-ai-voice-agent/)).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveTextContent('Show mounts');
+    expect(document.getElementById(toggle.getAttribute('aria-controls') as string)).toBeNull();
+});
+
+it('shows a dash and no mounts toggle for containers without mounts', async () => {
+    mockApi();
+    mount();
+    await screen.findByRole('button', { name: 'Restart container ai_engine' });
+    const admin = rowOf('admin_ui');
+    expect(within(admin).queryByRole('button', { name: /mounts/ })).toBeNull();
 });
 
 it('restart confirm shows no calls in progress and restarts only after confirmation', async () => {
