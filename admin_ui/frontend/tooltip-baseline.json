@@ -47,6 +47,7 @@
     "src/pages/LoginPage.tsx:285410404675df9a44a9072d52c0f647cfcdc8493967998f0c20b65329c6b07e": 1,
     "src/pages/System/ApiTokensCard.tsx:a5a5ddbe4e203b882204f90a63fd7d15b3fb3fcaae14b705b0274a43af10ecc7": 1,
     "src/pages/System/UsersPage.tsx:8a742ba03a4060cc451e3b885cdf2f8e5e6249a326f78f65df23f90d6402e7b5": 1,
-    "src/pages/System/UsersPage.tsx:be016ad8566d6d7eeba19720fdcbff526285a55e8e68ed302707e74418c8f948": 1
+    "src/pages/System/UsersPage.tsx:be016ad8566d6d7eeba19720fdcbff526285a55e8e68ed302707e74418c8f948": 1,
+    "src/components/agents/AgentKnowledgeGrant.tsx:ee48498b7da1b52885af9e68d7d1f4cad72e02b3e04554391497cd02cd208cbd": 1
   }
 }
