@@ -42,6 +42,13 @@ describe('AsteriskPage remote PBX checklist', () => {
         mockedGet.mockResolvedValue({ data: remoteStatus });
     });
 
+    it('renders diagnostics under a section heading so the Setup page keeps its single title', async () => {
+        render(<AsteriskPage isAdmin />);
+        expect(await screen.findByRole('heading', { level: 2, name: 'Asterisk setup' })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    });
+
     it('does not present an empty local manifest as a failed preflight', async () => {
         render(<AsteriskPage isAdmin />);
 

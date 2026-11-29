@@ -1,5 +1,5 @@
 import { serviceRecoveryMessage } from '../../utils/serviceRecovery';
-import { TextInput } from '@/components/ui';
+import { PageHeader, TextInput } from '@/components/ui';
 import React, { useState, useRef, useEffect } from 'react';
 import { Terminal as TerminalIcon, Send } from 'lucide-react';
 import axios from 'axios';
@@ -100,14 +100,8 @@ const TerminalPage = () => {
 
     return (
         <div className="h-[calc(100vh-140px)] flex flex-col space-y-4">
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Web Terminal</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Direct command-line access to the AI engine APIs.
-                    </p>
-                </div>
-            </div>
+            <PageHeader title="Terminal" description="Direct command-line access to the AI engine APIs."
+                readiness={{label: loading ? 'Running command' : 'Ready', facts: [`${history.length} ${history.length === 1 ? 'line' : 'lines'}`]}}/>
 
             <div className="flex-1 bg-[#09090b] border border-border rounded-lg shadow-inner flex flex-col overflow-hidden font-mono text-sm">
                 <div className="flex-1 p-4 overflow-auto space-y-1">

@@ -46,3 +46,14 @@ describe('signed-in recording',()=>{
         await waitFor(()=>expect(screen.getByLabelText('Call recording')).toBeTruthy());
     });
 });
+describe('page header',()=>{
+    it('uses the shared page header with a readiness line and keeps the Call History link',async()=>{
+        vi.spyOn(axios,'get').mockResolvedValue({data:new Blob(['wave'],{type:'audio/wav'})});
+        open();
+        expect(screen.getByRole('heading',{level:1,name:'Call recording'})).toBeTruthy();
+        await screen.findByLabelText('Call recording');
+        expect(document.querySelector('[data-readiness]')?.textContent).toContain('Recording ready');
+        expect(screen.getByRole('link',{name:'Open Call History'}).getAttribute('href')).toBe('/history');
+        expect(document.querySelector('main')?.className).not.toMatch(/mx-auto|max-w-/);
+    });
+});

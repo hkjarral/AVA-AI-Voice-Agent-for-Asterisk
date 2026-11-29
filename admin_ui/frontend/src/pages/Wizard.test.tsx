@@ -12,6 +12,15 @@ vi.mock('sonner',()=>({toast:{custom:vi.fn(),success:vi.fn(),warning:vi.fn(),err
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
 const saved = { provider: 'openai_realtime', openai_key: { set: true }, asterisk_host: '127.0.0.1', asterisk_username: 'test', asterisk_password: { set: true }, asterisk_app: 'custom-app' };
 describe('Fresh setup journey', () => {
+    it('renders the shared page header with the step indicator and Skip Setup action', async () => {
+        render(<MemoryRouter><Wizard /></MemoryRouter>);
+        expect(screen.getByRole('heading', { level: 1, name: 'Setup wizard' })).toBeTruthy();
+        const titleRow = document.querySelector('[data-page-title-row]') as HTMLElement;
+        expect(titleRow.querySelector('button')?.textContent).toContain('Skip Setup');
+        expect(screen.getByText('1. Welcome')).toBeTruthy();
+        expect(screen.getByText('4. Asterisk & Agent')).toBeTruthy();
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/wizard/load-config'));
+    });
     beforeEach(() => {
         vi.resetAllMocks();
         sessionStorage.clear();

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../auth/AuthContext';
+import { PageHeader } from '../components/ui';
 
 export function CallRecordingPage() {
     const { hash } = useLocation();
@@ -31,10 +32,15 @@ export function CallRecordingPage() {
     }, [ticket, identity]);
 
     const current = identity && result?.identity === identity ? result : null;
-    return <main className="mx-auto max-w-2xl p-6">
-        <h1 className="mb-4 text-2xl font-semibold">Call recording</h1>
+    const unavailable = !ticket || current?.url === null;
+    return <main className="space-y-4 p-6">
+        <PageHeader title="Call recording" readiness={{
+            label: !allowed ? 'Access required' : unavailable ? 'Link unavailable' : current?.url ? 'Recording ready' : 'Loading recording',
+            facts: [],
+            ready: !allowed || unavailable ? false : current?.url ? true : undefined,
+        }}/>
         {!allowed ? <p role="alert">Sign in with your named AVA account and call content access.</p>
-            : !ticket || current?.url === null ? <p role="alert">This recording link is unavailable or has expired. Ask for Listen again in your linked chat.</p>
+            : unavailable ? <p role="alert">This recording link is unavailable or has expired. Ask for Listen again in your linked chat.</p>
             : current?.url ? <audio className="w-full" aria-label="Call recording" controls src={current.url} />
             : <p role="status">Loading recording…</p>}
         <Link className="mt-6 inline-block underline" to="/history">Open Call History</Link>

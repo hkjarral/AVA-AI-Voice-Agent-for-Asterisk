@@ -1,4 +1,4 @@
-import { TextInput } from '@/components/ui';
+import { PageHeader, TextInput } from '@/components/ui';
 import { useState, useEffect, useCallback } from 'react';
 import { Book, ChevronDown, ChevronRight, ExternalLink, Search, X, ChevronLeft, Loader2 } from 'lucide-react';
 import { ConfigCard } from '../components/ui/ConfigCard';
@@ -128,12 +128,7 @@ const HelpPage = () => {
 
     return (
         <div className="max-w-6xl space-y-6">
-            <div>
-                <h1 className="text-3xl font-bold tracking-tight">Help & Documentation</h1>
-                <p className="text-muted-foreground mt-1">
-                    Browse documentation organized by category
-                </p>
-            </div>
+            <PageHeader title="Help" description="Browse documentation organized by category"/>
 
             {/* Search */}
             <div className="relative max-w-md">
