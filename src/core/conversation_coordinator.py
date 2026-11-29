@@ -8,6 +8,7 @@ engine can make gating decisions with a single source of truth.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Dict, Optional, Protocol, TYPE_CHECKING, Set
 
 import structlog
@@ -196,6 +197,7 @@ class ConversationCoordinator:
         if session.conversation_state == state:
             return
         session.conversation_state = state
+        session.conversation_state_at = time.time()
         await self._session_store.upsert_call(session)
         self._set_state_metric(call_id, state)
 
