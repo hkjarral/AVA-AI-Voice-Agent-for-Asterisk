@@ -8,6 +8,9 @@ import { parseAnsi } from '../../utils/ansi';
 import { describeApiError } from '../../utils/apiErrors';
 import { EmptyState } from '../../components/ui/EmptyState';
 import CallTroubleshootView from '../../components/logs/CallTroubleshootView';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { ChipGroup, type ChipOption } from '../../components/ui/PeriodChips';
+import { TabStrip } from '../../components/shell/TabStrip';
 
 type LogLevel = 'error' | 'warning' | 'info' | 'debug';
 type LogCategory = 'call' | 'provider' | 'audio' | 'transport' | 'vad' | 'tools' | 'config';
@@ -86,6 +89,27 @@ type FilterOptions = {
     contexts: string[];
     outcomes: string[];
 };
+
+const MODE_TABS = [
+    { id: 'troubleshoot', label: 'Troubleshoot' },
+    { id: 'raw', label: 'Raw' },
+] as const;
+
+const CONTAINER_OPTIONS: readonly ChipOption<string>[] = [
+    { value: 'ai_engine', label: 'AI Engine' },
+    { value: 'local_ai_server', label: 'Local AI Server' },
+    { value: 'admin_ui', label: 'Admin UI' },
+];
+
+const VIEW_OPTIONS: readonly ChipOption<TroubleshootView>[] = [
+    { value: 'overview', label: 'Overview' },
+    { value: 'issues', label: 'Issues' },
+    { value: 'provider', label: 'Provider' },
+    { value: 'media', label: 'Media' },
+    { value: 'vad', label: 'Barge-in / VAD' },
+    { value: 'tools', label: 'Tools' },
+    { value: 'all', label: 'All' },
+];
 
 // Back-compat: old URLs used `preset=important|audio|provider|transport|vad|tools|config`
 const mapLegacyPresetToView = (preset: string | null): TroubleshootView => {
@@ -572,115 +596,113 @@ const LogsPage = () => {
 
     return (
         <div className="space-y-6 h-[calc(100vh-140px)] flex flex-col">
-            <div className="flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">System Logs</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Raw container logs (quick level filter) and a call-centric Troubleshoot view.
-                    </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative">
-                        <button
-                            onClick={() => setShowExportMenu(open => !open)}
-                            className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md border border-input bg-background px-3 text-sm font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
-                            aria-expanded={showExportMenu}
-                        >
-                            <Download className="mr-2 h-4 w-4" /> Export <ChevronDown className="ml-2 h-3.5 w-3.5" />
-                        </button>
-                        {showExportMenu && (
-                            <div className="absolute right-0 z-30 mt-2 w-72 overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-lg">
-                                {mode === 'raw' && (
-                                    <button onClick={downloadCurrentView} className="w-full rounded px-3 py-2 text-left hover:bg-accent">
-                                        <span className="block text-sm font-medium">Download current view</span>
-                                        <span className="block text-xs text-muted-foreground">Only the visible container, levels and search results.</span>
+            <div className="flex-shrink-0 space-y-4">
+                <PageHeader
+                    title="Logs"
+                    readiness={{
+                        label: CONTAINER_OPTIONS.find(option => option.value === container)?.label ?? container,
+                        facts: [
+                            mode === 'raw' ? 'Raw' : 'Troubleshoot',
+                            autoRefresh ? 'Live' : 'Paused',
+                            mode === 'raw' ? `${allRawLines.length} lines` : `${events.length} events`,
+                        ],
+                    }}
+                    actions={<>
+                        <div className="relative">
+                            <button
+                                onClick={() => setShowExportMenu(open => !open)}
+                                className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md border border-input bg-background px-3 text-sm font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+                                aria-expanded={showExportMenu}
+                            >
+                                <Download className="mr-2 h-4 w-4" /> Export <ChevronDown className="ml-2 h-3.5 w-3.5" />
+                            </button>
+                            {showExportMenu && (
+                                <div className="absolute right-0 z-30 mt-2 w-72 overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-lg">
+                                    {mode === 'raw' && (
+                                        <button onClick={downloadCurrentView} className="w-full rounded px-3 py-2 text-left hover:bg-accent">
+                                            <span className="block text-sm font-medium">Download current view</span>
+                                            <span className="block text-xs text-muted-foreground">Only the visible container, levels and search results.</span>
+                                        </button>
+                                    )}
+                                    <button
+                                        onClick={() => {
+                                            setMode('troubleshoot');
+                                            setCallId('');
+                                            setShowCallFinder(true);
+                                            setAutoRefresh(false);
+                                            setShowExportMenu(false);
+                                            updateUrlParams({ mode: 'troubleshoot', call_id: '', since: '', until: '' });
+                                        }}
+                                        className="w-full rounded px-3 py-2 text-left hover:bg-accent"
+                                    >
+                                        <span className="block text-sm font-medium">Call support package…</span>
+                                        <span className="block text-xs text-muted-foreground">Choose one call and export correlated evidence.</span>
                                     </button>
-                                )}
-                                <button
-                                    onClick={() => {
-                                        setMode('troubleshoot');
-                                        setCallId('');
-                                        setShowCallFinder(true);
-                                        setAutoRefresh(false);
-                                        setShowExportMenu(false);
-                                        updateUrlParams({ mode: 'troubleshoot', call_id: '', since: '', until: '' });
-                                    }}
-                                    className="w-full rounded px-3 py-2 text-left hover:bg-accent"
-                                >
-                                    <span className="block text-sm font-medium">Call support package…</span>
-                                    <span className="block text-xs text-muted-foreground">Choose one call and export correlated evidence.</span>
-                                </button>
-                                <button
-                                    onClick={() => { setShowExportMenu(false); setShowSystemExport(true); }}
-                                    className="w-full rounded px-3 py-2 text-left hover:bg-accent"
-                                >
-                                    <span className="block text-sm font-medium">System diagnostics…</span>
-                                    <span className="block text-xs text-muted-foreground">Advanced, bounded export that may span multiple calls.</span>
-                                </button>
-                            </div>
-                        )}
+                                    <button
+                                        onClick={() => { setShowExportMenu(false); setShowSystemExport(true); }}
+                                        className="w-full rounded px-3 py-2 text-left hover:bg-accent"
+                                    >
+                                        <span className="block text-sm font-medium">System diagnostics…</span>
+                                        <span className="block text-xs text-muted-foreground">Advanced, bounded export that may span multiple calls.</span>
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+
+                        <button
+                            onClick={() => setAutoRefresh(!autoRefresh)}
+                            className={`inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-9 px-3 shadow-sm ${autoRefresh
+                                ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                                : 'border border-input bg-background hover:bg-accent hover:text-accent-foreground'
+                                }`}
+                            title={autoRefresh ? "Pause Auto-refresh" : "Resume Auto-refresh"}
+                        >
+                            {autoRefresh ? <Pause className="w-4 h-4 mr-2" /> : <Play className="w-4 h-4 mr-2" />}
+                            {autoRefresh ? 'Live' : 'Paused'}
+                        </button>
+
+                        <button
+                            onClick={() => {
+                                if (mode === 'troubleshoot') {
+                                    if (showCallFinder) fetchCalls();
+                                    else void runLogRequest(fetchEvents);
+                                } else {
+                                    void runLogRequest(fetchLogs);
+                                }
+                            }}
+                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3"
+                            aria-label="Refresh Now"
+                            title="Refresh Now"
+                            disabled={loading}
+                        >
+                            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                        </button>
+                    </>}
+                />
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                        <TabStrip
+                            tabs={MODE_TABS}
+                            label="Log view"
+                            param="mode"
+                            defaultId={mode}
+                            onSelect={id => setMode(id as LogsMode)}
+                        />
                     </div>
-
-                    <Select
-                        className="h-9 py-1 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    <ChipGroup
+                        label="Container"
                         value={container}
-                        onChange={e => {
-                            setContainer(e.target.value);
-                            updateUrlParams({ container: e.target.value });
+                        options={CONTAINER_OPTIONS}
+                        onChange={next => {
+                            setContainer(next);
+                            updateUrlParams({ container: next });
                         }}
-                    >
-                        <option value="ai_engine">AI Engine</option>
-                        <option value="local_ai_server">Local AI Server</option>
-                        <option value="admin_ui">Admin UI</option>
-                    </Select>
-
-                    <Select
-                        className="h-9 py-1 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                        value={mode}
-                        onChange={e => {
-                            const nextMode = e.target.value as LogsMode;
-                            setMode(nextMode);
-                            updateUrlParams({ mode: nextMode });
-                        }}
-                        title="Logs View"
-                    >
-                        <option value="troubleshoot">Troubleshoot</option>
-                        <option value="raw">Raw</option>
-                    </Select>
-
-                    <button
-                        onClick={() => setAutoRefresh(!autoRefresh)}
-                        className={`inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 h-9 px-3 shadow-sm ${autoRefresh
-                            ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-                            : 'border border-input bg-background hover:bg-accent hover:text-accent-foreground'
-                            }`}
-                        title={autoRefresh ? "Pause Auto-refresh" : "Resume Auto-refresh"}
-                    >
-                        {autoRefresh ? <Pause className="w-4 h-4 mr-2" /> : <Play className="w-4 h-4 mr-2" />}
-                        {autoRefresh ? 'Live' : 'Paused'}
-                    </button>
-
-                    <button
-                        onClick={() => {
-                            if (mode === 'troubleshoot') {
-                                if (showCallFinder) fetchCalls();
-                                else void runLogRequest(fetchEvents);
-                            } else {
-                                void runLogRequest(fetchLogs);
-                            }
-                        }}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3"
-                        aria-label="Refresh Now"
-                        title="Refresh Now"
-                        disabled={loading}
-                    >
-                        <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                    </button>
+                    />
                 </div>
             </div>
 
             {mode === 'raw' && (
-                <div className="flex flex-wrap items-center gap-3 border rounded-lg p-3 bg-background">
+                <div role="group" aria-label="Raw log filters" className="flex flex-shrink-0 flex-wrap items-center gap-3 rounded-xl border bg-card p-3">
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">Levels</span>
                         {(['error', 'warning', 'info', 'debug'] as LogLevel[]).map(lvl => (
@@ -893,26 +915,18 @@ const LogsPage = () => {
             )}
 
             {mode === 'troubleshoot' && !showCallFinder && (
-                <div className="flex flex-wrap items-center gap-2 border rounded-lg p-3 bg-background">
+                <div role="group" aria-label="Troubleshoot filters" className="flex flex-shrink-0 flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">View</span>
-                        <Select
-                            className="h-8 px-2 py-1 text-xs"
+                        <ChipGroup
+                            label="Troubleshoot view"
                             value={view}
-                            onChange={e => {
-                                const nextView = e.target.value as TroubleshootView;
+                            options={VIEW_OPTIONS}
+                            onChange={nextView => {
                                 setView(nextView);
                                 updateUrlParams({ view: nextView });
                             }}
-                        >
-                            <option value="overview">Overview</option>
-                            <option value="issues">Issues</option>
-                            <option value="provider">Provider</option>
-                            <option value="media">Media</option>
-                            <option value="vad">Barge-in / VAD</option>
-                            <option value="tools">Tools</option>
-                            <option value="all">All</option>
-                        </Select>
+                        />
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -1055,7 +1069,9 @@ const LogsPage = () => {
             <div
                 ref={scrollRef}
                 onScroll={recomputePinned}
-                className="flex-1 min-h-0 border rounded-lg bg-[#09090b] text-gray-300 font-mono text-xs p-4 overflow-auto shadow-inner relative"
+                role="region"
+                aria-label="Log output"
+                className="relative min-h-0 w-full flex-1 overflow-auto rounded-xl border bg-[#09090b] p-4 font-mono text-xs text-gray-300 shadow-inner"
             >
                 <div className="absolute top-2 right-2 opacity-50 pointer-events-none">
                     <Terminal className="w-6 h-6" />
