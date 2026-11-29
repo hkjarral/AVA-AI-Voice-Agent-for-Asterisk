@@ -115,3 +115,45 @@ def test_list_tolerates_unreadable_edit_store(store, document, monkeypatch):
     app.include_router(config.router, prefix='/api/config')
     body = TestClient(app).get('/api/config/pipelines').json()
     assert body == {'pipelines': [{'name': 'tour', 'updated_at': None}, {'name': 'desk', 'updated_at': None}]}
+
+
+def test_migrations_41_and_42_rerun_without_losing_rows(store):
+    from services import accounts
+    pipeline_edits, path = store
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT 1 FROM schema_migrations WHERE version=42').fetchone()
+        assert [r[1] for r in db.execute('PRAGMA table_info(bot_exchange_daily)')] == \
+            ['installation_binding', 'day', 'delivered']
+        assert [r[1] for r in db.execute('PRAGMA table_info(bot_exchange_daily)') if r[5]] == ['installation_binding', 'day']
+        db.execute("INSERT INTO pipeline_edits VALUES('tour','2026-11-25T09:30:00+00:00')")
+        db.execute("INSERT INTO bot_exchange_daily VALUES('fixture-binding','2026-11-28',2)")
+        db.execute('PRAGMA user_version=40')
+    accounts.AccountStore(path)
+    accounts.AccountStore(path)
+    with sqlite3.connect(path) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] >= 42
+        assert db.execute('SELECT count(*) FROM schema_migrations WHERE version IN (41,42)').fetchone()[0] == 2
+        assert db.execute('SELECT delivered FROM bot_exchange_daily').fetchall() == [(2,)]
+    assert pipeline_edits.read() == {'tour': '2026-11-25T09:30:00+00:00'}
+
+
+def test_pipeline_audio_reset_stamps_the_pipeline(store, document, monkeypatch):
+    pipeline_edits, _ = store
+    current, _ = document
+    current['pipelines']['tour']['options'] = {'stt': {'sample_rate': 48000, 'language': 'en'}}
+
+    async def persist(merged, *, trusted_profile_reset=None):
+        return {'status': 'success'}
+    monkeypatch.setattr(config, '_persist_audio_reset', persist)
+    app = FastAPI()
+    app.include_router(config.router, prefix='/api/config')
+    assert TestClient(app).post('/api/config/pipelines/tour/audio/reset').status_code == 200
+    assert pipeline_edits.read() == {'tour': '2026-11-25T09:30:00+00:00'}
+
+
+def test_pipeline_audio_reset_without_overrides_records_nothing(store, document):
+    pipeline_edits, _ = store
+    app = FastAPI()
+    app.include_router(config.router, prefix='/api/config')
+    assert TestClient(app).post('/api/config/pipelines/tour/audio/reset').status_code == 200
+    assert pipeline_edits.read() == {}

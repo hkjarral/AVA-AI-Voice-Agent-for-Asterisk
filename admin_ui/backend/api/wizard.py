@@ -3503,6 +3503,8 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
             from services.config_actor import current_actor
             from services.config_writers import write_yaml
             write_yaml(local_content, path=LOCAL_CONFIG_PATH, actor=current_actor(), summary="Setup saved")
+            from api.config import record_pipeline_edits
+            record_pipeline_edits(pre_edit_config.get("pipelines"), yaml_config)
 
         # Seed only a genuinely empty, non-legacy install. This is independent of
         # YAML write success; pending Contexts remain reserved for the engine's
