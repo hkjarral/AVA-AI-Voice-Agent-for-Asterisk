@@ -3,9 +3,15 @@ import MyChatPanel from '../../components/account/MyChatPanel';
 import { Select, TextInput, Toggle } from '@/components/ui';
 import axios from 'axios';
 import {newRequestId} from '../../utils/newRequestId';
-import ApiTokensCard from './ApiTokensCard';
+import ApiTokensCard, {tokenStatus, useApiTokens} from './ApiTokensCard';
 import {useEffect, useRef, useState, type FormEvent} from 'react';
-import {Plus, Users} from 'lucide-react';
+import {useSearchParams} from 'react-router-dom';
+import {Plus} from 'lucide-react';
+import {DataTable} from '../../components/ui/DataTable';
+import {PageHeader} from '../../components/ui/PageHeader';
+import {StatusBadge} from '../../components/ui/StatusBadge';
+import {Figure, SummaryCard} from '../../components/ui/SummaryCard';
+import {TabStrip} from '../../components/shell/TabStrip';
 
 type Role = 'admin' | 'viewer';
 type Account = {
@@ -22,7 +28,7 @@ const labels: Record<string,string> = {
 const button = 'inline-flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50';
 const primary = 'inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50';
 const field = 'mt-1 block w-full rounded-md border border-input bg-background px-3 py-2';
-const cell = 'px-4 py-3 align-top';
+const count = (n:number, one:string, many=one+'s') => `${n} ${n===1?one:many}`;
 
 function mutationHeaders(user:Account, requestId:string) {
     return {headers:{'Idempotency-Key':requestId,...(user.edit_version?{'If-Match':'"'+user.edit_version+'"'}:{})}};
@@ -142,33 +148,56 @@ export default function UsersPage({named}:{named?:boolean} = {}) {
         });
     }
     function edit(next:Editor){setError('');setEditor(next);}
-    return <main className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="flex items-center gap-2 text-2xl font-semibold"><Users aria-hidden="true" className="size-6"/>Users &amp; Roles</h1>
-            {directory && <button className={primary} disabled={busy} onClick={()=>edit({mode:'create'})}><Plus aria-hidden="true" className="size-4"/>Add user</button>}
-        </div>
+    const tokens=useApiTokens();
+    const [linkedChats,setLinkedChats]=useState<number|null>(null);
+    const [params]=useSearchParams();
+    const showChat=named===true;
+    const tabs=[{id:'users',label:'Users'},{id:'tokens',label:'API tokens'},...(showChat?[{id:'chat',label:'My chat'}]:[])];
+    const tab=tabs.find(item=>item.id===params.get('tab'))?.id ?? 'users';
+    const users=directory?.users ?? [];
+    const enabledUsers=users.filter(user=>!user.disabled).length;
+    const administrators=users.filter(user=>user.role==='admin').length;
+    const statuses=(tokens.data?.tokens ?? []).map(tokenStatus);
+    const activeTokens=statuses.filter(status=>status==='active').length;
+    const facts=[count(administrators,'administrator'),...(tokens.data?[count(activeTokens,'API token')+' active']:[])];
+    return <main className="space-y-6">
+        <PageHeader title="Users & Roles"
+            readiness={directory?{label:count(users.length,'user'),facts}:undefined}
+            actions={directory && <button className={primary} disabled={busy} onClick={()=>edit({mode:'create'})}><Plus aria-hidden="true" className="size-4"/>Add user</button>}/>
         {error && <div role="alert" className="rounded-md border border-destructive/50 p-3 text-sm">{error}
             {!directory && <button className={button} onClick={()=>setReload(n=>n+1)}>Retry</button>}</div>}
         {!directory && !error && <p role="status">Loading users…</p>}
-        {editor && directory && <UserEditor key={editor.mode+(editor.mode==='create'?'':editor.user.id)}
-            editor={editor} directory={directory} busy={busy} onSave={save} onCancel={()=>setEditor(null)}/>}
-        {directory && <div className="overflow-x-auto rounded-lg border bg-card"><table className="w-full text-left text-sm" aria-label="Users and roles">
-            <thead className="border-b bg-muted/50 text-muted-foreground"><tr>{['User','Role','Capabilities','Status','Actions'].map(label=>
-                <th scope="col" key={label} className={cell}>{label}</th>)}</tr></thead>
-            <tbody>{directory.users.map(user=><tr key={user.id} className="border-b last:border-0">
-                <th scope="row" className={cell}>{user.username}{user.is_recovery && <p className="mt-1 max-w-64 font-normal text-muted-foreground">
-                    Host-managed recovery account. It cannot link to chat or place calls.</p>}</th>
-                <td className={cell}>{user.role==='admin'?'Administrator':'Viewer'}</td>
-                <td className={cell}><ul>{user.capabilities.map(cap=><li key={cap}>{labels[cap] ?? cap}</li>)}</ul></td>
-                <td className={cell}>{user.disabled?'Disabled':'Enabled'}</td>
-                <td className={cell}>{!user.is_recovery && <div className="flex flex-wrap gap-2">
-                    <button className={button} disabled={busy} onClick={()=>edit({mode:'access',user})}>Edit access</button>
-                    <button className={button} disabled={busy} onClick={()=>edit({mode:'password',user})}>Reset password</button>
-                    <button className={button} disabled={busy} onClick={()=>toggleDisabled(user)}>{user.disabled?'Enable':'Disable'}</button>
-                </div>}</td>
-            </tr>)}</tbody>
-        </table></div>}
-        {named !== undefined && <MyChatPanel named={named}/>}
-        <ApiTokensCard/>
+        {directory && <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <SummaryCard title="Users"><div className="mt-3 flex gap-6">
+                <Figure value={enabledUsers} caption="Enabled"/><Figure value={users.length-enabledUsers} caption="Disabled"/></div></SummaryCard>
+            <SummaryCard title="Administrators" footnote={count(users.length-administrators,'viewer')}>
+                <Figure className="mt-3" value={administrators} caption={administrators===1?'Administrator account':'Administrator accounts'}/></SummaryCard>
+            <SummaryCard title="API tokens"><div className="mt-3 flex gap-6">
+                <Figure value={tokens.data?activeTokens:'–'} caption="Active"/>
+                <Figure value={tokens.data?statuses.filter(status=>status==='revoked'||status==='expired').length:'–'} caption="Revoked or expired"/></div></SummaryCard>
+            {showChat && <SummaryCard title="My chat" footnote={linkedChats?count(linkedChats,'linked chat'):undefined}><div className="mt-3">
+                {linkedChats===null?<StatusBadge to="/users?tab=chat">Checking</StatusBadge>
+                    :<StatusBadge tone={linkedChats?'completed':'neutral'} to="/users?tab=chat">{linkedChats?'Linked':'Not linked'}</StatusBadge>}</div></SummaryCard>}
+        </div>}
+        <TabStrip tabs={tabs} label="Users and roles sections" defaultId="users"/>
+        {tab==='users' && <div role="tabpanel" aria-label="Users" className="space-y-5">
+            {editor && directory && <UserEditor key={editor.mode+(editor.mode==='create'?'':editor.user.id)}
+                editor={editor} directory={directory} busy={busy} onSave={save} onCancel={()=>setEditor(null)}/>}
+            {directory && <div className="rounded-xl border bg-card"><DataTable caption="Users and roles" rows={users} rowKey={user=>user.id}
+                empty="No users yet." columns={[
+                    {key:'user',header:'User',render:user=><><span className="font-medium">{user.username}</span>{user.is_recovery && <p className="mt-1 max-w-64 text-muted-foreground">
+                        Host-managed recovery account. It cannot link to chat or place calls.</p>}</>},
+                    {key:'role',header:'Role',render:user=>user.role==='admin'?'Administrator':'Viewer'},
+                    {key:'capabilities',header:'Capabilities',render:user=><ul className="space-y-0.5 text-xs">{user.capabilities.map(cap=><li key={cap}>{labels[cap] ?? cap}</li>)}</ul>},
+                    {key:'status',header:'Status',render:user=><StatusBadge tone={user.disabled?'neutral':'completed'}>{user.disabled?'Disabled':'Enabled'}</StatusBadge>},
+                    {key:'actions',header:'Actions',render:user=>!user.is_recovery && <div className="flex flex-wrap gap-2">
+                        <button className={button} disabled={busy} onClick={()=>edit({mode:'access',user})}>Edit access</button>
+                        <button className={button} disabled={busy} onClick={()=>edit({mode:'password',user})}>Reset password</button>
+                        <button className={button} disabled={busy} onClick={()=>toggleDisabled(user)}>{user.disabled?'Enable':'Disable'}</button>
+                    </div>},
+                ]}/></div>}
+        </div>}
+        {tab==='tokens' && <div role="tabpanel" aria-label="API tokens"><ApiTokensCard store={tokens}/></div>}
+        {showChat && <div role="tabpanel" aria-label="My chat" hidden={tab!=='chat'}><MyChatPanel named onLinkedCount={setLinkedChats}/></div>}
     </main>;
 }

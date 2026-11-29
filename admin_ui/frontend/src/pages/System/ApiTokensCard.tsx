@@ -13,9 +13,31 @@ const scopeLabels:Record<string,string>={'calls.read':'Read call history','calls
 const action='inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50';
 const input='mt-1 block w-full rounded-md border border-input bg-background px-3 py-2';
 
-export default function ApiTokensCard(){
+/** Token status as shown in the list; Active excludes revoked, expired and suspended tokens. */
+export function tokenStatus(t:Token):'revoked'|'expired'|'suspended'|'active'{
+    return t.revoked_at?'revoked':t.expires_at&&Date.parse(t.expires_at)<=Date.now()?'expired':t.suspended_reason?'suspended':'active';
+}
+
+/** Loads the caller's API tokens once; pass the result to `ApiTokensCard` to share it with page summaries. */
+export function useApiTokens(enabled=true){
     const [data,setData]=useState<TokenList|null>(null);
+    const [error,setError]=useState('');
     const [attempt,setAttempt]=useState(0);
+    useEffect(()=>{
+        if(!enabled) return;
+        const controller=new AbortController();
+        axios.get<TokenList>('/api/users/tokens',{signal:controller.signal}).then(response=>{
+            if(!controller.signal.aborted) setData(response.data);
+        }).catch(()=>{if(!controller.signal.aborted) setError('The token list could not be loaded.');});
+        return ()=>controller.abort();
+    },[attempt,enabled]);
+    return {data,setData,error,setError,reload:()=>setAttempt(n=>n+1)};
+}
+export type ApiTokenStore=ReturnType<typeof useApiTokens>;
+
+export default function ApiTokensCard({store}:{store?:ApiTokenStore}={}){
+    const own=useApiTokens(!store);
+    const {data,setData,reload}=store??own;
     const [requestId,setRequestId]=useState<string|null>(null);
     const [name,setName]=useState('');
     const [scopes,setScopes]=useState<string[]>([]);
@@ -23,14 +45,8 @@ export default function ApiTokensCard(){
     const [revealed,setRevealed]=useState('');
     const [copied,setCopied]=useState(false);
     const [busy,setBusy]=useState(false);
-    const [error,setError]=useState('');
-    useEffect(()=>{
-        const controller=new AbortController();
-        axios.get<TokenList>('/api/users/tokens',{signal:controller.signal}).then(response=>{
-            if(!controller.signal.aborted) setData(response.data);
-        }).catch(()=>{if(!controller.signal.aborted) setError('The token list could not be loaded.');});
-        return ()=>controller.abort();
-    },[attempt]);
+    const [actionError,setError]=useState('');
+    const error=actionError||(store??own).error;
     function open(){
         setName('');setScopes([]);setExpiry('');setError('');setRevealed('');setCopied(false);setRequestId(newRequestId());
     }
@@ -46,7 +62,7 @@ export default function ApiTokensCard(){
             setRevealed(token);setRequestId(null);
         }catch(e){
             if(axios.isAxiosError?.(e)&&e.response?.status===409){
-                setRequestId(null);setAttempt(n=>n+1);
+                setRequestId(null);reload();
                 setError('This token was already issued. Revoke it and create another if you did not receive it.');
             }else setError('The token could not be issued. Check its scopes and expiry, then retry.');
         }finally{setBusy(false);}
@@ -68,7 +84,7 @@ export default function ApiTokensCard(){
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">API tokens</h2>
             {data && !requestId && <button className={action} disabled={busy} onClick={open}>Create token</button>}</div>
         <McpAccessControl/>
-        {error && <p role="alert" className="text-destructive">{error} {!data&&<button className={action} onClick={()=>{setError('');setAttempt(n=>n+1);}}>Retry</button>}</p>}
+        {error && <p role="alert" className="text-destructive">{error} {!data&&<button className={action} onClick={()=>{setError('');(store??own).setError('');reload();}}>Retry</button>}</p>}
         {!data&&!error && <p role="status">Loading tokens…</p>}
         {requestId&&data&&<form aria-label="Create API token" className="max-w-xl space-y-3" onSubmit={issue}>
             <fieldset disabled={busy} className="space-y-3"><div  className="flex items-center gap-1"><label className="block">Token name
@@ -94,7 +110,7 @@ export default function ApiTokensCard(){
                     <th scope="row" className="p-2">{t.name}</th><td className="p-2">{t.scopes.map(s=>scopeLabels[s]??s).join(', ')}</td>
                     <td className="p-2">{t.expires_at?<time dateTime={t.expires_at}>{new Date(t.expires_at).toLocaleString()}</time>:'No expiry'}</td>
                     <td className="p-2">{t.last_used_at?<time dateTime={t.last_used_at}>{new Date(t.last_used_at).toLocaleString()}</time>:'Never'}</td>
-                    <td className="p-2">{t.revoked_at?'Revoked':t.expires_at&&Date.parse(t.expires_at)<=Date.now()?'Expired':t.suspended_reason?'Suspended: '+t.suspended_reason:'Active'}</td>
+                    <td className="p-2">{{revoked:'Revoked',expired:'Expired',suspended:'Suspended: '+t.suspended_reason,active:'Active'}[tokenStatus(t)]}</td>
                     <td className="p-2">{!t.revoked_at&&<button className={action} disabled={busy} onClick={()=>revoke(t.id)}>Revoke</button>}</td>
                 </tr>)}</tbody>
             </table></div>)}

@@ -8,8 +8,9 @@ import '@testing-library/jest-dom/vitest';
 import { SIDEBAR_COLLAPSED_KEY } from '../../hooks/useSidebarCollapsed';
 
 // Sidebar reads the auth context; stub it so the component renders in isolation.
+const auth = vi.hoisted(() => ({ user: { username: 'admin', role: 'admin' } as { username: string; role: string; is_recovery?: boolean }, isAdmin: true }));
 vi.mock('../../auth/AuthContext', () => ({
-    useAuth: () => ({ user: { username: 'admin', role:'admin' }, isAdmin:true, capabilities:['calls.read','config.read','calls.content'], logout: vi.fn() }),
+    useAuth: () => ({ user: auth.user, isAdmin: auth.isAdmin, capabilities:['calls.read','config.read','calls.content'], logout: vi.fn() }),
 }));
 
 import Sidebar from './Sidebar';
@@ -25,6 +26,23 @@ const renderSidebar = () =>
 
 beforeEach(() => {
     localStorage.clear();
+    auth.user = { username: 'admin', role: 'admin' };
+    auth.isAdmin = true;
+});
+
+describe('Sidebar — My chat link', () => {
+    it('opens the My chat tab of Users & Roles for a named administrator', () => {
+        auth.user = { username: 'dana', role: 'admin', is_recovery: false };
+        renderSidebar();
+        expect(screen.getByRole('link', { name: 'My chat' })).toHaveAttribute('href', '/users?tab=chat');
+    });
+
+    it('keeps the standalone My chat page for a named viewer', () => {
+        auth.user = { username: 'lee', role: 'viewer', is_recovery: false };
+        auth.isAdmin = false;
+        renderSidebar();
+        expect(screen.getByRole('link', { name: 'My chat' })).toHaveAttribute('href', '/my-chat');
+    });
 });
 
 /**

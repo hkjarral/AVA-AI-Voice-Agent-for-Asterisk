@@ -98,7 +98,9 @@ function CompletedCallGuide({capabilities,links,readiness,uncertain}: {
     </section>;
 }
 
-export default function MyChatPanel({ named, telegramOnly = false, capabilities }: { named: boolean; telegramOnly?: boolean; capabilities?:readonly string[] }) {
+export default function MyChatPanel({ named, telegramOnly = false, capabilities, onLinkedCount }: { named: boolean; telegramOnly?: boolean; capabilities?:readonly string[];
+    /** Reports how many chats are linked (null until confirmed), for page summaries. */
+    onLinkedCount?: (count: number | null) => void }) {
     const [channel, setChannel] = useState<Channel>('telegram');
     const [links, setLinks] = useState<Link[] | null>(null);
     const [readiness, setReadiness] = useState<Readiness>({});
@@ -172,6 +174,7 @@ export default function MyChatPanel({ named, telegramOnly = false, capabilities 
         };
     }, [named, channel, revision, code?.expected_link_id]);
     useEffect(() => () => mutation.current?.abort(), []);
+    useEffect(() => { onLinkedCount?.(links ? links.length : null); }, [links, onLinkedCount]);
     useEffect(() => {
         if (!code) return;
         const timer = window.setTimeout(

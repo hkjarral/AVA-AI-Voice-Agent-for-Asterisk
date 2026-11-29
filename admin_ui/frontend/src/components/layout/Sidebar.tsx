@@ -196,7 +196,7 @@ const Sidebar = ({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?
                 })}
             </nav>
             <div className="p-4 border-t border-border/50">
-                {user?.is_recovery === false && <NavLink to="/my-chat" title="My chat" aria-label="My chat"
+                {user?.is_recovery === false && <NavLink to={access.isAdmin ? '/users?tab=chat' : '/my-chat'} title="My chat" aria-label="My chat"
                     className="mb-2 flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-accent">
                     <MessageCircle className="h-4 w-4" />{!collapsed && 'My chat'}
                 </NavLink>}
