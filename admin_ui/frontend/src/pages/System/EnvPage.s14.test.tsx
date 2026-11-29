@@ -79,7 +79,7 @@ it('scrolls with section chips per tab, without a help glyph', async () => {
     mount();
     const chips = await screen.findByRole('navigation', { name: 'Form sections' });
     expect(within(chips).getAllByRole('button').map(b => b.textContent)).toEqual(['Asterisk', 'Keys', 'Credentials', 'Email', 'Health', 'Network', 'Local AI', 'Logging', 'Diagnostics']);
-    expect(screen.queryAllByRole('button', { name: / help$/ })).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Section links help' })).toBeNull();
     fireEvent.click(within(chips).getByRole('button', { name: 'Email' }));
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
     expect(document.getElementById('env-email')).toBeInTheDocument();

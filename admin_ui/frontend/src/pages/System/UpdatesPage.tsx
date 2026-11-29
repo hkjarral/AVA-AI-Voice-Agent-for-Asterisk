@@ -1092,10 +1092,10 @@ const UpdatesPage = () => {
           </p>
           <div role="radiogroup" aria-label="Update target" className="divide-y divide-border rounded-lg border border-border text-sm">
             {([
-              ['stable', 'Stable (latest release tag)', status?.remote?.latest_tag || 'unknown until checked'],
-              ['main', 'Main (hotfixes)', 'main'],
-              ['advanced', 'Advanced (pick a branch)', 'custom'],
-            ] as const).map(([mode, label, caption]) => <label key={mode} className="flex cursor-pointer items-center gap-3 px-3 py-2.5">
+              ['stable', 'Stable (latest release tag)', status?.remote?.latest_tag || 'unknown until checked', 'The newest published release. Recommended for most servers.'],
+              ['main', 'Main (hotfixes)', 'main', 'Fixes merged since the last release. Newer and less tested.'],
+              ['advanced', 'Advanced (pick a branch)', 'custom', 'Any branch, for testing a specific change. Pick it below.'],
+            ] as const).map(([mode, label, caption, help]) => <label key={mode} className="flex cursor-pointer items-center gap-3 px-3 py-2.5">
               <TextInput
                 type="radio"
                 name="aava-update-target"
@@ -1107,7 +1107,7 @@ const UpdatesPage = () => {
                 className="rounded border-border"
               />
               <span className="min-w-0">
-                <span className="block font-medium">{label}</span>
+                <span className="flex items-center gap-1 font-medium">{label}<HelpTooltip content={help} ariaLabel={`${label} help`} /></span>
                 <span className="block font-mono text-xs text-muted-foreground">{caption}</span>
               </span>
             </label>)}
@@ -1147,12 +1147,12 @@ const UpdatesPage = () => {
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
-              <span className="min-w-0"><span className="block text-sm font-medium">Update UI too</span><span className="block text-xs text-muted-foreground">Allow admin_ui rebuild/restart</span></span>
-              <Toggle aria-label="Update UI too" checked={includeUI} onChange={(e) => setIncludeUI(e.target.checked)}/>
+              <Toggle className="order-last" aria-label="Update UI too" checked={includeUI} onChange={(e) => setIncludeUI(e.target.checked)}/>
+              <span className="min-w-0"><span className="flex items-center gap-1 text-sm font-medium">Update UI too<HelpTooltip content="Also rebuild and restart the Admin UI. This page reloads when it is back." ariaLabel="Update UI help" /></span><span className="block text-xs text-muted-foreground">Allow admin_ui rebuild/restart</span></span>
             </label>
             <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
-              <span className="min-w-0"><span className="block text-sm font-medium">Update agent CLI too</span><span className="block text-xs text-muted-foreground">Best-effort</span></span>
-              <Toggle aria-label="Update agent CLI too" checked={updateCliHost} onChange={(e) => setUpdateCliHost(e.target.checked)}/>
+              <Toggle className="order-last" aria-label="Update agent CLI too" checked={updateCliHost} onChange={(e) => setUpdateCliHost(e.target.checked)}/>
+              <span className="min-w-0"><span className="flex items-center gap-1 text-sm font-medium">Update agent CLI too<HelpTooltip content="Also update the agent command-line tool on the server. If it fails, the update still continues." ariaLabel="Update agent CLI help" /></span><span className="block text-xs text-muted-foreground">Best-effort</span></span>
             </label>
             {updateCliHost && (
               <div>
@@ -1257,7 +1257,7 @@ const UpdatesPage = () => {
                         className="mt-0.5 rounded border-border"
                       />
                       <span>
-                        <span className="font-medium">Retain local changes</span>
+                        <span className="font-medium">Retain local changes</span> <HelpTooltip content="Keep your edits to AVA's code and reapply them after the update." ariaLabel="Retain local changes help" />
                         <span className="block text-muted-foreground">Stash and reapply tracked edits after the update. This can still conflict if the release changed the same code.</span>
                       </span>
                     </label>
@@ -1270,7 +1270,7 @@ const UpdatesPage = () => {
                         className="mt-0.5 rounded border-border"
                       />
                       <span>
-                        <span className="font-medium">Overwrite local code changes</span>
+                        <span className="font-medium">Overwrite local code changes</span> <HelpTooltip content="Replace your code edits with the release. Your configuration is restored from the backup." ariaLabel="Overwrite local changes help" />
                         <span className="block text-muted-foreground">Discard tracked source-code edits and restore operator config from the pre-update backup.</span>
                       </span>
                     </label>
@@ -1283,7 +1283,7 @@ const UpdatesPage = () => {
                         className="mt-0.5 rounded border-border"
                       />
                       <span>
-                        <span className="font-medium">Abort update</span>
+                        <span className="font-medium">Abort update</span> <HelpTooltip content="Stop before anything changes so the edits can be reviewed by hand." ariaLabel="Abort update help" />
                         <span className="block text-muted-foreground">Stop before changing the checkout so the local edits can be reviewed manually.</span>
                       </span>
                     </label>

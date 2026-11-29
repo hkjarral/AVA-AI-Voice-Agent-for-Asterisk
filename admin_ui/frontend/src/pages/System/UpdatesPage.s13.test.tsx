@@ -73,10 +73,10 @@ it('shows not-checked cards, header facts and the Check & target tab by default'
     expect(screen.queryByRole('region', { name: 'Proceed' })).toBeNull();
 });
 
-it('has no help glyphs on cards, target options or toggle cards (R3)', async () => {
+it('has no help glyphs on the summary cards and keeps target captions (R3)', async () => {
     mount();
     await screen.findByText('Running unknown version');
-    expect(screen.queryAllByRole('button', { name: / help$|^About / })).toEqual([]);
+    for (const name of ['Running', 'Available', 'Last job', 'Rollback point']) expect(within(card(name)).queryAllByRole('button', { name: / help$|^About / })).toEqual([]);
     expect(screen.getByText('unknown until checked')).toBeVisible();
     expect(screen.getByText('Allow admin_ui rebuild/restart')).toBeVisible();
     expect(screen.getByText('Best-effort')).toBeVisible();

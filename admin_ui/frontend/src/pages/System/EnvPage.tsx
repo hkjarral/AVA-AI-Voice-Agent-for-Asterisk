@@ -8,6 +8,7 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import {PageHeader} from '../../components/ui/PageHeader';
 import {SaveBar} from '../../components/ui/SaveBar';
 import {Button} from '../../components/ui/Button';
+import HelpTooltip from '../../components/ui/HelpTooltip';
 import {StatusBadge} from '../../components/ui/StatusBadge';
 import {useSettingsForm, type SaveResult} from '../../hooks/useSettingsForm';
 import {settingsSaveResult, type SettingsResponse} from '../../hooks/settingsSaveResult';
@@ -93,8 +94,10 @@ const blankDraft = (): Draft => ({values:{}, secrets:{}});
 // Read-only value owned by another page: greyed input with a "Managed on X" link beneath.
 function ManagedField({ label, value, to, place }: { label: string; value: string; to: string; place: string }) {
     return <div className="space-y-1">
-        <label className="text-sm font-medium">{label}
-            <input readOnly value={value} className="mt-1 block w-full cursor-not-allowed rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-muted-foreground"/>
+        {/* The input comes first in the DOM so the label names it, not the help button. */}
+        <label className="flex flex-col gap-1 text-sm font-medium">
+            <input readOnly value={value} className="order-last block w-full cursor-not-allowed rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-muted-foreground"/>
+            <span className="flex items-center gap-1">{label}<HelpTooltip content={`Read-only here. Change it on the ${place} page.`} ariaLabel={`${label} help`} /></span>
         </label>
         <Link to={to} aria-label={`${label} — Managed on ${place}`} className="text-xs text-muted-foreground hover:underline">{`Managed on ${place}`}</Link>
     </div>;
@@ -907,14 +910,14 @@ const EnvironmentEditor = () => {
                         />
                         {env['ASTERISK_ARI_WEBSOCKET_SCHEME'] === 'wss' && (
                             <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-border px-3 py-2.5">
-                                <span className="min-w-0">
-                                    <span className="block text-sm font-medium">Verify SSL certificate</span>
-                                    <span className="block text-xs text-muted-foreground">Turn off for self-signed certificates or IP/hostname mismatches</span>
-                                </span>
-                                <Toggle
+                                <Toggle className="order-last"
                                     checked={env['ASTERISK_ARI_SSL_VERIFY'] !== 'false'}
                                     onChange={(e) => updateEnv('ASTERISK_ARI_SSL_VERIFY', e.target.checked ? 'true' : 'false')}
                                 />
+                                <span className="min-w-0">
+                                    <span className="flex items-center gap-1 text-sm font-medium">Verify SSL certificate<HelpTooltip content="Check the Asterisk server's certificate. Turn off only for self-signed certificates on a trusted network." ariaLabel="Verify SSL certificate help" /></span>
+                                    <span className="block text-xs text-muted-foreground">Turn off for self-signed certificates or IP/hostname mismatches</span>
+                                </span>
                             </label>
                         )}
                         <FormInput
