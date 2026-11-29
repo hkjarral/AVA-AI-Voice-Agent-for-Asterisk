@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { type AxiosError, type AxiosRequestConfig } from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import UpdatesPage from './UpdatesPage';
+import { getActivity } from '../../components/ui/notify';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
 vi.mock('axios');
@@ -460,7 +461,11 @@ describe('updater action and job lifecycle', () => {
     expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
     expect((onCheck(), screen.getByRole('button', { name: 'Update running…' }))).toBeDisabled();
     for (let i = 0; i < 9; i++) await tick();
-    await screen.findByText('Update job not found (may be stale or pruned).');
+    const missing = await screen.findByText('Update job not found (may be stale or pruned).');
+    // A run result is a recorded toast; nothing is inserted above the tabs.
+    expect(missing.closest('[role="alert"]')).toHaveAttribute('aria-live', 'assertive');
+    expect(screen.getByRole('tablist').parentElement).not.toHaveTextContent('Update job not found');
+    expect(getActivity().entries[0]?.message).toBe('Update job not found (may be stale or pruned).');
     expect(localStorage.getItem('aava_update_job_id')).toBeNull();
     expect(proceed()).toBeEnabled();
   });

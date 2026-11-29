@@ -9,6 +9,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/ui/PageHeader';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { Button } from '../../components/ui/Button';
+import { notify } from '../../components/ui/notify';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { Figure, SummaryCard } from '../../components/ui/SummaryCard';
 import { formatDateHuman } from '../../utils/formatDate';
@@ -180,6 +181,7 @@ const UpdatesPage = () => {
   const [status, setStatus] = useState<UpdatesStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  useEffect(() => { if (statusError) notify('error', statusError); }, [statusError]);
 
   const [branches, setBranches] = useState<string[]>([]);
   const [branchesError, setBranchesError] = useState<string | null>(null);
@@ -212,6 +214,9 @@ const UpdatesPage = () => {
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [submissionOwnershipRefusal, setSubmissionOwnershipRefusal] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  // Run and recovery results are long-running results: toast plus the bell's recent activity.
+  useEffect(() => { if (runError) notify('error', runError, { record: true }); }, [runError]);
+  useEffect(() => { if (recoveryNotice) notify('info', recoveryNotice, { record: true }); }, [recoveryNotice]);
   const [localChangesPolicy, setLocalChangesPolicy] = useState<'retain' | 'overwrite' | 'abort' | ''>('');
   const [updaterImageStatus, setUpdaterImageStatus] = useState<UpdaterImageStatus | null>(null);
 
@@ -1048,7 +1053,7 @@ const UpdatesPage = () => {
           </div>
         </section>}
 
-      {(submissionError || runError || recoveryNotice) && <div className="space-y-2">
+      {submissionError && <div className="space-y-2">
           {submissionError && <div role="alert" className="text-sm text-destructive">
             {submissionOwnershipRefusal ? <div className="space-y-2">
               {!planOwnershipRefusal && <OwnershipRecoveryNotice />}
@@ -1058,15 +1063,12 @@ const UpdatesPage = () => {
               </details>
             </div> : submissionError}
           </div>}
-          {runError && <div className="text-sm text-destructive">{runError}</div>}
-          {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
       </div>}
 
       <TabStrip tabs={UPDATE_TABS} label="Updates sections" />
 
       {pageTab === 'check' && <div className="space-y-6">
-        {(statusError || branchesError || status?.error || status?.changelog_latest || updaterImageVisible) && <section aria-label="Update status" className="space-y-2 rounded-lg border bg-card p-5">
-          {statusError && <div className="text-sm text-destructive">{statusError}</div>}
+        {(branchesError || status?.error || status?.changelog_latest || updaterImageVisible) && <section aria-label="Update status" className="space-y-2 rounded-lg border bg-card p-5">
           {branchesError && <div className="text-sm text-muted-foreground">{branchesError}</div>}
           {status && status.error && <div className="text-sm text-muted-foreground">{status.error}</div>}
           {renderUpdaterImageStatus('status')}
