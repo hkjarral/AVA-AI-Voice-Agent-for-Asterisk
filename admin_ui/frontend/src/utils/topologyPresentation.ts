@@ -8,6 +8,26 @@ export function providerDisplayName(name:string,kind?:string|null) {
     const words=name.replace(/[_-]+/g,' ').trim();
     return words ? words[0].toUpperCase()+words.slice(1) : PROVIDER_NAMES[kind??'']??'Provider';
 }
+export function localCallRoles(call:RuntimeCall): ModelRole[] {
+    if(!Object.prototype.hasOwnProperty.call(call,'route_roles')) {
+        if(call.effective_route.provider_kind==='local')return [...MODEL_ROLES];
+        return MODEL_ROLES.filter(role=>call.effective_route.local_components?.includes(role));
+    }
+    return MODEL_ROLES.filter(role=>call.route_roles?.[role]==='local');
+}
+export function activityRole(call:RuntimeCall): ModelRole | null {
+    if(!call.last_activity || !Number.isFinite(Date.parse(call.last_activity.at)))return null;
+    return ({listening:'stt',processing:'llm',speaking:'tts'} as const)[call.last_activity.state as 'listening'|'processing'|'speaking']??null;
+}
+export function sessionActivity(details?:Record<string,unknown>,legacyCallCount?:number) {
+    if(!['pbx_observed_channels','engine_admitted_sessions'].some(field=>Object.prototype.hasOwnProperty.call(details??{},field))) {
+        const active=legacyCallCount===undefined?null:legacyCallCount>0;
+        return {asterisk:active,engine:active};
+    }
+    const count=(value:unknown)=>typeof value==='number'&&Number.isInteger(value)&&value>=0?value:null;
+    const pbx=count(details?.pbx_observed_channels),admitted=count(details?.engine_admitted_sessions);
+    return {asterisk:(pbx!==null&&pbx>0)||(admitted!==null&&admitted>0)?true:pbx!==null&&admitted!==null?false:null,engine:admitted===null?null:admitted>0};
+}
 export function callStateLabel(call:RuntimeCall) {
     const states:Record<string,string>={greeting:'Greeting caller',listening:'Listening',processing:'Preparing a reply',speaking:'Speaking'};
     return states[call.conversation_state]??(['initializing','external_media_created','websocket_media_connected'].includes(call.status)?'Connecting':'In progress');
@@ -25,8 +45,8 @@ export function localRuntimeHealth(catalog:TopologyCatalog,calls:RuntimeCall[],c
     for (const agent of catalog.agents) if (agent.enabled&&agent.route.kind==='provider'&&catalog.providers.some(provider=>provider.name===agent.route.provider_instance&&provider.kind==='local'&&provider.full_agent)) MODEL_ROLES.forEach(role=>needed.add(role));
     for (const call of calls) {
         if(call.effective_route.kind==='unresolved'||call.effective_route.mode==='unresolved')usageKnown=false;
-        for (const role of call.effective_route.local_components??[]) needed.add(role);
-        if (call.effective_route.kind==='provider'&&call.effective_route.provider_kind==='local') MODEL_ROLES.forEach(role=>needed.add(role));
+        if(Object.prototype.hasOwnProperty.call(call,'route_roles')&&MODEL_ROLES.some(role=>!call.route_roles?.[role]))usageKnown=false;
+        for (const role of localCallRoles(call)) needed.add(role);
     }
     const required=MODEL_ROLES.filter(role=>needed.has(role));
     const models=component?.details?.models;

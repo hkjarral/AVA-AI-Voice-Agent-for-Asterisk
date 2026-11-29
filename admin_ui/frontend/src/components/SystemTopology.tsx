@@ -1,3 +1,5 @@
+import {useAuth} from '../auth/AuthContext';
+import {TranscriptDrawer} from './topology/TranscriptDrawer';
 import HelpTooltip from './ui/HelpTooltip';
 import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Link} from 'react-router-dom';
@@ -7,15 +9,24 @@ import {FullscreenPanel} from './ui/FullscreenPanel';
 import {Toggle} from './ui/Toggle';
 import type {LiveStatusSnapshot} from '../hooks/useLiveStatus';
 import {buildTopology, visibleGroups, selectedStillPresent, callDuration, type TopologyCatalog, type RuntimeCall, type TopologyGroup, type AgentTile} from '../utils/topologyModel';
-import {providerDisplayName,callStateLabel,localRuntimeHealth,MODEL_NAMES} from '../utils/topologyPresentation';
+import {providerDisplayName,callStateLabel,localRuntimeHealth,MODEL_NAMES,localCallRoles,activityRole,sessionActivity} from '../utils/topologyPresentation';
 import './SystemTopology.css';
 
 type Props = {catalog: TopologyCatalog; snapshot: LiveStatusSnapshot | null; isStale: boolean; canReadCalls: boolean; storageKey: string};
 type Detail = {name: string; text: string; href: string; linkLabel:string};
 type Edge = {id: string; path: string};
 export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storageKey}: Props) {
+    const {isAuthenticated,capabilities}=useAuth();
+    const canReadTranscript=isAuthenticated&&canReadCalls&&capabilities.includes('calls.content');
+    const [transcript,setTranscript]=useState<{call:RuntimeCall;agentName:string;agentSlug:string|null;origin:HTMLButtonElement;key:string}|null>(null);
     const sessions = snapshot?.components.sessions;
     const received = sessions?.details;
+    const counterRetained=useRef<{key:string;data:typeof received}>({key:storageKey,data:undefined});
+    if(counterRetained.current.key!==storageKey)counterRetained.current={key:storageKey,data:undefined};
+    const countersObserved=sessions?.state==='ready'&&received?.reachable!==false;
+    if(countersObserved)counterRetained.current.data=received;
+    const counterDetails=countersObserved?received:counterRetained.current.data;
+    const countersFresh=!isStale&&sessions?.freshness==='fresh'&&countersObserved;
     const retained = useRef<{key:string;data:typeof received}>({key:storageKey,data:undefined});
     if (retained.current.key !== storageKey) retained.current={key:storageKey,data:undefined};
     const available = received?.topology_available === true && (canReadCalls ? Array.isArray(received?.topology_sessions) : Array.isArray(received?.topology_agent_counts));
@@ -41,7 +52,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     const detailRef = useRef<HTMLDivElement>(null);
     const detailOrigin = useRef<HTMLElement | null>(null);
     useEffect(() => {
-        setSelected(null); setPicker(null); setDetail(null); setCustomizing(false);
+        setTranscript(null);setSelected(null); setPicker(null); setDetail(null); setCustomizing(false);
         try {const stored = JSON.parse(localStorage.getItem(storageKey) ?? '[]'); setHidden(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []);}
         catch {setHidden([]);}
     }, [storageKey]);
@@ -54,15 +65,19 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     const chosen = selected ? currentSelected ? [currentSelected] : lastSelected ? [lastSelected] : [] : calls;
     const motionFresh = fresh && (!selected || !!currentSelected);
     const routeCalls = chosen.filter(c => c.effective_route.kind !== 'unresolved');
-    const localRoles = new Set(routeCalls.flatMap(c => c.effective_route.local_components ?? []));
-    const sharedLocal = modelCalls.some(c => (c.effective_route.local_components?.length ?? 0) > 0 || c.effective_route.provider_kind === 'local');
+    const localRoles = new Set(routeCalls.flatMap(localCallRoles));
+    const currentLocalRoles=new Set(routeCalls.flatMap(call=>{const role=activityRole(call);return role&&call.route_roles?.[role]==='local'?[role]:[];}));
+    const serviceActivity=sessionActivity(counterDetails,canReadCalls&&Array.isArray(details?.topology_sessions)?calls.length:undefined);
+    const serviceUsesCounters=['pbx_observed_channels','engine_admitted_sessions'].some(field=>Object.prototype.hasOwnProperty.call(counterDetails??{},field));
+    const serviceFresh=serviceUsesCounters?countersFresh:fresh;
+    const sharedLocal = modelCalls.some(c => localCallRoles(c).length>0);
     const visible = visibleGroups(groups, hidden, sharedLocal);
     const providers = visible.filter(g => g.kind === 'provider' || g.kind === 'unresolved');
     const pipelines = visible.filter(g => g.kind === 'pipeline');
     const local = visible.find(g => g.id === 'local');
     const forced = groups.filter(g => hidden.includes(g.id) && (g.count > 0 || (g.id === 'local' && sharedLocal)));
     const hiddenCount = groups.filter(g => hidden.includes(g.id) && !visible.includes(g)).length;
-    const runtimeActive = routeCalls.some(c => (c.effective_route.local_components?.length ?? 0) > 0 || c.effective_route.provider_kind === 'local');
+    const runtimeActive = routeCalls.some(c => localCallRoles(c).length>0)?true:chosen.some(call=>Object.prototype.hasOwnProperty.call(call,'route_roles')&&(['stt','llm','tts'] as const).some(role=>!call.route_roles?.[role]))||counts.reduce((total:number,row:{count:number})=>total+row.count,0)>calls.length?null:false;
     const onRoute = (group: TopologyGroup) => group.calls.some(c => chosen.some(row => row.reference === c.reference));
     // Activity is rendered immediately; measurements only determine line geometry.
     const activeEdges=new Set<string>();
@@ -71,11 +86,11 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     providers.filter(onRoute).forEach(group=>activeEdges.add(group.id));
     for(const group of pipelines){
         if(onRoute(group))activeEdges.add('engine:'+group.id);
-        if(group.calls.some(call=>(call.effective_route.local_components?.length??0)>0))allowedEdges.add('runtime:'+group.id);
-        if(group.calls.some(call=>chosen.some(row=>row.reference===call.reference)&&(call.effective_route.local_components?.length??0)>0))activeEdges.add('runtime:'+group.id);
+        if(group.calls.some(call=>localCallRoles(call).length>0))allowedEdges.add('runtime:'+group.id);
+        if(group.calls.some(call=>chosen.some(row=>row.reference===call.reference)&&localCallRoles(call).length>0))activeEdges.add('runtime:'+group.id);
     }
-    if(modelCalls.some(call=>call.effective_route.provider_kind==='local'))allowedEdges.add('runtime');
-    if(routeCalls.some(call=>call.effective_route.provider_kind==='local'))activeEdges.add('runtime');
+    if(modelCalls.some(call=>localCallRoles(call).length>0))allowedEdges.add('runtime');
+    if(routeCalls.some(call=>localCallRoles(call).length>0))activeEdges.add('runtime');
     if(sharedLocal)allowedEdges.add('execution');
     if(runtimeActive)activeEdges.add('execution');
     useEffect(() => {
@@ -93,13 +108,23 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     function closeDetail() {setDetail(null); detailOrigin.current?.focus();}
     useEffect(() => {if (picker) pickerRef.current?.querySelector<HTMLButtonElement>('button[data-call-choice]')?.focus();}, [picker]);
     useEffect(() => {if (detail) detailRef.current?.querySelector<HTMLButtonElement>('button')?.focus();}, [detail]);
-    function follow(call: RuntimeCall, agent: AgentTile) {setAnnouncement('');setSelected(call.reference); setFocusLabel(agent.name); closePicker();}
+    function callsForAgent(agent:AgentTile) {
+        return agent.slug&&catalog.agents.some(row=>row.slug===agent.slug)?calls.filter(row=>row.agent_slug===agent.slug):agent.calls;
+    }
+    function closeTranscript() {const origin=transcript?.origin;setTranscript(null);origin?.focus({preventScroll:true});}
+    function follow(call: RuntimeCall, agent: AgentTile, origin:HTMLButtonElement) {
+        setAnnouncement('');setSelected(call.reference);setFocusLabel(agent.name);closePicker();
+        if(canReadTranscript)setTranscript({call,agentName:agent.name,agentSlug:agent.slug,origin,key:storageKey});
+    }
     function agentClick(agent: AgentTile, target: HTMLButtonElement) {
         if (!canReadCalls || !agent.calls.length) {showDetail(agent.name, `${agent.enabled ? 'Enabled' : 'Disabled'} agent. ${agent.count ? `${agent.count} ${fresh?'active':'last-known'} call${agent.count===1?'':'s'}.` : fresh ? 'No active calls.' : 'Current call activity is not available.'}`, agent.slug ? `/agents/${encodeURIComponent(agent.slug)}/edit` : '/history'); return;}
-        if (agent.calls.length === 1) {follow(agent.calls[0],agent); return;}
+        const agentCalls=callsForAgent(agent);
+        if (agentCalls.length === 1) {follow(agentCalls[0],agent,target); return;}
         const rect = target.getBoundingClientRect();
-        setPicker({agent,anchor:target,x:Math.max(10,Math.min(rect.left,window.innerWidth-280)),y:Math.max(10,Math.min(rect.bottom+6,window.innerHeight-230))});
+        setPicker({agent:{...agent,calls:agentCalls},anchor:target,x:Math.max(10,Math.min(rect.left,window.innerWidth-280)),y:Math.max(10,Math.min(rect.bottom+6,window.innerHeight-230))});
     }
+    useEffect(()=>{if(!canReadTranscript)setTranscript(null);},[canReadTranscript]);
+    useEffect(()=>{if(!isAuthenticated||!canReadCalls){setSelected(null);setPicker(null);selectedKnown.current=null;}},[isAuthenticated,canReadCalls]);
     useEffect(() => {
         if (!picker) return;
         const dismiss = (event: PointerEvent) => {if (!pickerRef.current?.contains(event.target as Node) && !picker.anchor.contains(event.target as Node)) setPicker(null);};
@@ -108,7 +133,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
         document.addEventListener('pointerdown',dismiss);window.addEventListener('resize',resize);document.addEventListener('fullscreenchange',resize);window.addEventListener('scroll',scroll,true);
         return () => {document.removeEventListener('pointerdown',dismiss);window.removeEventListener('resize',resize);document.removeEventListener('fullscreenchange',resize);window.removeEventListener('scroll',scroll,true);};
     },[picker]);
-    useEffect(() => {if (picker && (!picker.anchor.isConnected || !groups.some(g=>g.agents.some(a=>a.id===picker.agent.id&&a.calls.length>1)))) setPicker(null);},[groups,picker]);
+    useEffect(() => {if (picker && (!picker.anchor.isConnected || !groups.some(g=>g.agents.some(a=>a.id===picker.agent.id&&(a.slug&&catalog.agents.some(row=>row.slug===a.slug)?calls.filter(row=>row.agent_slug===a.slug):a.calls).length>1)))) setPicker(null);},[groups,picker,catalog.agents,calls]);
     const unidentifiedCalls=Math.max(0,counts.reduce((sum:number,row:{count:number})=>sum+row.count,0)-modelCalls.length);
     const localHealth=localRuntimeHealth(catalog,modelCalls,snapshot?.components.local_ai_server,unidentifiedCalls);
     function groupLabel(group:TopologyGroup){return group.kind==='provider'?providerDisplayName(group.name,group.providerKind??catalog.providers.find(p=>p.name===group.name)?.kind):group.name;}
@@ -128,7 +153,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
         return `${isStale || snapshot?.components.ai_engine?.freshness !== 'fresh' ? 'Last known: ' : ''}${provider.ready ? 'Ready' : 'Needs attention'}`;
     }
     const anchorKey=visible.map(group=>group.id).join('|');
-    const routeKey=JSON.stringify({chosen:chosen.map(call=>[call.reference,call.effective_route]),groups:visible.map(group=>[group.id,group.calls.map(call=>call.reference)])});
+    const routeKey=JSON.stringify({chosen:chosen.map(call=>[call.reference,call.effective_route,call.route_roles]),groups:visible.map(group=>[group.id,group.calls.map(call=>[call.reference,call.route_roles])])});
     const geometryData=useRef({providers,pipelines,modelCalls,sharedLocal});
     geometryData.current={providers,pipelines,modelCalls,sharedLocal};
     const scheduleGeometry=useRef<()=>void>(()=>{});
@@ -155,10 +180,10 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
                     const end=box(group.id);if(!end)continue;
                     const outer=end.left-12;
                     line('engine:'+group.id,`M${engine.x},${engine.bottom} V${end.top-10} H${outer} V${end.y} H${end.left}`);
-                    const usesLocal=group.calls.some(c=>(c.effective_route.local_components?.length??0)>0);
+                    const usesLocal=group.calls.some(c=>localCallRoles(c).length>0);
                     if(runtime && usesLocal) line('runtime:'+group.id,`M${end.right},${end.y} H${(end.right+runtime.left)/2} V${runtime.y} H${runtime.left}`);
                 }
-                if(runtime && modelCalls.some(c=>c.effective_route.provider_kind==='local')) line('runtime',`M${engine.x},${engine.bottom} V${runtime.top}`);
+                if(runtime && modelCalls.some(c=>localCallRoles(c).length>0)) line('runtime',`M${engine.x},${engine.bottom} V${runtime.top}`);
                 if(runtime && execution && sharedLocal) line('execution',`M${runtime.right},${runtime.y} H${(runtime.right+execution.left)/2} V${execution.y} H${execution.left}`);
             }
             setEdges(result);
@@ -173,7 +198,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     },[canvas,anchorKey]);
     useEffect(()=>scheduleGeometry.current(),[routeKey,fitted,selected]);
 
-    const nodeClass=(active:boolean,issue=false)=>`topology-node ${active?'topology-on-route':''} ${issue?'topology-issue':''} ${selected&&!active&&!issue?'topology-not-selected':''}`;
+    const nodeClass=(active:boolean|null,issue=false)=>`topology-node ${active?'topology-on-route':''} ${issue?'topology-issue':''} ${selected&&!active&&!issue?'topology-not-selected':''}`;
     function agents(group: TopologyGroup) {return <div className="topology-agents">{group.agents.map(agent=>{
         const active=agent.calls.some(c=>chosen.some(row=>row.reference===c.reference));
         return <button key={agent.id} className={`topology-agent ${active?'topology-on-route':''}`} aria-pressed={!!selected&&active} onClick={event=>agentClick(agent,event.currentTarget)} aria-label={`${agent.name} · ${details?`${agent.count} ${motionFresh?'active':'last-known'} call${agent.count===1?'':'s'}`:'Call activity unavailable'}${!agent.calls.length&&agent.count?' · route unavailable':''}`}>
@@ -187,19 +212,22 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
         return <section key={group.id} role="group" aria-label={groupLabel(group)} data-anchor={group.id} data-health={issue?'issue':undefined} className={nodeClass(onRoute(group),issue)}>
         <button className="topology-group-heading" onClick={()=>showDetail(groupLabel(group),`${groupState(group)}. ${details?`${group.count} ${motionFresh?'active':'last-known'} call${group.count===1?'':'s'}.`:'Call activity unavailable.'}`,group.kind==='unresolved'?'/history':group.kind==='pipeline'?'/pipelines':'/providers')}><span>{group.kind==='pipeline'?<Layers size={16}/>:<Zap size={16}/>} {groupLabel(group)}</span><small>{groupState(group)}</small></button>
         {agents(group)}
-        {components&&<div className="topology-pipeline-components">{(['stt','llm','tts'] as const).map(role=><div key={role}><small>{role.toUpperCase()}</small><span>{components[role]??'Not identified'}</span></div>)}</div>}
+        {components&&<div className="topology-pipeline-components">{(['stt','llm','tts'] as const).map(role=><div key={role} className={`${observed.some(call=>call.route_roles?.[role]&&call.route_roles[role]!=='none'&&call.effective_route.components[role])?'topology-on-route':''} ${observed.some(call=>activityRole(call)===role&&call.route_roles?.[role]&&call.route_roles[role]!=='none'&&call.effective_route.components[role])?'topology-current':''}`}><small>{role.toUpperCase()}</small><span>{components[role]??'Not identified'}</span></div>)}</div>}
     </section>;}
     const modelRows=snapshot?.components.local_ai_server?.details?.models;
     const localStale=isStale||snapshot?.components.local_ai_server?.freshness!=='fresh';
-    function mainNode(id:string,title:string,icon:ReactNode,component:string,active:boolean) {return <button data-anchor={id} className={`${nodeClass(active,component==='local_ai_server'?localHealth.issue:['error','unreachable','degraded'].includes(snapshot?.components[component]?.state??''))} topology-main-node`} onClick={()=>showDetail(title,`${componentState(component)}. ${component==='local_ai_server'?'Only models needed by your agents are checked.':snapshot?.components[component]?.summary??'No current status is available.'}`,id==='asterisk'?'/asterisk':id==='runtime'?'/models':'/docker')}>
+    function mainNode(id:string,title:string,icon:ReactNode,component:string,active:boolean|null,current=active===true) {return <button data-anchor={id} data-service-stale={id==='runtime'?undefined:!serviceFresh} data-service-motion={id==='runtime'?undefined:serviceFresh&&!paused?'running':'paused'} data-activity={active===null?'unknown':active?'in-use':'idle'} className={`${nodeClass(active,component==='local_ai_server'?localHealth.issue:['error','unreachable','degraded'].includes(snapshot?.components[component]?.state??''))} ${current?'topology-current':''} topology-main-node`} onClick={()=>showDetail(title,`${componentState(component)}. ${component==='local_ai_server'?'Only models needed by your agents are checked.':snapshot?.components[component]?.summary??'No current status is available.'}`,id==='asterisk'?'/asterisk':id==='runtime'?'/models':'/docker')}>
         {icon}<strong>{title}</strong><span>{componentState(component)}</span><small>{snapshot?.components[component]?.age_seconds!=null?`${Math.floor(snapshot.components[component].age_seconds!)}s since last check`:'Last check time unavailable'}</small>
     </button>;}
+    const pickerCalls=picker?callsForAgent(picker.agent):[];
+    const transcriptCalls=transcript?(transcript.agentSlug&&catalog.agents.some(agent=>agent.slug===transcript.agentSlug)?[...calls.filter(call=>call.agent_slug===transcript.agentSlug&&call.reference!==transcript.call.reference),calls.find(call=>call.reference===transcript.call.reference)??transcript.call]:[transcript.call]):[];
+    const transcriptGroup=transcript?buildTopology(catalog,[transcript.call]).find(group=>group.calls.some(call=>call.reference===transcript.call.reference)):undefined;
     const controls=<><button className="topology-control" aria-pressed={paused} onClick={()=>setPaused(value=>!value)}>{paused?'Resume motion':'Pause motion'}</button><button className="topology-control" aria-pressed={fitted} aria-describedby="topology-fit-note" onClick={()=>{setFitted(value=>!value);closePicker();if(canvas?.parentElement)canvas.parentElement.scrollLeft=0;}}>{fitted?'Actual size':'Fit map'}</button></>;
     const toolbar=<div className="topology-toolbar">
         <strong className="topology-map-title">System topology</strong>
         <button className="topology-control" aria-expanded={customizing} onClick={()=>setCustomizing(value=>!value)}>Customize map</button>
         <div role="group" className="topology-legend" aria-label="Map legend"><span title="The last check reports ready. A ready service may be idle.">● Ready</span><span title="A call uses this route. The whole route stays highlighted while the call continues.">● On route</span><span title="This service needs attention">● Issue</span><span title="The last update is old. Animation is paused until a new update arrives.">● Stale</span></div>
-        {!selected&&<span className="topology-follow-hint">Select an agent to follow a call.</span>}
+        {!selected&&<span className="topology-follow-hint">Select an agent to follow a call{canReadTranscript?' and open its transcript':''}.</span>}
     </div>;
     return <FullscreenPanel titleNode={toolbar} headerRight={controls} headerClassName="topology-compact-header">
         {customizing&&<fieldset className="topology-customize"><legend>Visible groups</legend>{groups.filter(g=>g.configured).map(g=><div key={g.id} className="flex items-center gap-1"><label key={g.id}><Toggle role="checkbox" checked={!hidden.includes(g.id)} onChange={()=>changeHidden(g.id)}/>{groupLabel(g)}</label><HelpTooltip ariaLabel="Help for this setting" content="Show or hide this group on the topology map. Active calls may temporarily reveal a hidden group."/></div>)}</fieldset>}
@@ -208,23 +236,24 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
         {selected&&!currentSelected&&<p className="topology-notice">This call was not included in the latest update. Its earlier route is shown.</p>}
         {details?.topology_sessions_truncated&&<p className="topology-notice">Not all calls are listed. Agent totals still include every call.</p>}
         {announcement&&<p className="topology-notice" role="status">{announcement}</p>}
-        {selected&&<div className="topology-focus" role="status">Following: {focusLabel} · {selected} · {callDuration(chosen[0]?.started_at ?? null)}<button onClick={()=>{setSelected(null);mapRegionRef.current?.focus();}}>Show all</button></div>}
+        {(selected||transcript&&canReadTranscript)&&<div className="topology-focus" role="status">{selected?<>Following: {focusLabel} · {selected} · {callDuration(chosen[0]?.started_at ?? null)}</>:'Showing all calls'}<button onClick={()=>{setTranscript(null);setSelected(null);mapRegionRef.current?.focus();}}>Show all</button></div>}
         <div ref={mapRegionRef} role="region" aria-label="Topology diagram" tabIndex={0} className="topology-scroll overflow-x-auto">
             <p id="topology-fit-note" className="topology-readable-fit-note">The map keeps readable text and square cards. Scroll horizontally on narrow screens.</p>
-            <div ref={setCanvas} className="topology-map" data-fit={fitted} data-motion={motionFresh&&!paused?'running':'paused'}>
+            <div ref={setCanvas} className="topology-map" data-fit={fitted} data-motion={motionFresh&&!paused?'running':'paused'} data-stale={!motionFresh}>
                 <svg className="topology-wires" aria-hidden="true">{edges.filter(edge=>allowedEdges.has(edge.id)).map(edge=><path key={edge.id} data-edge={edge.id} d={edge.path} className={activeEdges.has(edge.id)&&motionFresh&&!paused?'topology-flow-active':activeEdges.has(edge.id)?'topology-flow-selected':''}/>)}</svg>
-                {mainNode('asterisk','Asterisk',<Phone size={28}/>,'asterisk',chosen.length>0)}
-                {mainNode('engine','AI Engine',<Cpu size={28}/>,'ai_engine',chosen.length>0)}
+                {mainNode('asterisk','Asterisk',<Phone size={28}/>,'asterisk',serviceActivity.asterisk)}
+                {mainNode('engine','AI Engine',<Cpu size={28}/>,'ai_engine',serviceActivity.engine)}
                 <div className="topology-provider-zone"><h3>Cloud providers</h3><div className="topology-provider-grid" data-anchor="providers">{providers.map(groupCard)}{!providers.length&&<p className="topology-empty">No visible cloud provider groups</p>}</div></div>
                 <div className="topology-pipeline-zone"><h3>Pipelines</h3><div className="topology-pipeline-grid">{pipelines.map(groupCard)}{!pipelines.length&&<p className="topology-empty">No visible modular pipelines</p>}</div></div>
-                {mainNode('runtime','Local AI',<Server size={28}/>,'local_ai_server',runtimeActive)}
+                {mainNode('runtime','Local AI',<Server size={28}/>,'local_ai_server',runtimeActive,currentLocalRoles.size>0)}
                 <div className="topology-local-zone">{local?<section role="group" aria-label="Fully local agents" data-anchor="local" className={nodeClass(onRoute(local))}>
                     <button className="topology-group-heading" onClick={()=>showDetail('Fully local agents','Agents that run locally. These models are shared by the agents and pipelines that need them.','/agents')}><span><Server size={16}/> Fully local agents</span><small>{hidden.includes('local')&&sharedLocal?'Required by active pipeline':componentState('local_ai_server')}</small></button>
-                    {agents(local)}<div className="topology-local-models">{(['stt','llm','tts'] as const).map((role,index)=>{const model=modelRows?.[role]; const loaded=typeof model?.loaded==='boolean'?model.loaded:null;const Icon=[Mic,MessageSquare,Volume2][index];return <button key={role} title={MODEL_NAMES[role]} className={`topology-model ${localRoles.has(role)?'topology-on-route':''} ${localHealth.missing.includes(role)?'topology-issue':''}`} onClick={()=>showDetail(`${MODEL_NAMES[role]} model`,`${localStale?'Last known: ':''}${loaded===true?'Loaded':loaded===false?'Not loaded':'Not checked'}. ${localRoles.has(role)?'This call uses this model.':localHealth.required.includes(role)?'An agent or pipeline needs this model.':'Your agents do not need this model.'}`,'/models')}><Icon size={18}/><strong>{role.toUpperCase()}</strong><span>{model?.name??model?.model??'Model name unavailable'}</span><small>{localHealth.required.includes(role)&&localStale?'Last known: ':''}{!localHealth.required.includes(role)?localHealth.usageKnown?'Not needed':'Not checked':localHealth.missing.includes(role)?'Unavailable':loaded===true?'Loaded':'Status unavailable'}</small></button>;})}</div>
+                    {agents(local)}<div className="topology-local-models">{(['stt','llm','tts'] as const).map((role,index)=>{const model=modelRows?.[role]; const loaded=typeof model?.loaded==='boolean'?model.loaded:null;const Icon=[Mic,MessageSquare,Volume2][index];return <button key={role} title={MODEL_NAMES[role]} className={`topology-model ${localRoles.has(role)?'topology-on-route':''} ${currentLocalRoles.has(role)?'topology-current':''} ${localHealth.missing.includes(role)?'topology-issue':''}`} onClick={()=>showDetail(`${MODEL_NAMES[role]} model`,`${localStale?'Last known: ':''}${loaded===true?'Loaded':loaded===false?'Not loaded':'Not checked'}. ${localRoles.has(role)?'This call uses this model.':localHealth.required.includes(role)?'An agent or pipeline needs this model.':'Your agents do not need this model.'}`,'/models')}><Icon size={18}/><strong>{role.toUpperCase()}</strong><span>{model?.name??model?.model??'Model name unavailable'}</span><small>{localHealth.required.includes(role)&&localStale?'Last known: ':''}{!localHealth.required.includes(role)?localHealth.usageKnown?'Not needed':'Not checked':localHealth.missing.includes(role)?'Unavailable':loaded===true?'Loaded':'Status unavailable'}</small></button>;})}</div>
                 </section>:<p className="topology-empty">Local agent group hidden</p>}</div>
-                {picker&&createPortal(<div ref={pickerRef} role="dialog" aria-label={`Calls for ${picker.agent.name}`} className="topology-picker" style={{left:picker.x,top:picker.y}} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();closePicker();}}}><div className="flex justify-between gap-2"><strong>{picker.agent.name}</strong><button onClick={closePicker} aria-label="Close call picker"><X size={16}/></button></div>{picker.agent.calls.map(call=><button data-call-choice key={call.reference} onClick={()=>follow(call,picker.agent)} aria-label={`Follow ${call.reference}`}><span>{call.reference}</span><span>{callDuration(call.started_at)} · {fresh?callStateLabel(call):'Last known'}</span></button>)}</div>,document.body)}
+                {picker&&createPortal(<div ref={pickerRef} role="dialog" aria-label={`Calls for ${picker.agent.name}`} className="topology-picker" style={{left:picker.x,top:picker.y}} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();closePicker();}}}><div className="flex justify-between gap-2"><strong>{picker.agent.name}</strong><button onClick={closePicker} aria-label="Close call picker"><X size={16}/></button></div>{pickerCalls.map(call=><button data-call-choice key={call.reference} onClick={()=>follow(call,picker.agent,picker.anchor)} aria-label={`Follow ${call.reference}`}><span>{call.reference}</span><span>{callDuration(call.started_at)} · {fresh?callStateLabel(call):'Last known'}</span></button>)}</div>,document.body)}
             </div>
         </div>
+        {transcript&&canReadTranscript&&transcript.key===storageKey&&<TranscriptDrawer reference={transcript.call.reference} agentName={transcript.agentName} routeLabel={transcriptGroup?groupLabel(transcriptGroup):'Unresolved route'} calls={transcriptCalls} onSelectCall={reference=>{const call=transcriptCalls.find(row=>row.reference===reference);if(!call)return;setTranscript({...transcript,call});setSelected(call.reference);setFocusLabel(transcript.agentName);}} onClose={closeTranscript}/>}
         {detail&&<div className="topology-detail-backdrop" onClick={closeDetail}><div ref={detailRef} role="dialog" aria-modal="true" aria-label={detail.name} className="topology-detail" onClick={event=>event.stopPropagation()} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();closeDetail();}if(event.key==='Tab'){const focusable=Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button,a[href]'));const first=focusable[0],last=focusable[focusable.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}}}><div className="flex justify-between gap-3"><h3>{detail.name}</h3><button onClick={closeDetail} aria-label="Close details"><X size={18}/></button></div><p>{detail.text}</p><Link to={detail.href}>{detail.linkLabel}</Link></div></div>}
     </FullscreenPanel>;
 }

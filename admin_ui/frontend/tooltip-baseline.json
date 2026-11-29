@@ -48,6 +48,8 @@
     "src/pages/System/ApiTokensCard.tsx:a5a5ddbe4e203b882204f90a63fd7d15b3fb3fcaae14b705b0274a43af10ecc7": 1,
     "src/pages/System/UsersPage.tsx:8a742ba03a4060cc451e3b885cdf2f8e5e6249a326f78f65df23f90d6402e7b5": 1,
     "src/pages/System/UsersPage.tsx:be016ad8566d6d7eeba19720fdcbff526285a55e8e68ed302707e74418c8f948": 1,
-    "src/components/agents/AgentKnowledgeGrant.tsx:ee48498b7da1b52885af9e68d7d1f4cad72e02b3e04554391497cd02cd208cbd": 1
+    "src/components/agents/AgentKnowledgeGrant.tsx:ee48498b7da1b52885af9e68d7d1f4cad72e02b3e04554391497cd02cd208cbd": 1,
+    "src/components/topology/TranscriptDrawer.tsx:a0a9e0ebd3b0471767dd23edee6ecb1c2e9b61d02665a633195aa5d80a7bfbd4": 1,
+    "src/components/topology/TranscriptDrawer.tsx:11bb93103fd346fbeb87cc3cf636a50b49b8d8443083cfa0c6dbdc74e85236cb": 1
   }
 }
