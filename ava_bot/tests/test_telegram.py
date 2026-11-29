@@ -56,7 +56,7 @@ async def test_signed_handoff_can_only_follow_native_acknowledgement():
     events = []
     async def handle(event):
         assert ("getUpdates", {"offset": 13, "limit": 1, "timeout": 0,
-                               "allowed_updates": ["message", "callback_query"]}) in api.requests
+                               "allowed_updates": ["message", "callback_query", "my_chat_member"]}) in api.requests
         events.append(event)
     await chan.start(handle)
     try:
@@ -179,3 +179,44 @@ async def test_native_call_wav_uses_fixed_multipart_document_and_exact_destinati
                 await channel.send_call_recording("13",f.getvalue())
         finally:
             await api.close()
+
+
+def membership(n, old, new, *, adder=77, user=12345):
+    return {"update_id": n, "my_chat_member": {
+        "chat": {"id": -100123, "type": "supergroup", "title": "Ops team"},
+        "from": {"id": adder, "is_bot": False}, "date": 100,
+        "old_chat_member": {"status": old, "user": {"id": user, "is_bot": True}},
+        "new_chat_member": {"status": new, "user": {"id": user, "is_bot": True}}}}
+
+
+@pytest.mark.asyncio
+async def test_own_membership_changes_are_reported_with_the_adder_and_acknowledged():
+    api = Api()
+    chan = TelegramChannel(api=api, clock=lambda: 100)
+    changes, events = [], []
+
+    async def record(*change):
+        changes.append(change)
+
+    async def handle(event):
+        events.append(event)
+
+    chan.on_group = record
+    await chan.start(handle)
+    try:
+        added = {"update_id": 23, "message": {"message_id": 5, "date": 100,
+                 "chat": {"id": -199, "type": "group", "title": "Front desk"},
+                 "from": {"id": 78, "is_bot": False},
+                 "new_chat_members": [{"id": 12345, "is_bot": True}]}}
+        for update in (membership(20, "left", "member"), membership(21, "member", "administrator"),
+                       membership(22, "administrator", "kicked"), added,
+                       membership(24, "left", "member", user=999), message(25, 100)):
+            api.incoming.put_nowait(update)
+        await until(lambda: events)
+        assert changes == [(True, "-100123", "Ops team", "77"), (False, "-100123", "Ops team", None),
+                           (True, "-199", "Front desk", "78")]
+        assert events == [Message("77", "77", None, "hello")]
+        assert ("getUpdates", {"offset": 25, "limit": 1, "timeout": 0,
+                               "allowed_updates": ["message", "callback_query", "my_chat_member"]}) in api.requests
+    finally:
+        await chan.stop()

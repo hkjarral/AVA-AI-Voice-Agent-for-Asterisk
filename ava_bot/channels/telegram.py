@@ -56,9 +56,17 @@ class BotAPI:
             self._session = None
 
 
+def _present(member):
+    status = member.get("status")
+    return status in {"creator", "administrator", "member"} or (
+        status == "restricted" and member.get("is_member") is True)
+
+
 class TelegramPeer:
-    def __init__(self, api, clock, on_connected=None):
+    def __init__(self, api, clock, on_connected=None, on_group=None):
         self.on_connected = on_connected
+        self.on_group = on_group
+        self.bot_id = None
         self.api = api
         self.clock = clock
         self.offset = None
@@ -70,6 +78,7 @@ class TelegramPeer:
         if (not isinstance(identity, dict) or identity.get("is_bot") is not True
                 or type(identity.get("id")) is not int or not 0 < identity["id"] < 2**52):
             raise ConnectionError("telegram_identity_unavailable")
+        self.bot_id = identity["id"]
         await self._poll(0, self.offset)
         if self.on_connected is not None:
             username = identity.get("username")
@@ -81,7 +90,7 @@ class TelegramPeer:
         await self.api.close()
 
     async def _poll(self, timeout, offset):
-        args = {"limit": 1, "timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+        args = {"limit": 1, "timeout": timeout, "allowed_updates": ["message", "callback_query", "my_chat_member"]}
         if offset is not None:
             args["offset"] = offset
         batch = await self.api.call("getUpdates", **args)
@@ -94,6 +103,33 @@ class TelegramPeer:
         # Telegram confirms delivery only when it receives the higher offset.
         await self._poll(0, offset)
         self.offset = offset
+
+    def _membership(self, update):
+        # Only the bot's own membership: who added it, or that it left or was removed.
+        change, message = update.get("my_chat_member"), update.get("message")
+        if isinstance(change, dict):
+            old, new = change.get("old_chat_member"), change.get("new_chat_member")
+            if (not isinstance(old, dict) or not isinstance(new, dict) or not isinstance(new.get("user"), dict)
+                    or type(new["user"].get("id")) is not int or new["user"]["id"] != self.bot_id
+                    or _present(old) == _present(new)):
+                return None
+            chat, actor, joined = change.get("chat"), change.get("from"), _present(new)
+        elif (isinstance(message, dict) and isinstance(message.get("new_chat_members"), list)
+                and any(isinstance(m, dict) and type(m.get("id")) is int and m["id"] == self.bot_id
+                        for m in message["new_chat_members"])):
+            chat, actor, joined = message.get("chat"), message.get("from"), True
+        else:
+            return None
+        if (self.bot_id is None or not isinstance(chat, dict) or chat.get("type") not in {"group", "supergroup"}
+                or type(chat.get("id")) is not int):
+            return None
+        title = chat.get("title")
+        if not isinstance(title, str) or not 0 < len(title) <= 255:
+            title = None
+        adder = None
+        if joined and isinstance(actor, dict) and type(actor.get("id")) is int and actor.get("is_bot") is False:
+            adder = str(actor["id"])
+        return joined, str(chat["id"]), title, adder
 
     def _event(self, update):
         query = update.get("callback_query")
@@ -158,6 +194,12 @@ class TelegramPeer:
                 except CallbackExpired:
                     await self._ack(uid)
                     continue
+            change = self._membership(update)
+            if change:
+                if self.on_group is not None:
+                    await self.on_group(*change)
+                await self._ack(uid)
+                continue
             data = self._event(update)
             if data:
                 async def acknowledge():
@@ -211,9 +253,15 @@ class TelegramPeer:
 class TelegramChannel(ManagedChannel):
     name = "telegram"
     capabilities = Capabilities(buttons=True, proactive=True, groups=True, edit_message=True)
+    on_group = None
 
     def __init__(self, *, api=None, token=None, clock=time.time, on_connected=None, **kwargs):
-        super().__init__(TelegramPeer(api if api is not None else BotAPI(token), clock, on_connected), clock=clock, **kwargs)
+        super().__init__(TelegramPeer(api if api is not None else BotAPI(token), clock, on_connected, self._group), clock=clock, **kwargs)
+
+    async def _group(self, joined, group_id, title, added_by):
+        # Set by the owner once Core has bound this connection; reported as group_joined/group_left.
+        if self.on_group is not None:
+            await self.on_group(joined, group_id, title, added_by)
 
     async def send_call_recording(self, room, data: bytes):
         if (not isinstance(room, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", room)
