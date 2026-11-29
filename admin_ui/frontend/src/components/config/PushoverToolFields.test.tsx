@@ -45,7 +45,7 @@ describe('Pushover in the existing tool editor', () => {
             render(
                 <HTTPToolForm phase={phase} config={{}} onChange={changed} presentation="page" />
             );
-            fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+            fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
             fireEvent.change(screen.getByLabelText('Tool type'), { target: { value: 'pushover' } });
             const guide=screen.getByText('Set up Pushover notifications',{selector:'summary'}).closest('details');
             expect(guide?.querySelectorAll('ol > li')).toHaveLength(6);
@@ -150,7 +150,7 @@ describe('Pushover in the existing tool editor', () => {
 it('adds, disables and removes recipient/group rows without sending', async () => {
     const changed = vi.fn();
     render(<HTTPToolForm phase="post_call" config={{}} onChange={changed} presentation="page" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
     fireEvent.change(screen.getByLabelText('Tool type'), { target: { value: 'pushover' } });
     fireEvent.change(screen.getByLabelText('Tool Name'), { target: { value: 'send_recap' } });
     fireEvent.change(screen.getByLabelText('Recipient name (recipient_1)'), {

@@ -1,31 +1,78 @@
-import type {MetricCard} from '../../shell/CardRow';
-import {CardRow} from '../../shell/CardRow';
-import HelpTooltip from '../../ui/HelpTooltip';
-import {bestStageProviders,providerLatency,type ProviderSummary} from './providerSummary';
+import type {ReactNode} from 'react';
+import {Figure, StatusBadge, SummaryCard, type BadgeTone, type Period} from '../../ui';
+import {bestStageProviders,type ProviderSummary} from './providerSummary';
 export interface ProviderCost {rate_table_date:string|null;total_estimate:number|null;currency?:string;providers:{provider:string;unit:string;status:string;rate?:number|null;total?:number|null}[]|null}
 type Health=Record<string,{status:string;total:number;failures:number;summary?:string}>;
-const scopeHelp='These cards describe only the providers on the selected tab.';
-const healthHelp='Based on calls in the last 24 hours. No recent calls means AVA has no evidence yet.';
-const latencyHelp="Typical time from the caller stopping to the provider's first reply audio. Median uses measured calls with a recorded first-reply latency; the Calls column includes all recorded calls.";
-const stageHelp='Typical time for each pipeline step. The three steps add up to the reply time.';
-const figure=(value:number|string,caption:string,help=scopeHelp)=>({value,caption,help});
-export function ProviderOverview({tab,entries,config,health,healthUnavailable,summary,summaryUnavailable,onAttention}:{tab:'full'|'modular';entries:[string,any][];config:any;health:Health;healthUnavailable:boolean;summary:ProviderSummary|null;summaryUnavailable:boolean;cost:ProviderCost|null;costUnavailable:boolean;onAttention:()=>void}) {
+export const PERIOD_CAPTION:Record<Period,string>={'24h':'Last 24 hours','7d':'Last 7 days','30d':'Last 30 days',all:'All time'};
+const STAGES=[['stt','Speech to text','Speech recognised'],['llm','Language model','First reply token'],['tts','Text to speech','First audio']] as const;
+const seconds=(ms:number|null|undefined,measured:number,digits=1)=>measured>0&&ms!=null&&Number.isFinite(ms)&&ms>=0?`${(ms/1000).toFixed(digits)} s`:'No measured calls';
+const plural=(n:number,word:string)=>`${n.toLocaleString('en-US')} ${word}${n===1?'':'s'}`;
+const tinted=(value:number,tone:string)=><span className={value>0?tone:'text-muted-foreground'}>{value}</span>;
+const cards='grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4';
+/** Aligned label · value · value rows with a small muted column header (mock "share" table). */
+function Rows({label,columns,rows}:{label:string;columns:string[];rows:{key:string;cells:ReactNode[]}[]}) {
+ const grid=columns.length===3?'grid-cols-[minmax(0,1fr)_auto_auto_auto]':'grid-cols-[minmax(0,1fr)_auto_auto]';
+ return <div role="table" aria-label={label} className={`mt-3 grid ${grid} gap-x-4 gap-y-2 text-sm`}>
+  <div role="row" className="contents text-xs text-muted-foreground"><span aria-hidden="true"/>{columns.map(column=><span key={column} role="columnheader" className="text-right">{column}</span>)}</div>
+  {rows.map(row=><div key={row.key} role="row" className="contents">{row.cells.map((cell,index)=><span key={index} role="cell" className={index?'text-right tabular-nums':'min-w-0 truncate'}>{cell}</span>)}</div>)}
+ </div>;
+}
+export function ProviderOverview({tab,entries,config,health,healthUnavailable,summary,summaryUnavailable,period='all',onAttention}:{tab:'full'|'modular';entries:[string,any][];config:any;health:Health;healthUnavailable:boolean;summary:ProviderSummary|null;summaryUnavailable:boolean;cost:ProviderCost|null;costUnavailable:boolean;period?:Period;onAttention:()=>void}) {
  const enabled=entries.filter(([,p])=>p.enabled!==false).length;
  const contexts=Object.values(config.contexts||{}) as any[];
  const usages=entries.filter(([key])=>contexts.some(agent=>agent.provider===key)).length;
  const usedPipelines=Object.values(config.pipelines||{}).filter((pipeline:any)=>entries.some(([key])=>['stt','llm','tts'].some(kind=>pipeline[kind]===key||pipeline[kind]?.provider===key))).length;
- const counts=(status:string)=>entries.filter(([key])=>(health[key.toLowerCase()]?.status||'no_data')===status).length;
+ const statusOf=(key:string)=>health[key.toLowerCase()]?.status||'no_data';
+ const counts=(status:string,scope=entries)=>scope.filter(([key])=>statusOf(key)===status).length;
  const fullRows=(summary?.full_agents||[]).filter(row=>entries.some(([key])=>key===row.provider));
  const modularRows=(summary?.modular||[]).filter(row=>entries.some(([key])=>key===row.provider));
  const best=bestStageProviders(modularRows);
- const capabilities=(kind:string)=>entries.filter(([key,p])=>p.capabilities?.includes(kind)||key.endsWith('_'+kind)).length;
+ const ofKind=(kind:string)=>entries.filter(([key,p])=>p.capabilities?.includes(kind)||key.endsWith('_'+kind));
+ const local=entries.filter(([key,p])=>p.type==='local'||key==='local'||key.startsWith('local_')).length;
  const defaultKey=config.default_provider;
  const defaultRow=fullRows.find(row=>row.provider===defaultKey);
  const leadingRows=[...fullRows].sort((a,b)=>b.calls-a.calls||a.provider.localeCompare(b.provider)).slice(0,4);
- const firstReply=(row:ProviderSummary['full_agents'][number])=>row.measured_calls>0 && row.median_first_reply_ms!=null && Number.isFinite(row.median_first_reply_ms) && row.median_first_reply_ms>=0 ? `${(row.median_first_reply_ms/1000).toFixed(1)} s` : 'No measured calls';
- const cards:MetricCard[]=[{id:'inventory',label:tab==='full'?'Full agents':'Modular providers',help:scopeHelp,figures:[figure(enabled,'Enabled'),figure(entries.length-enabled,'Disabled'),...(tab==='full'?[figure(usages,'Used by agents')]:[figure(usedPipelines,'Pipelines using them')])],content:tab==='full'?<div className="mt-3 text-sm"><div>{entries.filter(([key,p])=>p.type==='local'||key==='local').length} on this server · {entries.filter(([key,p])=>p.type!=='local'&&key!=='local').length} cloud · {entries.length-usages} unused<HelpTooltip content="Location comes from provider configuration; unused means no agent references this provider."/></div><div>Default: {defaultKey||'Not set'}{defaultKey&&` · ${defaultRow?`${defaultRow.calls} calls`:'Call count unavailable'}`}<HelpTooltip content="The configured default full agent and its call count in the selected period."/></div></div>:<div className="mt-3 text-sm">{capabilities('stt')} STT · {capabilities('llm')} LLM · {capabilities('tts')} TTS<HelpTooltip content="Counts of configured providers that advertise each component capability."/></div>},
- {id:'health',label:tab==='full'?'Health (24 h)':'Health by component',help:healthHelp,figures:healthUnavailable?[figure('Unavailable','Health data',healthHelp)]:['healthy','degraded','error','no_data'].map(status=>figure(counts(status),({healthy:'Healthy',degraded:'Degraded',error:'Failing',no_data:'No recent calls'})[status]!,healthHelp)),content:tab==='modular'&&!healthUnavailable?<div className="mt-3 space-y-1 text-xs">{['stt','llm','tts'].map(kind=><div key={kind}>{kind.toUpperCase()}: {entries.filter(([key,p])=>p.capabilities?.includes(kind)||key.endsWith('_'+kind)).map(([key])=>`${key}: ${health[key.toLowerCase()]?.status||'no recent calls'}`).join(' · ')||'No providers'}<HelpTooltip content={healthHelp}/></div>)}</div>:undefined,pills:<button type="button" onClick={onAttention} className="text-left text-xs text-primary underline">Show providers that need attention →</button>},
- {id:'latency',label:tab==='full'?'Latency by provider':'Stage latency',help:tab==='full'?latencyHelp:stageHelp,figures:[],content:<div className="mt-3 space-y-2 text-sm">{summaryUnavailable?<div>Latency unavailable</div>:!summary?<div>Loading latency…</div>:tab==='full'?<><div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-4 gap-y-2" role="table" aria-label="Provider first reply latency"><div aria-hidden="true"/><div className="text-right text-xs text-muted-foreground">Median first reply</div><div className="text-right text-xs text-muted-foreground">Calls</div>{leadingRows.map(row=><div key={row.provider} role="row" className="contents"><span role="cell" className="min-w-0 truncate">{row.provider}</span><span role="cell" className="text-right tabular-nums">{firstReply(row)}</span><span role="cell" className="text-right tabular-nums">{row.calls.toLocaleString('en-US')}</span></div>)}</div>{!leadingRows.length&&<div>No measured calls</div>}<a href="#provider-list" className="inline-block text-xs text-primary hover:underline">All providers →</a></>:(['stt','llm','tts'] as const).map(kind=><div key={kind}><div>{({stt:'Speech recognised',llm:'First reply token',tts:'First audio'})[kind]}<HelpTooltip content={stageHelp}/></div>{modularRows.filter(row=>row.kind===kind).map(row=><div key={row.provider}>{row.provider}: {providerLatency(row.median_stage_ms,row.measured_calls)} · {row.calls} calls<HelpTooltip content={stageHelp}/></div>)}<div className="text-xs text-muted-foreground">Best: {best[kind]?.provider||'No measured calls'}<HelpTooltip content="The provider with the lowest typical time for this step."/></div></div>)}</div>},
- {id:'cost',label:'Cost (estimate)',help:'An estimate from published list prices. Your invoice may differ. Rate tables arrive in 8.1.',figures:[],content:<div className="mt-3 space-y-3 text-sm"><div className="text-2xl font-semibold tabular-nums">—</div><p>No rate table yet · estimate arrives in 8.1</p><div className="inline-flex items-center gap-1"><button type="button" disabled className="rounded-md border px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50">Set my rates</button><HelpTooltip content="Enter the rate you actually pay so estimates use your price. Custom rates are planned for 8.1." ariaLabel="Set my rates help"/></div></div>,note:'Estimate from published list prices, not an invoice.'}];
- return <CardRow cards={cards}/>;
+ const measured=fullRows.reduce((sum,row)=>sum+(row.measured_calls||0),0);
+ const calls=fullRows.reduce((sum,row)=>sum+(row.calls||0),0);
+ const periodCaption=PERIOD_CAPTION[period];
+ const attention=entries.filter(([key])=>['error','degraded'].includes(statusOf(key))).sort(([a],[b])=>(statusOf(a)==='error'?0:1)-(statusOf(b)==='error'?0:1)||a.localeCompare(b));
+ const attentionChips=healthUnavailable?null:attention.slice(0,3).map(([key])=>{
+  const tone:BadgeTone=statusOf(key)==='error'?'failed':'abandoned';
+  return <StatusBadge key={key} tone={tone}>{key} · {health[key.toLowerCase()]?.summary||(tone==='failed'?'failing':'degraded')}</StatusBadge>;
+ });
+ const attentionLink=<button type="button" onClick={onAttention} className="mt-auto pt-3 text-left text-xs text-brand-text hover:underline">Show providers that need attention →</button>;
+ const inventory=tab==='full'
+  ? <SummaryCard title="Full agents" meta={`${entries.length} configured`} footnote={defaultKey?`Default full agent: ${defaultKey} · ${defaultRow?plural(defaultRow.calls,'call'):'call count unavailable'} · ${periodCaption.toLowerCase()}`:'No default full agent set'}>
+     <div className="mt-3 grid grid-cols-3 gap-4"><Figure value={enabled} caption="Enabled"/><Figure value={tinted(entries.length-enabled,'')} caption="Disabled"/><Figure value={usages} caption="Used by agents"/></div>
+     <div className="mt-3 flex flex-wrap gap-2"><StatusBadge>{entries.length-local} cloud</StatusBadge><StatusBadge>{local} on this server</StatusBadge><StatusBadge>{entries.length-usages} unused</StatusBadge></div>
+    </SummaryCard>
+  : <SummaryCard title="Modular providers" meta={`${entries.length} configured`} footnote={`${local} on this server · ${entries.length-local} cloud`}>
+     <div className="mt-3 grid grid-cols-3 gap-4">{STAGES.map(([kind])=><Figure key={kind} value={ofKind(kind).length} caption={kind.toUpperCase()}/>)}</div>
+     <div className="mt-3 flex flex-wrap gap-2"><StatusBadge>{enabled} enabled</StatusBadge><StatusBadge>{entries.length-enabled} disabled</StatusBadge><StatusBadge>{plural(usedPipelines,'pipeline')} use them</StatusBadge></div>
+    </SummaryCard>;
+ const healthCard=<SummaryCard title="Health" meta={tab==='full'?'Last 24 hours · full agents':'Last 24 hours · by component'}>
+  {healthUnavailable?<p className="mt-3 text-sm text-muted-foreground">Health unavailable</p>:tab==='full'
+   ? <div className="mt-3 grid grid-cols-4 gap-3">
+      <Figure value={tinted(counts('healthy'),'text-success')} caption="Healthy"/><Figure value={tinted(counts('degraded'),'text-brand-text')} caption="Degraded"/>
+      <Figure value={tinted(counts('error'),'text-danger')} caption="Failing"/><Figure value={tinted(counts('no_data'),'')} caption="No recent calls"/>
+     </div>
+   : <Rows label="Health by component" columns={['Healthy','Failing','No calls']} rows={STAGES.map(([kind,label])=>{const scope=ofKind(kind);return {key:kind,cells:[label,tinted(counts('healthy',scope),'text-success'),tinted(counts('error',scope)+counts('degraded',scope),'text-danger'),counts('no_data',scope)]};})}/>}
+  {!!attentionChips?.length&&<div className="mt-3 flex flex-wrap gap-2">{attentionChips}</div>}
+  {attentionLink}
+ </SummaryCard>;
+ const latencyBody=summaryUnavailable?<p className="mt-3 text-sm text-muted-foreground">Latency unavailable</p>:!summary?<p className="mt-3 text-sm text-muted-foreground">Loading latency…</p>:null;
+ const latency=tab==='full'
+  ? <SummaryCard title="Latency by provider" meta={periodCaption} footnote={`Same statistic as the Dashboard · caller stops speaking to first reply audio · ${measured.toLocaleString('en-US')} of ${plural(calls,'call')} measured`}>
+     {latencyBody??<>{leadingRows.length?<Rows label="Provider first reply latency" columns={['Median first reply','Calls']} rows={leadingRows.map(row=>({key:row.provider,cells:[row.provider,seconds(row.median_first_reply_ms,row.measured_calls),row.calls.toLocaleString('en-US')]}))}/>:<p className="mt-3 text-sm text-muted-foreground">No measured calls</p>}
+      <a href="#provider-list" className="mt-2 inline-block text-xs text-brand-text hover:underline">All providers →</a></>}
+    </SummaryCard>
+  : <SummaryCard title="Stage latency" meta={periodCaption} footnote="Pipeline calls only · the three stages add up to the Dashboard's response latency">
+     {latencyBody??<Rows label="Stage latency" columns={['Best median','Provider']} rows={STAGES.map(([kind,,label])=>({key:kind,cells:[label,best[kind]?seconds(best[kind]!.median_stage_ms,best[kind]!.measured_calls,2):'—',best[kind]?.provider||'No measured calls']}))}/>}
+    </SummaryCard>;
+ const cost=<SummaryCard title="Cost" meta={`Estimate · ${periodCaption}`} footnote="Estimate from published list prices, not an invoice · your own rates arrive in 8.1">
+  <Figure className="mt-3" inline size="lg" value="—" caption="estimated"/>
+  <p className="mt-2 text-sm text-muted-foreground">No rate table yet · estimate arrives in 8.1</p>
+  <div className="mt-3"><button type="button" disabled className="rounded-md border px-3 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50">Set my rates</button></div>
+ </SummaryCard>;
+ return <div className={cards}>{inventory}{healthCard}{latency}{cost}</div>;
 }

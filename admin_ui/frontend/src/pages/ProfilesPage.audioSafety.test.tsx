@@ -100,7 +100,7 @@ describe('ProfilesPage audio contract safety', () => {
         expect(screen.getByText('Alias-safe')).toBeInTheDocument();
         expect(screen.getByText('Wideband · opt-in · Asterisk 20.17+')).toBeInTheDocument();
         expect(screen.getByText('1000')).toBeInTheDocument();
-        expect(screen.getAllByText('Used by')).toHaveLength(4);
+        expect(screen.getAllByText('Used by')).toHaveLength(1);
         expect(screen.getByText('Ava Demo')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Delete profile openai_realtime_24k' }));
@@ -110,17 +110,23 @@ describe('ProfilesPage audio contract safety', () => {
         expect(axios.post).not.toHaveBeenCalled();
     });
 
-    it('shows six config values and help per value in each profile row', async () => {
+    it('shows six config values without help glyphs, default first then by name, with text actions', async () => {
         mockProfilePageGets([]);
         await act(async () => { render(<ProfilesPage />); });
-        expect(screen.getByText('4 profiles · Default: telephony_ulaw_8k · 0 agents assigned')).toBeInTheDocument();
+        expect(document.querySelector('[data-readiness]')?.textContent).toBe('4 profiles·Default: telephony_ulaw_8k·0 agents assigned');
+        const names = screen.getAllByRole('article').map(article => article.getAttribute('aria-label'));
+        expect(names[0]).toBe('telephony_ulaw_8k');
+        expect(names.slice(1)).toEqual([...names.slice(1)].sort());
+        const first = screen.getAllByRole('article')[0];
+        expect(within(first).getAllByRole('button').map(button => button.textContent)).toEqual(['Edit', 'Clone', 'Delete', 'Restore']);
         const row = screen.getByText('wideband_pcm_16k').closest('article')!;
         expect(row).toBeInTheDocument();
         for (const value of ['16000 Hz', 'auto', 'mulaw', 'slin16', 'Compatibility', '1000']) {
             expect(within(row).getByText(value)).toBeInTheDocument();
         }
         for (const label of ['Internal rate', 'Chunk', 'Provider in', 'Transport out', 'Downsampling', 'Barge DSP']) {
-            expect(within(row).getByRole('button', { name: `${label} help` })).toBeInTheDocument();
+            expect(within(row).getByText(label)).toBeInTheDocument();
+            expect(within(row).queryByRole('button', { name: `${label} help` })).toBeNull();
         }
         expect(screen.getAllByText('Not used by any agent')).toHaveLength(4);
         expect(screen.getByRole('button', {name: 'Delete profile telephony_ulaw_8k'})).toBeDisabled();

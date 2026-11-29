@@ -576,7 +576,6 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
                         {/* Streaming */}
                         <ProviderFormSection tab="models"><div className="flex items-start gap-3 p-3 border rounded-md">
                             <Toggle
-                                role="checkbox"
                                 id="azure_tts_streaming"
                                 className="mt-0.5"
                                 checked={config.streaming !== false}
@@ -776,7 +775,6 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
             {/* Enabled toggle */}
             <ProviderFormSection tab="connection"><div className="flex items-center space-x-2 pt-2">
                 <Toggle
-                    role="checkbox"
                     id="azure_enabled"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}

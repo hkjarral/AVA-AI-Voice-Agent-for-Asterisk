@@ -4,23 +4,21 @@ import {Field, TextArea} from '../components/ui';
 import {useResourceConfig} from '../hooks/useResourceConfig';
 import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
 import {SaveBar} from '../components/ui/SaveBar';
-import {Button, PageHeader, Select, Skeleton} from '../components/ui';
+import {Button, PageHeader, Select, Skeleton, StatusBadge, TextInput, type BadgeTone} from '../components/ui';
+import {formatAgo} from '../utils/formatDate';
 import { providerDefault } from '../config/providerCatalog';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { usePendingAction } from '../hooks/usePendingAction';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { loadConfigYaml } from '../utils/configCache';
-import { Plus, Settings, Trash2, Copy, ArrowRight, Workflow, AlertTriangle, AlertCircle, RefreshCw, Loader2, MoreHorizontal } from 'lucide-react';
+import { ArrowRight, AlertTriangle, AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
 import { Modal } from '../components/ui/Modal';
-import { IconButton } from '../components/ui/IconButton';
 import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
-import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { Link, useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import { SettingsPage } from '../components/shell/SettingsPage';
-import HelpTooltip from '../components/ui/HelpTooltip';
 import PipelineForm from '../components/config/PipelineForm';
 import { ensureModularKey, isFullAgentProvider } from '../utils/providerNaming';
 import { normalizeSttOptions } from '../utils/sttAudioContract';
@@ -45,10 +43,17 @@ const PipelinesPage = () => {
     const section = params.get('tab') || 'general';
     const [agents, setAgents] = useState<any[] | null>(null);
     const [health, setHealth] = useState<Record<string, any>>({});
+    const [editedAt, setEditedAt] = useState<Record<string, string>>({});
+    const [search, setSearch] = useState('');
     useEffect(() => {
         let live = true;
         axios.get('/api/agents').then(response => {if (live && Array.isArray(response.data)) setAgents(response.data);}).catch(() => {});
         axios.get('/api/providers/health').then(response => {if (live) setHealth(response.data.providers || {});}).catch(() => {});
+        // "Edited N ago" comes from the pipelines list; older servers omit it, so the card shows nothing.
+        axios.get('/api/config/pipelines').then(response => {
+            if (!live || !Array.isArray(response.data?.pipelines)) return;
+            setEditedAt(Object.fromEntries(response.data.pipelines.filter((row: any) => typeof row?.name === 'string' && typeof row?.updated_at === 'string').map((row: any) => [row.name, row.updated_at])));
+        }).catch(() => {});
         return () => {live = false;};
     }, []);
     const agentPipeline = (agent: any) => {
@@ -57,6 +62,15 @@ const PipelinesPage = () => {
     };
     const users = (name: string) => agents?.filter(agent => agentPipeline(agent) === name) || [];
     const status = (key: string) => health[key.toLowerCase()]?.status || 'no_data';
+    const stageDot = (value: string) => ({healthy:'bg-success',degraded:'bg-brand-text',error:'bg-danger'} as Record<string,string>)[value] || 'bg-muted-foreground';
+    const healthPill = (pipeline: any): {tone: BadgeTone; label: string} => {
+        const failing = (['stt','llm','tts'] as const).filter(role => status(pipeline[role] || '') === 'error');
+        if (failing.length) return {tone: 'failed', label: `${failing.map(role => role.toUpperCase()).join(' · ')} failing`};
+        const degraded = (['stt','llm','tts'] as const).filter(role => status(pipeline[role] || '') === 'degraded');
+        if (degraded.length) return {tone: 'abandoned', label: `${degraded.map(role => role.toUpperCase()).join(' · ')} degraded`};
+        if (worst(pipeline) === 'healthy') return {tone: 'completed', label: 'All components healthy'};
+        return {tone: 'neutral', label: 'No recent calls'};
+    };
     const worst = (pipeline: any) => ['error','degraded','no_data','healthy'].find(value => ['stt','llm','tts'].some(role => status(pipeline[role] || '') === value)) || 'no_data';
     const { confirm } = useConfirmDialog();
     const { pendingAction, isPending, runAction } = usePendingAction();
@@ -499,6 +513,9 @@ const PipelinesPage = () => {
     }
 
     const generation = editorGeneration.current;
+    const failingComponents = Object.values(config.pipelines || {}).reduce<number>((count, pipeline: any) => count + ['stt','llm','tts'].filter(role => ['error','degraded'].includes(status(pipeline[role] || ''))).length, 0);
+    const query = search.trim().toLowerCase();
+    const shownPipelines = (Object.entries(config.pipelines || {}) as [string, any][]).filter(([name, pipeline]) => !query || [name, ...(['stt','llm','tts'] as const).flatMap(role => [pipeline?.[role], getProviderModelLabel(pipeline?.[role] || '', role, pipeline)])].filter(Boolean).join(' ').toLowerCase().includes(query));
     if (directory.query.loading) return <Skeleton label="Loading configuration…"/>;
     if (!directory.query.data) return <div role="alert" className="p-6">Could not load configuration. <button onClick={()=>void directory.query.refetch()}>Retry</button></div>;
     if (yamlError) {
@@ -565,128 +582,59 @@ const PipelinesPage = () => {
 
             <AudioEnvironmentOverrideWarning />
 
-            {!editingPipeline && <><PageHeader title="Pipelines" description={<>{Object.keys(config.pipelines || {}).length} pipelines · {Object.keys(config.pipelines || {}).filter(name => users(name).length).length} used by agents · Default: {config.active_pipeline || 'None'} · {Object.values(config.pipelines || {}).reduce<number>((count, pipeline: any) => count + ['stt','llm','tts'].filter(role => ['error','degraded'].includes(status(pipeline[role] || ''))).length, 0)} component failing</>}
+            {!editingPipeline && <><PageHeader title="Pipelines" readiness={{ready:failingComponents===0,label:`${Object.keys(config.pipelines || {}).length} pipelines`,facts:[`${Object.keys(config.pipelines || {}).filter(name => users(name).length).length} used by agents`,`Default: ${config.active_pipeline || 'None'}`,`${failingComponents} component${failingComponents===1?'':'s'} failing`]}}
                 actions={<div className="flex flex-wrap items-center gap-2">
                     {!editingPipeline && <SaveBar dirty={active.dirty} saving={active.saving} error={active.error} applyHint="Applies to new calls" lastResult={active.lastResult ?? lastSave}
                         onSave={()=>void active.save()} onReset={()=>active.begin(serverSelection)}/>}
-                    <button
-                    onClick={()=>void openEditor(handleAddPipeline)}
-                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
+                    <Button onClick={()=>void openEditor(handleAddPipeline)}>+ Add pipeline</Button></div>}/>
+
+            <section aria-label="Default pipeline" className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3">
+                <span id="default-pipeline-label" className="text-xs text-muted-foreground">Default pipeline</span>
+                <Select
+                    className="w-auto min-w-[12rem]"
+                    aria-label="Default pipeline"
+                    value={active.value || ''}
+                    onChange={e => {
+                        if (!active.dirty) activeDocument.current = config;
+                        active.setValue(e.target.value);
+                    }}
                 >
-                    <Plus className="w-4 h-4 mr-2" />
-                    Add Pipeline
-                </button></div>}/>
+                    <option value="" disabled>Select a pipeline...</option>
+                    {Object.keys(config.pipelines || {}).map((name) => (
+                        <option key={name} value={name}>{name}</option>
+                    ))}
+                </Select>
+                <span className="text-xs text-muted-foreground">Used by agents that do not pick their own pipeline or full agent (set per agent in Agents → AI engine).</span>
+                <TextInput type="search" aria-label="Search pipelines" placeholder="Search pipelines or components…" value={search} onChange={event=>setSearch(event.target.value)} className="ml-auto w-56"/>
+            </section>
 
-            <ConfigSection title="Default pipeline" description="Used by agents that do not pick their own pipeline or full agent (set per agent in Agents → AI engine).">
-                <HelpTooltip content="Agents that do not choose their own engine use this pipeline."/>
-                <ConfigCard>
-                    <div className="flex items-center space-x-4">
-                        <Select
-                            className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                            aria-label="Default pipeline"
-                            value={active.value || ''}
-                            onChange={e => {
-                                if (!active.dirty) activeDocument.current = config;
-                                active.setValue(e.target.value);
-                            }}
-                        >
-                            <option value="" disabled>Select a pipeline...</option>
-                            {Object.keys(config.pipelines || {}).map((name) => (
-                                <option key={name} value={name}>{name}</option>
-                            ))}
-                        </Select>
-
-                    </div>
-                </ConfigCard>
-            </ConfigSection>
-
-            <ConfigSection title="Pipelines" description="Configure how audio streams are processed.">
+            <section aria-labelledby="pipelines-section-title" className="space-y-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 id="pipelines-section-title" className="text-base font-medium">Pipelines</h2><span className="text-xs text-muted-foreground">Speech-to-text → language model → text-to-speech · the three stages come from Providers → Modular providers</span></div>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {Object.entries(config.pipelines || {}).map(([name, pipeline]: [string, any]) => (
-                        <ConfigCard key={name} className="group relative hover:border-primary/50 transition-colors">
-                            <div className="flex justify-between items-start mb-4">
-                                <div className="flex items-center gap-3">
-                                    <div className="p-2 bg-secondary rounded-md">
-                                        <Workflow className="w-5 h-5 text-primary" />
+                    {shownPipelines.map(([name, pipeline]: [string, any]) => {
+                        const pill = healthPill(pipeline);
+                        const edited = editedAt[name];
+                        return (
+                        <ConfigCard key={name} className="flex flex-col gap-3 p-4 transition-colors hover:border-primary/50">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <h3 className="min-w-0 truncate text-sm font-semibold">{name}</h3>
+                                {config.active_pipeline === name && <StatusBadge tone="abandoned">Default</StatusBadge>}
+                                <StatusBadge tone={pill.tone}>{pill.label}</StatusBadge>
+                            </div>
+                            <div className="flex items-stretch gap-2 overflow-x-auto text-sm">
+                                {(['stt','llm','tts'] as const).map((role, index) => <Fragment key={role}>
+                                    {index > 0 && <ArrowRight aria-hidden="true" className="h-4 w-4 flex-shrink-0 self-center text-muted-foreground" />}
+                                    <div className="flex min-w-[120px] flex-1 flex-col rounded-lg border bg-secondary/40 px-3 py-2">
+                                        <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${stageDot(status(pipeline[role] || ''))}`}/>{role.toUpperCase()}<span className="sr-only">{` ${status(pipeline[role] || '').replace('_',' ')}`}</span></span>
+                                        <span className="truncate font-medium">{pipeline[role] || 'default'}</span>
+                                        <span className="truncate text-xs text-muted-foreground">{getProviderModelLabel(pipeline[role] || '', role, pipeline)}</span>
                                     </div>
-                                    <h4 className="font-semibold text-lg">{name}</h4>
-                                    {config.active_pipeline === name && (
-                                        <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-medium bg-green-500/10 text-green-500 flex items-center gap-1">
-                                            <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></div>
-                                            Default
-                                        </span>
-                                    )}
-                                </div>
-                                <div className="flex items-center gap-1">
-                                    <Button
-                                        variant="ghost"
-                                        aria-label={`Edit pipeline ${name}`}
-                                        title={`Edit pipeline ${name}`}
-                                        onClick={() => void openEditor(()=>handleEditPipeline(name))}
-                                        className="gap-2 p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
-                                    ><Settings aria-hidden="true" className="w-4 h-4"/>Edit</Button>
-                                    <details className="relative"><summary aria-label={`More actions for pipeline ${name}`} className="cursor-pointer list-none rounded p-2 hover:bg-accent"><MoreHorizontal size={18}/></summary><div className="absolute right-0 z-10 flex min-w-40 items-center gap-1 rounded border bg-card p-2 shadow-md">
-                                    <IconButton
-                                        icon={Copy}
-                                        onClick={() => void openEditor(()=>handleClonePipeline(name))}
-                                        className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
-                                        label={`Clone pipeline ${name}`}
-                                        title="Clone pipeline"
-                                    />
-                                            <IconButton
-                                        icon={pendingAction === `delete:${name}` ? Loader2 : Trash2}
-                                        iconClassName={pendingAction === `delete:${name}` ? 'animate-spin' : undefined}
-                                        aria-busy={pendingAction === `delete:${name}`}
-                                        variant="destructive"
-                                        label={`Delete pipeline ${name}`}
-                                        disabled={!agents || users(name).length > 0 || config.active_pipeline === name || Object.values(config.contexts || {}).some((context: any) => context.pipeline === name)}
-                                        title={!agents ? 'Agent usage is unavailable' : users(name).length ? 'An agent uses this pipeline' : 'Delete pipeline'}
-                                        onClick={() => handleDeletePipeline(name)}
-                                        className="p-2 hover:bg-destructive/10 rounded-md text-destructive"
-                                    />
-                                    <Button variant="secondary" disabled={active.value === name} onClick={() => {if (!active.dirty) activeDocument.current = config; active.setValue(name);}}>Set as default</Button>
-                                    </div></details>
-                                </div>
+                                </Fragment>)}
                             </div>
-
-                            <div className="mb-3 flex items-center gap-2 text-sm"><span>{worst(pipeline).replace('_',' ')}</span><HelpTooltip content="Worst state of the three providers this pipeline uses."/></div>
-                            <div className="flex items-center space-x-2 text-sm overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-secondary">
-                                {/* STT Node */}
-                                <div className="flex flex-col items-center p-3 bg-secondary/50 rounded-lg min-w-[120px] border border-border">
-                                    <span className="font-semibold text-xs uppercase tracking-wider text-muted-foreground mb-1">STT</span>
-                                    <span className="font-medium">{pipeline.stt || 'default'}</span><span className="inline-flex items-center gap-1 text-xs">● {status(pipeline.stt || '').replace('_',' ')}<HelpTooltip content="Health of this step's provider from recent calls."/></span>
-                                    <span className="text-xs text-muted-foreground mt-1">
-                                        {getProviderModelLabel(pipeline.stt || '', 'stt', pipeline)}
-                                    </span>
-                                </div>
-
-                                <ArrowRight className="w-4 h-4 text-muted-foreground flex-shrink-0" />
-
-                                {/* LLM Node */}
-                                <div className="flex flex-col items-center p-3 bg-accent/50 rounded-lg min-w-[120px] border border-accent-foreground/10">
-                                    <span className="font-semibold text-xs uppercase tracking-wider text-primary mb-1">LLM</span>
-                                    <span className="font-medium">{pipeline.llm || 'default'}</span><span className="inline-flex items-center gap-1 text-xs">● {status(pipeline.llm || '').replace('_',' ')}<HelpTooltip content="Health of this step's provider from recent calls."/></span>
-                                    <span className="text-xs text-muted-foreground mt-1">
-                                        {getProviderModelLabel(pipeline.llm || '', 'llm', pipeline)}
-                                    </span>
-                                </div>
-
-                                <ArrowRight className="w-4 h-4 text-muted-foreground flex-shrink-0" />
-
-                                {/* TTS Node */}
-                                <div className="flex flex-col items-center p-3 bg-secondary/50 rounded-lg min-w-[120px] border border-border">
-                                    <span className="font-semibold text-xs uppercase tracking-wider text-muted-foreground mb-1">TTS</span>
-                                    <span className="font-medium">{pipeline.tts || 'default'}</span><span className="inline-flex items-center gap-1 text-xs">● {status(pipeline.tts || '').replace('_',' ')}<HelpTooltip content="Health of this step's provider from recent calls."/></span>
-                                    <span className="text-xs text-muted-foreground mt-1">
-                                        {getProviderModelLabel(pipeline.tts || '', 'tts', pipeline)}
-                                    </span>
-                                </div>
-                            </div>
-
-                            <div className="mt-3 flex flex-wrap items-center gap-2 text-sm"><span>Used by</span><HelpTooltip content="Agents that use this pipeline. Delete is blocked while any agent does."/>{!agents ? <span>Usage unavailable</span> : users(name).length ? users(name).map(agent => <Link key={agent.slug} className="rounded border px-2 py-1" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit'}>{agent.display_name || agent.slug}</Link>) : <span>Not used by any agent</span>}</div>
-                            {['stt','llm','tts'].filter(role => ['error','degraded'].includes(status(pipeline[role] || ''))).map(role => <p key={role} className="mt-2 text-sm"><Link to={'/providers/'+encodeURIComponent(pipeline[role])}>Open {pipeline[role]} in Providers →</Link> <HelpTooltip content="This step's provider has a problem. Fix it on the provider's page."/></p>)}
+                            <div className="flex flex-wrap items-center gap-2 text-xs"><span className="text-muted-foreground">Used by</span>{!agents ? <span>Usage unavailable</span> : users(name).length ? users(name).map(agent => <Link key={agent.slug} className="rounded border px-2 py-0.5" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit'}>{agent.display_name || agent.slug}</Link>) : <span className="text-muted-foreground">Not used by any agent</span>}</div>
+                            {['stt','llm','tts'].filter(role => ['error','degraded'].includes(status(pipeline[role] || ''))).map(role => <p key={role} className="text-xs text-muted-foreground">{role.toUpperCase()} provider {pipeline[role]} needs attention. <Link className="text-brand-text hover:underline" to={'/providers/'+encodeURIComponent(pipeline[role])}>Open {pipeline[role]} in Providers →</Link></p>)}
                             {name === 'local_only'  && (
-                                <div className="mt-3 p-2 bg-yellow-500/10 border border-yellow-500/20 rounded text-xs text-yellow-800 dark:text-yellow-400 flex items-start gap-2">
+                                <div className="p-2 bg-yellow-500/10 border border-yellow-500/20 rounded text-xs text-yellow-800 dark:text-yellow-400 flex items-start gap-2">
                                     <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                                     <div>
                                         <strong>Hardware Warning:</strong> This pipeline runs entirely on your local machine.
@@ -694,15 +642,39 @@ const PipelinesPage = () => {
                                     </div>
                                 </div>
                             )}
+                            <div className="mt-auto flex items-center justify-between gap-2 pt-1">
+                                <span className="text-xs text-muted-foreground tabular-nums">{edited ? `Edited ${formatAgo(edited)}` : ''}</span>
+                                <div className="flex items-center gap-1">
+                                    <Button
+                                        variant="secondary" size="sm"
+                                        aria-label={`Edit pipeline ${name}`}
+                                        title={`Edit pipeline ${name}`}
+                                        onClick={() => void openEditor(()=>handleEditPipeline(name))}
+                                    >Edit</Button>
+                                    <details className="relative"><summary aria-label={`More actions for pipeline ${name}`} className="cursor-pointer list-none rounded-md border px-2 py-1 text-xs hover:bg-accent">⋯</summary><div className="absolute right-0 z-10 flex min-w-40 flex-col gap-1 rounded-md border bg-card p-1 text-sm shadow-md">
+                                    <button type="button" className="rounded px-2 py-1.5 text-left hover:bg-accent" aria-label={`Clone pipeline ${name}`} onClick={() => void openEditor(()=>handleClonePipeline(name))}>Clone</button>
+                                    <button type="button" className="rounded px-2 py-1.5 text-left hover:bg-accent disabled:opacity-50" disabled={active.value === name} onClick={() => {if (!active.dirty) activeDocument.current = config; active.setValue(name);}}>Set as default</button>
+                                    <button type="button"
+                                        className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-left text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                                        aria-busy={pendingAction === `delete:${name}`}
+                                        aria-label={`Delete pipeline ${name}`}
+                                        disabled={!agents || users(name).length > 0 || config.active_pipeline === name || Object.values(config.contexts || {}).some((context: any) => context.pipeline === name)}
+                                        title={!agents ? 'Agent usage is unavailable' : users(name).length ? 'An agent uses this pipeline' : 'Delete pipeline'}
+                                        onClick={() => handleDeletePipeline(name)}
+                                    >{pendingAction === `delete:${name}` && <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin"/>}Delete</button>
+                                    </div></details>
+                                </div>
+                            </div>
                         </ConfigCard>
-                    ))}
+                    );})}
                     {Object.keys(config.pipelines || {}).length === 0 && (
                         <div className="col-span-full p-8 border border-dashed rounded-lg text-center text-muted-foreground">
-                            No pipelines configured. Click "Add Pipeline" to create one.
+                            No pipelines configured. Click "Add pipeline" to create one.
                         </div>
                     )}
                 </div>
-            </ConfigSection ></>}
+            </section>
+            <div className="flex flex-wrap justify-between gap-2 rounded-xl border bg-card px-4 py-3 text-xs text-muted-foreground"><span>Edit opens the pipeline settings (pick one STT, one LLM, one TTS). ⋯ holds Clone, Set as default and Delete (Delete is blocked while an agent uses the pipeline).</span><span>Per-stage latency lives on Providers → Modular providers.</span></div></>}
 
             {editingPipeline && <div data-testid="pipeline-settings" onClickCapture={event => {
                 const link = (event.target as HTMLElement).closest('a');

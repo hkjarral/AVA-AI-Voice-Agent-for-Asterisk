@@ -734,7 +734,6 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                         <Toggle
-                            role="checkbox"
                             id="enabled"
                             checked={config.enabled ?? true}
                             onChange={e => handleChange('enabled', e.target.checked)}
@@ -751,7 +750,6 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
 
                     <ProviderFormSection tab="audio"><div className="flex items-center space-x-2">
                         <Toggle
-                            role="checkbox"
                             id="continuous_input"
                             checked={config.continuous_input ?? true}
                             onChange={e => handleChange('continuous_input', e.target.checked)}
@@ -772,7 +770,6 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
 
                     <ProviderFormSection tab="advanced"><div className="flex items-center space-x-2">
                         <Toggle
-                            role="checkbox"
                             id="vad_turn_detection"
                             checked={config.vad_turn_detection ?? true}
                             onChange={e => handleChange('vad_turn_detection', e.target.checked)}
@@ -969,7 +966,6 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
 
                 <div className="space-y-2 border border-amber-300/40 rounded-lg p-3 bg-amber-500/5">
                     <ProviderFormSection tab="advanced"><Field className="flex items-center gap-2 text-sm font-medium" label={<>Expert Settings</>} help="Unlock advanced output detection settings. These can change runtime audio interpretation."><Toggle
-                            role="checkbox"
                             checked={showOutputAutodetectExpert}
                             onChange={e => setShowOutputAutodetectExpert(e.target.checked)}
                         /></Field></ProviderFormSection>
@@ -981,7 +977,6 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                             : 'Advanced output-detection value is shown and locked until expert mode is enabled.'}
                     </p></ProviderFormSection>
                     <ProviderFormSection tab="models"><Field className="flex items-center gap-2 text-sm font-medium" label={<>Allow Output Auto-Detect</>} help="Allow runtime output format detection only when needed for provider mismatches. Expert mode must be enabled first."><Toggle
-                            role="checkbox"
                             className="disabled:cursor-not-allowed disabled:opacity-50"
                             checked={config.allow_output_autodetect ?? false}
                             onChange={e =>

@@ -2,9 +2,10 @@ import {Link} from 'react-router-dom';
 import {ToolDirectoryCounts,ToolDirectoryTabs} from '../components/config/ToolDirectoryNavigation';
 import {agentsUsingServer,type ToolAgent} from '../components/config/mcpAgentUsage';
 import {displayToolURL} from '../components/config/ToolURLInput';
+import {formatAgo} from '../utils/formatDate';
 import HelpTooltip from '../components/ui/HelpTooltip';
 import { ExternalToolSetupGuide } from '../components/config/ExternalToolSetupGuide';
-import { TextInput, Toggle } from '@/components/ui';
+import { Button, StatusBadge, TextInput, Toggle } from '@/components/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import axios from 'axios';
@@ -12,9 +13,8 @@ import { toast } from 'sonner';
 import {PageHeader} from '../components/ui/PageHeader';
 import {SaveBar} from '../components/ui/SaveBar';
 import {useYamlSettings} from '../hooks/useYamlSettings';
-import { Plus, Play, RefreshCw, AlertCircle, Settings2, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, AlertCircle, Trash2 } from 'lucide-react';
 import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
-import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { Modal } from '../components/ui/Modal';
 import { FormInput, FormLabel } from '../components/ui/FormComponents';
@@ -68,7 +68,9 @@ const _parseArgLine = (raw: string): string[] => {
 const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
     const { confirm } = useConfirmDialog();
     const [status, setStatus] = useState<MCPStatus | null>(null);
-    const [lastChecked,setLastChecked]=useState<string|null>(null);
+    const [lastChecked,setLastChecked]=useState<number|null>(null);
+    const [clock,setClock]=useState(()=>Date.now());
+    useEffect(()=>{const tick=setInterval(()=>setClock(Date.now()),15000);return ()=>clearInterval(tick);},[]);
     const [attempts,setAttempts]=useState<Record<string,{at:string;error?:string}>>({});
     const [agents,setAgents]=useState<ToolAgent[]|null>(null);
     const [statusLoading, setStatusLoading] = useState(false);
@@ -88,7 +90,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         try {
             const res = await axios.get('/api/mcp/status');
             setStatus(res.data);
-            setLastChecked(new Date().toLocaleTimeString());
+            setLastChecked(Date.now());setClock(Date.now());
         } catch (err) {
             console.warn('Failed to load MCP status (ai-engine may be down)', err);
             setStatus(null);
@@ -296,6 +298,8 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         );
     }
 
+    const connectedCount = serverEntries.filter(([id]) => status?.servers?.[id]?.up === true).length;
+    const notRespondingCount = serverEntries.filter(([id]) => status?.servers?.[id]?.up === false).length;
     return (
         <div className="space-y-6">
             <div><PageHeader title={embedded?'Tools':'MCP Servers'} description={embedded?undefined:"Configure tools that connect through Model Context Protocol. Saving reloads AI Engine."} actions={
@@ -304,46 +308,34 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
                     <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
                         onSave={form.save} onReset={form.reset}/>
                 </div>
-            }/>{embedded&&<div className="mt-1 text-sm text-muted-foreground"><ToolDirectoryCounts config={config} status={status}/></div>}</div>
+            }/>{embedded&&<div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><span aria-hidden="true" className="h-2 w-2 rounded-full bg-muted-foreground"/><ToolDirectoryCounts config={config} status={status}/></div>}</div>
 
             {embedded&&<ToolDirectoryTabs/>}
-            <p className="text-sm text-muted-foreground">Saving reloads the AI Engine.</p>
-            <ConfigSection title="Global MCP Settings" description="Enable or disable MCP tooling globally.">
-                <ConfigCard>
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <div className="flex items-center gap-1 font-medium">MCP enabled<HelpTooltip content="Enable or disable MCP tooling globally. Enabled servers can register tools for agents."/></div>
-                            <p className="text-sm text-muted-foreground">When enabled, MCP servers can register tools into the agent tool registry.</p>
-                        </div>
-                        <Toggle role="checkbox" aria-label="Enable MCP"
-                            checked={!!mcpConfig.enabled}
-                            onChange={(e) => updateMcp({ enabled: e.target.checked })}
-                        />
+            <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">Saving reloads the AI Engine.</p>
+            <ConfigCard className="p-0">
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                    <div>
+                        <div className="text-sm font-medium">MCP enabled</div>
+                        <p className="text-xs text-muted-foreground">When on, MCP servers can register tools into the agent tool registry. Agents still choose which MCP tools they may use (Agents → Tools).</p>
                     </div>
-                </ConfigCard>
-            </ConfigSection>
-
-            <ExternalToolSetupGuide title="Connect an MCP tool server" summary="How to connect an MCP tool server"/>
-            <ConfigSection
-                title="Configured servers"
-                description="Servers defined in YAML. Add servers and tool overrides; use Agents to enable MCP tools for each agent."
-            >
-                <div className="flex flex-wrap items-center justify-between gap-3"><div className="text-sm text-muted-foreground">{serverEntries.length} servers · Checked at: {lastChecked||'Not checked'} (this page)<HelpTooltip content="Counts are from saved or draft configuration. Status time is the most recent successful check in this page."/></div>
-                    <button
-                        onClick={fetchStatus}
-                        disabled={statusLoading}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
-                    >
-                        <RefreshCw className={`w-4 h-4 mr-2 ${statusLoading ? 'animate-spin' : ''}`} />
-                        Refresh Status
-                    </button>
-                    <button
-                        onClick={openAddServer}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                    >
-                        <Plus className="w-4 h-4 mr-2" />
-                        Add Server
-                    </button>
+                    <Toggle aria-label="Enable MCP"
+                        checked={!!mcpConfig.enabled}
+                        onChange={(e) => updateMcp({ enabled: e.target.checked })}
+                    />
+                </div>
+                <div className="border-t px-4 py-1"><ExternalToolSetupGuide title="Connect an MCP tool server" summary="How to connect an MCP tool server"/></div>
+            </ConfigCard>
+            <section aria-labelledby="mcp-servers-title" className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-baseline gap-3"><h2 id="mcp-servers-title" className="text-base font-medium">Configured servers</h2>
+                    <span className="text-xs text-muted-foreground tabular-nums">Defined in YAML · {serverEntries.length} · {connectedCount} connected · {notRespondingCount} not responding · {lastChecked ? `status checked ${formatAgo(lastChecked, clock)}` : 'status not checked'}</span></div>
+                    <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" onClick={fetchStatus} disabled={statusLoading}>
+                        <RefreshCw aria-hidden="true" className={`w-4 h-4 mr-2 ${statusLoading ? 'animate-spin' : ''}`} />
+                        Refresh status
+                    </Button>
+                    <Button onClick={openAddServer}>+ Add server</Button>
+                    </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 mt-4">
@@ -355,53 +347,47 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
                         const usedBy=agents?agentsUsingServer(id,status,agents):null;
                         const cmd = Array.isArray(s.command) ? s.command.join(' ') : '';
                         return (
-                            <ConfigCard key={id} className="group">
-                                <div className="flex flex-col gap-4">
+                            <ConfigCard key={id} className="group flex flex-col p-4">
+                                <div className="flex flex-1 flex-col gap-3">
                                     <div className="min-w-0">
-                                        <div className="flex items-center gap-2">
-                                            <div className={`w-2.5 h-2.5 rounded-full ${up ? 'bg-green-500' : 'bg-gray-400'}`} />
-                                            <h3 className="font-semibold text-lg">{id}</h3><div className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{typeof up!=='boolean'?'Status unavailable':up?'Connected':'Not responding'}<HelpTooltip content="Result of the last check. Not responding means AVA could not reach the server."/></div>
-                                            {s.enabled === false && (
-                                                <span className="text-xs px-2 py-0.5 rounded border text-muted-foreground">disabled</span>
-                                            )}
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <h3 className="text-sm font-semibold">{id}</h3>
+                                            <StatusBadge tone={typeof up!=='boolean'?'neutral':up?'completed':'failed'}>{typeof up!=='boolean'?'Status unavailable':up?'Connected':'Not responding'}</StatusBadge>
+                                            {s.enabled === false && <StatusBadge>Disabled</StatusBadge>}
                                         </div>
-                                        <p className="text-sm text-muted-foreground mt-1 break-all">
-                                            {s.transport==='streamable_http'?'Streamable HTTP URL':'stdio command'}: <span className="font-mono text-xs">{s.transport==='streamable_http'?readOnlyServerURL(s.url):cmd || '(not set)'}</span>
-                                        </p>
-                                        <div className="flex gap-2 mt-2 text-xs text-muted-foreground">
-                                            <span>Discovered: {st?discoveredCount:'—'}<HelpTooltip content="Tools the server offers, and how many AVA has made available to agents."/></span>
-                                            <span>Registered: {st?registeredCount:'—'}<HelpTooltip content="Tools the server offers, and how many AVA has made available to agents."/></span>
-                                            {st?.last_error && <span className="text-destructive">Last engine attempt: unavailable · Error: {String(st.last_error)}</span>}
+                                        <div className="mt-1 text-xs text-muted-foreground">{s.transport==='streamable_http'?'Streamable HTTP':'stdio'}</div>
+                                        <p className="mt-1 break-all font-mono text-xs">{s.transport==='streamable_http'?readOnlyServerURL(s.url):cmd || '(not set)'}</p>
+                                        <div className="mt-2 text-xs text-muted-foreground tabular-nums">
+                                            Tools · discovered <b className="font-medium text-foreground">{st?discoveredCount:'—'}</b> · registered <b className="font-medium text-foreground">{st?registeredCount:'—'}</b>
                                         </div>
                                         <div className="mt-2 flex flex-wrap gap-1">{(st?.registered_tools||[]).map((name:string)=><span key={name} className="rounded border px-2 py-0.5 text-xs">{name}</span>)}</div>
-                                        <div className="mt-2 flex flex-wrap items-center gap-1 text-xs">Used by<HelpTooltip content="Agents allowed to use this server's tools."/>{!agents||!st?<span>Usage unavailable</span>:usedBy?.length?usedBy.map(agent=><Link key={agent.slug} to={`/agents/${encodeURIComponent(agent.slug)}/edit?section=tools`} className="rounded-full border px-2 py-0.5 text-primary">{agent.display_name||agent.slug}</Link>):<span>No agents</span>}</div>
-                                        <div className="mt-2 text-xs text-muted-foreground">Checked at: {lastChecked||'Not checked'} (this page)</div>
+                                        <div className="mt-2 flex flex-wrap items-center gap-1 text-xs"><span className="text-muted-foreground">Used by</span>{!agents||!st?<span>Usage unavailable</span>:usedBy?.length?usedBy.map(agent=><Link key={agent.slug} to={`/agents/${encodeURIComponent(agent.slug)}/edit?section=tools`} className="rounded-full border px-2 py-0.5 text-brand-text">{agent.display_name||agent.slug}</Link>):<span>No agents</span>}</div>
+                                        {st?.last_error && <div className="mt-2 text-xs text-danger">Last engine attempt: unavailable · Error: {String(st.last_error)}. Tools stay unregistered until Test succeeds.</div>}
                                         {attempts[id]&&<div className="mt-1 text-xs">Last engine attempt: unavailable{attempts[id].error&&<span className="text-destructive"> · {attempts[id].error}</span>}</div>}
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-2">
+                                    <div className="mt-auto flex flex-wrap items-center gap-2">
+                                        <span className="mr-auto text-xs text-muted-foreground tabular-nums">{lastChecked ? `Checked ${formatAgo(lastChecked, clock)}` : 'Not checked'}</span>
                                         <button
                                             onClick={() => testServer(id)}
                                             disabled={!!testRunning[id]}
-                                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3 py-2"
+                                            className="inline-flex items-center rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
                                             title="Test (runs in AI Engine container)"
                                         >
-                                            <Play className="w-4 h-4 mr-2" />
                                             {testRunning[id] ? 'Testing...' : 'Test'}
                                         </button>
                                         <button
                                             onClick={() => openEditServer(id)}
-                                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3 py-2"
+                                            className="inline-flex items-center rounded-md border px-2 py-1 text-xs hover:bg-accent"
                                         >
-                                            <Settings2 className="w-4 h-4 mr-2" />
                                             Edit
                                         </button>
-<details className="relative"><summary aria-label={`More actions for ${id}`} className="cursor-pointer list-none rounded-md px-2 py-1 hover:bg-accent">⋯</summary><div className="absolute right-0 z-10 rounded-md border bg-card p-2 shadow">                                        <button
+<details className="relative"><summary aria-label={`More actions for ${id}`} className="cursor-pointer list-none rounded-md border px-2 py-1 text-xs hover:bg-accent">⋯</summary><div className="absolute right-0 z-10 rounded-md border bg-card p-1 text-sm shadow">                                        <button
                                             onClick={() => deleteServer(id)}
-                                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring border border-input bg-background shadow-sm hover:bg-destructive/10 hover:text-destructive h-9 px-3 py-2"
+                                            className="rounded px-2 py-1.5 text-left text-destructive hover:bg-destructive/10"
                                             aria-label={`Delete server ${id} from config`}
                                             title={`Delete server ${id} from config`}
                                         >
-                                            <Trash2 className="w-4 h-4" />
+                                            Delete
                                         </button></div></details>
                                     </div>
                                 </div>
@@ -410,11 +396,12 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
                     })}
                     {serverEntries.length === 0 && (
                         <div className="p-8 border border-dashed rounded-lg text-center text-muted-foreground">
-                            No MCP servers configured. Click “Add Server” to create one.
+                            No MCP servers configured. Click “Add server” to create one.
                         </div>
                     )}
                 </div>
-            </ConfigSection>
+            </section>
+            <div className="flex flex-wrap justify-between gap-2 rounded-xl border bg-card px-4 py-3 text-xs text-muted-foreground"><span>Edit keeps the full form (command, arguments, working directory, timeouts, restarts, environment, tool overrides). ⋯ holds Delete.</span></div>
 
             <Modal
                 isOpen={editing}

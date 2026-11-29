@@ -1,7 +1,6 @@
 import {useSearchParams} from 'react-router-dom';
 import MCPPage from './MCPPage';
 import {ToolDirectoryTabs,ToolDirectoryCounts} from '../components/config/ToolDirectoryNavigation';
-import HelpTooltip from '../components/ui/HelpTooltip';
 import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import axios from 'axios';
@@ -10,7 +9,6 @@ import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import yaml from 'js-yaml';
 import { ArrowLeft, AlertCircle, RefreshCw, Loader2, Search, ChevronDown, ChevronRight } from 'lucide-react';
 import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
-import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { ToolList } from '../components/config/ToolList';
 import { ToolSection, toolSections, toolDefaults } from '../components/config/toolSections';
@@ -30,7 +28,7 @@ import { useQuery, useQueryStore } from '../lib/query';
 import { equalSettings, useSettingsForm } from '../hooks/useSettingsForm';
 import { settingsSaveResult } from '../hooks/settingsSaveResult';
 import { SaveBar } from '../components/ui/SaveBar';
-import { Button, PageHeader, Skeleton, TextInput } from '../components/ui';
+import { Button, PageHeader, Skeleton, StatusBadge, TextInput } from '../components/ui';
 
 type ToolPhase = 'in_call' | 'pre_call' | 'post_call' | 'catalog';
 
@@ -595,7 +593,7 @@ const ToolsConfiguration = () => {
                     title={selectedTool?.title ?? 'Tools'}
                     description={selectedTool ? selectedTool.description + '. Agent access is managed in Agents.' : undefined}
                     actions={activePhase !== 'catalog' && !httpEditing && (<div className="flex flex-wrap items-center gap-2">
-                        {!selectedSection&&<Button aria-label="Add custom tool" onClick={addCustom} disabled={saving||settingsForm.saving}>+ Add custom tool</Button>}<SaveBar
+                        {!selectedSection&&<Button variant="secondary" type="button" onClick={() => selectSection('defaults')}>Tool defaults</Button>}<SaveBar
                             dirty={dirty || bufferedInput}
                             saving={saving || settingsForm.saving}
                             lastResult={settingsForm.lastResult}
@@ -604,10 +602,10 @@ const ToolsConfiguration = () => {
                             applyHint={restartRequired || recommendedApplyMethod === 'restart' ? 'Restart needed, waits for active calls' : 'Applies to new calls'}
                             onSave={() => void settingsForm.save()}
                             onReset={resetDraft}
-                        /></div>
+                        />{!selectedSection&&<Button aria-label="Add custom tool" onClick={addCustom} disabled={saving||settingsForm.saving}>+ Add custom tool</Button>}</div>
                     )}
                 />
-                {!selectedTool&&<div className="mt-1 text-sm text-muted-foreground"><ToolDirectoryCounts config={config}/></div>}
+                {!selectedTool&&<div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><span aria-hidden="true" className="h-2 w-2 rounded-full bg-muted-foreground"/><ToolDirectoryCounts config={config}/></div>}
             </div>
             {!selectedSection && !httpEditing && <ToolDirectoryTabs/>}
             {dirty && <p role="status" className="text-sm text-muted-foreground">Unsaved changes</p>}
@@ -656,17 +654,14 @@ const ToolsConfiguration = () => {
                 </div>
             )}
             <div hidden={!!selectedSection || httpEditing || activePhase === 'catalog'} className="space-y-6">
-                <div className="flex flex-wrap justify-between items-start gap-4">
-                    <div className="flex gap-4 items-center">
-                        <Button variant="secondary" type="button" onClick={() => selectSection('defaults')} className="text-sm text-muted-foreground hover:text-foreground">Tool defaults</Button>
+                <div className="flex flex-wrap items-center gap-3">
+                    <div className="relative min-w-[16rem] flex-1">
+                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                        <TextInput aria-label="Search tools" placeholder="Search tools…" value={query} onChange={event => setQuery(event.target.value)} className="w-full pl-9" />
                     </div>
+                    {activePhase === 'in_call' && <span className="text-xs text-muted-foreground">Defaults for every agent · which agent may use a tool is set in Agents → Tools</span>}
                 </div>
-                <div className="relative">
-                    <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                    <HelpTooltip content="Find built-in and custom tools by name or description."/><TextInput aria-label="Search tools" placeholder="Search tools…" value={query} onChange={event => setQuery(event.target.value)} className="w-full rounded-md border border-input bg-background pl-9 pr-3 py-2 text-sm" />
-                </div>
-                {activePhase === 'in_call' && <p className="text-sm text-muted-foreground">Defaults for every agent · which agent may use a tool is set in Agents → Tools</p>}
-                {activePhase === 'in_call' && <ToolList config={config.tools || {}} query={query} onSelect={selectSection} />}
+                {activePhase === 'in_call' && <div className="rounded-xl border bg-card px-4 py-2"><ToolList config={config.tools || {}} query={query} onSelect={selectSection} /></div>}
             </div>
 
             <div hidden={!selectedSection}>
@@ -710,35 +705,27 @@ const ToolsConfiguration = () => {
             ))}
             {!selectedSection && !httpEditing && activePhase !== 'catalog' && <p className="text-xs text-muted-foreground">Configure tools here. Choose which tools each agent can use in Agents.</p>}
             {activePhase === 'catalog' && (
-                <ConfigSection
-                    title="Tool Catalog (Read-only)"
-                    description="Reference for all tools currently registered in the AI Engine, including built-in, HTTP, and MCP tools. This reflects tool schemas and descriptions, not every runtime config option or per-tool setting."
-                >
-                    <ConfigCard>
+                <ConfigCard>
                         <div className="space-y-4">
-                            <div className="flex flex-col md:flex-row md:items-center gap-3">
-                                <div className="flex-1 relative">
-                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                            <div className="flex flex-wrap items-center gap-3">
+                                <div className="relative min-w-[16rem] flex-1">
+                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" aria-hidden="true" />
                                     <TextInput
                                         type="text"
-                                        className="w-full pl-10 pr-3 py-2 rounded border border-input bg-background text-sm"
+                                        className="w-full pl-10"
                                         aria-label="Search catalog"
-                                        placeholder="Search tools (name, description, phase, source)"
+                                        placeholder="Search tools (name, description, phase, source)…"
                                         value={toolCatalogQuery}
                                         onChange={(e) => setToolCatalogQuery(e.target.value)}
                                     />
                                 </div>
-                                <HelpTooltip content="Filter the read-only catalog by tool name, description, phase, or source."/><Button variant="secondary"
+                                <span className="text-xs text-muted-foreground tabular-nums">Read-only · every tool registered in the AI Engine (built-in, HTTP, MCP) · {(toolCatalog || []).length} tools</span>
+                                <Button variant="secondary"
                                     type="button"
                                     onClick={fetchToolCatalog}
                                     disabled={toolCatalogLoading}
-                                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
                                 >
-                                    {toolCatalogLoading ? (
-                                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                    ) : (
-                                        <RefreshCw className="w-4 h-4 mr-2" />
-                                    )}
+                                    {toolCatalogLoading && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                                     Refresh
                                 </Button>
                             </div>
@@ -751,14 +738,14 @@ const ToolsConfiguration = () => {
 
                             <div className="overflow-x-auto border border-border rounded-md">
                                 <table className="w-full text-sm">
-                                    <thead className="bg-secondary/40 text-muted-foreground">
+                                    <thead className="bg-secondary/40 text-xs uppercase text-muted-foreground">
                                         <tr>
                                             <th className="text-left px-3 py-2 w-10"></th>
                                             <th className="text-left px-3 py-2">Tool</th>
                                             <th className="text-left px-3 py-2">Phase</th>
                                             <th className="text-left px-3 py-2">Source</th>
+                                            <th className="text-right px-3 py-2 w-16">Params</th>
                                             <th className="text-left px-3 py-2">Description</th>
-                                            <th className="text-left px-3 py-2 w-16">Params</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -811,7 +798,7 @@ const ToolsConfiguration = () => {
                                                     (
                                                         <tr key={t.name} className="border-t border-border align-top">
                                                             <td className="px-3 py-2">
-                                                                <Button variant="secondary"
+                                                                <Button variant="ghost" size="sm"
                                                                     type="button"
                                                                     className="text-muted-foreground hover:text-foreground"
                                                                     onClick={() => setToolCatalogExpanded((prev) => ({ ...prev, [t.name]: !expanded }))}
@@ -828,10 +815,10 @@ const ToolsConfiguration = () => {
                                                                     </span>
                                                                 ) : null}
                                                             </td>
-                                                            <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{t.phase || '-'}</td>
+                                                            <td className="px-3 py-2 whitespace-nowrap">{t.phase ? <StatusBadge>{t.phase}</StatusBadge> : '-'}</td>
                                                             <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{t.source || 'unknown'}</td>
-                                                            <td className="px-3 py-2 text-foreground/90">{t.description || '-'}</td>
-                                                            <td className="px-3 py-2 text-muted-foreground text-right">{params.length}</td>
+                                                            <td className="px-3 py-2 text-muted-foreground text-right tabular-nums">{params.length}</td>
+                                                            <td className="max-w-0 w-full px-3 py-2 text-foreground/90"><span className="block truncate" title={t.description || undefined}>{t.description || '-'}</span></td>
                                                         </tr>
                                                     ),
                                                     expanded ? (
@@ -868,7 +855,6 @@ const ToolsConfiguration = () => {
                             </div>
                         </div>
                     </ConfigCard>
-                </ConfigSection>
             )}
 
         </div>

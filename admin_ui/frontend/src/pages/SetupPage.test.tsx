@@ -40,7 +40,9 @@ function open(path='/setup') {
 }
 it('shows exact check evidence, attention count and existing controls on Status',async()=>{
     open();
-    expect(await screen.findByText('2 need attention')).toBeVisible();
+    expect(await screen.findByText('2 checks need attention')).toBeVisible();
+    expect(screen.queryByRole('region',{name:'Connection check'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Show all checks'}));
     expect(screen.getByText('Setup completed', {exact:true})).toBeVisible();
     for(const label of ['Connection','Media','Dialplan','Permissions']) expect(screen.getByRole('heading',{name:label})).toBeVisible();
     const report=screen.getByRole('region',{name:'Connection check'});
@@ -79,18 +81,18 @@ it.each(['ordinary','yielding'] as const)('runs detection before checks with inl
             return initialRead(url,options);
         });
         open();
-        await screen.findByText('2 need attention');
+        await screen.findByText('2 checks need attention');
         await screen.findByText('Activate an Agent to test its route.');
         await act(async()=>{});
         expect(requests).toEqual([
             '/api/pbx/detect','/api/system/connection-check','/api/system/asterisk-status',
-            '/api/wizard/status','/api/home/checklist','/api/agents',
+            '/api/wizard/status','/api/home/checklist','/api/setup/summary','/api/agents',
         ]);
         const start=requests.length;
         const rerun=screen.getByRole('button',{name:'Run checks again'});
         expect(rerun).toBeEnabled();
         fireEvent.click(rerun);
-        expect(screen.getAllByText('Detecting Asterisk…',{exact:true}).some(node=>node.closest('[hidden]')===null)).toBe(true);
+        expect(screen.getByRole('status')).toHaveTextContent('Detecting Asterisk…');
         expect(requests.slice(start)).toEqual(['/api/pbx/detect']);
         expect(rerun).toBeDisabled();
         await act(async()=>{finish({data:detection});});
@@ -101,7 +103,7 @@ it.each(['ordinary','yielding'] as const)('runs detection before checks with inl
         ]);
         // The independent route read may run on either side of the checks.
         expect(rerunRequests.filter(url=>url==='/api/agents')).toEqual(['/api/agents']);
-        expect(screen.getByText('2 need attention')).toBeVisible();
+        expect(screen.getByText('2 checks need attention')).toBeVisible();
         expect(axios.post).not.toHaveBeenCalled();
         expect(axios.put).not.toHaveBeenCalled();
         expect(axios.patch).not.toHaveBeenCalled();
@@ -109,7 +111,8 @@ it.each(['ordinary','yielding'] as const)('runs detection before checks with inl
     } finally {clock?.mockRestore();}
 });
 it('keeps hidden checklist visible here and preserves the mounted Status draft',async()=>{
-    const router=open();await screen.findByText('2 need attention');
+    const router=open();await screen.findByText('2 checks need attention');
+    fireEvent.click(screen.getByRole('button',{name:'Show all checks'}));
     fireEvent.change(screen.getByLabelText('Existing connection draft'),{target:{value:'unsaved draft'}});
     fireEvent.click(screen.getByRole('tab',{name:"What's new in 8.0"}));
     await waitFor(()=>expect(router.state.location.search).toBe('?tab=whats-new'));
@@ -125,7 +128,7 @@ it('keeps hidden checklist visible here and preserves the mounted Status draft',
     expect(screen.queryByText('Discard unsaved changes?')).toBeNull();
 });
 it('confirms before opening the existing wizard without writing',async()=>{
-    const router=open();await screen.findByText('2 need attention');
+    const router=open();await screen.findByText('2 checks need attention');
     fireEvent.click(screen.getByRole('button',{name:'Run setup wizard again'}));
     expect(await screen.findByRole('alertdialog')).toHaveTextContent('Nothing on the PBX is changed until you confirm each step inside the wizard.');
     fireEvent.click(screen.getByRole('button',{name:'Open setup wizard'}));
@@ -145,23 +148,38 @@ it('preserves read-only access without privileged controls or detection calls', 
     expect(axios.post).not.toHaveBeenCalled();
 });
 
-it('provides the three exact action and attention tooltips',async()=>{
-    open();await screen.findByText('2 need attention');
-    for(const [name,copy] of [
-        ['Run checks again help','Detects Asterisk again, then re-runs every connection, media, dialplan and permission check. Takes about a minute.'],
-        ['Run setup wizard help','Opens the guided setup. Nothing on the PBX is changed until you confirm each step inside the wizard.'],
-        ['Need attention help','Checks that failed on the last run.'],
-    ]) {
-        const button=screen.getByRole('button',{name});fireEvent.focus(button);
-        expect(await screen.findByRole('tooltip')).toHaveTextContent(copy);fireEvent.blur(button);
-    }
+it('shows the header actions without help glyphs',async()=>{
+    open();await screen.findByText('2 checks need attention');
+    expect(screen.getByRole('button',{name:'Run checks again'})).toHaveAttribute('title','Run detection again · Run checks again');
+    for(const name of ['Run checks again help','Run setup wizard help','Need attention help'])expect(screen.queryByRole('button',{name})).toBeNull();
+});
+it('shows the four summary cards from the setup summary and hides a card without data',async()=>{
+    const base=vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async(url,options)=>url==='/api/setup/summary'?{data:{asterisk:{connected:true,version:'22.0.0'},engine:null,providers:{configured:4,enabled:3,failing:1},readiness:{ready:false,failing_checks:2}}}:base(url,options));
+    open();await screen.findByText('2 checks need attention');
+    const cards=await screen.findByRole('region',{name:'Setup status'});
+    expect(within(cards).getByRole('region',{name:'Asterisk'})).toHaveTextContent('ARI connected');
+    expect(within(cards).getByRole('region',{name:'Asterisk'})).toHaveTextContent('Version 22.0.0');
+    expect(within(cards).queryByRole('region',{name:'Engine'})).toBeNull();
+    expect(within(cards).getByRole('region',{name:'Providers'})).toHaveTextContent('4Configured3Enabled1Failing');
+    const readiness=within(cards).getByRole('region',{name:'Readiness'});
+    expect(readiness).toHaveTextContent('Not ready');
+    fireEvent.click(within(readiness).getByRole('button',{name:'Show the 2 failed checks →'}));
+    expect(screen.getByRole('region',{name:'Connection check'})).toBeVisible();
+});
+it('flattens What\'s new into one list',async()=>{
+    open('/setup?tab=whats-new');
+    const list=await screen.findByRole('list',{name:'8.0 review checklist'});
+    expect(within(list).queryAllByRole('list')).toHaveLength(0);
+    expect(within(list).getAllByRole('listitem')).toHaveLength(3);
 });
 it('replaces stale attention counts after checks fail to load',async()=>{
-    open();await screen.findByText('2 need attention');
+    open();await screen.findByText('2 checks need attention');
+    fireEvent.click(screen.getByRole('button',{name:'Show all checks'}));
     vi.mocked(axios.get).mockResolvedValueOnce({data:detection}).mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(screen.getByRole('button',{name:'Run checks again'}));
     expect(await screen.findByText('Attention count not verified')).toBeVisible();
-    expect(screen.queryByText('2 need attention')).toBeNull();
+    expect(screen.queryByText('2 checks need attention')).toBeNull();
     expect(screen.getByText('Connection checks are unavailable. Run the checks again to retry.')).toBeVisible();
 });
 

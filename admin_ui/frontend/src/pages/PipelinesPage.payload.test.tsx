@@ -44,7 +44,7 @@ it('keeps the draft and declines a stale whole-document write',async()=>{
 
 it('retains an independent create action and a labelled dialog',async()=>{
     render(<MemoryRouter><Page/></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button',{name:'Add Pipeline'}));
+    fireEvent.click(await screen.findByRole('button',{name:'+ Add pipeline'}));
     const dialog=await screen.findByTestId('pipeline-settings');
     expect(within(dialog).getByRole('button',{name:'Create pipeline'})).toBeTruthy();
     expect(within(dialog).queryByRole('button',{name:'Save Changes'})).toBeNull();
@@ -135,7 +135,7 @@ it('blocks deletion for pipeline users from the agent store',async()=>{
 it('reports the worst component health without testing providers',async()=>{
     vi.mocked(axios.get).mockImplementation(async url=>({data:String(url)==='/api/agents'?[]:String(url)==='/api/providers/health'?{providers:{local_stt:{status:'healthy'},local_llm:{status:'error'},local_tts:{status:'degraded'}}}:{}}));
     render(<MemoryRouter><Page/></MemoryRouter>);
-    expect(await screen.findByText('error')).toBeTruthy();
+    expect(await screen.findByText('LLM failing')).toBeTruthy();
     expect(screen.getByRole('link',{name:'Open local_llm in Providers →'})).toBeTruthy();
     expect(axios.post).not.toHaveBeenCalled();
 });
@@ -184,13 +184,33 @@ it('returns to the directory after a successful save with the real navigation gu
 });
 
 
-it('labels the existing edit action visibly while keeping its icon, tooltip and read-only open',async()=>{
+it('labels the existing edit action as a text button while keeping its tooltip and read-only open',async()=>{
     render(<MemoryRouter><Page/></MemoryRouter>);
     const edit=await screen.findByRole('button',{name:'Edit pipeline fixture'});
     expect(edit.textContent?.trim()).toBe('Edit');
     expect(edit.title).toBe('Edit pipeline fixture');
-    expect(edit.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.queryByRole('button',{name:/^Test/})).toBeNull();
     fireEvent.click(edit);
     expect(await screen.findByTestId('pipeline-settings')).toBeTruthy();
     expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('shows Edited N ago only when the server returns an edit time',async()=>{
+    const now=Date.now();
+    mock.config={...mock.config,pipelines:{...mock.config.pipelines,second:{stt:'local_stt',llm:'local_llm',tts:'local_tts'}}};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:String(url)==='/api/config/pipelines'?{pipelines:[{name:'fixture',updated_at:new Date(now-3*86_400_000).toISOString()},{name:'second',updated_at:null}]}:{}}));
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    expect(await screen.findByText('Edited 3 d ago')).toBeTruthy();
+    expect(screen.getAllByText(/^Edited /)).toHaveLength(1);
+});
+it('filters pipeline cards by name or component and keeps menu actions as text',async()=>{
+    mock.config={...mock.config,pipelines:{...mock.config.pipelines,cloud:{stt:'cloud_stt',llm:'local_llm',tts:'local_tts'}}};
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    const search=await screen.findByRole('searchbox',{name:'Search pipelines'});
+    fireEvent.change(search,{target:{value:'cloud_stt'}});
+    expect(screen.queryByRole('button',{name:'Edit pipeline fixture'})).toBeNull();
+    expect(screen.getByRole('button',{name:'Edit pipeline cloud'})).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Clone pipeline cloud'}).textContent).toBe('Clone');
+    expect(screen.getByRole('button',{name:'Delete pipeline cloud'}).textContent).toBe('Delete');
+    expect(screen.queryAllByRole('button',{name:/help/i})).toHaveLength(0);
 });
