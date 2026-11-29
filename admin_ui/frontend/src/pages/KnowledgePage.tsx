@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { TabStrip } from '../components/shell/TabStrip';
-import HelpTooltip from '../components/ui/HelpTooltip';
-import { Button, Field, PageHeader, TextInput } from '../components/ui';
+import { formatDateHuman } from '../utils/formatDate';
+import { Button, Field, Figure, PageHeader, SummaryCard, TextInput } from '../components/ui';
 import { NoteEditor } from '../components/knowledge/NoteEditor';
 import { QuestionInspector } from '../components/knowledge/QuestionInspector';
 import { UploadPreview } from '../components/knowledge/UploadPreview';
@@ -19,7 +19,8 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
     const routePath = location.pathname.startsWith('/knowledge/note/') ? decodeURIComponent(location.pathname.slice('/knowledge/note/'.length)) : undefined;
     const [summary, setSummary] = useState<{notes:number|null;folders:number|null;imported_docs:number|null;index:{status:string;rebuilt_at:string|null;chunks:number}|null;last_test:{measured_at:string;provider:string|null;answerable:number;found:number;found_pct:number;unanswerable:number;unsupported:number;target_pct:number}|null;used_by:{agents:number;folders_in_scope:number|null}|null}|null>(null);
     const lastTest = summary?.last_test;
-    const testScore = lastTest ? `${lastTest.found_pct}% · target ${lastTest.target_pct}%` : 'Not measured yet · Test a question';
+    const testScore = lastTest ? `${lastTest.found_pct}% (target ${lastTest.target_pct}%)` : 'not measured yet';
+    const count = (value: number | null | undefined, word: string) => value == null ? `— ${word}s` : `${value.toLocaleString('en-US')} ${word}${value === 1 ? '' : 's'}`;
     const since = (value: string | null | undefined) => {
         if (!value) return 'not yet';
         const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(value)) / 60000));
@@ -100,9 +101,8 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
     return (
         <div className="space-y-5">
             {path === undefined && <><PageHeader
-                eyebrow="Core configuration"
                 title="Knowledge"
-                description={`${summary?.notes ?? '—'} notes · ${summary?.folders ?? '—'} folders · Index rebuilt ${since(summary?.index?.rebuilt_at)} · Last test: ${testScore}`}
+                readiness={{ready: summary?.index ? summary.index.status === 'ready' : undefined, label: `${count(summary?.notes, 'note')} · ${count(summary?.folders, 'folder')}`, facts: [`Index rebuilt ${since(summary?.index?.rebuilt_at)}`, `Last test ${testScore}`]}}
                 actions={
                     isAdmin && tree && (<div className="flex gap-2">
                         <Button
@@ -116,17 +116,23 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                             }
                         >
                             Rebuild index
-                        </Button><Button disabled={!!busy} onClick={()=>void select(null)}>New note</Button></div>
+                        </Button><Button disabled={!!busy} onClick={()=>void select(null)}>+ New note</Button></div>
                     )
                 }
             />
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                {[
-                    {title:'Notes',help:'How many notes and folders agents can search, and how many came from imported files.',body:<><p>{summary?.notes ?? '—'} notes · {summary?.folders ?? '—'} folders</p><p>{summary?.imported_docs ?? '—'} imported docs</p><p>Agents answer from these notes during calls.</p></>},
-                    {title:'Index',help:'Whether the search index is ready, and when it was last rebuilt.',body:<><p>{summary?.index?.status ?? 'Unavailable'}</p><p>{summary?.index?.chunks ?? '—'} chunks</p><p>{since(summary?.index?.rebuilt_at)}</p><p>Rebuild after importing or editing many notes.</p></>},
-                    {title:'Test score',help:`Share of test questions where AVA found the right passage, measured on the last test run. Project measurement: OpenAI found the right passage for 87 of 99 answerable questions (88%), with 0 of 23 unsupported facts.${lastTest ? ` Last test ${lastTest.provider ?? 'provider unavailable'}: found ${lastTest.found} of ${lastTest.answerable} answerable questions; ${lastTest.unsupported} of ${lastTest.unanswerable} unsupported facts.` : ''}`,body:<><p>{testScore}</p><p>Unsupported facts: {lastTest?.unsupported ?? '—'}</p><p>Answerable questions: {lastTest?.answerable ?? '—'}</p>{lastTest && <p>Measured <time dateTime={lastTest.measured_at}>{lastTest.measured_at}</time></p>}</>},
-                    {title:'Used by',help:'Agents that search the vault, and the folders they may read.',body:<><p>{summary?.used_by?.agents ?? '—'} agents</p><p>{summary?.used_by?.folders_in_scope ?? '—'} folders in scope</p><p>Per-agent folder scope is set in Agents → Knowledge.</p></>},
-                ].map(card=><section key={card.title} className="rounded-lg border bg-card p-4"><h2 className="mb-2 flex items-center gap-2 font-semibold">{card.title}<HelpTooltip content={card.help}/></h2><div className="space-y-1 text-sm text-muted-foreground">{card.body}</div></section>)}
+                <SummaryCard title="Notes" meta={summary?.folders == null ? undefined : count(summary.folders, 'folder')} footnote="Agents answer from these notes during calls">
+                    <div className="mt-3 grid grid-cols-2 gap-4"><Figure value={summary?.notes ?? '—'} caption="Notes"/><Figure value={summary?.imported_docs ?? '—'} caption="Imported docs"/></div>
+                </SummaryCard>
+                <SummaryCard title="Index" meta={summary?.index?.status ?? 'Unavailable'} footnote="Rebuild after importing or editing many notes">
+                    <div className="mt-3 grid grid-cols-2 gap-4"><Figure value={summary?.index?.chunks ?? '—'} caption="Chunks"/><Figure value={since(summary?.index?.rebuilt_at)} caption="Rebuilt" size="sm"/></div>
+                </SummaryCard>
+                <SummaryCard title="Test score" meta={lastTest ? <>Measured <time dateTime={lastTest.measured_at}>{formatDateHuman(lastTest.measured_at)}</time>{lastTest.provider ? ` · ${lastTest.provider}` : ''}</> : undefined} footnote={`Share of answerable test questions where AVA found the right passage${lastTest ? ` · target ${lastTest.target_pct}%` : ''}`}>
+                    <div className="mt-3 grid grid-cols-3 gap-4"><Figure value={lastTest ? `${lastTest.found_pct}%` : '—'} caption={lastTest ? 'Found' : 'Not measured yet'}/><Figure value={lastTest?.answerable ?? '—'} caption="Answerable"/><Figure value={lastTest?.unsupported ?? '—'} caption="Unsupported facts"/></div>
+                </SummaryCard>
+                <SummaryCard title="Used by" footnote="Per-agent folder scope is set in Agents → Knowledge">
+                    <div className="mt-3 grid grid-cols-2 gap-4"><Figure value={summary?.used_by?.agents ?? '—'} caption="Agents"/><Figure value={summary?.used_by?.folders_in_scope ?? '—'} caption="Folders in scope"/></div>
+                </SummaryCard>
             </div>
             <TabStrip tabs={[{id:'notes',label:'Notes'},{id:'import',label:'Import a document'},{id:'test',label:'Test a question'},{id:'recovery',label:'Recovery (host administrator)'}]}/></>}
             {busy === 'rebuild' && <p role="status">Rebuilding the search index…</p>}

@@ -110,7 +110,7 @@ describe('Knowledge workspace', () => {
         });
         mount(false);
         await screen.findByRole('button', { name: 'Hours' });
-        expect(screen.queryByRole('button', { name: 'New note' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '+ New note' })).toBeNull();
         expect(screen.queryByLabelText('Upload a file')).toBeNull();
         fireEvent.click(screen.getByRole('tab',{name:'Test a question'}));
         fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'When is the desk open?' } });
@@ -171,7 +171,7 @@ it('posts a new note with the reviewed metadata and retains the scope on folder 
             folders: ['General', 'Desk'],
         })
     );
-    fireEvent.click(screen.getByRole('button', { name: 'New note' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ New note' }));
     const editor = within(await screen.findByRole('region', { name: 'Note editor' }));
     fireEvent.change(editor.getByLabelText('Title'), { target: { value: 'New' } });
     fireEvent.change(editor.getByLabelText('Folder'), { target: { value: 'Desk' } });
@@ -252,13 +252,14 @@ it('shows refusal and discards only the pending upload', async () => {
 
 it('renders summary cards without inventing a measured test score',async()=>{
     mount(false);
-    expect(await screen.findByText('3 imported docs')).toBeTruthy();
-    expect(screen.getByText('5 agents')).toBeTruthy();
-    expect(screen.getAllByText(/Not measured yet · Test a question/)).toHaveLength(2);
+    const notes=await screen.findByRole('region',{name:'Notes'});
+    await waitFor(()=>expect(notes.textContent).toContain('3Imported docs'));
+    expect(screen.getByRole('region',{name:'Used by'}).textContent).toContain('5Agents');
+    expect(document.querySelector('[data-readiness]')?.textContent).toContain('Last test not measured yet');
+    expect(screen.getByText('Not measured yet')).toBeTruthy();
     expect(screen.queryByText(/87 of 99/)).toBeNull();
-    const score=screen.getByRole('heading',{name:'Test score'}).closest('section')!;
-    fireEvent.focus(within(score).getByRole('button',{name:'Show help'}));
-    expect(screen.getByRole('tooltip').textContent).toContain('OpenAI found the right passage for 87 of 99 answerable questions (88%), with 0 of 23 unsupported facts.');
+    expect(screen.queryByText('Core configuration')).toBeNull();
+    expect(screen.queryAllByRole('button',{name:'Show help'})).toHaveLength(0);
 });
 
 it('uses an Agent grant without also supplying a folder list', async () => {
@@ -367,7 +368,8 @@ it('rebuilds only on the administrator click, locks the pending action and refre
 
 it('does not offer index rebuild to a non-administrator', async () => {
     mount(false);
-    await screen.findByText('3 imported docs');
+    const notes=await screen.findByRole('region',{name:'Notes'});
+    await waitFor(()=>expect(notes.textContent).toContain('3Imported docs'));
     expect(screen.queryByRole('button',{name:'Rebuild index'})).toBeNull();
     expect(axios.post).not.toHaveBeenCalled();
 });
@@ -377,11 +379,11 @@ it('renders the contracted last knowledge measurement and measured timestamp rat
     vi.mocked(axios.get).mockImplementation(async(url,config)=>url.endsWith('/summary')?{data:{notes:1,folders:2,imported_docs:3,index:null,used_by:null,last_test:{measured_at:'2026-11-27T10:30:00Z',provider:'synthetic_llm',answerable:20,found:19,found_pct:95,unanswerable:4,unsupported:1,target_pct:90}}}:get(url,config));
     mount(false);
     const score=screen.getByRole('heading',{name:'Test score'}).closest('section')!;
-    await waitFor(()=>expect(score.textContent).toContain('95% · target 90%'));
-    expect(score.textContent).toContain('Unsupported facts: 1');
-    expect(score.textContent).toContain('Answerable questions: 20');
-    expect(within(score).getByText('2026-11-27T10:30:00Z').getAttribute('datetime')).toBe('2026-11-27T10:30:00Z');
+    await waitFor(()=>expect(score.textContent).toContain('95%Found'));
+    expect(score.textContent).toContain('1Unsupported facts');
+    expect(score.textContent).toContain('20Answerable');
+    expect(score.textContent).toContain('target 90%');
+    expect(within(score).getByText('27 Nov 2026').getAttribute('datetime')).toBe('2026-11-27T10:30:00Z');
+    expect(score.textContent).toContain('synthetic_llm');
     expect(screen.queryByText(/Not measured yet/)).toBeNull();
-    fireEvent.focus(within(score).getByRole('button',{name:'Show help'}));
-    expect(screen.getByRole('tooltip').textContent).toContain('synthetic_llm: found 19 of 20 answerable questions; 1 of 4 unsupported facts.');
 });
