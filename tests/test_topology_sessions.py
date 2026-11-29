@@ -37,7 +37,7 @@ async def test_safe_projection_keeps_internal_ids_and_has_stable_distinct_refere
     assert (stats["active_calls"], stats["active_agent_calls"]) == (3, 2)
     rows = stats["topology_sessions"]
     assert len(rows) == 2
-    assert set(rows[0]) == {"reference", "agent_slug", "effective_route", "routing_method", "started_at", "status", "conversation_state", "observed_at"}
+    assert set(rows[0]) == {"reference", "agent_slug", "effective_route", "routing_method", "started_at", "status", "conversation_state", "observed_at", "route_roles", "last_activity"}
     assert rows[0]["started_at"] == "2023-11-14T22:13:20Z"
     assert rows[0]["agent_slug"] == "reception"
     assert rows[0]["reference"] != rows[1]["reference"]

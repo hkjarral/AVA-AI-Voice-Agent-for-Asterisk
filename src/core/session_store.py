@@ -37,6 +37,52 @@ MAX_ONESHOT_OBSERVATIONS = 2048
 ONESHOT_RETIRED_TTL = 30
 _release_clock = time.monotonic
 
+# A hung-up call's live transcript stays readable briefly for the final flush.
+TRANSCRIPT_TERMINAL_TTL = 30
+MAX_HELD_TRANSCRIPTS = 256
+_ROUTE_ROLES = ("stt", "llm", "tts")
+_ACTIVITY_STATES = {"greeting", "listening", "processing", "speaking"}
+
+
+def _iso(value):
+    if isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
+        try:
+            return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return None
+
+
+def route_roles(fields: dict) -> Dict[str, str]:
+    """Where each conversational role runs for a public route projection."""
+    if fields.get("kind") == "provider":
+        role = "local" if fields.get("provider_kind") == "local" else "provider"
+        return {name: role for name in _ROUTE_ROLES}
+    if fields.get("kind") == "pipeline":
+        local = set(fields.get("local_components") or ())
+        # Unrecognized adapters are not claimed as cloud.
+        other = "cloud" if fields.get("mode") in {"pipeline", "hybrid", "fully_local"} else "none"
+        return {name: "local" if name in local else other for name in _ROUTE_ROLES}
+    return {name: "none" for name in _ROUTE_ROLES}
+
+
+def public_route(route) -> tuple[dict, Dict[str, str]]:
+    fields = route.public_fields()
+    roles = route_roles(fields)
+    fields["local_components"] = [name for name in _ROUTE_ROLES if roles[name] == "local"]
+    return fields, roles
+
+
+def _last_activity(conversation, conversation_at, tts_playing, tts_started, tts_ended):
+    if tts_playing:
+        state, times = "speaking", (tts_started,)
+    else:
+        state, times = conversation, (conversation_at, tts_ended)
+    if state not in _ACTIVITY_STATES:
+        return None
+    times = [value for value in times if isinstance(value, (int, float)) and math.isfinite(value) and value > 0]
+    return {"state": state, "at": _iso(max(times)) if times else None}
+
 
 @dataclass
 class _GreetingPlayback:
@@ -97,6 +143,7 @@ class SessionStore:
 
         self._greeting_playbacks: OrderedDict[str, _GreetingPlayback] = OrderedDict()
         self._persisted_hangups: OrderedDict[str, PersistedHangup] = OrderedDict()
+        self._held_transcripts: OrderedDict[tuple, tuple] = OrderedDict()
 
         # Thread safety
         self._lock = asyncio.Lock()
@@ -780,6 +827,12 @@ class SessionStore:
             if not session:
                 return None
             
+            if session.routing_method != "system_phone":
+                session.transcript.mark_ended()
+                self._held_transcripts[(call_id, session.created_at)] = (
+                    session.agent_slug, session.effective_route, session.transcript)
+                self._prune_held_transcripts(time.time())
+
             # Retire private volatile callback text with the owning call.
             session.human_request = None
             session.human_invocations.clear()
@@ -996,7 +1049,52 @@ class SessionStore:
                 count += 1
             return count
     
-    async def get_session_stats(self) -> Dict[str, any]:
+    def _reference(self, call_id, created_at) -> str:
+        return hmac.new(self._topology_reference_key,
+                        f"{call_id}\0{created_at}".encode(), hashlib.sha256).hexdigest()[:16]
+
+    def _prune_held_transcripts(self, now: float) -> None:
+        for key, (_, _, log) in list(self._held_transcripts.items()):
+            if log.ended_at is None or now - log.ended_at > TRANSCRIPT_TERMINAL_TTL:
+                self._held_transcripts.pop(key, None)
+        while len(self._held_transcripts) > MAX_HELD_TRANSCRIPTS:
+            self._held_transcripts.popitem(last=False)
+
+    async def transcript_view(self, reference: str, after: int = 0, *, now: Optional[float] = None) -> Optional[dict]:
+        """Copy one call's transcript slice by its public reference.
+
+        Only the lookup and the copy run under the lock; the caller formats and
+        serializes. Unknown, phone-gate and expired references return None.
+        """
+        now = time.time() if now is None else now
+        async with self._lock:
+            self._prune_held_transcripts(now)
+            found = None
+            for call_id, session in self._sessions_by_call_id.items():
+                if session.routing_method != "system_phone" and self._reference(call_id, session.created_at) == reference:
+                    found = (session.created_at, session.agent_slug, session.effective_route, session.transcript)
+                    break
+            if found is None:
+                for (call_id, created_at), held in self._held_transcripts.items():
+                    if self._reference(call_id, created_at) == reference:
+                        found = (created_at, *held)
+                        break
+            if found is None:
+                return None
+            created_at, slug, route, log = found
+            if log.ended_at is not None and now - log.ended_at > TRANSCRIPT_TERMINAL_TTL:
+                return None
+            piece = log.slice(after)
+            meta = (log.capability, log.ended_at, log.history_record_id)
+        capability, ended_at, record_id = meta
+        fields, _ = public_route(route)
+        state = "ended" if ended_at is not None else "live" if piece["last_seq"] else "waiting"
+        return {"reference": reference, "state": state, "agent_slug": canonical_agent_slug(slug),
+                "effective_route": fields, "started_at": _iso(created_at),
+                "capability": capability if fields["kind"] != "unresolved" else "none",
+                "history_record_id": record_id if state == "ended" else None, **piece}
+
+    async def get_session_stats(self, pbx_observed_channels: int = 0) -> Dict[str, any]:
         """Internal IDs remain private to trusted consumers; topology is allowlisted."""
         async with self._lock:
             active_sessions = []
@@ -1018,7 +1116,9 @@ class SessionStore:
                     # Only immutable/scalar evidence is copied while locked. No
                     # agent lookup, config read, serialization or I/O here.
                     topology.append((call_id, session.created_at, slug, session.effective_route,
-                                     session.routing_method, session.status, session.conversation_state))
+                                     session.routing_method, session.status, session.conversation_state,
+                                     (session.conversation_state, session.conversation_state_at, session.tts_playing,
+                                      session.tts_started_ts, session.tts_ended_ts)))
             stats = {
                 "active_calls": len(self._sessions_by_call_id),
                 "active_agent_calls": ordinary_calls,
@@ -1030,24 +1130,22 @@ class SessionStore:
                                           for slug, count in agent_counts.items()],
             }
         observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        stats.update(pbx_observed_channels=pbx_observed_channels,
+                     engine_admitted_sessions=stats["active_agent_calls"], observed_at=observed_at)
         rows = []
-        for call_id, created_at, slug, route, routing, status, conversation in topology:
-            started_at = None
-            if isinstance(created_at, (int, float)) and math.isfinite(created_at) and created_at > 0:
-                try:
-                    started_at = datetime.fromtimestamp(created_at, timezone.utc).isoformat().replace("+00:00", "Z")
-                except (OverflowError, OSError, ValueError):
-                    pass
-            reference = hmac.new(self._topology_reference_key,
-                                 f"{call_id}\0{created_at}".encode(), hashlib.sha256).hexdigest()[:16]
+        for call_id, created_at, slug, route, routing, status, conversation, activity in topology:
+            started_at = _iso(created_at)
+            reference = self._reference(call_id, created_at)
             routing = routing if routing in {"ai_agent", "ai_context", "default"} else None
             status = status if status in {"initializing", "external_media_created", "websocket_media_connected",
                                           "connected", "audiosocket_channel_connected", "audiosocket_bound"} else "unknown"
             conversation = conversation if conversation in {"greeting", "listening", "processing", "speaking"} else "unknown"
+            fields, roles = public_route(route)
             rows.append({"reference": reference, "agent_slug": slug,
-                         "effective_route": route.public_fields(), "routing_method": routing,
+                         "effective_route": fields, "routing_method": routing,
                          "started_at": started_at, "status": status,
-                         "conversation_state": conversation, "observed_at": observed_at})
+                         "conversation_state": conversation, "observed_at": observed_at,
+                         "route_roles": roles, "last_activity": _last_activity(*activity)})
         stats["topology_sessions"] = rows
         return stats
 
