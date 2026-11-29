@@ -361,6 +361,33 @@ async def test_store_handoff_reports_duplicate_and_conflicting_owners():
     assert pending is session.pending_deferred_transfer
 
 
+async def test_store_handoff_ignores_dynamic_mock_capabilities():
+    from src.tools.telephony.deferred_transfer import store_pending_deferred_transfer
+
+    session = SimpleNamespace(pipeline_name=None, pending_deferred_transfer=None)
+    store = AsyncMock()
+    context = SimpleNamespace(
+        get_session=AsyncMock(return_value=session),
+        get_config_value=lambda _key: {},
+        provider_name="google_live",
+        call_id="mock-store",
+        session_store=store,
+    )
+    action = {
+        "id": "mock-store-action",
+        "source_tool": "blind_transfer",
+        "transfer_type": "extension",
+        "target": "6000",
+        "dialplan_context": "from-internal",
+    }
+
+    status, pending = await store_pending_deferred_transfer(context, action)
+
+    assert status == "armed"
+    assert pending == action
+    store.upsert_call.assert_awaited_once_with(session)
+
+
 def test_tool_generation_rejects_bad_announcement_before_publish():
     from src.tools.runtime_config import ToolRuntimeGeneration
     with pytest.raises(ValueError, match="message is required"):

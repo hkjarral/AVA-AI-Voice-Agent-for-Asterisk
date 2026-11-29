@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 import uuid
 from typing import Any, Dict, Optional
@@ -94,7 +95,7 @@ async def store_pending_deferred_transfer(
                 )
                 return ("duplicate" if same else "conflict"), pending
             return "owned", None
-    elif callable(getattr(store, "arm_deferred_transfer", None)):
+    elif callable(inspect.getattr_static(store, "arm_deferred_transfer", None)):
         status, pending = await store.arm_deferred_transfer(session, action)
         if status != "armed":
             return status, pending
