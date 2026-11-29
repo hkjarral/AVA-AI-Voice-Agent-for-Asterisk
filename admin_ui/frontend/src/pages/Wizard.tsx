@@ -1,6 +1,6 @@
 import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import SetupPanel from '../components/pbx/SetupPanel';
-import { Button, Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
+import { Button, Field, PageHeader, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Loader2, Cloud, Server, Shield, Zap, SkipForward, CheckCircle, CheckCircle2, XCircle, HardDrive, Play, RefreshCw, Info, AlertTriangle } from 'lucide-react';
@@ -1096,10 +1096,10 @@ const Wizard = () => {
     return (
         <div className="min-h-screen bg-background flex items-center justify-start p-4">
             <div className="max-w-6xl w-full bg-card border border-border rounded-lg shadow-lg p-4 sm:p-8">
-                <div className="mb-8 flex justify-between items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                        <h1 className="text-3xl font-bold text-foreground mb-2">Setup Wizard</h1>
-                        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                <div className="mb-8">
+                    <PageHeader
+                        title="Setup wizard"
+                        description={<span className="flex flex-wrap items-center gap-2">
                             <span className={step >= 1 ? "text-primary font-medium whitespace-nowrap" : "whitespace-nowrap"}>1. Welcome</span>
                             <span>&rarr;</span>
                             <span className={step >= 2 ? "text-primary font-medium whitespace-nowrap" : "whitespace-nowrap"}>2. Provider</span>
@@ -1113,18 +1113,18 @@ const Wizard = () => {
                                     <span className="text-primary font-medium whitespace-nowrap">5. First call</span>
                                 </>
                             )}
-                        </div>
-                    </div>
-                    {step === 1 && (
-                        <button
-                            type="button"
-                            onClick={handleSkip}
-                            className="text-sm text-muted-foreground hover:text-foreground flex items-center"
-                        >
-                            <SkipForward className="w-4 h-4 mr-1" />
-                            Skip Setup
-                        </button>
-                    )}
+                        </span>}
+                        actions={step === 1 && (
+                            <button
+                                type="button"
+                                onClick={handleSkip}
+                                className="text-sm text-muted-foreground hover:text-foreground flex items-center"
+                            >
+                                <SkipForward className="w-4 h-4 mr-1" />
+                                Skip Setup
+                            </button>
+                        )}
+                    />
                 </div>
 
 

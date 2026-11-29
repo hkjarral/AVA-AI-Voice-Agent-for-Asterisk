@@ -154,7 +154,7 @@ const AsteriskDiagnostics = () => {
     if (error && !status) {
         return (
             <div className="space-y-3">
-                <h1 className="text-2xl font-bold">Asterisk Setup</h1>
+                <h2 className="text-lg font-semibold">Asterisk setup</h2>
                 <div className="flex items-center gap-2 text-red-500 mb-4">
                     <AlertCircle className="w-5 h-5" />
                     <span>{error}</span>
@@ -238,7 +238,7 @@ const AsteriskDiagnostics = () => {
                 <div className="flex items-center gap-3">
                     <Server className="w-6 h-6 text-primary" />
                     <div>
-                        <h1 className="text-2xl font-bold tracking-tight">Asterisk Setup</h1>
+                        <h2 className="text-lg font-semibold tracking-tight">Asterisk setup</h2>
                         <p className="text-sm text-muted-foreground">
                             Configuration status and connectivity checks
                         </p>
