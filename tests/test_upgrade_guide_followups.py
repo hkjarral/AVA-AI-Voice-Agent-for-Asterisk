@@ -49,9 +49,9 @@ def test_saved_counts_point_to_actual_unfiltered_ui_totals():
         "database_counts",
         "`agents`",
         "`call_records`",
-        "All statuses",
-        "All engines",
-        "Clear all",
+        "Status · All",
+        "Engine · All",
+        "**Clear**",
         "All time",
         "all active filters",
         "transcript search",
@@ -61,12 +61,12 @@ def test_saved_counts_point_to_actual_unfiltered_ui_totals():
     agents = (ROOT / "admin_ui/frontend/src/pages/AgentsPage.tsx").read_text()
     calls = (ROOT / "admin_ui/frontend/src/pages/CallHistoryPage.tsx").read_text()
     assert (
-        "All statuses" in agents
-        and "All engines" in agents
+        "Status · All" in agents
+        and "Engine · All" in agents
         and "{agents.length} agents" in agents
     )
-    assert "Clear all" in calls and "Showing {(page - 1) * pageSize + 1}" in calls
-    assert "of {total}" in calls and "Math.min(page * pageSize, total)" in calls
+    assert ">Clear<" in calls and "Showing {((page - 1) * pageSize + 1)" in calls
+    assert "of {total.toLocaleString()}" in calls and "Math.min(page * pageSize, total)" in calls
 
 
 def test_engine_only_command_saved_result_and_published_origin_are_explicit():
