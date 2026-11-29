@@ -265,6 +265,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 
 ### Fixed
+- Call history: the call details tabs (Transcript, Details, Timeline) stay visible when the Details tab is open; the tab strip no longer collapses when the tab content is taller than the dialog.
 
 - Saving one Dashboard card period no longer drops the account's other remembered card choices on the server.
 
