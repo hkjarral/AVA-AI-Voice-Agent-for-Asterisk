@@ -21,6 +21,8 @@ it('keeps existing header dialogs available',async()=>{open();fireEvent.click(aw
 it('offers the shared period chips and sends each choice directly to the provider summary',async()=>{
  open();
  const period=await screen.findByRole('radiogroup',{name:'Period'});
+ expect(screen.getByLabelText('Health')).toContainElement(period);
+ expect(within(screen.getByLabelText('Health')).getByText('Period for latency and cost')).toBeVisible();
  expect(within(period).getAllByRole('radio').map(option=>option.textContent)).toEqual(['24h','7d','30d','All']);
  expect(within(period).getByRole('radio',{name:'All'})).toHaveAttribute('aria-checked','true');
  expect(screen.queryByRole('combobox',{name:'Period'})).toBeNull();

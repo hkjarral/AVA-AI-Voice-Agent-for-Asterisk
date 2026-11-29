@@ -1,5 +1,5 @@
 import type {ReactNode} from 'react';
-import {Figure, StatusBadge, SummaryCard, type BadgeTone, type Period} from '../../ui';
+import {Figure, PeriodChips, StatusBadge, SummaryCard, type BadgeTone, type Period} from '../../ui';
 import {bestStageProviders,type ProviderSummary} from './providerSummary';
 export interface ProviderCost {rate_table_date:string|null;total_estimate:number|null;currency?:string;providers:{provider:string;unit:string;status:string;rate?:number|null;total?:number|null}[]|null}
 type Health=Record<string,{status:string;total:number;failures:number;summary?:string}>;
@@ -17,7 +17,7 @@ function Rows({label,columns,rows}:{label:string;columns:string[];rows:{key:stri
   {rows.map(row=><div key={row.key} role="row" className="contents">{row.cells.map((cell,index)=><span key={index} role="cell" className={index?'text-right tabular-nums':'min-w-0 truncate'}>{cell}</span>)}</div>)}
  </div>;
 }
-export function ProviderOverview({tab,entries,config,health,healthUnavailable,summary,summaryUnavailable,period='all',onAttention}:{tab:'full'|'modular';entries:[string,any][];config:any;health:Health;healthUnavailable:boolean;summary:ProviderSummary|null;summaryUnavailable:boolean;cost:ProviderCost|null;costUnavailable:boolean;period?:Period;onAttention:()=>void}) {
+export function ProviderOverview({tab,entries,config,health,healthUnavailable,summary,summaryUnavailable,period='all',onPeriodChange,onAttention}:{tab:'full'|'modular';entries:[string,any][];config:any;health:Health;healthUnavailable:boolean;summary:ProviderSummary|null;summaryUnavailable:boolean;cost:ProviderCost|null;costUnavailable:boolean;period?:Period;onPeriodChange?:(period:Period)=>void;onAttention:()=>void}) {
  const enabled=entries.filter(([,p])=>p.enabled!==false).length;
  const contexts=Object.values(config.contexts||{}) as any[];
  const usages=entries.filter(([key])=>contexts.some(agent=>agent.provider===key)).length;
@@ -57,6 +57,10 @@ export function ProviderOverview({tab,entries,config,health,healthUnavailable,su
       <Figure value={tinted(counts('error'),'text-danger')} caption="Failing"/><Figure value={tinted(counts('no_data'),'')} caption="No recent calls"/>
      </div>
    : <Rows label="Health by component" columns={['Healthy','Failing','No calls']} rows={STAGES.map(([kind,label])=>{const scope=ofKind(kind);return {key:kind,cells:[label,tinted(counts('healthy',scope),'text-success'),tinted(counts('error',scope)+counts('degraded',scope),'text-danger'),counts('no_data',scope)]};})}/>}
+  {onPeriodChange&&<div className="mt-3 flex items-center justify-between gap-2">
+   <span className="text-xs text-muted-foreground">Period for latency and cost</span>
+   <PeriodChips label="Period" value={period} storageKey="providers" onChange={onPeriodChange}/>
+  </div>}
   {!!attentionChips?.length&&<div className="mt-3 flex flex-wrap gap-2">{attentionChips}</div>}
   {attentionLink}
  </SummaryCard>;
