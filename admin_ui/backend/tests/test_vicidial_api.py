@@ -1051,3 +1051,11 @@ def test_today_activity_falls_back_to_utc_for_invalid_timezone(monkeypatch):
     assert vicidial_api._activity_start("today", now) == datetime(
         2026, 7, 20, 0, 0, tzinfo=timezone.utc
     )
+
+
+def test_activity_start_supports_shared_period_chips():
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    assert vicidial_api._activity_start("24h", now) == datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+    assert vicidial_api._activity_start("7d", now) == datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
+    assert vicidial_api._activity_start("30d", now) == datetime(2026, 10, 29, 12, 0, tzinfo=timezone.utc)
+    assert vicidial_api._activity_start("all", now) == datetime(1970, 1, 1, tzinfo=timezone.utc)

@@ -171,6 +171,12 @@ def test_summary_logged_in_count_when_every_connection_answers(monkeypatch, tmp_
     assert body["activity"] == {"range": "today", "handled": 0, "finalized": 0, "median_duration_s": None}
 
 
-def test_summary_rejects_ranges_the_activity_endpoint_rejects(monkeypatch, tmp_path):
+def test_summary_accepts_the_shared_period_chips_and_rejects_others(monkeypatch, tmp_path):
     client, _ = _client(monkeypatch, tmp_path)
-    assert client.get("/api/outbound/vicidial/summary", params={"range": "24h"}).status_code == 422
+    monkeypatch.setattr(vicidial_api, "_call_history_store", lambda: _History([]))
+    for range_name in ("24h", "7d", "30d", "all", "today"):
+        response = client.get("/api/outbound/vicidial/summary", params={"range": range_name})
+        assert response.status_code == 200, range_name
+        assert response.json()["activity"]["range"] == range_name
+    for path in ("/api/outbound/vicidial/summary", "/api/outbound/vicidial/activity"):
+        assert client.get(path, params={"range": "90d"}).status_code == 422

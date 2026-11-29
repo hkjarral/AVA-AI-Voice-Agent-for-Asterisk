@@ -1,11 +1,14 @@
 import { useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../components/ui/PageHeader';
-import { CardRow, type MetricCard } from '../components/shell/CardRow';
 import { TabStrip } from '../components/shell/TabStrip';
 import HelpTooltip from '../components/ui/HelpTooltip';
 import { Field } from '@/components/ui/Field';
-import { Select, TextArea, TextInput, Toggle } from '@/components/ui';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Button, Select, TextArea, TextInput, Toggle } from '@/components/ui';
+import { ShareBar } from '../components/ui/ShareBar';
+import { StatusBadge, type BadgeTone } from '../components/ui/StatusBadge';
+import { Figure, SummaryCard } from '../components/ui/SummaryCard';
+import { formatAgo, formatDateHuman } from '../utils/formatDate';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import {
@@ -17,7 +20,6 @@ import {
     FileDown,
     Pause,
     Pencil,
-    PhoneCall,
     Play,
     Plus,
     RefreshCw,
@@ -120,6 +122,51 @@ export function schedulingForecast(summary: CampaignSummary, now: Date) {
     };
 }
 const isAttentionLead = (lead: LeadRow) => lead.state === 'failed' || (lead.state === 'canceled' && ['consent_denied', 'consent_timeout'].includes(lead.last_outcome || ''));
+const LEAD_PAGE_SIZE = 50;
+const LEAD_STATES = ['pending', 'leased', 'dialing', 'amd_pending', 'in_progress', 'completed', 'failed', 'canceled'] as const;
+const LEAD_STATE_LABELS: Record<string, string> = { pending: 'Pending', leased: 'Leased', dialing: 'Dialing', amd_pending: 'Detecting machine', in_progress: 'In call', completed: 'Completed', failed: 'Failed', canceled: 'Ignored' };
+const leadStateLabel = (state: string) => LEAD_STATE_LABELS[state] ?? state.replace(/_/g, ' ');
+const leadStateBadge = (lead: LeadRow, needsAttention: boolean): { tone: BadgeTone; label: string } => {
+    if (needsAttention) return { tone: 'abandoned', label: lead.state === 'failed' ? 'Dial error' : 'Needs attention' };
+    if (['dialing', 'amd_pending', 'in_progress'].includes(lead.state)) return { tone: 'completed', label: leadStateLabel(lead.state) };
+    return { tone: 'neutral', label: leadStateLabel(lead.state) };
+};
+const LEAD_OUTCOME_LABELS: Record<string, string> = {
+    answered_human: 'Human answered', transferred: 'Transferred', no_input_timeout: 'No response', voicemail_dropped: 'Voicemail',
+    machine_detected: 'Machine detected', consent_denied: 'Consent declined', consent_timeout: 'Consent timed out', error: 'Failed',
+    no_answer: 'No answer', busy: 'Busy', congestion: 'Congestion', chanunavail: 'Channel unavailable', canceled: 'Canceled',
+};
+const leadOutcomeLabel = (outcome: string) => LEAD_OUTCOME_LABELS[outcome] ?? outcome.replace(/_/g, ' ');
+const leadOutcomeTone = (outcome: string): BadgeTone =>
+    ['answered_human'].includes(outcome) ? 'completed'
+        : outcome === 'transferred' ? 'transferred'
+        : ['error', 'congestion', 'chanunavail'].includes(outcome) ? 'failed'
+        : ['consent_denied', 'consent_timeout'].includes(outcome) ? 'abandoned' : 'neutral';
+const campaignStatusBadge = (campaign: { status: CampaignStatus }, summary?: CampaignSummary | null): { tone: BadgeTone; label: string } => {
+    if (campaign.status === 'running') return summary && !summary.pace.in_window_now && summary.pace.next_window_starts_at ? { tone: 'transferred', label: 'Scheduled' } : { tone: 'completed', label: 'Dialing' };
+    if (campaign.status === 'paused') return { tone: 'abandoned', label: 'Paused' };
+    return { tone: 'neutral', label: campaign.status.charAt(0).toUpperCase() + campaign.status.slice(1) };
+};
+/** Server clock without seconds ("5:46 PM"); the header line never jitters per second. */
+const formatServerClock = (d: Date, tz: string) => {
+    try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(d); }
+    catch { return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+};
+const rowButton = 'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50';
+const pagerButton = 'min-w-7 rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50';
+// Numbered pager: first, last, and the pages around the current one; null marks a gap.
+function pageItems(page: number, totalPages: number): (number | null)[] {
+    const wanted = new Set([1, totalPages, page - 1, page, page + 1].filter(n => n >= 1 && n <= totalPages));
+    const sorted = [...wanted].sort((a, b) => a - b);
+    return sorted.flatMap((n, i) => (i > 0 && n - sorted[i - 1] > 1 ? [null, n] : [n]));
+}
+/** Row/panel ⋯ menu (same details pattern as the agent cards). */
+function OverflowMenu({ label, children }: { label: string; children: ReactNode }) {
+    return <details className="relative">
+        <summary aria-label={label} title={label} className="flex h-8 cursor-pointer list-none items-center rounded-md border px-2 text-sm hover:bg-muted">⋯</summary>
+        <div className="absolute right-0 z-10 mt-1 min-w-36 rounded-lg border bg-card p-1 shadow-lg">{children}</div>
+    </details>;
+}
 const OUTCOME_OPTIONS = ['answered_human', 'transferred', 'no_input_timeout', 'voicemail_dropped', 'machine_detected', 'consent_denied', 'consent_timeout', 'error', 'no_answer', 'busy', 'congestion', 'chanunavail', 'canceled'];
 
 interface CampaignStats {
@@ -333,6 +380,7 @@ const CallSchedulingPage = () => {
     const [meta, setMeta] = useState<OutboundMeta | null>(null);
     const [serverOffsetMs, setServerOffsetMs] = useState(0);
     const [clockTick, setClockTick] = useState(0);
+    const [vicidialRefresh, setVicidialRefresh] = useState(0);
 
     const [campaigns, setCampaigns] = useState<OutboundCampaign[]>([]);
     const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
@@ -1160,7 +1208,7 @@ const CallSchedulingPage = () => {
             if (activeLeadView.current !== owner) return;
             if (owner.campaignId) await refreshCampaignDetails(owner.campaignId);
             if (activeLeadView.current !== owner) return;
-            setNotice({ type: 'success', message: 'Lead ignored (canceled). Use Recycle to re-dial.' });
+            setNotice({ type: 'success', message: 'Lead ignored (canceled). Use Restore to re-dial.' });
         } catch (e: any) {
             if (activeLeadView.current !== owner) return;
             setNotice({ type: 'error', message: e?.response?.data?.detail || e?.message || 'Failed to ignore lead' });
@@ -1220,19 +1268,14 @@ const CallSchedulingPage = () => {
     };
 
     const renderLeadTime = (iso?: string | null) => {
-        if (!iso || !selectedCampaign) return '-';
+        if (!iso || !selectedCampaign) return '—';
         try {
-            return new Intl.DateTimeFormat('en-US', {
-                timeZone: selectedCampaign.timezone || 'UTC',
-                year: 'numeric',
-                month: 'numeric',
-                day: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit'
-            }).format(new Date(iso));
+            const date = new Date(iso);
+            const timeZone = selectedCampaign.timezone || 'UTC';
+            const day = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+            return `${new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }).format(date)} · ${formatDateHuman(`${day}T12:00:00`)}`;
         } catch {
-            return iso;
+            return formatDateHuman(iso) || '—';
         }
     };
 
@@ -1270,34 +1313,84 @@ const CallSchedulingPage = () => {
     };
 
     const applyOutcomeFilter = (outcomes: readonly string[]) => { setLeadOutcomes(outcomes); setAttentionOnly(false); setLeadStateFilter(''); setLeadPage(1); };
+    const showAttentionLeads = () => { setAttentionOnly(true); setLeadStateFilter(''); setLeadOutcomes([]); setLeadPage(1); };
     const nextDialSeconds = selectedSummary ? schedulingForecast(selectedSummary, serverNow).nextDialSeconds : null;
-    const campaignCards: MetricCard[] = [
-        { id: 'campaigns', label: 'Campaigns', help: 'Campaign status counts for the campaign list.', figures: [
-            { value: globalSummary?.campaigns_active ?? '—', caption: 'Dialing', help: 'Campaigns whose current status is running.' },
-            { value: campaigns.filter(c => c.status === 'running').every(c => campaignSummaries[c.id]) ? campaigns.filter(c => c.status === 'running' && !campaignSummaries[c.id].pace.in_window_now && campaignSummaries[c.id].pace.next_window_starts_at).length : '—', caption: 'Scheduled', help: 'Running campaigns waiting for a future valid dialing window.' },
-            ...(['draft', 'paused', 'completed'] as const).map(status => ({ value: campaigns.filter(campaign => campaign.status === status).length, caption: status === 'draft' ? 'Draft' : status === 'paused' ? 'Paused' : 'Completed', help: `Campaigns with ${status} status.` })),
-        ], note: !globalSummary ? 'Next window unavailable.' : globalSummary.next_window_starts_at ? `Next window opens ${formatServerMoment(globalSummary.next_window_starts_at)}` : 'No future window opening reported.' },
-        { id: 'queue', label: 'Queue', help: 'Live queue across campaigns that are dialing now.', figures: [
-            { value: globalSummary?.pending ?? '—', caption: 'Pending', help: 'Pending leads across running campaigns.' },
-            { value: globalSummary?.in_call ?? '—', caption: 'In call / dialing', help: 'Leads dialing, awaiting AMD, or connected across running campaigns.' },
-        ], content: globalSummary ? <div className="mt-3"><div className="flex items-center gap-1 text-xs">{globalSummary.done} of {globalSummary.leads_total} leads done<HelpTooltip content="Leads finished across all campaigns that are dialing now." ariaLabel="Queue progress help" /></div><progress className="mt-2 h-2 w-full accent-primary" max={Math.max(1, globalSummary.leads_total)} value={globalSummary.done} aria-label="Queue progress" /></div> : <p className="mt-3 text-xs text-muted-foreground">Queue summary unavailable.</p>,
-          note: <span>{globalSummary?.leased ?? '—'} leased · Projected finish {globalSummary && globalSummary.pace_per_hour > 0 ? formatServerMoment(serverNow.getTime() + (globalSummary.pending + globalSummary.leased) / globalSummary.pace_per_hour * 3600000) : 'unavailable'} <HelpTooltip content="When the queue would empty if dialing continues at the last-hour observed pace." ariaLabel="Projected finish help" /></span> },
-        { id: 'outcomes', label: 'Outcomes (today)', help: 'Attempts today in each running campaign’s own timezone, summed across running campaigns.', figures: [
-            { value: globalSummary?.today.reached ?? '—', caption: 'Human answered', help: 'People reached, including transfers and consent-gate answers.' },
-            { value: globalSummary?.today.voicemail ?? '—', caption: 'Voicemail', help: 'Machine detected or voicemail dropped.' },
-            { value: globalSummary?.today.dialed ?? '—', caption: 'Attempts', help: 'All attempts started today, including calls still in progress.' },
-        ], pills: <>{[['No answer', ['no_answer']], ['Busy', ['busy']], ['Failed', ['error', 'no_answer', 'busy', 'congestion', 'chanunavail', 'canceled']]].map(([label, outcomes]) => <button key={String(label)} className="rounded-full border px-2 py-1 text-xs hover:bg-muted" onClick={() => applyOutcomeFilter(outcomes as string[])}>{label}</button>)}<HelpTooltip content="Click to show only leads whose last attempt ended this way." ariaLabel="Outcome pills help" /></>, note: 'Pills filter leads in the selected campaign.' },
-        { id: 'attention', label: 'Needs attention', help: 'Leads AVA will not dial again without your action.', figures: [
-            { value: globalSummary?.attention_by_category.consent_declined ?? '—', caption: 'Consent declined', help: 'Leads canceled by the consent gate after a decline or timeout.' },
-            { value: globalSummary?.attention_by_category.dial_error ?? '—', caption: 'Dial errors', help: 'Failed leads outside the unreachable outcome group.' },
-            { value: globalSummary?.attention_by_category.unreachable ?? '—', caption: 'Unreachable', help: 'Failed leads with no answer, busy, congestion, or channel unavailable.' },
-        ], action: <button className="text-xs text-primary hover:underline" onClick={() => { setAttentionOnly(true); setLeadStateFilter(''); setLeadOutcomes([]); setLeadPage(1); }}>Show these leads →</button>, note: <span>Filters the selected campaign.<HelpTooltip content="Filters the lead table to leads that need your action." ariaLabel="Show these leads help" /></span> },
-    ];
-
+    const agentName = (slug?: string | null) => (slug && meta?.agents?.find(agent => agent.slug === slug)?.display_name) || slug || 'default';
+    const scheduledCount = campaigns.filter(c => c.status === 'running').every(c => campaignSummaries[c.id])
+        ? campaigns.filter(c => c.status === 'running' && !campaignSummaries[c.id].pace.in_window_now && campaignSummaries[c.id].pace.next_window_starts_at).length : null;
+    const countStatus = (status: CampaignStatus) => campaigns.filter(campaign => campaign.status === status).length;
+    const draftCount = countStatus('draft');
+    const queuePercent = globalSummary && globalSummary.leads_total > 0 ? Math.round(globalSummary.done / globalSummary.leads_total * 100) : 0;
+    const projectedFinish = globalSummary && globalSummary.pace_per_hour > 0 ? formatServerMoment(serverNow.getTime() + (globalSummary.pending + globalSummary.leased) / globalSummary.pace_per_hour * 3600000) : null;
+    const dialingCount = globalSummary?.campaigns_active;
+    const refreshAll = async () => {
+        if (schedulingMode === 'vicidial') { setVicidialRefresh(n => n + 1); return; }
+        await refreshCampaigns();
+        if (selectedCampaignId) await refreshCampaignDetails(selectedCampaignId);
+    };
     const schedulingTabs = <TabStrip label="Call scheduling mode" tabs={[
         { id: 'campaigns', label: 'AVA campaigns' },
-        { id: 'vicidial', label: 'VICIdial Remote Agents' },
+        { id: 'vicidial', label: 'VICIdial remote agents' },
     ]} />;
+    const header = <>
+        <PageHeader
+            title="Call scheduling"
+            actions={<div aria-label="Scheduling actions" className="flex items-center gap-2">
+                <Button variant="secondary" onClick={() => void refreshAll()}><RefreshCw aria-hidden="true" className="h-4 w-4" />Refresh</Button>
+                {schedulingMode === 'campaigns' && <Button onClick={openCreate}><Plus aria-hidden="true" className="h-4 w-4" />New campaign</Button>}
+            </div>}
+            readiness={{
+                label: dialingCount == null ? 'Campaigns unavailable' : `${dialingCount} ${dialingCount === 1 ? 'campaign' : 'campaigns'} dialing`,
+                ready: dialingCount == null ? undefined : dialingCount > 0,
+                facts: [
+                    `Server time ${formatServerClock(serverNow, serverTz)} · ${serverTz}`,
+                    `Next dial ${nextDialSeconds === null ? 'unavailable' : `in ${nextDialSeconds} s`}`,
+                ],
+            }}
+        />
+        {schedulingTabs}
+    </>;
+    const schedulingCards = <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <SummaryCard title="Campaigns" meta="Now" footnote={!globalSummary ? 'Next window unavailable' : globalSummary.next_window_starts_at ? `Next window opens ${formatServerMoment(globalSummary.next_window_starts_at)}` : 'No future window opening reported'}>
+            <Figure className="mt-3" inline size="lg" value={globalSummary?.campaigns_active ?? '—'} caption="Dialing" />
+            <div className={`mt-3 grid gap-3 ${draftCount > 0 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+                <Figure size="sm" value={scheduledCount ?? '—'} caption="Scheduled" />
+                {draftCount > 0 && <Figure size="sm" value={draftCount} caption="Draft" />}
+                <Figure size="sm" value={countStatus('paused')} caption="Paused" />
+                <Figure size="sm" value={<span className="text-muted-foreground">{countStatus('completed')}</span>} caption="Completed" />
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Queue" meta="All dialing campaigns" footnote={`${globalSummary?.leased ?? '—'} leased · ${projectedFinish ? `At the current pace the queue empties by ${projectedFinish}` : 'Projected finish unavailable'}`}>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+                <Figure value={globalSummary?.pending ?? '—'} caption="Pending" />
+                <Figure value={globalSummary?.in_call ?? '—'} caption="In call / dialing" />
+            </div>
+            {globalSummary
+                ? <div className="mt-3"><ShareBar ariaLabel="Queue progress" value={globalSummary.done} max={globalSummary.leads_total} label={`${globalSummary.done} of ${globalSummary.leads_total} leads done`} valueLabel={`${queuePercent}%`} /></div>
+                : <p className="mt-3 text-xs text-muted-foreground">Queue summary unavailable.</p>}
+        </SummaryCard>
+        <SummaryCard title="Outcomes" meta="Today" footnote="Click a pill to filter the lead list">
+            <div className="mt-3 grid grid-cols-3 gap-3">
+                <Figure value={globalSummary?.today.reached ?? '—'} caption="Human answered" />
+                <Figure value={globalSummary?.today.voicemail ?? '—'} caption="Voicemail" />
+                <Figure value={globalSummary?.today.dialed ?? '—'} caption="Attempts" />
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+                {([['No answer', ['no_answer'], 'neutral'], ['Busy', ['busy'], 'neutral'], ['Failed', ['error', 'no_answer', 'busy', 'congestion', 'chanunavail', 'canceled'], 'failed']] as const).map(([label, outcomes, tone]) => (
+                    <StatusBadge key={label} tone={tone} onClick={() => applyOutcomeFilter(outcomes)}>{label}</StatusBadge>
+                ))}
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Needs attention" meta={globalSummary ? <span className={globalSummary.attention > 0 ? 'text-brand-text' : undefined}>{globalSummary.attention} {globalSummary.attention === 1 ? 'Lead' : 'Leads'}</span> : undefined}>
+            <div className="mt-3 grid grid-cols-3 gap-3">
+                <Figure value={globalSummary?.attention_by_category.consent_declined ?? '—'} caption="Consent declined" />
+                <Figure value={globalSummary?.attention_by_category.dial_error ?? '—'} caption="Dial errors" />
+                <Figure value={globalSummary?.attention_by_category.unreachable ?? '—'} caption="Unreachable" />
+            </div>
+            <button type="button" className="mt-auto self-start pt-3 text-left text-xs text-brand-text hover:underline" onClick={showAttentionLeads}>Show these leads →</button>
+        </SummaryCard>
+    </div>;
+
     const leadDetails = leads.find(lead => lead.id === leadDetailsId);
 
     if (loading) {
@@ -1314,9 +1407,8 @@ const CallSchedulingPage = () => {
     if (schedulingMode === 'vicidial') {
         return (
             <div className="p-6 space-y-6 tabular-nums">
-                <PageHeader title="Call Scheduling" description="AVA campaigns and external dialer integrations." />
-                {schedulingTabs}
-                <VicidialRemoteAgentsTab />
+                {header}
+                <VicidialRemoteAgentsTab refreshToken={vicidialRefresh} />
             </div>
         );
     }
@@ -1329,42 +1421,8 @@ const CallSchedulingPage = () => {
                 ))}
             </datalist>
 
-            <PageHeader title="Call Scheduling" description={`${globalSummary?.campaigns_active ?? '—'} campaign dialing · Next dial ${nextDialSeconds === null ? 'unavailable' : `in ${nextDialSeconds}s`}`} />
-            <div aria-label="Scheduling actions" className="flex items-center gap-2">
-                <button
-                    onClick={async () => {
-                        await refreshCampaigns();
-                        if (selectedCampaignId) await refreshCampaignDetails(selectedCampaignId);
-                    }}
-                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                >
-                    <RefreshCw className="w-4 h-4" />
-                    Refresh
-                </button>
-                <button
-                    onClick={openCreate}
-                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-sm"
-                >
-                    <Plus className="w-4 h-4" />
-                    New Campaign
-                </button>
-            </div>
-            <div aria-label="Scheduling clocks" className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3 h-3" />
-                    Server: <span className="inline-block min-w-[11ch] tabular-nums text-foreground">{formatClock(serverNow, serverTz)}</span>{' '}
-                    <span className="font-mono">{serverTz}</span><HelpTooltip content="Current server time in the timezone reported by the server." ariaLabel="Server clock help"/>
-                </span>
-                {selectedCampaign && (
-                    <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        Campaign: <span className="inline-block min-w-[11ch] tabular-nums text-foreground">{formatClock(serverNow, selectedTz)}</span>{' '}
-                        <span className="font-mono">{selectedTz}</span><HelpTooltip content="Current time in the selected campaign timezone." ariaLabel="Campaign clock help"/>
-                    </span>
-                )}
-            </div>
-            {schedulingTabs}
-            <CardRow cards={campaignCards} />
+            {header}
+            {schedulingCards}
 
             {lastLeadImport && ((lastLeadImport.rejected || 0) > 0 || (lastLeadImport.warnings?.length || 0) > 0) && (
                 <div className="rounded-lg border border-border bg-card p-3 text-sm">
@@ -1452,269 +1510,193 @@ const CallSchedulingPage = () => {
 
             {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-600">{error}</div>}
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
-                <div className="border rounded-lg p-3 bg-card">
-                    <div className="flex items-center justify-between mb-2">
-                        <div className="font-semibold">Campaigns</div>
-                        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <Toggle role="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
-                            Show archived <HelpTooltip content="Include archived campaigns in the campaign list." ariaLabel="Show archived help" />
-                        </label>
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
+                <section aria-label="Campaign list" className="rounded-xl border bg-card p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                        <h2 className="text-sm font-medium">Campaigns</h2>
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                            <span>{campaigns.filter(c => c.status !== 'archived').length} active</span>
+                            <span aria-hidden="true">·</span>
+                            <button type="button" aria-pressed={showArchived} onClick={() => setShowArchived(value => !value)} className="text-brand-text hover:underline">
+                                Show archived
+                            </button>
+                        </div>
                     </div>
                     <div className="max-h-[520px] overflow-auto">
                         {campaigns.length === 0 ? (
-                            <div className="text-sm text-muted-foreground py-6 text-center">No campaigns yet.</div>
+                            <div className="py-6 text-center text-sm text-muted-foreground">No campaigns yet.</div>
                         ) : (
                             <div className="space-y-2">
-                                {campaigns.map(c => (
-                                    <button
-                                        key={c.id}
-                                        onClick={() => {
-                                            setSelectedCampaignId(c.id);
-                                            setLeadPage(1);
-                                        }}
-                                        className={`w-full text-left rounded-lg border p-3 hover:bg-muted/40 transition-colors ${selectedCampaignId === c.id ? 'border-primary/40 bg-primary/5' : 'border-border'
-                                            }`}
-                                    >
-                                        <div className="flex items-center justify-between gap-2">
-                                            <div className="font-medium truncate">{c.name}</div>
-                                            <span className="text-xs text-muted-foreground">{c.status}</span>
-                                        </div>
-                                        <div className="text-xs text-muted-foreground mt-1">
-                                            Agent: {c.default_context} · Pending: {campaignSummaries[c.id]?.totals.pending ?? '—'}<br />TZ: <span className="font-mono">{c.timezone}</span> · Window: {c.daily_window_start_local}–{c.daily_window_end_local}
-                                        </div>
-                                    </button>
-                                ))}
+                                {campaigns.map(c => {
+                                    const status = campaignStatusBadge(c, campaignSummaries[c.id]);
+                                    return (
+                                        <button
+                                            key={c.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setSelectedCampaignId(c.id);
+                                                setLeadPage(1);
+                                            }}
+                                            className={`w-full rounded-lg border p-3 text-left transition-colors hover:bg-muted/40 ${selectedCampaignId === c.id ? 'border-primary/40 bg-primary/5' : 'border-border'}`}
+                                        >
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="truncate font-medium">{c.name}</div>
+                                                <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                                            </div>
+                                            <div className="mt-1 truncate text-xs text-muted-foreground tabular-nums">
+                                                {agentName(c.default_context)} · {c.daily_window_start_local}–{c.daily_window_end_local} {c.timezone} · {campaignSummaries[c.id]?.totals.pending ?? '—'} pending
+                                            </div>
+                                        </button>
+                                    );
+                                })}
                             </div>
                         )}
                     </div>
-                </div>
+                </section>
 
-                <div className="border rounded-lg p-4 bg-card">
+                <section aria-label="Selected campaign" className="rounded-xl border bg-card p-4">
                     {!selectedCampaign ? (
-                        <div className="text-sm text-muted-foreground py-10 text-center">Select a campaign to view details.</div>
+                        <div className="py-10 text-center text-sm text-muted-foreground">Select a campaign to view details.</div>
                     ) : (
                         <>
                             <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
-                                <div>
+                                <div className="min-w-0">
                                     <div className="flex items-center gap-2">
-                                        <div className="text-xl font-semibold">{selectedCampaign.name}</div>
-                                        <span className="text-xs px-2 py-0.5 rounded border">{selectedCampaign.status}</span>
+                                        <h2 className="text-lg font-semibold">{selectedCampaign.name}</h2>
+                                        <StatusBadge tone={campaignStatusBadge(selectedCampaign, selectedSummary).tone}>{campaignStatusBadge(selectedCampaign, selectedSummary).label}</StatusBadge>
                                     </div>
-                                    <div className="text-sm text-muted-foreground mt-1">
-                                        Default Agent: <span className="font-mono">{selectedCampaign.default_context}</span> · Max concurrent:{' '}
-                                        {selectedCampaign.max_concurrent} · Min interval: {selectedCampaign.min_interval_seconds_between_calls}s
-                                    </div>
-                                    <div className="text-xs text-muted-foreground mt-1">
-                                        TZ: <span className="font-mono">{selectedCampaign.timezone}</span> · Window:{' '}
-                                        {selectedCampaign.daily_window_start_local}–{selectedCampaign.daily_window_end_local}
-                                        {windowInfo && (
-                                            <span>
-                                                {' '}
-                                                · Now: <span className="font-mono">{windowInfo.nowLocal}</span>{' '}
-                                                {windowInfo.within ? <span className="text-green-600">within</span> : <span className="text-yellow-600">outside</span>}
-                                            </span>
-                                        )}
-                                    </div>
-                                </div>
-                                <div className="flex flex-wrap items-center justify-end gap-2">
-                                    <button className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm" onClick={openEdit}>
-                                        <Pencil className="w-4 h-4" /> Edit
-                                    </button>
-                                    <button
-                                        className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                                        onClick={() => cloneCampaign(selectedCampaign.id)}
-                                    >
-                                        <Copy className="w-4 h-4" /> Clone
-                                    </button>
-                                    {selectedCampaign.status !== 'archived' && (
-                                        <button
-                                            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                                            onClick={() => archiveCampaign(selectedCampaign.id)}
-                                        >
-                                            <Ban className="w-4 h-4" /> Archive
-                                        </button>
-                                    )}
-                                    <button
-                                        className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-red-500/30 text-red-600 hover:bg-red-500/10 text-sm disabled:opacity-50"
-                                        disabled={selectedCampaign.status === 'running'}
-                                        onClick={async () => {
-                                            const confirmed = await confirm({
-                                                title: 'Delete Campaign?',
-                                                description: 'Permanently delete this campaign and all leads/attempts? This cannot be undone.',
-                                                confirmText: 'Delete',
-                                                variant: 'destructive'
-                                            });
-                                            if (!confirmed) return;
-                                            deleteCampaign(selectedCampaign.id);
-                                        }}
-                                    >
-                                        <Trash2 className="w-4 h-4" /> Delete
-                                    </button>
-                                    {selectedCampaign.status !== 'running' ? (
-                                        <button
-                                            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-sm"
-                                            disabled={!stats || (stats.lead_states?.pending || 0) <= 0}
-                                            title={
-                                                !stats ? 'Campaign statistics are not available yet.' : (stats.lead_states?.pending || 0) <= 0
-                                                    ? 'No pending leads to dial. Recycle/uncancel leads first.'
-                                                    : ''
-                                            }
-                                            onClick={() => setStatus(selectedCampaign.id, 'running')}
-                                        >
-                                            <Play className="w-4 h-4" /> Start
-                                        </button>
-                                    ) : (
-                                        <>
-                                            <button
-                                                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-yellow-500 text-black hover:bg-yellow-500/90 text-sm"
-                                                onClick={() => setStatus(selectedCampaign.id, 'paused')}
-                                            >
-                                                <Pause className="w-4 h-4" /> Pause
-                                            </button>
-                                            <button
-                                                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-red-500 text-white hover:bg-red-500/90 text-sm"
-                                                onClick={async () => {
-                                                    const cancelPending = window.confirm(
-                                                        'Stop campaign and cancel all remaining pending leads?\n\nOK = Stop + cancel pending (non-resumable)\nCancel = Stop only (resumable)'
-                                                    );
-                                                    await setStatus(selectedCampaign.id, 'stopped', cancelPending);
-                                                }}
-                                            >
-                                                <Square className="w-4 h-4" /> Stop
-                                            </button>
-                                        </>
-                                    )}
-                                </div>
-                            </div>
-
-                            <div className="mt-4 flex flex-wrap gap-4 text-xs text-muted-foreground">
-                                <span className="flex items-center gap-1">Voicemail drop: {selectedVoicemailEnabled ? 'Enabled' : 'Disabled'}<HelpTooltip content="Whether this campaign plays a configured voicemail recording after machine detection." ariaLabel="Voicemail drop state help" /></span>
-                                <span className="flex items-center gap-1">Consent gate: {selectedConsentEnabled ? 'Enabled' : 'Disabled'}<HelpTooltip content="Whether a human must accept the configured consent prompt before connecting to the agent." ariaLabel="Consent gate state help" /></span>
-                            </div>
-                            {selectedSummary && <div className="mt-3 text-xs text-muted-foreground"><div className="flex items-center gap-1">{selectedSummary.totals.done} of {selectedSummary.totals.leads_total} campaign leads done<HelpTooltip content="Finished leads in the selected campaign, excluding leads needing your attention." ariaLabel="Selected campaign progress help" /></div><progress className="mt-2 h-2 w-full accent-primary" max={Math.max(1, selectedSummary.totals.leads_total)} value={selectedSummary.totals.done} aria-label="Selected campaign progress" /></div>}
-                            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-4">
-                                <div className="border rounded-lg p-3">
-                                    <div className="text-xs text-muted-foreground">QUEUE</div>
-                                    <div className="text-sm mt-1">
-                                        Pending: <span className="font-medium">{stats ? stats.lead_states?.pending || 0 : '—'}</span> · Leased:{' '}
-                                        <span className="font-medium">{stats ? stats.lead_states?.leased || 0 : '—'}</span>
-                                    </div>
-                                </div>
-                                <div className="border rounded-lg p-3">
-                                    <div className="text-xs text-muted-foreground">IN PROGRESS</div>
-                                    <div className="text-sm mt-1">
-                                        Dialing: <span className="font-medium">{stats ? stats.lead_states?.dialing || 0 : '—'}</span> · In call:{' '}
-                                        <span className="font-medium">{stats ? stats.lead_states?.in_progress || 0 : '—'}</span>
-                                    </div>
-                                </div>
-                                <div className="border rounded-lg p-3">
-                                    <div className="text-xs text-muted-foreground">OUTCOMES</div>
-                                    <div className="text-sm mt-1">
-                                        VM: <span className="font-medium">{stats ? stats.attempt_outcomes?.voicemail_dropped || 0 : '—'}</span> · Human:{' '}
-                                        <span className="font-medium">{stats ? stats.attempt_outcomes?.answered_human || 0 : '—'}</span> · Errors:{' '}
-                                        <span className="font-medium">{stats ? stats.attempt_outcomes?.error || 0 : '—'}</span>
-                                    </div>
-                                </div>
-                                <div className="border rounded-lg p-3">
-                                    <div className="text-xs text-muted-foreground">STATUS</div>
-                                    <div className="text-sm mt-1" aria-label="Campaign readiness">
-                                        {!stats ? (
-                                            <span className="inline-flex items-center gap-1 text-muted-foreground">
-                                                <Clock className="w-4 h-4" /> Readiness unknown
-                                            </span>
-                                        ) : statusInfo?.within === false ? (
-                                            <span className="inline-flex items-center gap-1 text-yellow-600">
-                                                <AlertTriangle className="w-4 h-4" /> Outside window
-                                            </span>
-                                        ) : statusInfo?.missing.length ? (
-                                            <span className="inline-flex items-center gap-1 text-yellow-600">
-                                                <AlertTriangle className="w-4 h-4" /> Needs attention
-                                            </span>
-                                        ) : (
-                                            <span className="inline-flex items-center gap-1 text-green-700">
-                                                <PhoneCall className="w-4 h-4" /> Ready
-                                            </span>
-                                        )}
-                                    </div>
+                                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                                        Default agent {agentName(selectedCampaign.default_context)} · window {selectedCampaign.daily_window_start_local}–{selectedCampaign.daily_window_end_local} {selectedCampaign.timezone} · {selectedCampaign.max_concurrent} {selectedCampaign.max_concurrent === 1 ? 'line' : 'lines'} at a time · {selectedCampaign.min_interval_seconds_between_calls} s between calls
+                                    </p>
+                                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums" aria-label="Campaign clock">
+                                        {windowInfo ? <>Now <span className="inline-block min-w-[5ch] text-foreground">{windowInfo.nowLocal}</span> {selectedTz} · {windowInfo.within ? <span className="text-success">within window</span> : <span className="text-warning">outside window</span>}</> : <>Campaign time unavailable</>}
+                                        <span aria-hidden="true">·</span>
+                                        <span aria-label="Campaign readiness" className="inline-flex items-center gap-1">
+                                            {!stats ? <><Clock aria-hidden="true" className="h-3.5 w-3.5" /> Readiness unknown</>
+                                                : statusInfo?.within === false ? <span className="text-warning">Outside window</span>
+                                                : statusInfo?.missing.length ? <span className="text-warning">Needs attention</span>
+                                                : <span className="text-success">Ready</span>}
+                                        </span>
+                                    </p>
                                     {statusInfo?.missing?.length ? (
-                                        <div className="text-xs text-yellow-700 mt-1 space-y-0.5">
-                                            {statusInfo.missing.map(m => (
-                                                <div key={m} className="flex items-center gap-1">
-                                                    <AlertTriangle className="w-3 h-3" /> {m}
-                                                </div>
-                                            ))}
-                                        </div>
+                                        <ul className="mt-1 space-y-0.5 text-xs text-warning">
+                                            {statusInfo.missing.map(m => <li key={m} className="flex items-center gap-1"><AlertTriangle aria-hidden="true" className="h-3 w-3" />{m}</li>)}
+                                        </ul>
                                     ) : null}
                                 </div>
+                                <div className="flex flex-wrap items-center justify-end gap-2">
+                                    {selectedCampaign.status !== 'running' ? (
+                                        <Button
+                                            disabled={!stats || (stats.lead_states?.pending || 0) <= 0}
+                                            title={!stats ? 'Campaign statistics are not available yet.' : (stats.lead_states?.pending || 0) <= 0 ? 'No pending leads to dial. Retry or restore leads first.' : ''}
+                                            onClick={() => setStatus(selectedCampaign.id, 'running')}
+                                        >
+                                            <Play aria-hidden="true" className="h-4 w-4" /> Start
+                                        </Button>
+                                    ) : (
+                                        <>
+                                            <Button variant="secondary" onClick={() => setStatus(selectedCampaign.id, 'paused')}>
+                                                <Pause aria-hidden="true" className="h-4 w-4" /> Pause
+                                            </Button>
+                                            <Button variant="secondary" onClick={async () => {
+                                                const cancelPending = window.confirm(
+                                                    'Stop campaign and cancel all remaining pending leads?\n\nOK = Stop + cancel pending (non-resumable)\nCancel = Stop only (resumable)'
+                                                );
+                                                await setStatus(selectedCampaign.id, 'stopped', cancelPending);
+                                            }}>
+                                                <Square aria-hidden="true" className="h-4 w-4" /> Stop
+                                            </Button>
+                                        </>
+                                    )}
+                                    <Button variant="secondary" onClick={openEdit}><Pencil aria-hidden="true" className="h-4 w-4" /> Edit</Button>
+                                    <Button variant="secondary" onClick={() => cloneCampaign(selectedCampaign.id)}><Copy aria-hidden="true" className="h-4 w-4" /> Clone</Button>
+                                    {selectedCampaign.status !== 'archived' && (
+                                        <Button variant="secondary" onClick={() => archiveCampaign(selectedCampaign.id)}><Ban aria-hidden="true" className="h-4 w-4" /> Archive</Button>
+                                    )}
+                                    <OverflowMenu label={`More actions for ${selectedCampaign.name}`}>
+                                        <button
+                                            type="button"
+                                            className="flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-sm text-danger hover:bg-muted disabled:opacity-50"
+                                            disabled={selectedCampaign.status === 'running'}
+                                            title={selectedCampaign.status === 'running' ? 'Pause or stop the campaign to delete it' : undefined}
+                                            onClick={async () => {
+                                                const confirmed = await confirm({
+                                                    title: 'Delete campaign?',
+                                                    description: 'Permanently delete this campaign and all leads/attempts? This cannot be undone.',
+                                                    confirmText: 'Delete',
+                                                    variant: 'destructive'
+                                                });
+                                                if (!confirmed) return;
+                                                deleteCampaign(selectedCampaign.id);
+                                            }}
+                                        >
+                                            <Trash2 aria-hidden="true" className="h-4 w-4" /> Delete
+                                        </button>
+                                    </OverflowMenu>
+                                </div>
                             </div>
+
+                            <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+                                <Figure className="rounded-lg border p-3" size="sm" value={stats ? stats.lead_states?.pending || 0 : '—'} caption={`Pending · ${stats ? stats.lead_states?.leased || 0 : '—'} leased`} />
+                                <Figure className="rounded-lg border p-3" size="sm" value={stats ? `${stats.lead_states?.dialing || 0} · ${stats.lead_states?.in_progress || 0}` : '—'} caption="Dialing · in call" />
+                                <Figure className="rounded-lg border p-3" size="sm" value={stats ? `${stats.attempt_outcomes?.answered_human || 0} / ${stats.attempt_outcomes?.voicemail_dropped || 0}` : '—'} caption={`Human / voicemail · ${stats ? stats.attempt_outcomes?.error || 0 : '—'} errors`} />
+                                <Figure className="rounded-lg border p-3" size="sm" value={selectedSummary ? <span className={selectedSummary.attention.total > 0 ? 'text-brand-text' : undefined}>{selectedSummary.attention.total}</span> : '—'} caption="Need attention" />
+                            </div>
+                            {selectedSummary && <div className="mt-4">
+                                <ShareBar ariaLabel="Selected campaign progress" value={selectedSummary.totals.done} max={selectedSummary.totals.leads_total}
+                                    label={`${selectedSummary.totals.done} of ${selectedSummary.totals.leads_total} leads done`}
+                                    valueLabel={`Voicemail drop ${selectedVoicemailEnabled ? 'on' : 'off'} · consent gate ${selectedConsentEnabled ? 'on' : 'off'}`} />
+                            </div>}
+                            {!selectedSummary && <p className="mt-4 text-xs text-muted-foreground">Voicemail drop {selectedVoicemailEnabled ? 'on' : 'off'} · consent gate {selectedConsentEnabled ? 'on' : 'off'}</p>}
                         </>
                     )}
-                </div>
+                </section>
 
-                <div className="min-w-0 border rounded-lg bg-card lg:col-span-2">
-                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 border-b">
-                        <div className="flex items-center gap-2">
-                            <div className="font-semibold">Leads</div>
-                            {selectedCampaign && (
-                                <button
-                                    className="inline-flex items-center gap-2 px-2 py-1 rounded-md border hover:bg-muted text-xs"
-                                    onClick={() => {
-                                        setCampaignModalMode('edit');
-                                        setCampaignModalStep('leads');
-                                        setShowCampaignModal(true);
-                                    }}
-                                >
-                                    <Upload className="w-3 h-3" /> Import leads
-                                </button>
-                            )}
-                            {selectedCampaign && <button className="inline-flex items-center gap-2 rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={() => void exportLeads()} disabled={exportingView === leadView || leadsLoading || Boolean(leadError)}><FileDown className="h-3 w-3" />{exportingView === leadView ? 'Exporting…' : 'Export'}</button>}
-                            <HelpTooltip content="Export all leads matching the current campaign filters to CSV." ariaLabel="Export leads help" />
-
-                        </div>
-                        <div className="flex flex-wrap items-end gap-2">
-                            <div className="flex items-center gap-1"><HelpTooltip content="Search leads by name or phone number within this campaign." ariaLabel="Lead search help" /><div className="relative">
-                                <Search className="w-4 h-4 absolute left-2 top-2.5 text-muted-foreground" />
-                                <TextInput
-                                    aria-label="Search campaign leads"
-                                    value={leadQuery}
-                                    onChange={e => {
-                                        setLeadQuery(e.target.value);
-                                        setLeadPage(1);
-                                    }}
-                                    placeholder="Search name/number…"
-                                    className="pl-8 pr-3 w-56"
-                                />
-                            </div></div>
-                            <HelpTooltip content="Show leads in the selected state within this campaign." ariaLabel="Lead state help" />
-                            <Select
-                                aria-label="Lead state filter"
-                                value={leadStateFilter}
+                <section aria-label="Leads" className="min-w-0 rounded-xl border bg-card lg:col-span-2">
+                    <div className="flex min-w-0 items-center gap-2 border-b p-3">
+                        <div className="relative min-w-0 flex-1">
+                            <Search aria-hidden="true" className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                            <TextInput
+                                aria-label="Search campaign leads"
+                                value={leadQuery}
                                 onChange={e => {
-                                    setLeadStateFilter(e.target.value);
+                                    setLeadQuery(e.target.value);
                                     setLeadPage(1);
                                 }}
-                            >
-                                <option value="">All states</option>
-                                <option value="pending">pending</option>
-                                <option value="leased">leased</option>
-                                <option value="dialing">dialing</option>
-                                <option value="amd_pending">amd_pending</option>
-                                <option value="in_progress">in_progress</option>
-                                <option value="completed">completed</option>
-                                <option value="failed">failed</option>
-                                <option value="canceled">canceled</option>
-                            </Select>
-                            <Field label="Outcome" help="Filter by the lead’s last outcome. Combines with search, state, and attention filters.">
-                                <Select aria-label="Lead outcome filter" value={leadOutcomes.length === 1 ? leadOutcomes[0] : leadOutcomes.length ? '__multiple' : ''} onChange={event => { setLeadOutcomes(event.target.value ? [event.target.value] : []); setLeadPage(1); }}>
-                                    <option value="">All outcomes</option>
-                                    {leadOutcomes.length > 1 && <option value="__multiple">Multiple failed outcomes</option>}
-                                    {OUTCOME_OPTIONS.map(outcome => <option key={outcome} value={outcome}>{outcome.replace(/_/g, ' ')}</option>)}
-                                </Select>
-                            </Field>
-                            <label className="flex items-center gap-1 text-xs"><Toggle role="checkbox" aria-label="Needs attention leads" checked={attentionOnly} onChange={event => { setAttentionOnly(event.target.checked); setLeadPage(1); }} />Needs attention<HelpTooltip content="Leads AVA will not dial again without your action." ariaLabel="Attention filter help" /></label>
-
+                                placeholder="Search name or number…"
+                                className="h-9 py-1.5 pl-9"
+                            />
                         </div>
+                        <Select
+                            aria-label="Lead state filter"
+                            className="h-9 w-auto py-1.5"
+                            value={attentionOnly ? '__attention' : leadStateFilter}
+                            onChange={e => {
+                                const value = e.target.value;
+                                setAttentionOnly(value === '__attention');
+                                setLeadStateFilter(value === '__attention' ? '' : value);
+                                setLeadPage(1);
+                            }}
+                        >
+                            <option value="">State · All</option>
+                            {LEAD_STATES.map(state => <option key={state} value={state}>{leadStateLabel(state)}</option>)}
+                            <option value="__attention">Needs attention</option>
+                        </Select>
+                        <Select aria-label="Lead outcome filter" className="h-9 w-auto py-1.5" value={leadOutcomes.length === 1 ? leadOutcomes[0] : leadOutcomes.length ? '__multiple' : ''} onChange={event => { setLeadOutcomes(event.target.value ? [event.target.value] : []); setLeadPage(1); }}>
+                            <option value="">Outcome · All</option>
+                            {leadOutcomes.length > 1 && <option value="__multiple">Outcome · Multiple failed</option>}
+                            {OUTCOME_OPTIONS.map(outcome => <option key={outcome} value={outcome}>{leadOutcomeLabel(outcome)}</option>)}
+                        </Select>
+                        {selectedCampaign && (
+                            <Button variant="secondary" className="h-9 shrink-0 py-1.5" onClick={() => {
+                                setCampaignModalMode('edit');
+                                setCampaignModalStep('leads');
+                                setShowCampaignModal(true);
+                            }}>
+                                <Upload aria-hidden="true" className="h-4 w-4" /> Import leads
+                            </Button>
+                        )}
+                        {selectedCampaign && <Button variant="secondary" className="h-9 shrink-0 py-1.5" onClick={() => void exportLeads()} disabled={exportingView === leadView || leadsLoading || Boolean(leadError)}><FileDown aria-hidden="true" className="h-4 w-4" />{exportingView === leadView ? 'Exporting…' : 'Export'}</Button>}
                     </div>
 
                     {leadError && (
@@ -1727,59 +1709,70 @@ const CallSchedulingPage = () => {
                     )}
                     {leadsLoading && <p role="status" className="p-3 text-sm text-muted-foreground">Loading campaign leads and statistics…</p>}
                     <div className="overflow-x-auto">
-                        <table className="min-w-[850px] w-full text-sm">
-                            <thead className="bg-muted/30 text-muted-foreground">
-                                <tr className="text-left">
-                                    <th className="py-2 px-3">Lead</th>
-                                    <th className="py-2 px-3">State</th>
-                                    <th className="py-2 px-3">Agent</th>
-                                    <th className="py-2 px-3">Attempts</th>
-                                    <th className="py-2 px-3">Last attempt</th>
-                                    <th className="py-2 px-3 text-right">Actions</th>
+                        <table className="w-full min-w-[850px] border-collapse text-sm">
+                            <thead>
+                                <tr>
+                                    {['Lead', 'State', 'Agent', 'Attempts', 'Last attempt', 'Actions'].map(header => (
+                                        <th key={header} scope="col" className={`border-b px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground ${header === 'Actions' ? 'text-right' : 'text-left'}`}>{header}</th>
+                                    ))}
                                 </tr>
                             </thead>
                             <tbody>
                                 {leads.map(l => {
                                     const effectiveAgent = (l.last_context || l.context_override || selectedCampaign?.default_context || 'default') as string;
-                                    const outcome = l.last_outcome_attempt || l.last_outcome || '-';
+                                    const outcome = l.last_outcome_attempt || l.last_outcome || '';
                                     const canDelete = Boolean(selectedCampaign && selectedCampaign.status !== 'running');
                                     const needsAttention = isAttentionLead(l);
                                     const isIgnored = l.state === 'canceled';
+                                    const state = leadStateBadge(l, needsAttention);
                                     return (
-                                        <tr key={l.id} className="border-b border-border/50">
-                                            <td className="py-2 px-3"><div>{l.name || '-'}</div><div className="text-xs text-muted-foreground">{l.phone_number}</div></td>
-                                            <td className="py-2 px-3">{l.state}</td>
-                                            <td className="py-2 px-3">{effectiveAgent}</td>
-                                            <td className="py-2 px-3 tabular-nums">{l.attempt_count}</td>
-                                            <td className="py-2 px-3"><div>{renderLeadTime(l.last_started_at_utc || l.last_attempt_at_utc)}</div><div className="text-xs text-muted-foreground">{renderDuration(l.last_duration_seconds ?? null)} · <span className="rounded-full bg-muted px-2 py-0.5">{outcome}</span></div></td>
-                                            <td className="py-2 px-3 text-right whitespace-nowrap">
-                                                <button className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-accent text-xs" onClick={() => setLeadDetailsId(l.id)}>Details</button>
-                                                <button
-                                                    className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-accent text-xs"
-                                                    onClick={() => {
-                                                        setRecycleLeadRow(l);
-                                                        setRecycleMode('redial');
-                                                    }}
-                                                    title="Recycle lead"
-                                                >
-                                                    <RotateCcw className="w-3 h-3" /> {needsAttention ? 'Retry' : isIgnored ? 'Restore' : 'Recycle'}
-                                                </button>
-                                                <button
-                                                    className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-accent text-xs"
-                                                    onClick={() => ignoreLead(l.id)}
-                                                    disabled={isIgnored}
-                                                    title="Ignore lead (canceled, reversible)"
-                                                >
-                                                    <Ban className="w-3 h-3" /> {isIgnored ? 'Ignored' : 'Ignore'}
-                                                </button>
-                                                <button
-                                                    className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-accent text-xs text-red-600 disabled:opacity-50"
-                                                    onClick={() => deleteLead(l.id)}
-                                                    disabled={!canDelete}
-                                                    title={canDelete ? 'Delete lead' : 'Pause/stop campaign to delete leads'}
-                                                >
-                                                    <Trash2 className="w-3 h-3" /> Delete
-                                                </button>
+                                        <tr key={l.id} className="border-b last:border-b-0">
+                                            <td className="px-3 py-2"><div>{l.name || '—'}</div><div className="text-xs text-muted-foreground tabular-nums">{l.phone_number}</div></td>
+                                            <td className="px-3 py-2"><StatusBadge tone={state.tone}>{state.label}</StatusBadge></td>
+                                            <td className="px-3 py-2">{agentName(effectiveAgent)}</td>
+                                            <td className="px-3 py-2 tabular-nums">{l.attempt_count}</td>
+                                            <td className="px-3 py-2">
+                                                <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                                                    <span>{renderLeadTime(l.last_started_at_utc || l.last_attempt_at_utc)}</span>
+                                                    {l.last_duration_seconds != null && <span className="text-muted-foreground">· {renderDuration(l.last_duration_seconds)}</span>}
+                                                    {outcome && <StatusBadge tone={leadOutcomeTone(outcome)}>{leadOutcomeLabel(outcome)}</StatusBadge>}
+                                                </div>
+                                            </td>
+                                            <td className="whitespace-nowrap px-3 py-2">
+                                                <div className="flex items-center justify-end gap-1">
+                                                    <button type="button" className={rowButton} onClick={() => setLeadDetailsId(l.id)}>Details</button>
+                                                    <button
+                                                        type="button"
+                                                        className={rowButton}
+                                                        onClick={() => {
+                                                            setRecycleLeadRow(l);
+                                                            setRecycleMode('redial');
+                                                        }}
+                                                        title={isIgnored && !needsAttention ? 'Restore lead' : 'Retry lead'}
+                                                    >
+                                                        <RotateCcw aria-hidden="true" className="h-3 w-3" /> {isIgnored && !needsAttention ? 'Restore' : 'Retry'}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className={rowButton}
+                                                        onClick={() => ignoreLead(l.id)}
+                                                        disabled={isIgnored}
+                                                        title="Ignore lead (canceled, reversible)"
+                                                    >
+                                                        <Ban aria-hidden="true" className="h-3 w-3" /> {isIgnored ? 'Ignored' : 'Ignore'}
+                                                    </button>
+                                                    <OverflowMenu label={`More actions for ${l.name || l.phone_number}`}>
+                                                        <button
+                                                            type="button"
+                                                            className="flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-sm text-danger hover:bg-muted disabled:opacity-50"
+                                                            onClick={() => deleteLead(l.id)}
+                                                            disabled={!canDelete}
+                                                            title={canDelete ? 'Delete lead' : 'Pause/stop campaign to delete leads'}
+                                                        >
+                                                            <Trash2 aria-hidden="true" className="h-3.5 w-3.5" /> Delete
+                                                        </button>
+                                                    </OverflowMenu>
+                                                </div>
                                             </td>
                                         </tr>
                                     );
@@ -1795,28 +1788,23 @@ const CallSchedulingPage = () => {
                         </table>
                     </div>
 
-                    <div className="flex items-center justify-between p-3">
-                        <div className="text-xs text-muted-foreground">
-                            {visibleDetails?.total ?? '—'} leads · Page {leadPage} of {visibleDetails ? leadTotalPages : '—'}
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <button
-                                className="px-3 py-1 rounded border text-sm disabled:opacity-50"
-                                disabled={leadPage <= 1 || !selectedCampaignId}
-                                onClick={() => setLeadPage(p => Math.max(1, p - 1))}
-                            >
-                                Prev
-                            </button>
-                            <button
-                                className="px-3 py-1 rounded border text-sm disabled:opacity-50"
-                                disabled={leadPage >= leadTotalPages || !selectedCampaignId}
-                                onClick={() => setLeadPage(p => Math.min(leadTotalPages, p + 1))}
-                            >
-                                Next
-                            </button>
-                        </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t px-3 py-3 text-xs text-muted-foreground tabular-nums">
+                        <span>
+                            {visibleDetails
+                                ? `Showing ${visibleDetails.total ? ((leadPage - 1) * LEAD_PAGE_SIZE + 1).toLocaleString() : 0}–${Math.min(leadPage * LEAD_PAGE_SIZE, visibleDetails.total ?? 0).toLocaleString()} of ${(visibleDetails.total ?? 0).toLocaleString()} leads${selectedCampaign ? ` · ${selectedCampaign.name}` : ''}`
+                                : '— leads'}
+                        </span>
+                        <nav aria-label="Lead pages" className="flex items-center gap-1">
+                            <button type="button" aria-label="Previous page" className={pagerButton} disabled={leadPage <= 1 || !selectedCampaignId} onClick={() => setLeadPage(p => Math.max(1, p - 1))}>‹</button>
+                            {pageItems(leadPage, visibleDetails ? leadTotalPages : 1).map((item, index) => item === null
+                                ? <span key={`gap-${index}`} aria-hidden="true" className="px-1">…</span>
+                                : <button key={item} type="button" aria-label={`Page ${item}`} aria-current={item === leadPage ? 'page' : undefined} onClick={() => setLeadPage(item)}
+                                    className={`${pagerButton} ${item === leadPage ? 'border-brand-text/40 bg-brand-muted text-brand-text' : ''}`}>{item}</button>)}
+                            <button type="button" aria-label="Next page" className={pagerButton} disabled={leadPage >= leadTotalPages || !selectedCampaignId} onClick={() => setLeadPage(p => Math.min(leadTotalPages, p + 1))}>›</button>
+                        </nav>
+                        <span>Last updated · {selectedSummary?.generated_at ? formatAgo(selectedSummary.generated_at, serverNow.getTime() - serverOffsetMs) : 'unavailable'}</span>
                     </div>
-                </div>
+                </section>
             </div>
 
             {leadDetails && <Modal isOpen title="Lead details" onClose={() => setLeadDetailsId(null)}>
@@ -2677,7 +2665,7 @@ const CallSchedulingPage = () => {
             {/* Recycle modal */}
             {
                 recycleLeadRow && (
-                    <Modal isOpen={true} title="Recycle Lead" onClose={() => setRecycleLeadRow(null)}>
+                    <Modal isOpen={true} title="Retry lead" onClose={() => setRecycleLeadRow(null)}>
                         <div className="space-y-3">
                             <div className="text-sm">
                                 Lead: <span className="font-mono">{recycleLeadRow.phone_number}</span>

@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
     admin: true,
     content: false,
     recovery: false,
-    preferences: {} as {history?:{period?:'all'|'7d'|'15d'|'30d'}},
+    preferences: {} as {history?:{period?:'all'|'7d'|'15d'|'30d'};periods?:Record<string,'24h'|'7d'|'30d'|'all'>},
     savePreferences: vi.fn(),
     preferencesLoading: false,
 }));
@@ -120,21 +120,26 @@ const FullLocationProbe = () => {
 describe('CallHistoryPage deep links', () => {
     it('loads the account history period and saves later choices without replacing other groups', async () => {
         mocks.preferences={history:{period:'15d'}};
-        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        const view=render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
         await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary',expect.objectContaining({params:expect.objectContaining({period:'15d'})})));
-        fireEvent.click(within(screen.getByRole('group',{name:'History period'})).getByRole('button',{name:'7d'}));
-        expect(mocks.savePreferences).toHaveBeenCalledWith({history:{period:'7d'}});
+        fireEvent.click(within(screen.getByRole('radiogroup',{name:'History period'})).getByRole('radio',{name:'7d'}));
+        expect(mocks.savePreferences).toHaveBeenCalledWith({periods:{history:'7d'}});
+        view.unmount();
+        // The shared per-account period key wins over the legacy history group.
+        mocks.preferences={history:{period:'15d'},periods:{history:'30d'}};
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        await waitFor(()=>expect(within(screen.getByRole('radiogroup',{name:'History period'})).getByRole('radio',{name:'30d'})).toHaveAttribute('aria-checked','true'));
     });
     it('does not replace a manually edited date with a late preference response', async () => {
         mocks.preferencesLoading=true;
         const view=render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
-        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
-        fireEvent.change(screen.getByLabelText('From Date'),{target:{value:'2026-01-01'}});
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
+        fireEvent.change(screen.getByLabelText('From date'),{target:{value:'2026-01-01'}});
         mocks.preferencesLoading=false;
         mocks.preferences={history:{period:'7d'}};
         view.rerender(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
-        await waitFor(()=>expect(screen.getByLabelText('From Date')).toHaveValue('2026-01-01'));
-        expect(screen.getByText(/recorded calls · custom range/)).toBeVisible();
+        await waitFor(()=>expect(screen.getByLabelText('From date')).toHaveValue('2026-01-01'));
+        expect(screen.getByText('Period: custom range · set in More filters')).toBeVisible();
         expect(mocks.savePreferences).not.toHaveBeenCalled();
     });
 
@@ -150,7 +155,7 @@ describe('CallHistoryPage deep links', () => {
         const get=vi.mocked(axios.get).getMockImplementation()!;
         vi.mocked(axios.get).mockImplementation(async(url,config)=>url==='/api/calls/summary'?{data:summaryFixture}:get(url,config));
         render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
-        await screen.findByText('0.93s');
+        await screen.findByText('0.93 s');
         const totalCard=screen.getByLabelText('Total calls');
         const filterRow=screen.getByLabelText('Call history filters');
         const privacy=screen.getByLabelText('Tool history privacy');
@@ -161,7 +166,7 @@ describe('CallHistoryPage deep links', () => {
         expect(within(filterRow).getByRole('combobox',{name:'Outcome'})).toBeVisible();
         expect(within(filterRow).getByRole('combobox',{name:'Agent'})).toBeVisible();
         expect(screen.queryByRole('combobox',{name:'Provider'})).toBeNull();
-        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
         const advanced=screen.getByLabelText('More call history filters');
         expect(within(advanced).getByRole('combobox',{name:'Provider'})).toBeVisible();
         expect(within(advanced).getByRole('button',{name:'Only'})).toBeVisible();
@@ -169,24 +174,24 @@ describe('CallHistoryPage deep links', () => {
         expect(within(advanced).getByRole('button',{name:'Clear'})).toBeVisible();
     });
 
-    it('contains 52 weekly bars without tooltip icons contributing intrinsic width and keeps bucket help accessible',async()=>{
+    it('draws 52 accent weekly bars with human-dated titles and no help glyphs',async()=>{
         const get=vi.mocked(axios.get).getMockImplementation()!;
         const buckets=Array.from({length:52},(_,i)=>({start:new Date(Date.UTC(2025,0,6+i*7)).toISOString(),count:i+1}));
         vi.mocked(axios.get).mockImplementation(async(url,config)=>url==='/api/calls/summary'?{data:{...summaryFixture,total:{count:1378,bucket:'week',buckets}}}:get(url,config));
         render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
-        await screen.findByText('0.93s');
-        const chart=screen.getByLabelText('Recorded call buckets');
+        await screen.findByText('0.93 s');
+        const chart=screen.getByRole('img',{name:'Recorded calls per week'});
         expect(chart).toHaveClass('grid','w-full','min-w-0','max-w-full');
         expect(chart.children).toHaveLength(52);
-        const first=within(chart).getByRole('button',{name:`${buckets[0].start} bucket help`});
-        const last=within(chart).getByRole('button',{name:`${buckets[51].start} bucket help`});
-        for(const bar of Array.from(chart.children)){
-            expect(bar).toHaveClass('relative','min-w-0');
-            expect(bar.querySelector('.absolute.inset-0')).toHaveClass('[&>div>button>svg]:sr-only');
-        }
-        fireEvent.focus(first);expect(screen.getByRole('tooltip')).toHaveTextContent(`${buckets[0].start}: 1 calls`);
-        fireEvent.keyDown(first,{key:'Escape'});expect(screen.queryByRole('tooltip')).toBeNull();
-        fireEvent.blur(first);fireEvent.focus(last);expect(screen.getByRole('tooltip')).toHaveTextContent(`${buckets[51].start}: 52 calls`);
+        expect(chart.children[0]).toHaveAttribute('title','6–12 Jan · 1 call');
+        expect(chart.querySelector('[aria-hidden="true"]')).toHaveClass('bg-brand-text');
+        expect(within(chart).queryAllByRole('button')).toHaveLength(0);
+        const total=screen.getByLabelText('Total calls');
+        expect(within(total).getByText('1,378')).toBeVisible();
+        expect(within(total).getByText('Recorded')).toBeVisible();
+        expect(within(total).getByText('Calls per week')).toBeVisible();
+        expect(within(total).getByText('Since first call · 6 Jan 2025 · busiest week 29 Dec 2025 – 4 Jan 2026 · 52 calls')).toBeVisible();
+        expect(total.textContent).not.toMatch(/T00:00/);
     });
     it('uses the accepted hang-up and median exchange copy without changing the metric',async()=>{
         const get=vi.mocked(axios.get).getMockImplementation()!;
@@ -196,6 +201,8 @@ describe('CallHistoryPage deep links', () => {
         expect(screen.getByText('45% AVA hung up')).toBeVisible();
         expect(screen.queryByRole('button',{name:'Who hung up help'})).toBeNull();
         const quality=screen.getByLabelText('Conversation quality');
+        expect(within(quality).queryAllByRole('button')).toHaveLength(0);
+        expect(within(quality).getByText("Interruptions: caller spoke over AVA. Latency: AVA's first reply after the caller stops.")).toBeVisible();
         expect(within(quality).getByText('Exchanges (median)')).toBeVisible();expect(within(quality).getByText('4')).toBeVisible();
         // Shared card figures carry no help glyph (R3).
         expect(within(quality).queryByRole('button',{name:'Exchanges (median) help'})).toBeNull();
@@ -211,8 +218,8 @@ describe('CallHistoryPage deep links', () => {
                 <CallHistoryPage />
             </MemoryRouter>
         );
-        await screen.findByText('0.93s');
-        fireEvent.click(within(screen.getByRole('group',{name:'History period'})).getByRole('button',{name:'7d'}));
+        await screen.findByText('0.93 s');
+        fireEvent.click(within(screen.getByRole('radiogroup',{name:'History period'})).getByRole('radio',{name:'7d'}));
         await waitFor(() =>
             expect(axios.get).toHaveBeenCalledWith(
                 '/api/calls/summary',
@@ -232,7 +239,7 @@ describe('CallHistoryPage deep links', () => {
                 .slice(-1)[0]?.[1]?.params as Record<string, string>;
         expect(latest('/api/calls').start_date).toBe(latest('/api/calls/summary').start_date);
         expect(latest('/api/calls').end_date).toBe(latest('/api/calls/summary').end_date);
-        fireEvent.click(screen.getByRole('button', { name: 'Failed: 1' }));
+        fireEvent.click(screen.getByRole('button', { name: '1 Failed' }));
         await waitFor(() =>
             expect(latest('/api/calls')).toMatchObject({ outcome: 'failed,error' })
         );
@@ -255,13 +262,14 @@ describe('CallHistoryPage deep links', () => {
                 <CallHistoryPage />
             </MemoryRouter>
         );
-        const chips=screen.getByRole('group',{name:'History period'});
-        expect(within(chips).getAllByRole('button').map(button=>button.textContent)).toEqual(['All','7d','15d','30d']);
-        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
+        const chips=screen.getByRole('radiogroup',{name:'History period'});
+        expect(within(chips).getAllByRole('radio').map(button=>button.textContent)).toEqual(['24h','7d','30d','All']);
+        expect(within(chips).getByRole('radio',{name:'All'})).toHaveAttribute('aria-checked','true');
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
         fireEvent.click(screen.getByRole('button',{name:'Last 24h'}));
-        expect(within(chips).getAllByRole('button').every(button=>button.getAttribute('aria-pressed')==='false')).toBe(true);
-        expect(screen.getByText(/recorded calls · custom range/)).toBeVisible();
-        expect(mocks.savePreferences).not.toHaveBeenCalled();
+        expect(within(chips).getByRole('radio',{name:'24h'})).toHaveAttribute('aria-checked','true');
+        expect(screen.getByText('Period: last 24 hours · set on the Total calls card')).toBeVisible();
+        expect(mocks.savePreferences).toHaveBeenCalledWith({periods:{history:'24h'}});
         const latest = (url: string) =>
             vi
                 .mocked(axios.get)
@@ -277,12 +285,12 @@ describe('CallHistoryPage deep links', () => {
 
     it('preserves manual dates as custom without clamping summary to a main period', async () => {
         render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
-        fireEvent.click(screen.getByRole('button',{name:'Filters'}));
-        fireEvent.change(screen.getByLabelText('From Date'),{target:{value:'2026-01-01'}});
-        fireEvent.change(screen.getByLabelText('To Date'),{target:{value:'2026-02-01'}});
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
+        fireEvent.change(screen.getByLabelText('From date'),{target:{value:'2026-01-01'}});
+        fireEvent.change(screen.getByLabelText('To date'),{target:{value:'2026-02-01'}});
         await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/calls/summary',expect.objectContaining({params:expect.objectContaining({period:'all',start_date:'2026-01-01',end_date:'2026-02-01'})})));
-        expect(screen.getByText(/recorded calls · custom range/)).toBeVisible();
-        expect(within(screen.getByRole('group',{name:'History period'})).getAllByRole('button').every(button=>button.getAttribute('aria-pressed')==='false')).toBe(true);
+        expect(screen.getByText('Period: custom range · set in More filters')).toBeVisible();
+        expect(within(screen.getByRole('radiogroup',{name:'History period'})).getAllByRole('radio').every(button=>button.getAttribute('aria-checked')==='false')).toBe(true);
         expect(mocks.savePreferences).not.toHaveBeenCalled();
     });
 
@@ -600,7 +608,7 @@ describe('CallHistoryPage deep links', () => {
             </MemoryRouter>
         );
         expect(await screen.findByRole('heading', { name: 'What happened' })).toBeVisible();
-        expect(screen.getAllByText('Call AVA · System call')).toHaveLength(2);
+        expect(screen.getAllByText('Call AVA · System call')).toHaveLength(3);
         expect(screen.queryByRole('heading', { name: 'Call notes' })).toBeNull();
         expect(vi.mocked(axios.get).mock.calls.some(([path]) => path.endsWith('/notes'))).toBe(
             false
@@ -821,11 +829,11 @@ describe('CallHistoryPage deep links', () => {
             </MemoryRouter>
         );
 
-        expect(await screen.findByRole('dialog', { name: 'Call Details' })).toBeInTheDocument();
+        expect(await screen.findByRole('dialog', { name: /12025550123/ })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Close call details' }));
 
         await waitFor(() =>
-            expect(screen.queryByRole('dialog', { name: 'Call Details' })).not.toBeInTheDocument()
+            expect(screen.queryByRole('dialog', { name: /12025550123/ })).not.toBeInTheDocument()
         );
         expect(screen.getByTestId('location-search')).toHaveTextContent('?range=7d');
         expect(screen.getByTestId('location-search')).not.toHaveTextContent('id=record-1');
@@ -847,7 +855,7 @@ describe('CallHistoryPage deep links', () => {
         const returnTarget = screen.getByRole('button', { name: 'Return target' });
         returnTarget.focus();
 
-        const dialog = await screen.findByRole('dialog', { name: 'Call Details' });
+        const dialog = await screen.findByRole('dialog', { name: /12025550123/ });
         await waitFor(() => expect(dialog).toHaveFocus());
 
         await screen.findByRole('link', { name: /Provider setting updated/ });
@@ -898,7 +906,7 @@ describe('CallHistoryPage deep links', () => {
             </MemoryRouter>
         );
 
-        await screen.findByRole('dialog', { name: 'Call Details' });
+        await screen.findByRole('dialog', { name: /12025550123/ });
         fireEvent.click(screen.getAllByRole('button', { name: 'Open logs for this call' })[0]);
 
         const location = await screen.findByTestId('full-location');
@@ -921,11 +929,11 @@ describe('CallHistoryPage deep links', () => {
         expect(screen.getByText('gold')).toBeInTheDocument();
         expect(screen.getByText('Updated during call')).toBeInTheDocument();
 
-        fireEvent.click(screen.getByTitle('Filters'));
-        fireEvent.change(screen.getByLabelText('Metadata Field'), {
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
+        fireEvent.change(screen.getByLabelText('Metadata field'), {
             target: { value: 'customer_tier' },
         });
-        fireEvent.change(screen.getByLabelText('Metadata Value (exact)'), {
+        fireEvent.change(screen.getByLabelText('Metadata value (exact)'), {
             target: { value: 'gold' },
         });
 
@@ -954,16 +962,16 @@ describe('CallHistoryPage deep links', () => {
         const nextPage = screen.getByRole('button', { name: 'Next page' });
         expect(nextPage).toBeEnabled();
         fireEvent.click(nextPage);
-        expect(await screen.findByText('Page 2 of 2')).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
         expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-        fireEvent.change(screen.getByLabelText('Metadata Field'), {
+        fireEvent.click(screen.getByRole('button', { name: 'More filters ▾' }));
+        fireEvent.change(screen.getByLabelText('Metadata field'), {
             target: { value: 'customer_tier' },
         });
 
-        expect(await screen.findByText('Page 1 of 2')).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page'));
         await waitFor(() => {
             const callsRequest = vi
                 .mocked(axios.get)
@@ -1002,11 +1010,11 @@ describe('CallHistoryPage deep links', () => {
             </MemoryRouter>
         );
 
-        fireEvent.click(await screen.findByTitle('Filters'));
+        fireEvent.click(await screen.findByRole('button',{name:'More filters ▾'}));
         fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
-        fireEvent.click(await screen.findByLabelText('abandoned'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Abandoned' }));
         expect(screen.getByRole('combobox',{name:'Outcome'})).toHaveValue('__advanced');
-        expect(screen.getByRole('option',{name:'Hide selected outcomes'})).toBeVisible();
+        expect(screen.getByRole('option',{name:'Outcome · Hiding selected'})).toBeVisible();
 
         const lastParams = (url: string) =>
             vi
@@ -1031,7 +1039,7 @@ describe('CallHistoryPage deep links', () => {
         });
         downloadClick.mockRestore();
 
-        fireEvent.click(screen.getByText('Clear all'));
+        fireEvent.click(screen.getAllByRole('button',{name:'Clear'})[0]);
         await waitFor(() => {
             expect(lastParams('/api/calls/summary')).toEqual({ period: 'all' });
         });
@@ -1054,8 +1062,8 @@ describe('CallHistoryPage deep links', () => {
             </MemoryRouter>
         );
         expect(await screen.findByText('Alice')).toBeInTheDocument();
-        fireEvent.click(screen.getByTitle('Filters'));
-        const callerName = screen.getByPlaceholderText('Name');
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
+        const callerName = screen.getByPlaceholderText('Caller name');
         fireEvent.change(callerName, { target: { value: 'Alice' } });
         await waitFor(() => expect(pending.has('Alice')).toBe(true));
         fireEvent.change(callerName, { target: { value: 'Bob' } });
@@ -1077,8 +1085,9 @@ describe('CallHistoryPage deep links', () => {
 
         expect(screen.getByText('Bob')).toBeInTheDocument();
         expect(screen.queryByText('Alice')).not.toBeInTheDocument();
-        expect(screen.getByText('Page 1 of 1')).toBeInTheDocument();
-        expect(screen.getByText('Showing 1–1 of 1')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.queryByRole('button', { name: 'Page 2' })).toBeNull();
+        expect(screen.getByText('Showing 1–1 of 1 recorded calls · all time')).toBeInTheDocument();
     });
 
     it('ignores an older list failure while the current request is still loading', async () => {
@@ -1104,8 +1113,8 @@ describe('CallHistoryPage deep links', () => {
             </MemoryRouter>
         );
         expect(await screen.findByText('Alice')).toBeInTheDocument();
-        fireEvent.click(screen.getByTitle('Filters'));
-        const callerName = screen.getByPlaceholderText('Name');
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
+        const callerName = screen.getByPlaceholderText('Caller name');
         fireEvent.change(callerName, { target: { value: 'Alice' } });
         await waitFor(() => expect(pending.has('Alice')).toBe(true));
         fireEvent.change(callerName, { target: { value: 'Bob' } });
@@ -1160,8 +1169,8 @@ describe('CallHistoryPage deep links', () => {
         );
         expect(await screen.findAllByText('5')).toBeTruthy();
 
-        fireEvent.click(screen.getByTitle('Filters'));
-        const callerName = screen.getByPlaceholderText('Name');
+        fireEvent.click(screen.getByRole('button',{name:'More filters ▾'}));
+        const callerName = screen.getByPlaceholderText('Caller name');
         fireEvent.change(callerName, { target: { value: 'Alice' } });
         await waitFor(() => expect(pending.has('Alice')).toBe(true));
         fireEvent.change(callerName, { target: { value: 'Bob' } });
@@ -1193,12 +1202,12 @@ describe('CallHistoryPage deep links', () => {
         );
 
         expect(
-            await screen.findByRole('heading', { name: 'No Calls Found', level: 2 })
+            await screen.findByRole('heading', { name: 'No calls found', level: 2 })
         ).toBeInTheDocument();
         expect(
             screen.getByText('Call history will appear here once calls are made.')
         ).toBeInTheDocument();
-        fireEvent.change(screen.getByRole('textbox', { name: 'Search transcripts' }), {
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Search transcripts' }), {
             target: { value: 'missing' },
         });
         expect(
@@ -1267,7 +1276,7 @@ describe('CallHistoryPage deep links', () => {
         if (view === 'detail') {
             expect(screen.getByRole('button', { name: 'Close call details' })).toBeDisabled();
             fireEvent.keyDown(document, { key: 'Escape' });
-            expect(screen.getByRole('dialog', { name: 'Call Details' })).toBeInTheDocument();
+            expect(screen.getByRole('dialog', { name: /12025550123/ })).toBeInTheDocument();
         }
         await act(async () => reject(new Error('delete failed')));
         expect(toast.error).toHaveBeenCalledWith('Failed to delete call record');
@@ -1285,7 +1294,7 @@ describe('CallHistoryPage deep links', () => {
         await waitFor(() =>
             expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
         );
-        expect(screen.queryByRole('dialog', { name: 'Call Details' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: /12025550123/ })).not.toBeInTheDocument();
         consoleError.mockRestore();
     });
 
@@ -1578,15 +1587,14 @@ describe('CallHistoryPage deep links', () => {
             'true'
         );
     });
-    it('provides contextual help for every details overview metric', async () => {
+    it('shows the details overview as figure tiles without help glyphs', async () => {
         render(<MemoryRouter initialEntries={['/history?id=record-1&tab=details']}><CallHistoryPage/></MemoryRouter>);
-        const dialog=await screen.findByRole('dialog',{name:'Call Details'});
-        for (const name of ['Call duration help','Call outcome help','Call turns help','Call median latency help','Call maximum latency help','Call barge-ins help']) {
-            const help=within(dialog).getByRole('button',{name});
-            fireEvent.focus(help);
-            expect(screen.getByRole('tooltip')).not.toHaveTextContent(/^$/);
-            fireEvent.blur(help);
-        }
+        const dialog=await screen.findByRole('dialog',{name:/12025550123/});
+        const figures=await within(dialog).findByLabelText('Call figures');
+        for (const caption of ['Outcome','Duration','Median latency · 2 turns','Max latency','Interruptions (barge-ins)']) expect(within(figures).getByText(caption)).toBeVisible();
+        expect(within(figures).getByText('01:19')).toBeVisible();
+        expect(within(figures).getByText('0.75 s')).toBeVisible();
+        expect(within(dialog).queryAllByRole('button',{name:/ help$/})).toHaveLength(0);
     });
     it.each([
         ['Synthetic provider failure','Recorded fallback reason','Synthetic provider failure'],
@@ -1606,4 +1614,79 @@ describe('CallHistoryPage deep links', () => {
         expect(screen.queryByRole('heading',{name:/^Error$/})).toBeNull();
     });
 
+    it('matches the mock list: one filter row, plain uppercase table, tinted outcome, two review buttons', async () => {
+        const get=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async(url,config)=>{
+            if(url==='/api/calls')return {data:{calls:[{...callDetail,has_transcript:true}],total:51,total_pages:3}};
+            if(url==='/api/agents')return {data:[{slug:'demo_deepgram',display_name:'Reception'}]};
+            if(url==='/api/calls/summary')return {data:summaryFixture};
+            return get(url,config);
+        });
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        const row=await screen.findByRole('row',{name:/Open call details for 12025550123/});
+        const cells=within(row).getAllByRole('cell');
+        expect(cells[0]).toHaveTextContent(/^12025550123 · Alice/);
+        expect(cells[0].textContent).not.toMatch(/T21:16/);
+        await waitFor(()=>expect(cells[1]).toHaveTextContent(/^Reception$/));
+        expect(within(row).queryByText('Agent')).toBeNull();
+        expect(cells[2]).toHaveTextContent('01:19');
+        expect(within(cells[3]).getByText('Completed')).toHaveClass('text-success');
+        expect(within(cells[4]).getByRole('button',{name:'Transcript'})).toHaveClass('border');
+        expect(within(cells[4]).getByRole('button',{name:'Details'})).toHaveClass('border');
+        expect(screen.getAllByRole('columnheader').map(h=>h.textContent)).toEqual(['Caller / time','Agent','Duration','Outcome','Review']);
+        expect(screen.getAllByRole('columnheader')[0]).toHaveClass('uppercase');
+        const filters=screen.getByLabelText('Call history filters');
+        expect(within(filters).getByRole('combobox',{name:'Outcome'})).toHaveDisplayValue('Outcome · All');
+        expect(within(filters).getByRole('combobox',{name:'Agent'})).toHaveDisplayValue('Agent · All');
+        expect(within(filters).getByRole('button',{name:'More filters ▾'})).toBeVisible();
+        expect(screen.queryByRole('button',{name:/help$/})).toBeNull();
+        const pages=screen.getByRole('navigation',{name:'Pages'});
+        expect(within(pages).getAllByRole('button').map(b=>b.getAttribute('aria-label'))).toEqual(['Previous page','Page 1','Page 2','Page 3','Next page']);
+        expect(screen.getByText('Showing 1–20 of 51 recorded calls · all time')).toBeVisible();
+    });
+
+    it('fills the cards as the mock: outcome pills filter, tool bars and one header line', async () => {
+        const get=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async(url,config)=>url==='/api/calls/summary'?{data:{...summaryFixture,tools:{top:[{name:'transfer_call',count:6,ok:6,failed:0},{name:'calendar',count:3,ok:3,failed:0}],calls_with_tools:5,excluded:['hangup_call']}}}:get(url,config));
+        render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
+        const tools=await screen.findByLabelText('Tool usage');
+        expect(await within(tools).findByText('Top 2 tools · hang-up excluded · 9 uses in 5 calls')).toBeVisible();
+        const fills=tools.querySelectorAll('[data-share-fill]');
+        expect(fills).toHaveLength(2);
+        expect(fills[1]).toHaveStyle({width:'50%'});
+        const outcomes=screen.getByLabelText('Call outcomes');
+        expect(within(outcomes).getByText('Same definitions as the Dashboard · click a pill to filter the list')).toBeVisible();
+        expect(within(outcomes).getByRole('button',{name:'1 Abandoned'})).toHaveClass('text-brand-text');
+        fireEvent.click(within(outcomes).getByRole('button',{name:'1 No response'}));
+        await waitFor(()=>expect(vi.mocked(axios.get).mock.calls.filter(([u])=>u==='/api/calls').slice(-1)[0]?.[1]?.params).toMatchObject({outcome:'no_input_timeout,no_response'}));
+        expect(screen.getByRole('heading',{level:1,name:'Call history'})).toBeVisible();
+        expect(screen.getByText('12 recorded calls')).toBeVisible();
+        expect(screen.getByText('Period: all time · set on the Total calls card')).toBeVisible();
+    });
+
+    it('opens on Transcript first with offset turns and hides tool payloads unless privacy is Off', async () => {
+        mocks.content=true;
+        const get=vi.mocked(axios.get).getMockImplementation()!;
+        const timeline=[{at_ms:17000,kind:'tool',label:'Tool',status:'succeeded',duration_ms:1200,tool:{name:'book_appointment',argument:'Tue 09:00',request:{slot:'secret-request'},response:{ok:true},error:null}}];
+        let mode='show_routing';
+        vi.mocked(axios.get).mockImplementation(async(url,config)=>{
+            if(url==='/api/calls/record-1')return {data:{...callDetail,conversation_history:[{role:'assistant',content:'Recorded greeting',at_ms:4000}]}};
+            if(url==='/api/calls/record-1/details')return {data:{outcome:'completed',outcome_reason:null,duration_s:79,median_latency_ms:900,turns:2,interruptions:0,timeline,recording:{available:false},transcript:{available:true}}};
+            if(url==='/api/calls/redaction-policy'){const r=await get(url,config) as {data:Record<string,unknown>};return {data:{...r.data,configured_mode:mode}};}
+            return get(url,config);
+        });
+        const view=render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage/></MemoryRouter>);
+        const tabs=await screen.findAllByRole('tab');
+        expect(tabs.map(t=>t.textContent)).toEqual(['Transcript','Details']);
+        expect(screen.getByRole('tab',{name:'Transcript'})).toHaveAttribute('aria-selected','true');
+        expect(screen.getByText('AVA 0:04')).toBeVisible();
+        fireEvent.click(screen.getByRole('tab',{name:'Details'}));
+        expect(await screen.findByText('book_appointment')).toBeVisible();
+        expect(screen.queryByText(/secret-request/)).toBeNull();
+        view.unmount();
+        mode='off';
+        render(<MemoryRouter initialEntries={['/history?id=record-1&tab=details']}><CallHistoryPage/></MemoryRouter>);
+        expect(await screen.findByText('▸ show request and result')).toBeInTheDocument();
+        expect(screen.getByText(/secret-request/)).toBeInTheDocument();
+    });
 });
