@@ -465,7 +465,7 @@ const AsteriskDiagnostics = () => {
 };
 
 export default function AsteriskPage({isAdmin=false,statusControls,onBusyChange}:{isAdmin?:boolean;statusControls?:SetupStatusControls;onBusyChange?:(busy:boolean)=>void}={}) {
-    return <div className="mx-auto max-w-5xl space-y-6 p-6">
+    return <div className="max-w-6xl space-y-6 p-6">
         <SetupPanel location="asterisk" canManage={isAdmin} statusControls={statusControls} onBusyChange={onBusyChange}/>
         <CuratedReads canManage={isAdmin} preservesSectionNavigation={Boolean(statusControls)}/>
         {isAdmin && <ConnectionSettings kind="asterisk" preservesSectionNavigation={Boolean(statusControls)}/>}

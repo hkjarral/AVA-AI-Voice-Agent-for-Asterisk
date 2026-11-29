@@ -308,7 +308,7 @@ function Builder() {
         setError('');
     }
     return (
-        <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
+        <div className="max-w-6xl space-y-5 p-4 sm:p-6">
             <PageHeader
                 title="Describe an agent"
                 description="Review the draft, test it by typing, then create your agent."

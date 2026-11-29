@@ -517,7 +517,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
 
     if (!isOpen) return null;
     return (
-        <div className="mx-auto max-w-5xl space-y-6 pb-6">
+        <div className="max-w-6xl space-y-6 pb-6">
             <SettingsPage
                 back={{ to: '/agents', label: 'Back to agents' }}
                 eyebrow="Agent settings"

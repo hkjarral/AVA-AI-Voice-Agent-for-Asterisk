@@ -1094,8 +1094,8 @@ const Wizard = () => {
     );
 
     return (
-        <div className="min-h-screen bg-background flex items-center justify-center p-4">
-            <div className="max-w-3xl w-full bg-card border border-border rounded-lg shadow-lg p-4 sm:p-8">
+        <div className="min-h-screen bg-background flex items-center justify-start p-4">
+            <div className="max-w-6xl w-full bg-card border border-border rounded-lg shadow-lg p-4 sm:p-8">
                 <div className="mb-8 flex justify-between items-start gap-3">
                     <div className="min-w-0 flex-1">
                         <h1 className="text-3xl font-bold text-foreground mb-2">Setup Wizard</h1>
