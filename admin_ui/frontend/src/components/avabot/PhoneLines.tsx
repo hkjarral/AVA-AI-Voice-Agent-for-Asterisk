@@ -1,7 +1,7 @@
 import axios from 'axios';
 import {useEffect, useRef, useState} from 'react';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
-import {Button, TextInput} from '../ui';
+import {Button, StatusBadge, TextInput, type BadgeTone} from '../ui';
 import HelpTooltip from '../ui/HelpTooltip';
 import {SaveBar} from '../ui/SaveBar';
 
@@ -12,6 +12,7 @@ type Draft = {inventory:Inventory; edit:{id:string; name:string|null}|null};
 const states:Record<string,string> = {
     registered:'Registered with the provider', unregistered:'Registration inactive', rejected:'Registration rejected', stopped:'Registration stopped',
 };
+const tones:Record<string,BadgeTone> = {registered:'completed', rejected:'failed', unregistered:'abandoned', stopped:'abandoned'};
 
 function draft(value:Inventory):Draft {
     if (!value || !Number.isSafeInteger(value.version) || !['known','unknown'].includes(value.coverage) ||
@@ -61,24 +62,25 @@ export default function PhoneLines({canName}:{canName:boolean}) {
         ...old, edit:name===line.name || (name===null && !line.custom_name) ? null : {id:line.id,name},
     }));
     return <section className="space-y-3 rounded-lg border bg-card p-4" aria-labelledby="phone-lines-title">
-        <div className="flex items-center gap-2">
-            <h2 ref={heading} tabIndex={-1} id="phone-lines-title" className="text-lg font-semibold">Phone lines</h2>
-            <HelpTooltip ariaLabel="About phone line names" content="AVA uses these names when you ask about a line. Naming a line changes its label in AVA. Your phone system and call routing stay as configured."/>
+        <div>
+            <h2 ref={heading} tabIndex={-1} id="phone-lines-title" className="font-semibold">Phone lines</h2>
+            <p className="text-xs text-muted-foreground">AVA uses these names when you ask about a line. Your phone system and call routing stay as configured.</p>
         </div>
         {form.loading && <p role="status">Checking phone lines…</p>}
         {inventory?.coverage==='unknown' && <p role="status">{inventory.reason || 'AVA could not verify the lines. Check local line access and refresh.'}</p>}
         {inventory?.coverage==='known' && !inventory.lines.length && <p>No outgoing phone lines were found.</p>}
         {inventory?.coverage==='known' && inventory.lines.length>0 && <>
-            <p>This shows the outgoing registration reported by Asterisk. Make a test call to check incoming calls.</p>
+            <p className="text-sm">This shows the outgoing registration reported by Asterisk. Make a test call to check incoming calls.</p>
             {canName && <ol className="list-decimal space-y-1 pl-5 text-sm">
                 <li>Find the line you want to name.</li><li>Enter the name you use for it, then select Save Changes.</li>
                 <li>Ask AVA whether that line is registered.</li>
             </ol>}
-            <ul className="space-y-3">{inventory.lines.map(line=>{
+            <ul className="divide-y divide-border rounded-lg border border-border">{inventory.lines.map(line=>{
                 const editing=edit?.id===line.id;
                 const disabled=form.saving || form.loading || needsRefresh || (!!edit && !editing);
-                return <li className="space-y-1 border-t pt-3" key={line.id}>
-                    <p><strong>{line.name}</strong> · {states[line.status] || 'Status unknown'}</p>
+                return <li className="space-y-2 px-3 py-2.5" key={line.id}>
+                    <p className="flex flex-wrap items-center gap-2 text-sm"><strong className="font-medium">{line.name}</strong>
+                        <StatusBadge tone={tones[line.status] ?? 'neutral'}>{states[line.status] || 'Status unknown'}</StatusBadge></p>
                     {canName && <>
                         <div className="space-y-1"><div className="flex items-center gap-1"><label htmlFor={'line-'+line.id}>Name this line</label><HelpTooltip content="Operator-facing name for this outgoing line. Naming a line does not change its phone-system configuration."/></div>
                         <TextInput id={'line-'+line.id} aria-label={'Name this line — '+line.name}

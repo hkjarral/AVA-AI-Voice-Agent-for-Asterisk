@@ -19,9 +19,10 @@ import NativeChannelSettings from '../components/avabot/NativeChannelSettings';
 import TelegramGroups from '../components/avabot/TelegramGroups';
 import BotPeople from '../components/avabot/BotPeople';
 import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../components/avabot/BotSetup';
-import { Button, PageHeader, Tabs } from '../components/ui';
-import HelpTooltip from '../components/ui/HelpTooltip';
+import { Button, PageHeader, StatusBadge, Tabs } from '../components/ui';
+import { Figure, SummaryCard } from '../components/ui/SummaryCard';
 import { SecretInput } from '../components/ui/SecretInput';
+import { formatAgo, formatDateHuman } from '../utils/formatDate';
 
 const channelLabel = (channel:string|null) => channel === null ? 'No channel configured' : (({telegram:'Telegram',slack:'Slack',whatsapp:'WhatsApp'} as Record<string,string>)[channel] || channel);
 const licenseExtension = (status:BotStatus) => 'mailto:support@jugaar.llc?subject='+encodeURIComponent('AVA Bot license extension')+'&body='+encodeURIComponent('Installation ID: '+status.install_id+'\nCore version: '+status.core_version);
@@ -29,10 +30,16 @@ const licenseExtension = (status:BotStatus) => 'mailto:support@jugaar.llc?subjec
 type BotSummary = {
     connection:{channel:string|null;status:string;last_report_at:string|null};
     today:{requests:number|null;replies_delivered:number|null};
+    /** Replies delivered since midnight UTC (B9); absent on older Admin builds. */
+    replies_delivered_today?:number|null;
     lifetime:{requests:number|null;replies_delivered:number|null};
     approvals:{enabled:boolean|null;used_today:number|null;limit:number;undo_available:boolean|null;undo_expires_at:string|null};
     license:{state:string|null;expires_at:string|null};
 };
+
+const sentence = (text:string) => text.charAt(0).toUpperCase()+text.slice(1);
+const clock = (iso:string) => { const at=new Date(iso); return Number.isFinite(at.getTime()) ? at.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}) : ''; };
+const human = (iso:string) => formatDateHuman(iso) || iso;
 
 const linkedTab = (search:string,hash:string) => new URLSearchParams(search).has('draft') || hash.toLowerCase()==='#calling'
     ? 'Calling' : ['#operations','#frogman'].includes(hash.toLowerCase()) ? 'Operations' : ['#alerts','#phone-lines'].includes(hash.toLowerCase()) ? 'Alerts' : undefined;
@@ -51,14 +58,17 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
         } catch {setError('AVA could not confirm the license change. Refresh bot status and check the saved key status before re-entering the key for this installation.');}
         finally {setBusy(false);}
     }
-    return <section id="ava-license" className="space-y-3 border-t pt-5">
-        <h2 className="text-lg font-semibold">Trial and license</h2>
-        {status.warn && <p role="status">Request an extension to keep chat available.</p>}
+    return <section id="ava-license" aria-labelledby="ava-license-form-title" className="space-y-3 rounded-lg border bg-card p-4">
+        <h2 id="ava-license-form-title" className="font-semibold">Trial and license</h2>
+        {status.warn && <p role="status" className="text-sm">Request an extension to keep chat available.</p>}
         <ExternalSetupGuide title="Enter an AVA Bot license"/>
-        <SecretInput name="ava_bot_license_key" label="License key" tooltip="The bot verifies the key for this installation."
-            value={key || (status.license_key_set ? {set:true} : '')} onChange={setKey}/>
+        <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[16rem] flex-1"><SecretInput name="ava_bot_license_key" label="License key" tooltip="The bot verifies the key for this installation."
+                value={key || (status.license_key_set ? {set:true} : '')} onChange={setKey}/></div>
+            <Button variant="secondary" disabled={!key || busy} onClick={()=>void save()}>Save license key</Button>
+            <a className="inline-flex items-center rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-2" href={licenseExtension(status)}>Request extension</a>
+        </div>
         {error && <p role="alert">{error}</p>}
-        <div className="flex flex-wrap items-center gap-4"><Button disabled={!key || busy} onClick={()=>void save()}>Save license key</Button></div>
     </section>;
 }
 
@@ -124,59 +134,69 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const licenseDeadline=summary?.license.expires_at;
     const channel=channelLabel(summary ? summary.connection.channel : 'telegram');
     const connectionState=summary?.connection.status.replace(/_/g,' ') || status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status';
+    const online=summary ? summary.connection.status==='online' : status?.channel_state==='ready';
+    const offline=summary ? summary.connection.status==='offline' : status?.channel_state==='offline';
+    const lastReport=summary?.connection.last_report_at || (status?.last_seen_at != null ? new Date(status.last_seen_at*1000).toISOString() : null);
+    const lifetimeReplies=summary?.lifetime.replies_delivered ?? status?.exchange_count;
+    const allTime=[...(summary?.lifetime.requests != null ? [`${summary.lifetime.requests} requests`] : []), ...(lifetimeReplies != null ? [`${lifetimeReplies} replies delivered`] : [])];
     return <div className="space-y-5">
-        <PageHeader title="AVA Bot" description={`${channel} · ${connectionState} · Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}${summary?.today.requests != null ? ` · ${summary.today.requests} requests today (UTC)` : ''}`} actions={<>
-            <Button variant="secondary" onClick={()=>void Promise.allSettled([refresh(),refreshSummary()])}>Refresh bot status</Button>
-            {status?.channel_state === 'offline' && <Button id="retry-bot-install" disabled={retrying} variant="secondary" onClick={()=>void retryPackage()}>Retry optional installation</Button>}
+        <PageHeader title="AVA Bot" readiness={{label:`${channel} · ${connectionState}`, ready:online ? true : offline ? false : undefined,
+            facts:[`Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}`, ...(summary?.today.requests != null ? [`${summary.today.requests} requests today (UTC)`] : [])]}} actions={<>
+            <Button size="sm" variant="secondary" onClick={()=>void Promise.allSettled([refresh(),refreshSummary()])}>Refresh bot status</Button>
+            {status?.channel_state === 'offline' && <Button size="sm" id="retry-bot-install" disabled={retrying} variant="secondary" onClick={()=>void retryPackage()}>Retry optional installation</Button>}
         </>}/>
         <Tabs tabs={tabs} value={tab} onChange={next=>void selectTab(next)} label="AVA Bot">
             <div className="space-y-4 pt-4">
                 {error && <p role="alert">{error}</p>}
-                {tab === 'Overview' && <ChatApprovalSettings onPolicyChange={setApprovalEnabled} renderOverview={(enabled,approvalControls,explanation)=><>
+                {tab === 'Overview' && <ChatApprovalSettings onPolicyChange={setApprovalEnabled} renderOverview={(_enabled,approvalControls,explanation)=><>
                     <div aria-label="AVA Bot overview" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-                        <section aria-labelledby="ava-connection-title" className="space-y-3 rounded-lg border bg-card p-4 text-sm">
-                            <h2 id="ava-connection-title" className="flex items-center gap-2 font-semibold">Connection<HelpTooltip content="Whether the bot service is reporting in, and on which chat channel."/></h2>
-                            <p>{summary ? `${channelLabel(summary.connection.channel)} · ${summary.connection.status.replace(/_/g,' ')}` : `Telegram · ${status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status'}`}</p>
-                            {(summary?.connection.last_report_at || status?.last_seen_at != null) && <p>Last report: {summary?.connection.last_report_at || new Date(status!.last_seen_at!*1000).toISOString()}</p>}
-                            {status?.last_error && <p>{status.last_error.replace(/_/g,' ')}</p>}
-                            {status?.channel_state === 'offline' && <><p>The optional AVA Bot service has not reported recently.</p>
-                                <a className="text-primary underline" href="#retry-bot-install">Retry optional installation →</a></>}
-                            {installResult && <p role="status">{installResult}</p>}
-                            {status?.channel_state === 'version_mismatch' && <p>Update Core and the bot to compatible versions.</p>}
-                        </section>
-                        <section aria-labelledby="ava-chat-title" className="space-y-3 rounded-lg border bg-card p-4 text-sm">
-                            <h2 id="ava-chat-title" className="flex items-center gap-2 font-semibold">Chat today (UTC day)<HelpTooltip content="Chat requests received and replies sent since midnight UTC."/></h2>
-                            {summary ? <>
-                                {summary.today.requests != null ? <p>Requests: {summary.today.requests}</p> : <p>Requests are not separately counted.</p>}
-                                {summary.today.replies_delivered != null && <p>Replies delivered: {summary.today.replies_delivered}</p>}
-                            </> : <p>Refresh bot status to load UTC-day chat counts.</p>}
-                            {(summary?.lifetime.replies_delivered ?? status?.exchange_count) != null && <p>All time delivered replies: {summary?.lifetime.replies_delivered ?? status?.exchange_count}</p>}
-                            {summary?.lifetime.requests != null && <p>All time requests: {summary.lifetime.requests}</p>}
-                            <p>Each chat service stores the messages you send to it.</p>
-                            {status && <TestChat status={status}/>}
-                        </section>
-                        <section aria-label="Chat approval summary" className="space-y-3 rounded-lg border bg-card p-4 text-sm">
-                            <h2 className="flex items-center gap-2 font-semibold">Chat approval<HelpTooltip content="Changes administrators approved in chat today. The limit is five per day."/></h2>
-                            {enabled === null && summary?.approvals.enabled != null && <p>Chat approval is {summary.approvals.enabled ? 'on' : 'off'}.</p>}
-                            {summary?.approvals.used_today != null && <p>Used today: {summary.approvals.used_today} of {summary.approvals.limit}</p>}
-                            {summary?.approvals.undo_available === true && <p>Undo window open{summary.approvals.undo_expires_at ? ` until ${summary.approvals.undo_expires_at}` : ''}</p>}
-                            {summary?.approvals.undo_available === false && <p>No active undo window</p>}
-                            {approvalControls}
-                        </section>
-                        <section aria-labelledby="ava-license-title" className="space-y-3 rounded-lg border bg-card p-4 text-sm">
-                            <h2 id="ava-license-title" className="flex items-center gap-2 font-semibold">License<HelpTooltip content="Trial or license state of the separately licensed bot."/></h2>
-                            {licenseState==='grace' ? <>
-                                <p>{licenseDeadline ? `Licence expired · grace until about ${licenseDeadline}` : 'Licence expired · grace end unavailable'}</p>
-                                <p>{(summary ? summary.connection.status==='online' : status?.channel_state==='ready') ? 'Bot remains connected during grace.' : `Bot connection: ${connectionState}`}</p>
-                            </> : <>
-                                <p>{licenseState || 'Awaiting license status'}{!summary && status?.days_remaining != null && status.license_state !== 'idle' && ' · '+status.days_remaining+' days remaining'}</p>
-                                {licenseDeadline && <p>Expires about {licenseDeadline}</p>}
-                            </>}
-                            {status && <><a className="block text-primary underline" href="#ava-license">Enter a license key</a>
-                                <a className="block text-primary underline" href={licenseExtension(status)}>Request extension</a></>}
-                        </section>
+                        <SummaryCard title="Connection" meta={summary ? channelLabel(summary.connection.channel) : 'Telegram'}
+                            footnote={status?.channel_state === 'offline' ? <a className="text-brand-text hover:underline" href="#retry-bot-install">Retry optional installation →</a> : undefined}>
+                            <Figure className="mt-3" value={<span className={offline ? 'text-danger' : online ? 'text-success' : undefined}>{sentence(connectionState)}</span>} caption="Status"/>
+                            <div className="mt-3 flex flex-wrap gap-1.5">
+                                {lastReport && <StatusBadge>{`Last report ${formatAgo(lastReport) || human(lastReport)}`}</StatusBadge>}
+                                {status?.channel_state === 'offline' && <StatusBadge>Service has not reported recently</StatusBadge>}
+                                {status?.last_error && <StatusBadge tone="failed">{sentence(status.last_error.replace(/_/g,' '))}</StatusBadge>}
+                            </div>
+                            {installResult && <p role="status" className="mt-2 text-xs">{installResult}</p>}
+                            {status?.channel_state === 'version_mismatch' && <p className="mt-2 text-xs">Update Core and the bot to compatible versions.</p>}
+                        </SummaryCard>
+                        <SummaryCard title="Chat today" meta="UTC day" footnote="Each chat service stores the messages you send to it.">
+                            {summary ? <div className="mt-3 flex gap-6">
+                                <Figure value={summary.today.requests ?? '—'} caption="Requests"/>
+                                <Figure value={summary.replies_delivered_today ?? summary.today.replies_delivered ?? '—'} caption="Replies delivered"/>
+                            </div> : <p className="mt-3 text-xs text-muted-foreground">Refresh bot status to load UTC-day chat counts.</p>}
+                            {summary && summary.today.requests == null && <p className="mt-2 text-xs text-muted-foreground">Requests are not separately counted.</p>}
+                            {allTime.length > 0 && <p className="mt-2 text-xs text-muted-foreground tabular-nums">{`All time: ${allTime.join(' · ')}`}</p>}
+                            {status && <div className="mt-2 text-sm"><TestChat status={status}/></div>}
+                        </SummaryCard>
+                        <SummaryCard title="Chat approval" meta="Changes proposed in chat"
+                            footnote={<a className="text-brand-text hover:underline" href="#chat-approval-title">{approvalState ? 'Turn off chat approval →' : 'Turn on chat approval →'}</a>}>
+                            <div className="mt-3 flex gap-6">
+                                <Figure value={approvalState == null ? '—' : approvalState ? 'On' : 'Off'} caption="Status"/>
+                                {summary?.approvals.used_today != null && <Figure value={`${summary.approvals.used_today} / ${summary.approvals.limit}`} caption="Used today"/>}
+                            </div>
+                            {summary?.approvals.undo_available != null && <div className="mt-3 flex flex-wrap gap-1.5">
+                                <StatusBadge>{summary.approvals.undo_available ? `Undo open${summary.approvals.undo_expires_at ? ` until ${clock(summary.approvals.undo_expires_at)}` : ''}` : 'No active undo window'}</StatusBadge>
+                            </div>}
+                        </SummaryCard>
+                        <SummaryCard title="License" meta="Trial and license"
+                            footnote={licenseState !== 'grace' && licenseDeadline ? `Expires about ${human(licenseDeadline)}` : undefined}>
+                            <Figure className="mt-3" value={sentence(licenseState || 'Awaiting')} caption={licenseState ? 'Status' : 'Bot status'}/>
+                            {licenseState==='grace' ? <div className="mt-2 space-y-1 text-xs">
+                                <p>{licenseDeadline ? `Licence expired · grace until about ${human(licenseDeadline)}` : 'Licence expired · grace end unavailable'}</p>
+                                <p>{online ? 'Bot remains connected during grace.' : `Bot connection: ${connectionState}`}</p>
+                            </div> : !summary && status?.days_remaining != null && status.license_state !== 'idle' && <p className="mt-2 text-xs">{status.days_remaining+' days remaining'}</p>}
+                            {status && <div className="mt-3 flex flex-wrap gap-1.5">
+                                <a className="inline-flex items-center rounded-md border border-brand-text/25 bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text hover:brightness-110" href="#ava-license">Enter a license key</a>
+                                <a className="inline-flex items-center rounded-md border border-border bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted-foreground hover:brightness-110" href={licenseExtension(status)}>Request extension</a>
+                            </div>}
+                        </SummaryCard>
                     </div>
-                    {explanation}
+                    <div className="space-y-3 rounded-lg border bg-card p-4 text-sm">
+                        {explanation}
+                        <div className="flex flex-wrap items-center gap-3">{approvalControls}</div>
+                    </div>
                     {status && <License key={status.generation} status={status} saved={next=>{saved(next);void refreshSummary();}}/>}
                 </>}/>}
                 {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/>{status.installation_epoch != null ? <TelegramGroups key={status.installation_epoch} epoch={status.installation_epoch}/> : <p>Connect Telegram to approve groups for this bot.</p>}
