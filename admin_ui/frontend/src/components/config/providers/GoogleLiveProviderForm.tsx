@@ -264,7 +264,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                 <div className="space-y-4">
                     <ProviderFormSection tab="models"><div className="flex items-start gap-3 p-3 rounded-md border border-input bg-muted/30">
                         <Toggle
-                            role="checkbox"
                             id="use_vertex_ai"
                             className="mt-1"
                             checked={config.use_vertex_ai ?? false}
@@ -298,7 +297,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                     {!config.use_vertex_ai && (
                         <ProviderFormSection tab="connection"><div className="flex items-start gap-3 p-3 rounded-md border border-input bg-muted/30">
                             <Toggle
-                                role="checkbox"
                                 id="long_audio_playback_enabled"
                                 className="mt-1"
                                 checked={config.long_audio_playback_enabled ?? false}
@@ -1058,7 +1056,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                         </div></ProviderFormSection>
                         <ProviderFormSection tab="models"><div className="flex items-center space-x-2">
                             <Toggle
-                                role="checkbox"
                                 id="enable_input_transcription"
                                 checked={config.enable_input_transcription ?? true}
                                 onChange={(e) => handleChange('enable_input_transcription', e.target.checked)}
@@ -1079,7 +1076,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                         </div></ProviderFormSection>
                         <ProviderFormSection tab="models"><div className="flex items-center space-x-2">
                             <Toggle
-                                role="checkbox"
                                 id="enable_output_transcription"
                                 checked={config.enable_output_transcription ?? true}
                                 onChange={(e) => handleChange('enable_output_transcription', e.target.checked)}
@@ -1099,7 +1095,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                         </div></ProviderFormSection>
                         <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                             <Toggle
-                                role="checkbox"
                                 id="enabled"
                                 checked={config.enabled ?? true}
                                 onChange={(e) => handleChange('enabled', e.target.checked)}
@@ -1186,7 +1181,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                     <ProviderFormSection tab="advanced"><div className="space-y-3 border border-amber-300/40 rounded-lg p-3 bg-amber-500/5">
                         <div className="flex items-center space-x-2">
                             <Toggle
-                                role="checkbox"
                                 id="hangup_markers_enabled"
                                 checked={config.hangup_markers_enabled ?? false}
                                 onChange={(e) => handleChange('hangup_markers_enabled', e.target.checked)}
@@ -1310,7 +1304,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 </div>
                             </div>
                             <Toggle
-                                role="checkbox"
                                 aria-label="Enable expert connection settings"
                                 checked={expertEnabled}
                                 onChange={(e) => {
@@ -1323,7 +1316,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             <ProviderFormSection tab="advanced"><div className="space-y-2">
                                 <Field label="Keepalive Enabled" help="Sends protocol-level WebSocket ping frames when the connection is idle. If disabled, the provider only relies on normal audio traffic to keep the session alive.">
                                     <Toggle
-                                        role="checkbox"
                                         checked={config.ws_keepalive_enabled ?? false}
                                         onChange={(e) => handleChange('ws_keepalive_enabled', e.target.checked)}
                                         disabled={!expertEnabled}

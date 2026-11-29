@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Tools now uses URL-synced in-call, pre-call, post-call, MCP server and catalog tabs, with status and agent-usage details while retaining tool controls, grants and the existing save/reload behavior.
 
+- Providers now match the agreed layout: a shared 24h · 7d · 30d · All period row remembered per account, compact summary cards (inventory chips, tinted health figures with attention chips, top-four latency rows with a measured-calls footnote, a cost placeholder), a search box with in-control Type and Status filters, three-column provider cards with tinted health pills and Test · Settings · ⋯ text actions. Provider pages keep Back and Close settings, move Test connection beside Save, drop the duplicate Cancel and use switches for on/off settings.
+
 - Provider directories and settings now share scoped summaries and URL tabs while retaining existing controls; rejected changes show server reference errors and keep editable drafts.
 
 - Pipeline directories and settings now show agent usage guards and retain failed drafts; successful saves return to the directory after the save completes.

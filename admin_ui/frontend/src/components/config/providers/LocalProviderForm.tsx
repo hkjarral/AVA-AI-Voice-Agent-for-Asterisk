@@ -538,7 +538,6 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 </div>
                 <ProviderFormSection tab="models"><div className="flex items-center space-x-2 mt-2">
                     <Toggle
-                        role="checkbox"
                         id="local_continuous_input"
                         checked={config.continuous_input ?? true}
                         onChange={(e) => handleChange('continuous_input', e.target.checked)}
@@ -1291,7 +1290,6 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
             <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                 <Toggle
-                    role="checkbox"
                     id="enabled"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}

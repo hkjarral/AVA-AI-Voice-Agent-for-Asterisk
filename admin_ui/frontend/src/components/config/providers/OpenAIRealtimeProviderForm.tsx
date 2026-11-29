@@ -703,7 +703,6 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <ProviderFormSection tab="advanced"><div className="flex items-center space-x-2">
                         <Toggle
-                            role="checkbox"
                             id="openai_realtime_egress_pacer_enabled"
                             checked={config.egress_pacer_enabled ?? true}
                             onChange={(e) => handleChange('egress_pacer_enabled', e.target.checked)}
@@ -787,7 +786,6 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                     </Field></InheritedField></ProviderFormSection>
                     <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                         <Toggle
-                            role="checkbox"
                             id="openai_realtime_enabled"
                             checked={config.enabled ?? true}
                             onChange={(e) => handleChange('enabled', e.target.checked)}

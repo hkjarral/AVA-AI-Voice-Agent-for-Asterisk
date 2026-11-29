@@ -7,6 +7,7 @@ import yaml from 'js-yaml';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ProvidersPage from './ProvidersPage';
+vi.mock('../auth/AuthContext',()=>({useAuth:()=>({user:null,token:null})}));
 
 const mocks = vi.hoisted(() => ({ config: {} as any, load: vi.fn() }));
 vi.mock('axios');
@@ -78,7 +79,7 @@ describe('provider connection results', () => {
         let resolve: (value: any) => void = () => undefined;
         vi.mocked(axios.post).mockReturnValueOnce(new Promise(r => { resolve = r; }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close settings' }));
         await act(async () => resolve({ data: { success: true, message: 'Obsolete success' } }));
         expect(screen.queryByText('Obsolete success')).not.toBeInTheDocument();
     });
@@ -88,7 +89,7 @@ describe('provider connection results', () => {
         let resolve: (value: unknown) => void = () => undefined;
         vi.mocked(axios.post).mockReturnValueOnce(new Promise(r => { resolve = r; }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close settings' }));
         fireEvent.click(screen.getByRole('button', { name: 'Settings for custom_llm' }));
         const reopened = await screen.findByRole('region', { name: 'Edit Provider: custom_llm' });
         await act(async () => resolve({ data: { success: true, message: 'Obsolete reopened success' } }));
@@ -132,7 +133,7 @@ describe('provider connection results', () => {
         expect(within(dialog).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
         await act(async () => resolve({ data: { success: true, message: 'Card connected independently' } }));
         expect(within(dialog).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close settings' }));
         expect(screen.getByText('Card connected independently')).toBeInTheDocument();
     });
 

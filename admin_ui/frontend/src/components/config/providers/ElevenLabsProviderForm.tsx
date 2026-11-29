@@ -385,7 +385,6 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
 
             <ProviderFormSection tab="connection"><div className="flex items-center space-x-2">
                 <Toggle
-                    role="checkbox"
                     id="enabled"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}

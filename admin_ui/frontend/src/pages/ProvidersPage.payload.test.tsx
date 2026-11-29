@@ -9,6 +9,7 @@ import Page from './ProvidersPage';
 import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
 import golden from './__payloads__/ProvidersPage.json';
 import referenceErrors from './__payloads__/referenceErrors.json';
+vi.mock('../auth/AuthContext',()=>({useAuth:()=>({user:null,token:null})}));
 const mock=vi.hoisted(()=>({config:{} as Record<string,any>,read:vi.fn()}));
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:async()=>true})}));
@@ -44,7 +45,7 @@ it('keeps the draft and declines a stale whole-document write',async()=>{
 
 it('retains an independent create action and a labelled dialog',async()=>{
     render(<MemoryRouter><Page/></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button',{name:'Add Provider'}));
+    fireEvent.click(await screen.findByRole('button',{name:'+ Add provider'}));
     const dialog=await screen.findByRole('dialog',{name:'Add Provider'});
     expect(within(dialog).getByRole('button',{name:'Create provider'})).toBeTruthy();
     expect(within(dialog).queryByRole('button',{name:'Save Changes'})).toBeNull();

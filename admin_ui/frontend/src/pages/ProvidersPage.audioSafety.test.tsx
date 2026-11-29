@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ProvidersPage from './ProvidersPage';
+vi.mock('../auth/AuthContext',()=>({useAuth:()=>({user:null,token:null})}));
 
 const mocks = vi.hoisted(() => ({
     config: {} as Record<string, unknown>,
@@ -307,7 +308,7 @@ describe('ProvidersPage provider save contracts', () => {
         }));
         await waitFor(() => expect(mocks.loadConfigYaml).toHaveBeenCalledTimes(2));
 
-        fireEvent.click(within(providerADialog).getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(within(providerADialog).getByRole('button', { name: 'Close settings' }));
         fireEvent.click(screen.getByRole('button', { name: 'Settings for provider_b' }));
         const providerBDialog = await screen.findByRole('region', {
             name: 'Edit Provider: provider_b',
@@ -520,7 +521,7 @@ describe('ProvidersPage provider save contracts', () => {
             </MemoryRouter>,
         );
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Add Provider Templates' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Add from templates' }));
         const dialog = await screen.findByRole('dialog', { name: 'Add Provider Templates' });
         fireEvent.click(within(dialog).getByRole('checkbox', { name: /OpenAI Realtime/i }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Add Selected' }));
@@ -552,7 +553,7 @@ describe('ProvidersPage provider save contracts', () => {
             </MemoryRouter>,
         );
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Add Provider Templates' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Add from templates' }));
         const dialog = await screen.findByRole('dialog', { name: 'Add Provider Templates' });
         fireEvent.click(within(dialog).getByRole('checkbox', { name: /DeepSeek LLM/i }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Add Selected' }));
@@ -596,7 +597,7 @@ describe('ProvidersPage provider save contracts', () => {
             </MemoryRouter>,
         );
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Add Provider Templates' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Add from templates' }));
         const dialog = await screen.findByRole('dialog', { name: 'Add Provider Templates' });
         fireEvent.click(within(dialog).getByRole('checkbox', { name: /Google Gemini LLM/i }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Add Selected' }));

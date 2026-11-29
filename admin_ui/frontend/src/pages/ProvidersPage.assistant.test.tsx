@@ -7,6 +7,7 @@ import yaml from 'js-yaml';
 import { beforeEach, expect, it, vi } from 'vitest';
 import ProvidersPage from './ProvidersPage';
 import { hasPendingSettings } from '../hooks/settingsNavigation';
+vi.mock('../auth/AuthContext',()=>({useAuth:()=>({user:null,token:null})}));
 
 const f=vi.hoisted(()=>({config:{} as Record<string,any>,read:vi.fn(),confirm:vi.fn()}));
 vi.mock('axios');
