@@ -128,7 +128,7 @@ export function parseLiveTranscript(value: unknown, reference: string): LiveTran
             !integer(entry.id, 1) ||
             !integer(entry.seq, 1) ||
             entry.seq > cursor ||
-            !integer(entry.rev, 1) ||
+            !integer(entry.rev) ||
             typeof entry.role !== 'string' ||
             !['caller', 'ava'].includes(entry.role) ||
             typeof entry.text !== 'string' ||

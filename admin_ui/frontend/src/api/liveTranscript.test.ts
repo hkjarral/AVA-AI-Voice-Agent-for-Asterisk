@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getLiveTranscript, LiveTranscriptError } from './liveTranscript';
+import { getLiveTranscript, LiveTranscriptError, parseLiveTranscript } from './liveTranscript';
 import { createLiveTranscriptMock, LIVE_TRANSCRIPT_MOCK_REFERENCES } from './liveTranscript.mock';
 
 const reference = 'aabbccddeeff0011';
@@ -183,5 +183,19 @@ describe('live transcript transport', () => {
         await expect(
             mock(LIVE_TRANSCRIPT_MOCK_REFERENCES.unavailable, 0, options)
         ).rejects.toMatchObject({ status: 503 });
+    });
+});
+
+describe('parseLiveTranscript revision numbering', () => {
+    it('accepts the engine\'s first revision 0 and rejects negative revisions', () => {
+        const base = {
+            reference: '0123456789abcdef', state: 'live', agent_slug: 'front_desk',
+            effective_route: { kind: 'provider', mode: 'full_agent', provider_instance: 'p', provider_kind: 'p', pipeline_name: null, components: {} },
+            started_at: '2026-11-29T06:50:07.311604+00:00', observed_at: '2026-11-29T06:52:18.407428+00:00',
+            capability: 'finals', history_stored: true, history_record_id: null, cursor: 1, reset: false, truncated: false,
+        };
+        const message = { id: 1, seq: 1, rev: 0, role: 'ava', text: 'Hello', at: '2026-11-29T06:50:08+00:00', final: true, corrected: false, interrupted: false };
+        expect(parseLiveTranscript({ ...base, messages: [message] }, base.reference).messages[0].rev).toBe(0);
+        expect(() => parseLiveTranscript({ ...base, messages: [{ ...message, rev: -1 }] }, base.reference)).toThrow();
     });
 });
