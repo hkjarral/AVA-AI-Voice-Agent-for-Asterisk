@@ -746,7 +746,6 @@ const TransportPage = () => {
                                         { value: 'slin16', label: 'SLIN16 (16kHz)' },
                                     ]}
                                     description="Codec Asterisk sends/receives."
-                                tooltip="Configure codec for the selected transport."
                                     />
                                 <FormSelect
                                     label="Direction"
@@ -763,7 +762,6 @@ const TransportPage = () => {
                                         { value: 'sendonly', label: 'Send Only' },
                                         { value: 'recvonly', label: 'Receive Only' },
                                     ]}
-                                tooltip="Configure direction for the selected transport."
                                     />
                             </div>
 
@@ -789,7 +787,6 @@ const TransportPage = () => {
                                         { value: 'ulaw', label: 'μ-law (8kHz)' },
                                     ]}
                                     description="Engine internal format. Pipelines typically expect 16kHz PCM16 (slin16)."
-                                tooltip="Configure internal format for the selected transport."
                                     />
                                 <FormInput
                                     label="Sample Rate (Hz)"
@@ -964,7 +961,6 @@ const TransportPage = () => {
                                         )
                                     }
                                     error={websocketFieldErrors.port}
-                                tooltip="Configure listener port for the selected transport."
                                     />
                                 <FormInput
                                     label="Allowed Asterisk Hosts"
