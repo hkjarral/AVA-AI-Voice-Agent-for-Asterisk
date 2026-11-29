@@ -239,8 +239,12 @@ def _activity_start(range_name: str, now: Optional[datetime] = None) -> datetime
         return local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(
             timezone.utc
         )
+    if range_name == "24h":
+        return current - timedelta(hours=24)
     if range_name == "30d":
         return current - timedelta(days=30)
+    if range_name == "all":
+        return datetime(1970, 1, 1, tzinfo=timezone.utc)
     return current - timedelta(days=7)
 
 
@@ -502,7 +506,7 @@ async def list_mappings():
 
 @router.get("/summary")
 async def vicidial_summary(
-    range_name: str = Query("today", alias="range", pattern="^(today|7d|30d)$"),
+    range_name: str = Query("today", alias="range", pattern="^(today|24h|7d|30d|all)$"),
 ):
     """Remote agents card: connections, mappings, activity and attention counts."""
     now = datetime.now(timezone.utc)
@@ -583,7 +587,7 @@ async def list_asterisk_endpoints(
 
 @router.get("/activity")
 async def vicidial_activity(
-    range_name: str = Query("7d", alias="range", pattern="^(today|7d|30d)$"),
+    range_name: str = Query("7d", alias="range", pattern="^(today|24h|7d|30d|all)$"),
     mapping_id: Optional[str] = Query(None),
     limit: int = Query(10, ge=1, le=25),
 ):

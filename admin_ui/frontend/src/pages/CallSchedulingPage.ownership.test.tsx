@@ -8,6 +8,8 @@ import CallSchedulingPage, { type GlobalSchedulingSummary } from './CallScheduli
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), success: vi.fn(), error: vi.fn() }));
+const preferenceSave = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../lib/uiPreferences', () => ({ useUiPreferences: () => ({ preferences: {}, loading: false, error: '', saving: false, save: preferenceSave, retry: () => {} }) }));
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('sonner', () => ({ toast: { success: mocks.success, error: mocks.error, info: vi.fn() } }));

@@ -21,7 +21,7 @@ import { toast } from 'sonner';
 import { Modal } from '../ui/Modal';
 import { FormInput, FormSelect, FormSwitch } from '../ui/FormComponents';
 import HelpTooltip from '../ui/HelpTooltip';
-import { ChipGroup } from '../ui/PeriodChips';
+import { PeriodChips, useStoredPeriod, type Period } from '../ui/PeriodChips';
 import { apiErrorMessage } from '../../utils/apiErrors';
 import { copyTextToClipboard } from '../../utils/clipboard';
 
@@ -199,7 +199,8 @@ type EndpointDiscovery = {
     endpoints: AsteriskEndpoint[];
 };
 
-type ActivityRange = 'today' | '7d' | '30d';
+type ActivityRange = Period;
+const ACTIVITY_PERIOD_KEY = 'vicidial.activity';
 
 type ActivityMappingSummary = {
     mapping_id?: string | null;
@@ -613,7 +614,9 @@ export const VicidialRemoteAgentsTab = ({ refreshToken = 0 }: { refreshToken?: n
     const [ephemeralSipSecret, setEphemeralSipSecret] = useState('');
     const [showSipSecret, setShowSipSecret] = useState(false);
     const [activityResult, setActivityResult] = useState('');
-    const [activityRange, setActivityRange] = useState<ActivityRange>('7d');
+    const storedActivityRange = useStoredPeriod(ACTIVITY_PERIOD_KEY).period;
+    const [chosenActivityRange, setActivityRange] = useState<ActivityRange | null>(null);
+    const activityRange: ActivityRange = chosenActivityRange ?? storedActivityRange ?? '7d';
     const [activityMappingId, setActivityMappingId] = useState('');
     const [activity, setActivity] = useState<VicidialActivity | null>(null);
     const [activityLoading, setActivityLoading] = useState(true);
@@ -721,7 +724,7 @@ export const VicidialRemoteAgentsTab = ({ refreshToken = 0 }: { refreshToken?: n
               figureColumns: 3,
               figures: [metric(summary?.mappings.valid ?? '—', 'Mappings valid', 'Mappings whose saved configuration check succeeded.'), metric(mappings.reduce((count, item) => count + Math.max(0, Number(item.number_of_lines) || 0), 0), 'VICIdial users mapped', 'Configured user slots across the Remote Agent mappings.'), metric(summary ? vicidialSummaryFigures(summary).loggedIn : '—', 'Logged in now', 'Live VICIdial status. Unavailable when any mapping could not be checked.')],
               note: `${summary?.mappings.extensions_reachable ?? '—'} extensions reachable · saved checks; run checks again after changing the PBX` },
-            { id: 'activity', label: 'Activity', help: 'Calls VICIdial sent to AVA in this range, and how many VICIdial recorded as finished.', subLabel: `All mappings · ${activityRange === 'today' ? 'Today' : activityRange === '7d' ? 'Last 7 days' : 'Last 30 days'}`,
+            { id: 'activity', label: 'Activity', help: 'Calls VICIdial sent to AVA in this range, and how many VICIdial recorded as finished.', subLabel: `All mappings · ${activityRange === 'all' ? 'All time' : activityRange === '24h' ? 'Last 24 hours' : activityRange === '7d' ? 'Last 7 days' : 'Last 30 days'}`,
               figureColumns: 3, figures: [metric(activityValue(summary?.activity.handled), 'Handled by AVA', 'Calls delivered to AVA across all mappings in this activity range.'), metric(activityValue(summary?.activity.finalized), 'Finalized in VICIdial', 'Handled calls with confirmed VICIdial finalization.'), metric(summary ? vicidialSummaryFigures(summary).medianDuration : '—', 'Median duration', 'Middle duration of all handled calls in this range; no duration when the range has no calls.')] },
             { id: 'attention', label: 'Needs attention', help: stepHelp, subLabel: 'Step 4 · Verify real calls',
               figureColumns: 3, figures: [metric(activityValue(summary?.attention.unconfirmed_or_errors), 'Unconfirmed / errors', 'Handled calls with an unconfirmed VICIdial result or error.'), metric(activityValue(summary?.attention.confirmed_failures), 'Confirmed failures', 'Handled calls with a confirmed failure result.'), metric(summary?.attention.needs_real_call_test ?? '—', 'Need real call test', 'Mappings without a saved successful real call verification.')],
@@ -1281,8 +1284,7 @@ export const VicidialRemoteAgentsTab = ({ refreshToken = 0 }: { refreshToken?: n
                                 ))}
                             </Select>
                         </Field>
-                        <ChipGroup label="Activity range" value={activityRange} onChange={setActivityRange}
-                            options={[{ value: 'today', label: 'Today' }, { value: '7d', label: '7d' }, { value: '30d', label: '30d' }]} />
+                        <PeriodChips label="Activity range" storageKey={ACTIVITY_PERIOD_KEY} value={activityRange} onChange={setActivityRange} />
                         <Field label="Recent call result" help="Filter the returned recent calls by their VICIdial result. Summary cards keep the full range and mapping totals.">
                             <Select aria-label="Recent call result" value={activityResult} onChange={event => setActivityResult(event.target.value)}>
                                 <option value="">All results</option>

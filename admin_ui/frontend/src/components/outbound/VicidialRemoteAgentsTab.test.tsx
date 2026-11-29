@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VicidialRemoteAgentsTab, vicidialSummaryFigures, type VicidialSummary } from './VicidialRemoteAgentsTab';
 
+const preferenceSave = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../../lib/uiPreferences', () => ({ useUiPreferences: () => ({ preferences: {}, loading: false, error: '', saving: false, save: preferenceSave, retry: () => {} }) }));
 vi.mock('axios');
 
 const connection = {
@@ -326,6 +328,17 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect(screen.getByRole('button', { name: 'Detect SIP endpoints' })).toBeInTheDocument();
     });
 
+    it('uses the shared 24h · 7d · 30d · All chips for activity, remembered per account', async () => {
+        render(<VicidialRemoteAgentsTab />);
+        const chips = await screen.findByRole('radiogroup', { name: 'Activity range' });
+        expect(within(chips).getAllByRole('radio').map(chip => chip.textContent)).toEqual(['24h', '7d', '30d', 'All']);
+        expect(within(chips).getByRole('radio', { name: '7d' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.queryByText('Today')).toBeNull();
+        fireEvent.click(within(chips).getByRole('radio', { name: '24h' }));
+        expect(preferenceSave).toHaveBeenCalledWith({ periods: { 'vicidial.activity': '24h' } });
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/outbound/vicidial/activity', expect.objectContaining({ params: expect.objectContaining({ range: '24h' }) })));
+        expect(screen.getByText('All mappings · Last 24 hours')).toBeInTheDocument();
+    });
     it('reloads when the page header Refresh bumps the token and carries no intro card', async () => {
         const view = render(<VicidialRemoteAgentsTab refreshToken={0} />);
         expect(await screen.findByText('Step 1 · Connect APIs')).toBeInTheDocument();
