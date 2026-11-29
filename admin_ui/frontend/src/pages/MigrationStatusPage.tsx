@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { AlertCircle } from 'lucide-react';
 import { ConfigSection } from '../components/ui/ConfigSection';
+import { PageHeader } from '../components/ui';
 
 interface MigrationInfo {
     imported?: number;
@@ -92,6 +93,15 @@ const MigrationStatusPage = () => {
 
     return (
         <div className="space-y-6">
+            <PageHeader title="Migration status" description="YAML-to-agents.db migration state and drift detection."
+                readiness={{
+                    label: !status ? 'Status unavailable' : hasDrift ? 'YAML drift detected' : 'In sync with YAML',
+                    ready: status ? !hasDrift : false,
+                    facts: status?.migration ? [
+                        `${status.migration.imported ?? 0} imported`,
+                        `${status.migration.skipped?.length ?? 0} skipped`,
+                    ] : [],
+                }}/>
             {error && (
                 <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -107,12 +117,6 @@ const MigrationStatusPage = () => {
                 </div>
             )}
 
-            <div>
-                <h1 className="text-3xl font-bold tracking-tight">Migration Status</h1>
-                <p className="text-muted-foreground mt-1">
-                    YAML-to-agents.db migration state and drift detection.
-                </p>
-            </div>
 
             <ConfigSection title="Initial Migration" description="Result of the one-time legacy YAML agent import into agents.db.">
                 <div className="space-y-3 text-sm">

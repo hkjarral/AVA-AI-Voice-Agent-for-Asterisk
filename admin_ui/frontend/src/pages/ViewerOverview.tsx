@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Link, useSearchParams } from 'react-router-dom';
 import Home from './home/ViewerHome';
+import { PageHeader } from '../components/ui';
 
 type View = 'Dashboard' | 'Agents' | 'Providers';
 const endpoints: Record<View, string> = {
@@ -58,15 +59,16 @@ function Overview({ page }: { page: View }) {
         return () => controller.abort();
     }, [page]);
     return (
-        <section>
-            {page === 'Dashboard' && (
-                <Link to="/" className="text-sm text-brand-text underline">
-                    Back to Dashboard
-                </Link>
-            )}
-            <h1 className="mb-4 text-3xl font-bold">
-                {page === 'Dashboard' ? 'Live System Topology' : page}
-            </h1>
+        <section className="space-y-4">
+            <PageHeader
+                title={page === 'Dashboard' ? 'Live System Topology' : page}
+                readiness={rows ? {label: `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`, facts: []} : undefined}
+                actions={page === 'Dashboard' && (
+                    <Link to="/" className="text-sm text-brand-text underline">
+                        Back to Dashboard
+                    </Link>
+                )}
+            />
             {failed ? (
                 <p role="alert">Could not load {page.toLowerCase()}.</p>
             ) : !rows ? (
