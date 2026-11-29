@@ -1,5 +1,5 @@
 import HelpTooltip from '../../components/ui/HelpTooltip';
-import { Select } from '@/components/ui';
+import { PageHeader, Select } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
@@ -9,6 +9,7 @@ import ImportRecoveryPanel, {type ImportIncident} from './ImportRecoveryPanel';
 import { EmptyState } from '../../components/ui/EmptyState';
 import {Skeleton} from '../../components/ui/Skeleton';
 import {useQuery} from '../../lib/query';
+import {formatDateHuman} from '../../utils/formatDate';
 
 type RevisionState = 'pending' | 'committed' | 'failed';
 type Revision = {
@@ -182,6 +183,7 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
     if (filter) params.set('state', filter);
     if (cursors.length) params.set('before', String(cursors[cursors.length - 1]));
     const { data, retry, refreshFailed } = useRead<Page>(`/api/changes?${params}`);
+    const rows = Array.isArray(data?.revisions) ? data.revisions : [];
     const selected = search.get('rev') || '';
     const selectedRev = /^[1-9]\d*$/.test(selected) && Number.isSafeInteger(Number(selected)) ? Number(selected) : null;
     const setPage = (next: number[]) => {
@@ -195,8 +197,10 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
 
     return <div className="space-y-6">
         {data?.history_incomplete && <p role="alert">Change History is incomplete. A configuration save could not be recorded.</p>}
-        <header className="flex flex-wrap items-end justify-between gap-4">
-            <h1 className="text-3xl font-bold tracking-tight">Change History</h1>
+        <PageHeader title="Change history" readiness={rows.length ? {
+            label: cursors.length === 0 ? `Last change ${formatDateHuman(rows[0].ts)}` : `Page ${cursors.length + 1}`,
+            facts: [`${rows.length}${data?.next_before != null ? '+' : ''} ${rows.length === 1 && data?.next_before == null ? 'revision' : 'revisions'}`],
+        } : undefined} actions={
             <div  className="flex items-center gap-1"><label className="flex items-center gap-2 text-sm font-medium">Status
                 <Select className="border-border" value={filter}
                     onChange={event => { setFilter(event.target.value); setPage([]); }}>
@@ -204,7 +208,7 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
                     <option value="committed">Committed</option><option value="pending">Pending</option><option value="failed">Failed</option>
                 </Select>
             </label><HelpTooltip ariaLabel="Help for this setting" content="Filter recorded configuration changes by save status."/></div>
-        </header>
+        }/>
         {!readOnly && <div className="space-y-3">
             <button type="button" className="rounded border px-3 py-2 text-sm" aria-expanded={showActivity} onClick={() => setShowActivity(v => !v)}>
                 {showActivity ? 'Hide assistant activity' : 'Show assistant activity'}

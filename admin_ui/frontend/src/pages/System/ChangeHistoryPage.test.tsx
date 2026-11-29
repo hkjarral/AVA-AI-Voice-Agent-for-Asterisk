@@ -200,3 +200,17 @@ it('opens Asterisk setup for a PBX revision without offering a field undo', asyn
     expect(await screen.findByRole('link', {name:'Review Asterisk setup'})).toHaveAttribute('href','/asterisk#pbx-setup');
     expect(screen.queryByRole('button', {name:'Undo revision'})).not.toBeInTheDocument();
 });
+
+it('renders the page header with the last change, revision count and status filter', async () => {
+    get.mockResolvedValue(page());
+    open();
+    expect(screen.getByRole('heading', { level: 1, name: 'Change history' })).toBeVisible();
+    const readiness = await waitFor(() => {
+        const node = document.querySelector('[data-readiness]');
+        expect(node).toHaveTextContent('1 revision');
+        return node!;
+    });
+    expect(readiness).toHaveTextContent('Last change 11 Mar 2026');
+    expect(readiness.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(within(document.querySelector('[data-page-title-row]') as HTMLElement).getByRole('combobox', { name: 'Status' })).toBeVisible();
+});
