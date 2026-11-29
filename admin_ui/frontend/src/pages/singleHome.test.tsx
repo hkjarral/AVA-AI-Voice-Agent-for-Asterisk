@@ -20,7 +20,7 @@ beforeEach(()=>{vi.resetAllMocks();vi.mocked(axios.get).mockImplementation(async
 }:{content:'no_input:\n  initial_timeout_sec: 37\nvad:\n  fallback_enabled: true\n'}}));});
 it('keeps inherited inactivity timing visible on VAD and its editor on Agents',async()=>{
     render(<MemoryRouter><VADPage/></MemoryRouter>);
-    await screen.findByText('Caller Inactivity');
+    await screen.findByRole('heading',{name:'Caller inactivity'});
     expect(screen.queryByRole('spinbutton',{name:/Initial Timeout/i})).toBeNull();
     expect(screen.getByRole('link',{name:'Manage caller inactivity on Agents'})).toHaveAttribute('href','/agents');
     expect(screen.getByText(/37 seconds/)).toBeVisible();

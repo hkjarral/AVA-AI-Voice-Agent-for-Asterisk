@@ -1,5 +1,5 @@
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, type ReactNode } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import {PageHeader} from '../../components/ui/PageHeader';
@@ -7,12 +7,23 @@ import {SaveBar} from '../../components/ui/SaveBar';
 import {useYamlSettings} from '../../hooks/useYamlSettings';
 import { AlertCircle, RefreshCw, Loader2, Clock } from 'lucide-react';
 import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
-import { ConfigSection } from '../../components/ui/ConfigSection';
 import { SectionChips } from '../../components/shell/SectionChips';
-import HelpTooltip from '../../components/ui/HelpTooltip';
 import { FormInput, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
 import { greetingRtpSupport, type GreetingAgent } from './greetingSupport';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
+
+const DOWNSTREAM_LABELS: Record<string, string> = { stream: 'Streaming (real-time)', file: 'File-based (debugging)' };
+
+// Page-local bordered form group (mock: each section is a panel); ConfigSection draws its heading outside a card.
+function SectionPanel({ title, description, id, children }: { title: string; description?: string; id?: string; children: ReactNode }) {
+    return <section id={id} aria-label={title} className="space-y-4 rounded-xl border border-border bg-surface-1 p-5">
+        <div>
+            <h3 className="font-semibold">{title}</h3>
+            {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+        </div>
+        {children}
+    </section>;
+}
 
 const StreamingPage = () => {
     const [agents, setAgents] = useState<GreetingAgent[] | null>(null);
@@ -201,43 +212,42 @@ const StreamingPage = () => {
                 </div>
             )}
 
-            <PageHeader title="Streaming Settings" description={`${config.downstream_mode || 'stream'} · Estimated first-byte latency ~${latencyEstimate.actual.toFixed(1)} s · ${getLatencyLabel(latencyEstimate.actual)} · LLM → TTS overlap ${(streamingConfig.pipeline_streaming_overlap ?? true) ? 'on' : 'off'}`} actions={
+            <PageHeader title="Streaming" readiness={{ label: DOWNSTREAM_LABELS[config.downstream_mode || 'stream'] ?? config.downstream_mode, facts: [
+                `Estimated first-byte latency ~${latencyEstimate.actual.toFixed(1)} s · ${getLatencyLabel(latencyEstimate.actual)}`,
+                `LLM → TTS overlap ${(streamingConfig.pipeline_streaming_overlap ?? true) ? 'on' : 'off'}`,
+            ] }} actions={
                 <><span className="text-xs text-muted-foreground">Applies to new calls</span><SaveBar dirty={form.dirty} saving={form.saving} disabled={invalidGreetingSettings} error={form.error}
                     lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/></>
             }/>
 
             <SectionChips sections={[
                 {id:'playback-stream',label:'Playback & stream'}, {id:'greeting-readiness',label:'Greeting readiness'},
-                {id:'normalizer-egress',label:'Normalizer & egress'}, {id:'latency-optimization',label:'Latency optimization'}, {id:'stream-diagnostics',label:'Diagnostics'},
+                {id:'normalizer-egress',label:'Normalizer & egress'}, {id:'latency-optimization',label:'Latency'}, {id:'stream-diagnostics',label:'Diagnostics'},
             ]}/>
             <div role="status" aria-live="polite" aria-label="Estimated first-byte latency" className={`sticky top-0 z-10 flex flex-wrap items-center gap-3 border-y px-4 py-3 ${getLatencyBg(latencyEstimate.actual)}`}>
                 <Clock className={`h-5 w-5 ${getLatencyColor(latencyEstimate.actual)}`}/>
-                <span className={getLatencyColor(latencyEstimate.actual)}>~{latencyEstimate.actual.toFixed(1)} s · {getLatencyLabel(latencyEstimate.actual)}</span>
-                <HelpTooltip content="A rough estimate of time to AVA's first sound, from the options on this page."/>
-                <span className="text-xs text-muted-foreground">&lt;2 s Fast · 2–3 s Moderate · &gt;3 s Slow</span>
-                <HelpTooltip content="Fast is under 2 s, Moderate 2–3 s, Slow over 3 s."/>
+                <span className={`font-medium ${getLatencyColor(latencyEstimate.actual)}`}>Estimated first-byte latency ~{latencyEstimate.actual.toFixed(1)} s · {getLatencyLabel(latencyEstimate.actual)}</span>
+                <span className="text-xs text-muted-foreground">· updates as you change options</span>
                 {latencyEstimate.fillerEnabled && <span className="text-xs text-muted-foreground">~{latencyEstimate.perceived.toFixed(1)} s perceived (with filler)</span>}
+                <span className="ml-auto text-xs text-muted-foreground">&lt;2 s Fast · 2–3 s Moderate · &gt;3 s Slow</span>
             </div>
             <div id="playback-stream"/>
-            <ConfigSection title="Playback Mode" description="Choose how AI responses are delivered to callers.">
+            <SectionPanel title="Playback mode" description="Choose how AI responses are delivered to callers.">
                 <div>
                     <FormSelect
                         label="Downstream Mode"
                         value={config.downstream_mode || 'stream'}
                         onChange={(e) => setConfig({ ...config, downstream_mode: e.target.value })}
-                        options={[
-                            { value: 'stream', label: 'Streaming (Real-time)' },
-                            { value: 'file', label: 'File-based (Debugging)' }
-                        ]}
+                        options={Object.entries(DOWNSTREAM_LABELS).map(([value, label]) => ({ value, label }))}
                         tooltip="Use 'stream' for production (low latency). Use 'file' for debugging playback issues."
                     />
                 </div>
-            </ConfigSection>
+            </SectionPanel>
 
-            <ConfigSection title="Audio Stream Parameters" description="Core settings for audio packet handling.">
+            <SectionPanel title="Audio stream parameters" description="Core settings for audio packet handling.">
                 <div>
                     <div className="space-y-6">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Chunk Size (ms)"
                                 type="number"
@@ -363,12 +373,12 @@ const StreamingPage = () => {
                         />
                     </div>
                 </div>
-            </ConfigSection>
+            </SectionPanel>
 
             <div id="greeting-readiness"/>
-            <ConfigSection title="Initial Greeting Media Readiness" description="Optional protection for opening words on AudioSocket and ExternalMedia streaming. File playback, WebSocket, and later responses are unchanged.">
+            <SectionPanel title="Initial greeting media readiness" description="Optional protection for opening words on AudioSocket and ExternalMedia streaming. File playback, WebSocket, and later responses are unchanged.">
                 <div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                         {greetingSettings.map(({ key, label, max, fallback, help }) => (
                             <FormInput
                                 key={key}
@@ -389,10 +399,10 @@ const StreamingPage = () => {
                     </div>
                     <p className="text-xs text-muted-foreground">The caller does not need to speak: valid inbound silence counts as readiness. With delay 0, neither readiness waiting nor silence is added.</p>
                 </div>
-            </ConfigSection>
+            </SectionPanel>
 
             <div id="normalizer-egress"/>
-            <ConfigSection title="Audio Normalizer" description="Normalize audio levels for consistent volume.">
+            <SectionPanel title="Audio normalizer" description="Normalize audio levels for consistent volume.">
                 <div>
                     <div className="space-y-6">
                         <FormSwitch
@@ -402,7 +412,7 @@ const StreamingPage = () => {
                             onChange={(e) => updateStreamingConfig('normalizer', { ...streamingConfig.normalizer, enabled: e.target.checked })}
                         tooltip="Adjust downstream audio gain toward the configured target RMS."
                         />
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Max Gain (dB)"
                                 type="number"
@@ -422,9 +432,9 @@ const StreamingPage = () => {
                         </div>
                     </div>
                 </div>
-            </ConfigSection>
+            </SectionPanel>
 
-            <ConfigSection title="Egress Format" description="Control audio byte ordering and format for downstream playback.">
+            <SectionPanel title="Egress format" description="Control audio byte ordering and format for downstream playback.">
                 <div>
                     <div className="space-y-6">
                         <FormSelect
@@ -447,10 +457,10 @@ const StreamingPage = () => {
                         />
                     </div>
                 </div>
-            </ConfigSection>
+            </SectionPanel>
 
             <div id="latency-optimization"/>
-            <ConfigSection title="Latency Optimization" description="Reduce perceived response time with streaming overlap and filler audio.">
+            <SectionPanel title="Latency optimization" description="Reduce perceived response time with streaming overlap and filler audio.">
                 <div>
                     <div className="space-y-6">
                         <FormSwitch
@@ -476,10 +486,10 @@ const StreamingPage = () => {
                         />
                     </div>
                 </div>
-            </ConfigSection>
+            </SectionPanel>
 
             <div id="stream-diagnostics"/>
-            <ConfigSection title="Diagnostics" description="Tools for debugging audio stream issues.">
+            <SectionPanel title="Diagnostics" description="Tools for debugging audio stream issues.">
                 <div>
                     <div className="space-y-6">
                         <FormSwitch
@@ -496,7 +506,7 @@ const StreamingPage = () => {
                             disabled={!streamingConfig.diag_enable_taps}
                             tooltip="Directory to save diagnostic audio recordings."
                         />
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Diag Pre Seconds"
                                 type="number"
@@ -516,7 +526,7 @@ const StreamingPage = () => {
                         </div>
                     </div>
                 </div>
-            </ConfigSection>
+            </SectionPanel>
         </div>
     );
 };

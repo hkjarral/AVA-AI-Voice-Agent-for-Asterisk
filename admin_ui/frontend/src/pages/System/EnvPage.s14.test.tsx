@@ -45,7 +45,8 @@ it('shows the header line and actions, and no metric cards', async () => {
     expect(await screen.findByText('Changes to environment variables require a service restart')).toBeVisible();
     expect(screen.getByText('Asterisk: managed on Asterisk')).toBeVisible();
     expect(screen.getByText('Provider keys: managed on Providers')).toBeVisible();
-    for (const name of ['Setup Wizard', 'Refresh', 'Save Changes', 'Apply Changes']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
+    const titleRow = document.querySelector('[data-page-title-row]') as HTMLElement;
+    for (const name of ['Setup wizard', 'Refresh', 'Save Changes', 'Apply changes']) expect(within(titleRow).getByRole('button', { name })).toBeInTheDocument();
     expect(screen.queryAllByRole('article')).toHaveLength(0);
     for (const name of ['AI Engine', 'Local AI Server', 'System']) expect(screen.getByRole('tab', { name })).toBeInTheDocument();
 });
@@ -60,10 +61,10 @@ it('shows the pending banner with names and +N, and differences without values',
     pendingReply = pending;
     mount();
     const banner = await screen.findByRole('region', { name: 'Saved changes not applied' });
-    expect(within(banner).getByText(/4 variables saved, not applied: LOG_LEVEL, OPENAI_API_KEY, \+2\./)).toBeVisible();
-    expect(within(banner).getByText(/The running AI Engine still uses the previous values\./)).toBeVisible();
-    expect(within(banner).getByRole('button', { name: 'Saved changes help' })).toBeInTheDocument();
-    expect(within(banner).getByRole('button', { name: 'Show differences help' })).toBeInTheDocument();
+    expect(within(banner).getByText('4 variables saved, not applied:')).toBeVisible();
+    expect(banner).toHaveTextContent(/not applied: LOG_LEVEL, OPENAI_API_KEY, \S+, \+1\. The running AI Engine still uses the previous values\./);
+    expect(within(banner).queryAllByRole('button', { name: / help$/ })).toEqual([]);
+    expect(within(banner).getByRole('button', { name: 'Apply changes' })).toBeVisible();
     fireEvent.click(within(banner).getByRole('button', { name: 'Show differences' }));
     const rows = within(banner).getAllByRole('row');
     expect(rows).toHaveLength(5);
@@ -74,14 +75,17 @@ it('shows the pending banner with names and +N, and differences without values',
     expect(banner.textContent).not.toMatch(/sk-|Be brief/);
 });
 
-it('scrolls with section chips per tab and explains them', async () => {
+it('scrolls with section chips per tab, without a help glyph', async () => {
     mount();
     const chips = await screen.findByRole('navigation', { name: 'Form sections' });
     expect(within(chips).getAllByRole('button').map(b => b.textContent)).toEqual(['Asterisk', 'Keys', 'Credentials', 'Email', 'Health', 'Network', 'Local AI', 'Logging', 'Diagnostics']);
-    expect(screen.getByRole('button', { name: 'Section links help' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Section links help' })).toBeNull();
     fireEvent.click(within(chips).getByRole('button', { name: 'Email' }));
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
     expect(document.getElementById('env-email')).toBeInTheDocument();
+    const asteriskHost = screen.getByRole('textbox', { name: 'Asterisk Host' });
+    expect(asteriskHost).toHaveAttribute('readonly');
+    expect(screen.getByRole('link', { name: 'Asterisk Host — Managed on Asterisk' })).toHaveTextContent('Managed on Asterisk');
     fireEvent.click(screen.getByRole('tab', { name: 'Local AI Server' }));
     const local = screen.getByRole('navigation', { name: 'Form sections' });
     expect(within(local).getAllByRole('button').map(b => b.textContent)).toEqual(['Server bind', 'Runtime & logging', 'STT', 'TTS', 'LLM', 'Advanced LLM']);
@@ -96,18 +100,20 @@ it('scrolls with section chips per tab and explains them', async () => {
     }
 });
 
-it('keeps provider keys read-only with an Edit link and help', async () => {
+it('keeps provider keys read-only as a list with Set pills and Edit links', async () => {
     mount();
     const edit = await screen.findByRole('link', { name: /^Edit OpenAI.* on Providers$/ });
     expect(edit).toHaveAttribute('href', '/providers');
-    expect(screen.getAllByRole('button', { name: /key help$/ }).length).toBeGreaterThan(0);
+    const keys = screen.getByRole('list', { name: 'Cloud provider API keys' });
+    expect(within(keys).getAllByText(/^(Set|Not set)$/).length).toBe(keys.querySelectorAll(':scope > li').length);
+    expect(screen.queryAllByRole('button', { name: /key help$/ })).toEqual([]);
     expect(screen.queryByRole('textbox', { name: /OPENAI_API_KEY/ })).toBeNull();
 });
 
 it('Apply asks first with the containers, calls in progress and downtime', async () => {
     mount();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('Apply changes?')).toBeVisible();
     expect(within(dialog).getByText('ai_engine')).toBeVisible();

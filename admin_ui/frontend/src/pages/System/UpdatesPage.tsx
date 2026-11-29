@@ -1,14 +1,17 @@
 import FailedBuildEvidence from './FailedBuildEvidence';
 import { Select, TextInput, Toggle } from '@/components/ui';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpCircle, RefreshCw, Play, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
+import { RefreshCw, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import axios from 'axios';
 import { apiErrorMessage, describeApiError } from '../../utils/apiErrors';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/ui/PageHeader';
 import HelpTooltip from '../../components/ui/HelpTooltip';
-import { CardRow, type MetricCard } from '../../components/shell/CardRow';
+import { Button } from '../../components/ui/Button';
+import { StatusBadge } from '../../components/ui/StatusBadge';
+import { Figure, SummaryCard } from '../../components/ui/SummaryCard';
+import { formatDateHuman } from '../../utils/formatDate';
 import { TabStrip } from '../../components/shell/TabStrip';
 import { formatDuration, relativeTime } from './systemFormat';
 import { copyTextToClipboard, extractUpdateRecoveryCommands } from '../../utils/clipboard';
@@ -935,63 +938,54 @@ const UpdatesPage = () => {
   const runningLabel = `Running ${runningVersion || 'unknown version'}`;
   const availableFact = !status ? 'Not checked yet' : latestTag ? (status.update_available ? `${latestTag} available` : `Up to date (${latestTag})`) : 'No release found';
   const headerFacts = [availableFact, ...(lastJobStatus ? [`Last job ${lastJobStatus}`] : []), 'Web updates need Docker 23+'];
-  const cards: MetricCard[] = [
-    {
-      id: 'running', label: 'Running', help: 'The version this server runs now.',
-      subLabel: status ? [status.local?.branch, status.local?.head_sha?.slice(0, 7)].filter(Boolean).join(' · ') : undefined,
-      figures: [{ value: runningVersion || '—', caption: 'Version', help: 'Release tag or Git description of the running code.' }],
-      note: !status ? 'Check updates to read branch and commit.' : `Updated ${lastSuccess?.finished_at ? relativeTime(lastSuccess.finished_at) : 'unknown'}`,
-    },
-    {
-      id: 'available', label: 'Available', help: 'The newest release found by the last check.',
-      figures: [{ value: status ? latestTag || 'None' : 'Not checked', caption: status?.update_available ? 'Update available' : 'Latest release', help: 'Found on the release list when you last pressed Check updates.' }],
-      note: latestTag ? <a href={RELEASES_URL + encodeURIComponent(latestTag)} target="_blank" rel="noopener noreferrer" className="text-brand-text hover:underline">Release notes</a> : undefined,
-    },
-    {
-      id: 'last-job', label: 'Last job', help: 'Result of the most recent update or rollback job.',
-      figures: [{ value: lastJobStatus ? lastJobStatus.charAt(0).toUpperCase() + lastJobStatus.slice(1) : 'None', caption: 'Status', help: 'Success, failed or still running.' }],
-      note: lastJob ? <div className="space-y-0.5">
-        <p>{`Exit code ${lastJob.exit_code ?? '—'} · ${relativeTime(lastJob.finished_at || lastJob.started_at)}`}</p>
-        <p className="break-all font-mono">{lastJob.job_id}</p>
-        <Link to="?tab=jobs" className="text-brand-text hover:underline">Open its log</Link>
-      </div> : status ? 'No update jobs yet.' : 'Check updates to load jobs.',
-    },
-    {
-      id: 'rollback', label: 'Rollback point', help: 'The backup taken before the last successful update. Rolling back restores configuration and containers, not call history.',
-      figures: [{ value: rollbackPoint?.available ? rollbackPoint.restores_version || rollbackPoint.restores_ref || 'unknown' : 'None', caption: 'Restores', help: 'The version you return to if you roll back.' }],
-      note: rollbackPoint?.available ? <div className="space-y-1">
-        <p>{`Taken ${relativeTime(rollbackPoint.taken_at)} · covers ${(rollbackPoint.covers || []).join(' + ')}`}</p>
-        <p className="break-all font-mono">{rollbackPoint.job_id}</p>
-        <p>{rollbackPoint.excludes_note || 'Call history and recordings are not touched.'}</p>
-        <span className="inline-flex items-center gap-1">
-          <button type="button" onClick={() => pointJob && void rollbackFromJob(pointJob, canRollbackToPoint)} disabled={!pointReady || actionPending || running}
-            title={pointReady ? undefined : status ? (pointJob?.rollback_source?.reason || 'This backup cannot be verified.') : 'Check updates first to verify this backup.'}
-            className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-accent disabled:opacity-50">Roll back →</button>
-          <HelpTooltip content="Return to the version shown. AVA asks for confirmation first." ariaLabel="Roll back help" />
-        </span>
-      </div> : 'No successful update has saved a backup yet.',
-    },
-  ];
+  const branchSha = status ? [status.local?.branch, status.local?.head_sha?.slice(0, 7)].filter(Boolean).join(' · ') : '';
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Updates"
-        description="Check for a new AVA release, preview what changes, then update or roll back."
-        readiness={{ label: runningLabel, facts: headerFacts, help: 'The version this server runs, the newest release found, the last update job, and the Docker requirement.', ready: lastJobFailed ? false : undefined }}
-        actions={<div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => checkUpdates({ force: true })} disabled={statusLoading} title="Force refresh (ignore cached status)"
-            className="inline-flex h-9 items-center gap-2 rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent disabled:opacity-50">
-            <RefreshCw className="h-4 w-4" />Force refresh
-          </button>
-          <button type="button" onClick={() => checkUpdates()} disabled={statusLoading} title="Check updates"
-            className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
-            <RefreshCw className={`h-4 w-4 ${statusLoading ? 'animate-spin' : ''}`} />{statusLoading ? 'Checking…' : 'Check updates'}
-          </button>
-        </div>}
+        readiness={{ label: runningLabel, facts: headerFacts, ready: lastJobFailed ? false : undefined }}
+        actions={<>
+          <Button variant="secondary" size="sm" onClick={() => checkUpdates({ force: true })} disabled={statusLoading} title="Force refresh (ignore cached status)">Force refresh</Button>
+          <Button size="sm" onClick={() => checkUpdates()} disabled={statusLoading} title="Check updates">{statusLoading ? 'Checking…' : 'Check updates'}</Button>
+        </>}
       />
 
-      <CardRow cards={cards} />
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <SummaryCard title="Running" meta="This installation"
+          footnote={!status ? 'Check updates to read branch and commit.' : `Updated ${lastSuccess?.finished_at ? relativeTime(lastSuccess.finished_at) : 'unknown'}`}>
+          <Figure className="mt-3" value={runningVersion || '—'} caption="Version"/>
+          {branchSha && <div className="mt-3 flex flex-wrap gap-1.5"><StatusBadge>{branchSha}</StatusBadge></div>}
+        </SummaryCard>
+        <SummaryCard title="Available" meta="Latest release"
+          footnote={latestTag ? <a href={RELEASES_URL + encodeURIComponent(latestTag)} target="_blank" rel="noopener noreferrer" className="text-brand-text hover:underline">Release notes</a>
+            : 'Check updates loads the latest release and its release notes.'}>
+          <Figure className="mt-3" value={status ? latestTag || 'None' : '—'} caption={!status ? 'Not checked' : status.update_available ? 'Update available' : 'Latest release'}/>
+        </SummaryCard>
+        <SummaryCard title="Last job" meta={lastJob ? (lastJob.ref || undefined) : undefined}
+          footnote={lastJob ? <>{`${relativeTime(lastJob.finished_at || lastJob.started_at)} · `}<Link to="?tab=jobs" className="text-brand-text hover:underline">Open its log</Link></>
+            : status ? 'No update jobs yet.' : 'Check updates to load jobs.'}>
+          <Figure className="mt-3" value={<span className={lastJobFailed ? 'text-danger' : undefined}>{lastJobStatus ? lastJobStatus.charAt(0).toUpperCase() + lastJobStatus.slice(1) : 'None'}</span>}
+            caption={lastJob ? `exit ${lastJob.exit_code ?? '—'}` : 'Status'}/>
+          {lastJob?.job_id && <div className="mt-3 flex flex-wrap gap-1.5"><StatusBadge>{lastJob.job_id}</StatusBadge></div>}
+        </SummaryCard>
+        <SummaryCard title="Rollback point" meta="Taken before the last update"
+          footnote={rollbackPoint?.available ? <span className="flex items-center justify-between gap-2">
+            <span>{rollbackPoint.excludes_note || 'Call history and recordings are not touched.'}</span>
+            <button type="button" onClick={() => pointJob && void rollbackFromJob(pointJob, canRollbackToPoint)} disabled={!pointReady || actionPending || running}
+              title={pointReady ? undefined : status ? (pointJob?.rollback_source?.reason || 'This backup cannot be verified.') : 'Check updates first to verify this backup.'}
+              className="whitespace-nowrap font-medium text-brand-text hover:underline disabled:opacity-50">Roll back →</button>
+          </span> : 'No successful update has saved a backup yet.'}>
+          <div className="mt-3 flex gap-6">
+            <Figure value={rollbackPoint?.available ? rollbackPoint.restores_version || rollbackPoint.restores_ref || 'unknown' : 'None'} caption="Restores to"/>
+            {rollbackPoint?.available && <Figure value={relativeTime(rollbackPoint.taken_at)} caption="Taken"/>}
+          </div>
+          {rollbackPoint?.available && <div className="mt-3 flex flex-wrap gap-1.5">
+            {rollbackPoint.job_id && <StatusBadge>{`job ${rollbackPoint.job_id}`}</StatusBadge>}
+            {!!rollbackPoint.covers?.length && <StatusBadge>{rollbackPoint.covers.join(' + ')}</StatusBadge>}
+          </div>}
+        </SummaryCard>
+      </div>
 
       {job && <section aria-label="Current job" className="space-y-3 rounded-lg border bg-card p-5">
           {job && (
@@ -1085,77 +1079,44 @@ const UpdatesPage = () => {
         </section>}
 
         <section aria-label="Target and preview" className="rounded-lg border bg-card p-5">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              {previewIcon}
-              <h2 className="font-semibold">Target and preview</h2>
-              <span className="text-sm text-muted-foreground">· {previewLabel}</span>
-            </div>
-            <button
-              onClick={() => fetchPlan()}
-              disabled={!initialized || planLoading}
-              className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent disabled:opacity-50"
-              aria-label="Refresh preview"
-              title="Refresh preview"
-            >
-              <RefreshCw className={`h-4 w-4 ${planLoading ? 'animate-spin' : ''}`} />Refresh preview
-            </button>
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            {previewIcon}
+            <h2 className="font-semibold">Select target and preview</h2>
+            <span className="text-sm text-muted-foreground">· {previewLabel}</span>
           </div>
-        <div className="space-y-3">
+        <div className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Web updates and rollback require Docker 23 or later. See the{' '}
-            <a className="underline" href="https://docs.docker.com/engine/install/" target="_blank" rel="noopener noreferrer">Docker installation guide</a>.
-            {' '}On older Docker, use the guarded host CLI only if its preflight checks pass.
+            Web updates and rollback require Docker 23 or later (
+            <a className="underline" href="https://docs.docker.com/engine/install/" target="_blank" rel="noopener noreferrer">Docker installation guide</a>
+            ). On older Docker, use the guarded host CLI only if its preflight checks pass.
           </p>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <div className="text-xs text-muted-foreground mb-2">Update target</div>
-              <div className="space-y-2 text-sm">
-                <label className="flex items-center gap-2">
-                  <TextInput
-                    type="radio"
-                    name="aava-update-target"
-                    checked={targetMode === 'stable'}
-                    onChange={() => setTargetMode('stable')}
-                    className="rounded border-border"
-                  />
-                  Stable (latest release tag)
-                  <HelpTooltip content="The newest published release. Recommended for most servers." ariaLabel="Stable target help" />
-                  <span className="ml-auto font-mono text-xs text-muted-foreground">{status?.remote?.latest_tag || 'unknown'}</span>
-                </label>
-                <label className="flex items-center gap-2">
-                  <TextInput
-                    type="radio"
-                    name="aava-update-target"
-                    checked={targetMode === 'main'}
-                    onChange={() => setTargetMode('main')}
-                    className="rounded border-border"
-                  />
-                  Main (hotfixes)
-                  <HelpTooltip content="Fixes merged since the last release. Newer and less tested." ariaLabel="Main target help" />
-                  <span className="ml-auto font-mono text-xs text-muted-foreground">main</span>
-                </label>
-                <label className="flex items-center gap-2">
-                  <TextInput
-                    type="radio"
-                    name="aava-update-target"
-                    checked={targetMode === 'advanced'}
-                    onChange={() => {
-                      setTargetMode('advanced');
-                      if (initialized && !branches.length) loadBranches();
-                    }}
-                    className="rounded border-border"
-                  />
-                  Advanced (pick a branch)
-                  <HelpTooltip content="Any branch, for testing a specific change. Pick it below." ariaLabel="Advanced target help" />
-                  <span className="ml-auto text-xs text-muted-foreground">custom</span>
-                </label>
-              </div>
+          <div role="radiogroup" aria-label="Update target" className="divide-y divide-border rounded-lg border border-border text-sm">
+            {([
+              ['stable', 'Stable (latest release tag)', status?.remote?.latest_tag || 'unknown until checked', 'The newest published release. Recommended for most servers.'],
+              ['main', 'Main (hotfixes)', 'main', 'Fixes merged since the last release. Newer and less tested.'],
+              ['advanced', 'Advanced (pick a branch)', 'custom', 'Any branch, for testing a specific change. Pick it below.'],
+            ] as const).map(([mode, label, caption, help]) => <label key={mode} className="flex cursor-pointer items-center gap-3 px-3 py-2.5">
+              <TextInput
+                type="radio"
+                name="aava-update-target"
+                checked={targetMode === mode}
+                onChange={() => {
+                  setTargetMode(mode);
+                  if (mode === 'advanced' && initialized && !branches.length) loadBranches();
+                }}
+                className="rounded border-border"
+              />
+              <span className="min-w-0">
+                <span className="flex items-center gap-1 font-medium">{label}<HelpTooltip content={help} ariaLabel={`${label} help`} /></span>
+                <span className="block font-mono text-xs text-muted-foreground">{caption}</span>
+              </span>
+            </label>)}
+          </div>
 
               {targetMode === 'advanced' && (
-                <div className="mt-2">
+                <div>
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 text-xs text-muted-foreground">Target branch<HelpTooltip content="The Git branch to update to." ariaLabel="Target branch help" /></div>
+                    <div className="text-xs text-muted-foreground">Target branch</div>
                     <button
                       onClick={() => loadBranches({ force: true })}
                       disabled={!initialized}
@@ -1183,44 +1144,29 @@ const UpdatesPage = () => {
                   )}
                 </div>
               )}
-            </div>
-            <div className="flex flex-col justify-end gap-2">
-              <label className="flex items-center gap-2 text-sm">
-                <Toggle
-                  role="checkbox"
-                  checked={includeUI}
-                  onChange={(e) => setIncludeUI(e.target.checked)}
-                  className="rounded border-border"
-                />
-                Update UI too (allow admin_ui rebuild/restart)
-                <HelpTooltip content="Also rebuild and restart the Admin UI. This page reloads when it is back." ariaLabel="Update UI help" />
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <Toggle
-                  role="checkbox"
-                  checked={updateCliHost}
-                  onChange={(e) => setUpdateCliHost(e.target.checked)}
-                  className="rounded border-border"
-                />
-                Update agent CLI too (best-effort)
-                <HelpTooltip content="Also update the agent command-line tool on the server. If it fails, the update still continues." ariaLabel="Update agent CLI help" />
-              </label>
-            </div>
-          </div>
 
-          {updateCliHost && (
-            <div>
-              <div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground">Agent CLI install path (optional)<HelpTooltip content="Where the agent tool is installed. Leave blank to find it automatically." ariaLabel="Agent CLI install path help" /></div>
-              <TextInput
-                aria-label="Agent CLI install path"
-                value={cliInstallPath}
-                onChange={(e) => setCliInstallPath(e.target.value)}
-                placeholder="auto (detect existing or install to /usr/local/bin/agent)"
-                className="border-border font-mono"
-              />
-              <div className="mt-1 text-xs text-muted-foreground">Leave blank for auto-detect + default install.</div>
-            </div>
-          )}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
+              <Toggle className="order-last" aria-label="Update UI too" checked={includeUI} onChange={(e) => setIncludeUI(e.target.checked)}/>
+              <span className="min-w-0"><span className="flex items-center gap-1 text-sm font-medium">Update UI too<HelpTooltip content="Also rebuild and restart the Admin UI. This page reloads when it is back." ariaLabel="Update UI help" /></span><span className="block text-xs text-muted-foreground">Allow admin_ui rebuild/restart</span></span>
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
+              <Toggle className="order-last" aria-label="Update agent CLI too" checked={updateCliHost} onChange={(e) => setUpdateCliHost(e.target.checked)}/>
+              <span className="min-w-0"><span className="flex items-center gap-1 text-sm font-medium">Update agent CLI too<HelpTooltip content="Also update the agent command-line tool on the server. If it fails, the update still continues." ariaLabel="Update agent CLI help" /></span><span className="block text-xs text-muted-foreground">Best-effort</span></span>
+            </label>
+            {updateCliHost && (
+              <div>
+                <div className="mb-1 text-xs text-muted-foreground">Agent CLI install path (optional)</div>
+                <TextInput
+                  aria-label="Agent CLI install path"
+                  value={cliInstallPath}
+                  onChange={(e) => setCliInstallPath(e.target.value)}
+                  className="border-border font-mono"
+                />
+                <div className="mt-1 text-xs text-muted-foreground">Leave blank for auto-detect + default install.</div>
+              </div>
+            )}
+          </div>
 
           {planError && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
@@ -1392,148 +1338,93 @@ const UpdatesPage = () => {
           {!plan && initialized && !planLoading && !planError && (
             <div className="text-sm text-muted-foreground">Select a target to see a preview.</div>
           )}
-          {!initialized && <div className="text-sm text-muted-foreground">Click “Check updates” first.</div>}
-        </div>
-        </section>
-
-        <section aria-label="Proceed" className="space-y-3 rounded-lg border bg-card p-5">
           {renderUpdaterImageStatus('run')}
-          <div className="flex items-center gap-2">
-            <button
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+            {!initialized && <span className="text-xs text-muted-foreground">Click “Check updates” first.</span>}
+            {job && (
+              <span className="mr-auto text-xs text-muted-foreground">
+                Job: <span className="font-mono">{job.job_id || jobId}</span>
+              </span>
+            )}
+            <Button variant="secondary" size="sm" onClick={() => fetchPlan()} disabled={!initialized || planLoading} aria-label="Refresh preview" title="Refresh preview">
+              {planLoading ? 'Refreshing…' : 'Refresh preview'}
+            </Button>
+            <Button size="sm"
               onClick={runUpdate}
               disabled={actionPending || running || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && !forceActiveCalls)}
-              className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               title="Proceed"
             >
-              <Play className="w-4 h-4" />
               {running ? 'Update running…' : 'Proceed'}
-            </button>
-            {job && (
-              <div className="text-sm text-muted-foreground">
-                Job: <span className="font-mono text-xs">{job.job_id || jobId}</span>
-              </div>
-            )}
+            </Button>
           </div>
+        </div>
         </section>
       </div>}
 
       {pageTab === 'jobs' && <div className="space-y-6">
         <section aria-label="Recent runs" className="rounded-lg border bg-card p-5">
-        <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <h2 className="font-semibold">Jobs</h2>
           <div className="flex items-center gap-2">
-            <ArrowUpCircle className="w-5 h-5" />
-            <h2 className="font-semibold">Recent Runs</h2>
+            <span className="text-xs text-muted-foreground">Most recent first</span>
+            <Button variant="secondary" size="sm" onClick={fetchHistory} disabled={historyLoading} aria-label="Refresh history" title="Refresh history">
+              {historyLoading ? 'Refreshing…' : 'Refresh history'}
+            </Button>
           </div>
-          <button
-            onClick={fetchHistory}
-            disabled={historyLoading}
-            className="p-1.5 hover:bg-accent rounded-lg transition-colors disabled:opacity-50"
-            aria-label="Refresh history"
-            title="Refresh history"
-          >
-            <RefreshCw className={`w-4 h-4 ${historyLoading ? 'animate-spin' : ''}`} />
-          </button>
         </div>
 
         {historyError && <div className="text-sm text-destructive mb-2">{historyError}</div>}
         {!initialized && <div className="text-sm text-muted-foreground mb-2">Click “Check updates” to load history.</div>}
 
-        <div className="overflow-auto border border-border rounded-lg">
-          <table className="min-w-[780px] w-full text-sm">
-            <thead className="bg-muted/30">
-              <tr className="text-left">
-                <th className="px-3 py-2 text-xs text-muted-foreground">When</th>
-                <th className="px-3 py-2 text-xs text-muted-foreground">Branch</th>
-                <th className="px-3 py-2 text-xs text-muted-foreground">Result</th>
-                <th className="px-3 py-2 text-xs text-muted-foreground">UI</th>
-                <th className="px-3 py-2 text-xs text-muted-foreground">Rebuild</th>
-                <th className="px-3 py-2 text-xs text-muted-foreground">Restart</th>
-                <th className="px-3 py-2 text-xs text-muted-foreground">Files</th>
-                <th className="px-3 py-2 text-xs text-muted-foreground">Recovery</th>
-              </tr>
-            </thead>
-            <tbody>
-              {history.length ? (
-                history.map((h) => {
-                  const st = String(h.status || '').toLowerCase();
-                  const plan = h.plan || {};
-                  const rebuild = Array.isArray(plan.services_rebuild) ? plan.services_rebuild.join(', ') : '';
-                  const restart = Array.isArray(plan.services_restart) ? plan.services_restart.join(', ') : '';
-                  const files = plan.changed_file_count ?? '';
-                  const when = h.finished_at || h.started_at || '';
-                  return (
-                    <tr key={h.job_id} className="border-t border-border">
-                      <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">{when || '-'}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{h.ref || '-'}</td>
-                      <td className="px-3 py-2">
-                        {st === 'success' ? (
-                          <span className="inline-flex items-center gap-1 text-primary">
-                            <CheckCircle2 className="w-4 h-4" /> success
-                          </span>
-                        ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(st) ? (
-                          <span className="inline-flex items-center gap-1 text-destructive">
-                            <XCircle className="w-4 h-4" /> {st.replace(/_/g, ' ')}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-muted-foreground">
-                            <RefreshCw className="w-4 h-4 animate-spin" /> {st || 'unknown'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-xs">{h.include_ui ? 'yes' : 'no'}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{rebuild || '-'}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{restart || '-'}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{files !== '' ? String(files) : '-'}</td>
-                      <td className="px-3 py-2">
-                        {canRetryBuild(h) && h.job_id !== jobId && <button type="button" onClick={() => retryBuild(h)} disabled={actionPending || running}
-                          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50">Retry the build</button>}
-                        {(activeJobId(h) || st === 'stale') && h.job_id !== jobId ? (
-                          <button
-                            onClick={() => {
-                              if (actionLock.current || running) return;
-                              setRunError(null);
-                              followJob(h.job_id, true);
-                            }}
-                            disabled={actionPending || running}
-                            className="px-2 py-1 text-xs rounded-md border border-border hover:bg-accent disabled:opacity-50"
-                          >Follow job</button>
-                        ) : h.pre_update_branch && h.backup_dir_rel ? (
-                          <div className="flex flex-wrap items-center gap-2">
-                            {canRollbackJob(h, st) ? <button
-                              onClick={() => rollbackFromJob(h)}
-                              disabled={actionPending || running}
-                              className="px-2 py-1 text-xs rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
-                              title="Rollback using this job's backup"
-                            >
-                              Rollback
-                            </button> : <span className="text-xs text-muted-foreground">
-                              {h.rollback_source?.reason || 'AVA cannot verify which version this backup belongs to. Keep it and contact support with the job ID shown above.'}
-                            </span>}
-                            <button
-                              onClick={() => copyRecoveryCommands(h)}
-                              className="px-2 py-1 text-xs rounded-md border border-border hover:bg-accent transition-colors"
-                              title={canRollbackJob(h, st) ? "Copy guarded rollback commands" : "Copy source verification commands"}
-                            >
-                              {copiedJobId === h.job_id ? 'Copied' : canRollbackJob(h, st) ? 'Copy' : 'Copy verification'}
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td colSpan={8} className="px-3 py-6 text-center text-sm text-muted-foreground">
-                    {historyLoading ? 'Loading…' : 'No recent runs yet.'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        {history.length ? <ul aria-label="Update jobs" className="divide-y divide-border rounded-lg border border-border">
+          {history.map((h) => {
+            const st = String(h.status || '').toLowerCase();
+            const plan = h.plan || {};
+            const rebuild = Array.isArray(plan.services_rebuild) ? plan.services_rebuild.join(', ') : '';
+            const restart = Array.isArray(plan.services_restart) ? plan.services_restart.join(', ') : '';
+            const files = plan.changed_file_count ?? '';
+            const when = h.finished_at || h.started_at || '';
+            const meta = [
+              ...(when ? [`${formatDateHuman(when)} · ${relativeTime(when)}`] : []),
+              ...(h.exit_code !== undefined && h.exit_code !== null ? [`exit ${h.exit_code}`] : []),
+              `UI ${h.include_ui ? 'yes' : 'no'}`, `Rebuild ${rebuild || '—'}`, `Restart ${restart || '—'}`, `Files ${files !== '' ? String(files) : '—'}`,
+            ].join(' · ');
+            const tone = st === 'success' ? 'completed' : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(st) ? 'failed' : 'neutral';
+            return (
+              <li key={h.job_id} className="flex flex-wrap items-center gap-3 px-3 py-3">
+                <RefreshCw aria-hidden="true" className="h-4 w-4 flex-none text-muted-foreground" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium"><span className="font-mono">{h.ref || '-'}</span>{` · ${h.job_id}`}</div>
+                  <div className="text-xs text-muted-foreground tabular-nums">{meta}</div>
+                </div>
+                <StatusBadge tone={tone}>{st === 'success' ? 'Completed' : (st || 'unknown').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())}</StatusBadge>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canRetryBuild(h) && h.job_id !== jobId && <Button variant="secondary" size="sm" onClick={() => retryBuild(h)} disabled={actionPending || running}>Retry the build</Button>}
+                  {(activeJobId(h) || st === 'stale') && h.job_id !== jobId ? (
+                    <Button variant="secondary" size="sm"
+                      onClick={() => {
+                        if (actionLock.current || running) return;
+                        setRunError(null);
+                        followJob(h.job_id, true);
+                      }}
+                      disabled={actionPending || running}
+                    >Follow job</Button>
+                  ) : h.pre_update_branch && h.backup_dir_rel ? (<>
+                    {canRollbackJob(h, st) ? <Button variant="secondary" size="sm" onClick={() => rollbackFromJob(h)} disabled={actionPending || running}>
+                      Rollback using this job&apos;s backup
+                    </Button> : <span className="text-xs text-muted-foreground">
+                      {h.rollback_source?.reason || 'AVA cannot verify which version this backup belongs to. Keep it and contact support with the job ID shown above.'}
+                    </span>}
+                    <Button variant="secondary" size="sm" onClick={() => copyRecoveryCommands(h)}
+                      title={canRollbackJob(h, st) ? "Copy guarded rollback commands" : "Copy source verification commands"}>
+                      {copiedJobId === h.job_id ? 'Copied' : canRollbackJob(h, st) ? 'Copy guarded rollback commands' : 'Copy verification'}
+                    </Button>
+                  </>) : null}
+                </div>
+              </li>
+            );
+          })}
+        </ul> : <p className="px-3 py-6 text-center text-sm text-muted-foreground">{historyLoading ? 'Loading…' : 'No recent runs yet.'}</p>}
         </section>
       </div>}
     </div>

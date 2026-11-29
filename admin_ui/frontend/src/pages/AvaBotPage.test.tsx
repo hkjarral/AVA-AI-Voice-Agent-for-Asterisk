@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render as renderView, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import {createMemoryRouter, Link, MemoryRouter, RouterProvider} from 'react-router-dom';
@@ -8,6 +8,11 @@ const render=(ui:React.ReactElement)=>renderView(<MemoryRouter initialEntries={[
 import AvaBotPage from './AvaBotPage';
 import actualSummary from './__payloads__/avaBotSummary.json';
 import {registerSettingsDraft} from '../hooks/settingsNavigation';
+import {formatDateHuman} from '../utils/formatDate';
+
+const overview=()=>screen.getByLabelText('AVA Bot overview');
+const card=(name:string)=>within(overview()).getByRole('region',{name});
+const figure=(region:HTMLElement,caption:string)=>within(region).getByText(caption).previousElementSibling?.textContent;
 
 const confirmLeave=vi.hoisted(()=>vi.fn(async()=>false));
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirmLeave})}));
@@ -35,7 +40,9 @@ it('offers status, Telegram setup, people, activity, reports and calling control
     render(<AvaBotPage named/>);
     expect(await screen.findByText('Telegram · ready')).toBeVisible();
     expect(screen.getByRole('link',{name:'Test chat in Telegram'})).toHaveAttribute('href','https://t.me/TestBot?start=ava_test_calls');
-    const email=screen.getByRole('link',{name:'Request extension'}).getAttribute('href')!;
+    const extensions=screen.getAllByRole('link',{name:'Request extension'});
+    expect(new Set(extensions.map(link=>link.getAttribute('href'))).size).toBe(1);
+    const email=extensions[0].getAttribute('href')!;
     const draft=new URL(email);
     expect(draft.protocol).toBe('mailto:');
     expect(draft.pathname).toBe('support@jugaar.llc');
@@ -154,10 +161,13 @@ it('shows four Overview cards before the approval explanation and license form a
     window.history.replaceState(null,'','/ava-bot');
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?{connection:{channel:'telegram',status:'online',last_report_at:'2026-11-28T10:00:00Z'},today:{requests:7,replies_delivered:6},lifetime:{requests:20,replies_delivered:18},approvals:{enabled:false,used_today:3,limit:5,undo_available:true,undo_expires_at:'2026-11-28T10:10:00Z'},license:{state:'trial',expires_at:null}}:path.endsWith('approval-settings')?{enabled:false,version:7}:{generation:1,channel_state:'ready',last_seen_at:1764000000,exchange_count:8,activity_today:99,license_state:'trial',days_remaining:12,install_id:'fixture',core_version:'fixture'}}));
     render(<AvaBotPage named/>);
-    expect(await screen.findByRole('region',{name:'Chat today (UTC day)'})).toHaveTextContent('Requests: 7');
-    expect(screen.getByRole('region',{name:'Chat today (UTC day)'})).toHaveTextContent('Replies delivered: 6');
-    expect(screen.getByRole('region',{name:'Chat approval summary'})).toHaveTextContent('Used today: 3 of 5');
-    expect(screen.getByRole('region',{name:'Chat approval summary'})).toHaveTextContent('Undo window open until 2026-11-28T10:10:00Z');
+    await waitFor(()=>expect(figure(card('Chat today'),'Requests')).toBe('7'));
+    expect(figure(card('Chat today'),'Replies delivered')).toBe('6');
+    expect(figure(card('Chat approval'),'Used today')).toBe('3 / 5');
+    expect(figure(card('Chat approval'),'Status')).toBe('Off');
+    expect(card('Chat approval')).toHaveTextContent(/Undo open until \d{1,2}:\d{2}/);
+    expect(card('Chat approval')).not.toHaveTextContent('2026-11-28T');
+    expect(within(overview()).queryAllByRole('button',{name:/help|about/i})).toEqual([]);
     expect(screen.getAllByRole('tab')).toHaveLength(9);
     const cards=screen.getByLabelText('AVA Bot overview');
     const explanation=screen.getByText(/Linked administrators can apply any proposed change/);
@@ -166,7 +176,8 @@ it('shows four Overview cards before the approval explanation and license form a
     expect(cards.compareDocumentPosition(license)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button',{name:'Turn on chat approval'})).toBeVisible();
     expect(screen.getByRole('link',{name:'Enter a license key'})).toHaveAttribute('href','#ava-license');
-    expect(screen.getByRole('region',{name:'Connection'})).toHaveTextContent('Last report:');
+    expect(card('Connection')).toHaveTextContent(/Last report \d+ (s|min|h|d) ago/);
+    expect(figure(card('Connection'),'Status')).toBe('Online');
     expect(cards).not.toHaveTextContent('99');
 });
 
@@ -177,8 +188,9 @@ it('omits unknown daily figures while keeping accurate all-time replies and retr
     vi.mocked(axios.get).mockImplementation(async path=>({data:path.endsWith('approval-settings')?{enabled:false,version:7}:{generation:1,channel_state:'offline',license_state:null,exchange_count:8}}));
     render(<AvaBotPage named/>);
     expect(await screen.findByRole('button',{name:'Retry optional installation'})).toBeVisible();
-    expect(screen.getByRole('region',{name:'Connection'})).not.toHaveTextContent('Last report:');
-    expect(screen.getByRole('region',{name:'Chat today (UTC day)'})).toHaveTextContent('All time delivered replies: 8');
+    expect(card('Connection')).not.toHaveTextContent('Last report');
+    expect(card('Connection')).toHaveTextContent('Service has not reported recently');
+    expect(card('Chat today')).toHaveTextContent('All time: 8 replies delivered');
     expect(screen.getByLabelText('AVA Bot overview')).not.toHaveTextContent('Unavailable');
     expect(screen.getByRole('button',{name:'Refresh bot status'})).toBeVisible();
     expect(axios.post).not.toHaveBeenCalled();expect(axios.put).not.toHaveBeenCalled();
@@ -189,10 +201,20 @@ it('keeps zero UTC-day counts separate from all-time totals and reports an indis
     const summary={connection:{channel:'telegram',status:'offline',last_report_at:null},today:{requests:null,replies_delivered:0},lifetime:{requests:null,replies_delivered:398},approvals:{enabled:false,used_today:0,limit:5,undo_available:false,undo_expires_at:null},license:{state:'awaiting',expires_at:null}};
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'offline'}}));
     render(<AvaBotPage named/>);
-    expect(await screen.findByText('Replies delivered: 0')).toBeVisible();
-    expect(screen.getByText('Requests are not separately counted.')).toBeVisible();
-    expect(screen.getByText('All time delivered replies: 398')).toBeVisible();
-    expect(screen.getByRole('region',{name:'Chat approval summary'})).toHaveTextContent('No active undo window');
+    expect(await screen.findByText('Requests are not separately counted.')).toBeVisible();
+    expect(figure(card('Chat today'),'Replies delivered')).toBe('0');
+    expect(figure(card('Chat today'),'Requests')).toBe('—');
+    expect(screen.getByText('All time: 398 replies delivered')).toBeVisible();
+    expect(card('Chat approval')).toHaveTextContent('No active undo window');
+});
+
+it('shows replies delivered today from the B9 field over the legacy null',async()=>{
+    const summary={connection:{channel:'telegram',status:'online',last_report_at:null},today:{requests:4,replies_delivered:null},replies_delivered_today:3,lifetime:{requests:9,replies_delivered:8},approvals:{enabled:true,used_today:1,limit:5,undo_available:false,undo_expires_at:null},license:{state:'licensed',expires_at:null}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:true,version:1}:{generation:1,channel_state:'ready'}}));
+    render(<AvaBotPage named/>);
+    await waitFor(()=>expect(figure(card('Chat today'),'Replies delivered')).toBe('3'));
+    expect(figure(card('Chat today'),'Requests')).toBe('4');
+    expect(card('Chat today')).toHaveTextContent('All time: 9 requests · 8 replies delivered');
 });
 
 
@@ -201,8 +223,8 @@ it.each(['online','offline','not_installed'])('shows summary connection %s and t
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready'}}));
     render(<AvaBotPage named/>);
     expect(await screen.findByText('Telegram · '+connection.replace(/_/g,' '))).toBeVisible();
-    expect(screen.getByRole('region',{name:'License'})).toHaveTextContent('licensed');
-    expect(screen.getByRole('region',{name:'License'})).toHaveTextContent('Expires about 2027-01-01T00:00:00Z');
+    expect(figure(card('License'),'Status')).toBe('Licensed');
+    expect(card('License')).toHaveTextContent('Expires about '+formatDateHuman('2027-01-01T00:00:00Z'));
 });
 
 
@@ -210,20 +232,21 @@ it.each(Object.entries(actualSummary))('renders the captured summary response %s
     window.history.replaceState(null,'','/ava-bot');
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready',license_state:'trial',days_remaining:27}}));
     render(<AvaBotPage named/>);
-    const chat=await screen.findByRole('region',{name:'Chat today (UTC day)'});
-    expect(await screen.findByText('Requests: '+summary.today.requests)).toBeVisible();
-    expect(chat).not.toHaveTextContent('All time requests:');
-    expect(chat).not.toHaveTextContent('Replies delivered: null');
-    if(summary.lifetime.replies_delivered!==null) expect(chat).toHaveTextContent('All time delivered replies: '+summary.lifetime.replies_delivered);
-    const approval=screen.getByRole('region',{name:'Chat approval summary'});
-    expect(approval).toHaveTextContent('Used today: '+summary.approvals.used_today+' of '+summary.approvals.limit);
-    if(summary.approvals.undo_available) expect(approval).toHaveTextContent('Undo window open until '+summary.approvals.undo_expires_at);
-    const license=screen.getByRole('region',{name:'License'});
-    expect(license).toHaveTextContent(summary.license.state==='grace' ? 'Licence expired · grace until about '+summary.license.expires_at : summary.license.state);
-    if(summary.license.expires_at && summary.license.state!=='grace') expect(license).toHaveTextContent('Expires about '+summary.license.expires_at);
-    expect(screen.getByRole('region',{name:'Connection'})).not.toHaveTextContent('null');
-    if(summary.connection.channel===null) expect(screen.getByRole('region',{name:'Connection'})).toHaveTextContent('No channel configured · '+summary.connection.status.replace(/_/g,' '));
-    expect(screen.getByRole('region',{name:'Connection'})).toHaveTextContent(summary.connection.status.replace(/_/g,' '));
+    await waitFor(()=>expect(figure(card('Chat today'),'Requests')).toBe(String(summary.today.requests)));
+    const chat=card('Chat today');
+    expect(chat).not.toHaveTextContent('null');
+    if(summary.lifetime.replies_delivered!==null) expect(chat).toHaveTextContent(summary.lifetime.replies_delivered+' replies delivered');
+    const approval=card('Chat approval');
+    expect(figure(approval,'Used today')).toBe(summary.approvals.used_today+' / '+summary.approvals.limit);
+    if(summary.approvals.undo_available) expect(approval).toHaveTextContent(/Undo open until \d{1,2}:\d{2}/);
+    const license=card('License');
+    if(summary.license.state==='grace') expect(license).toHaveTextContent('Licence expired · grace until about '+formatDateHuman(summary.license.expires_at!));
+    else expect(figure(license,'Status')?.toLowerCase()).toBe(String(summary.license.state).toLowerCase());
+    if(summary.license.expires_at && summary.license.state!=='grace') expect(license).toHaveTextContent('Expires about '+formatDateHuman(summary.license.expires_at));
+    const connection=card('Connection');
+    expect(connection).not.toHaveTextContent('null');
+    if(summary.connection.channel===null) expect(within(connection).getByText('No channel configured')).toBeVisible();
+    expect(figure(connection,'Status')?.toLowerCase()).toBe(summary.connection.status.replace(/_/g,' '));
     expect(axios.post).not.toHaveBeenCalled();
 });
 
@@ -232,11 +255,13 @@ it.each(['online','offline'])('describes the grace deadline without overriding t
     const summary={...actualSummary.grace,connection:{...actualSummary.grace.connection,status:connection}};
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready',license_state:'grace'}}));
     render(<AvaBotPage named/>);
-    expect(await screen.findByText('Licence expired · grace until about '+summary.license.expires_at)).toBeVisible();
-    const card=screen.getByRole('region',{name:'License'});
-    expect(screen.getByText(new RegExp('^Telegram · '+connection+' · Chat approval'))).not.toHaveTextContent('ready');
-    expect(card).toHaveTextContent(connection==='online'?'Bot remains connected during grace.':'Bot connection: offline');
-    if(connection==='offline')expect(card).not.toHaveTextContent('remains connected');
+    expect(await screen.findByText('Licence expired · grace until about '+formatDateHuman(summary.license.expires_at!))).toBeVisible();
+    const license=card('License');
+    const readiness=document.querySelector('[data-readiness]')!;
+    expect(readiness.textContent).toMatch(new RegExp('^Telegram · '+connection+'·\\s*Chat approval'));
+    expect(readiness).not.toHaveTextContent('ready');
+    expect(license).toHaveTextContent(connection==='online'?'Bot remains connected during grace.':'Bot connection: offline');
+    if(connection==='offline')expect(license).not.toHaveTextContent('remains connected');
 });
 it('keeps an unavailable grace deadline explicit',async()=>{
     window.history.replaceState(null,'','/ava-bot');
@@ -244,7 +269,7 @@ it('keeps an unavailable grace deadline explicit',async()=>{
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready'}}));
     render(<AvaBotPage named/>);
     expect(await screen.findByText('Licence expired · grace end unavailable')).toBeVisible();
-    expect(screen.getByRole('region',{name:'License'})).not.toHaveTextContent('null');
+    expect(card('License')).not.toHaveTextContent('null');
 });
 it.each([{named:true,capabilities:['config.read'],visible:true},{named:false,capabilities:['config.read'],visible:false},{named:true,capabilities:[],visible:false}])('handles a mounted phone-lines navigation with existing access $visible',async access=>{
     vi.clearAllMocks();

@@ -32,7 +32,7 @@ it('preserves the stale-usage warning until a current refresh succeeds', async (
         return { data: url === '/api/system/docker/prune' ? { job: null } : [] };
     });
     render(<MemoryRouter><DockerPage /></MemoryRouter>);
-    await screen.findAllByText('Build cache 1GB');
+    await screen.findAllByText('Build cache');
     const refresh = screen.getByRole('button', { name: 'Refresh disk usage' });
     fireEvent.click(refresh);
     const warning = await screen.findByText('Disk usage refresh failed. Displayed values may be outdated.');
@@ -52,6 +52,6 @@ it('keeps cleanup actions available if initial usage cannot be measured', async 
     });
     render(<MemoryRouter><DockerPage /></MemoryRouter>);
     await screen.findByText('Unable to load Docker disk usage');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Clean Unused Images' })).toBeEnabled());
-    expect(screen.getByRole('button', { name: 'Clean Build Cache' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Clean unused images' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Clean build cache' })).toBeEnabled();
 });

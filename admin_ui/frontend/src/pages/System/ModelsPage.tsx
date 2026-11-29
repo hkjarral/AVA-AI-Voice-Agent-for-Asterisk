@@ -3,15 +3,15 @@ import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { envStrings, isSecretMarker } from '../../utils/envValue';
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useAsyncScope } from '../../hooks/useAsyncScope';
-import { RefreshCw, CheckCircle2, XCircle, Mic, Volume2, Brain, AlertTriangle, Terminal, Settings, Play } from 'lucide-react';
+import { RefreshCw, CheckCircle2, XCircle, AlertTriangle, Play } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { Pill } from '../../components/ui/Pill';
-import { CardRow, type MetricCard } from '../../components/shell/CardRow';
+import { StatusBadge } from '../../components/ui/StatusBadge';
+import { Figure, SummaryCard } from '../../components/ui/SummaryCard';
 import { TabStrip } from '../../components/shell/TabStrip';
 import { ModelLibrary, libraryType, type CatalogFit, type DownloadState, type InstalledModel, type ModelInfo, type ModelType } from '../../components/models/ModelLibrary';
 import LLMPage from '../Advanced/LLMPage';
-import { formatBytes } from './systemFormat';
+import { formatBytes, relativeTime } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
@@ -125,7 +125,7 @@ const MODEL_TABS = [
     { id: 'community', label: 'Community models' },
 ] as const;
 
-const headerButton = 'inline-flex h-9 items-center rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent disabled:opacity-50';
+const headerButton = 'inline-flex items-center rounded-lg border border-border bg-surface-1 px-2 py-1 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
 
 const ModelsPage = () => {
     const { confirm } = useConfirmDialog();
@@ -987,40 +987,52 @@ const ModelsPage = () => {
         ? `Runtime probe: ${runtimeGpuUsable ? 'GPU usable' : 'GPU not usable'}${runtimeGpu?.source ? ` via ${runtimeGpu.source}` : ''}${runtimeGpu?.error ? ` · ${runtimeGpu.error}` : ''}`
         : serverStatus === 'error' ? 'The server did not answer the health check.' : 'Runtime probe did not report GPU details.';
 
-    const cards: MetricCard[] = [
-        {
-            id: 'server', label: 'Server', help: 'Whether the Admin UI can reach the local AI server, from its last health check.',
-            figures: [{ value: serverStatus === 'connected' ? 'Reachable' : serverStatus === 'degraded' ? 'Degraded' : serverStatus === 'error' ? 'Unreachable' : '…', caption: 'Status', help: 'Degraded means it answers but a model or check is not healthy.' }],
-            note: <div className="space-y-1"><p>{probe}</p>{checkedAt && <p>Last check {new Date(checkedAt).toLocaleTimeString()}</p>}</div>,
-        },
-        {
-            id: 'hardware', label: 'Hardware', help: 'Where local models run and what the local AI server container uses.',
-            subLabel: `${device}${serverStats?.cores ? ` · ${serverStats.cores} cores` : ''} · ${gpuDetected || runtimeGpuDetected ? 'GPU detected' : 'no GPU detected'}`,
-            figures: [
-                { value: serverStats?.cpu != null ? `${serverStats.cpu}%` : '—', caption: 'CPU', help: 'What the local AI server container uses right now.' },
-                { value: serverStats?.memory != null ? formatBytes(serverStats.memory) : '—', caption: 'RAM', help: 'What the local AI server container uses right now.' },
-            ],
-            pills: !onGpu ? <span className="inline-flex items-center gap-1"><Pill tone="danger">LLM not recommended on CPU</Pill>
-                <HelpTooltip content="Local language models are slow without a GPU. Calls may wait several seconds per reply." ariaLabel="LLM on CPU help" /></span> : undefined,
-        },
-        {
-            id: 'loaded', label: 'Loaded models', help: 'Models ready for calls now. Change them on the Runtime tab.',
-            figures: [],
-            note: <ul className="space-y-1 text-sm text-foreground">
-                <li><span className="text-muted-foreground">STT </span>{loadedLine(activeModels?.stt.loaded, sttName)}</li>
-                <li><span className="text-muted-foreground">LLM </span>{loadedLine(activeModels?.llm.loaded, llmName)}</li>
-                <li><span className="text-muted-foreground">TTS </span>{loadedLine(activeModels?.tts.loaded, ttsName)}</li>
-            </ul>,
-        },
-        {
-            id: 'storage', label: 'Model storage', help: 'Models on this server, the space they use, and the space left.',
-            figures: (['stt', 'tts', 'llm'] as const).map(type => ({ value: installedCount(type), caption: type.toUpperCase(), help: `Installed ${type.toUpperCase()} models.` })),
-            note: <div className="space-y-1">
-                <p>{`${formatBytes(installedMb * 1024 * 1024)} on disk · ${catalogFit?.free_disk_bytes != null ? `${formatBytes(catalogFit.free_disk_bytes)} free` : 'free space unknown'}`}</p>
-                {downloadingModel && <p role="status">Downloading {downloadProgress?.current_file || downloadingModel} · <span>{downloadProgress && downloadProgress.total_bytes > 0 ? `${downloadProgress.percent}%` : 'starting'}</span></p>}
-            </div>,
-        },
-    ];
+    const statusWord = serverStatus === 'connected' ? 'Reachable' : serverStatus === 'degraded' ? 'Degraded' : serverStatus === 'error' ? 'Unreachable' : '…';
+    const loadedRow = (label: string, loaded: boolean | undefined, name: string) => {
+        const ok = (serverStatus === 'connected' || serverStatus === 'degraded') && !!loaded;
+        return <div key={label} className="flex justify-between gap-3"><span className="text-muted-foreground">{label}</span>
+            <span className={`min-w-0 truncate text-right font-medium ${ok ? 'text-success' : 'text-danger'}`}>{loadedLine(loaded, name)}</span></div>;
+    };
+    const cards = <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <SummaryCard title="Server" meta="Local AI server" footnote={probe}>
+            <Figure className="mt-3" value={<span className={serverStatus === 'degraded' ? 'text-brand-text' : serverStatus === 'error' ? 'text-danger' : undefined}>{statusWord}</span>} caption="Status"/>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+                {serverStatus === 'degraded' && <StatusBadge>Reachable</StatusBadge>}
+                {checkedAt && <StatusBadge>{`Checked ${relativeTime(new Date(checkedAt).toISOString())}`}</StatusBadge>}
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Hardware" meta="Where models run" footnote="CPU and RAM are the local_ai_server container's, from Docker stats.">
+            <div className="mt-3 flex flex-wrap gap-6">
+                <Figure value={device} caption="Device"/>
+                <Figure value={serverStats?.cpu != null ? `${serverStats.cpu}%` : '—'} caption="CPU use"/>
+                <Figure value={serverStats?.memory != null ? formatBytes(serverStats.memory) : '—'} caption="RAM"/>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+                <StatusBadge tone={gpuDetected || runtimeGpuDetected ? 'neutral' : 'abandoned'}>{gpuDetected || runtimeGpuDetected ? 'GPU detected' : 'No GPU detected'}</StatusBadge>
+                {!onGpu && <StatusBadge tone="failed">LLM not recommended on CPU</StatusBadge>}
+                {serverStats?.cores ? <StatusBadge>{`${serverStats.cores} cores`}</StatusBadge> : null}
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Loaded models" meta="Ready for calls" footnote="Change the active model on the Runtime tab.">
+            <div className="mt-3 space-y-1.5 text-sm">
+                {loadedRow('STT', activeModels?.stt.loaded, sttName)}
+                {loadedRow('LLM', activeModels?.llm.loaded, llmName)}
+                {loadedRow('TTS', activeModels?.tts.loaded, ttsName)}
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Model storage" meta="On this server" footnote={downloadingModel
+            ? <span role="status">Downloading {downloadProgress?.current_file || downloadingModel} · <span>{downloadProgress && downloadProgress.total_bytes > 0 ? `${downloadProgress.percent}%` : 'starting'}</span></span>
+            : 'Delete unused models from the Model library.'}>
+            <div className="mt-3 flex flex-wrap gap-6">
+                <Figure value={installedModels.length} caption="Installed"/>
+                <Figure value={formatBytes(installedMb * 1024 * 1024)} caption="On disk"/>
+                <Figure value={catalogFit?.free_disk_bytes != null ? formatBytes(catalogFit.free_disk_bytes) : '—'} caption="Free"/>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+                {(['tts', 'stt', 'llm'] as const).map(type => <StatusBadge key={type}>{`${installedCount(type)} ${type.toUpperCase()}`}</StatusBadge>)}
+            </div>
+        </SummaryCard>
+    </div>;
 
     return (
         <>
@@ -1051,21 +1063,19 @@ const ModelsPage = () => {
 
                 <PageHeader
                     title="Models"
-                    description="Speech, language and voice models on the local AI server."
-                    readiness={{ label: serverLabel, facts: headerFacts, help: 'Local AI server state, the device it runs on, and which models are loaded.', ready: serverStatus === 'loading' ? undefined : serverStatus === 'connected' }}
-                    actions={<div className="flex flex-wrap gap-2">
-                        <Link to="/env" className={headerButton}><Settings className="mr-2 h-4 w-4" />Configure</Link>
+                    description="Local AI server"
+                    readiness={{ label: serverLabel, facts: headerFacts, ready: serverStatus === 'loading' ? undefined : serverStatus === 'connected' }}
+                    actions={<>
+                        <Link to="/env" className={headerButton}>Configure</Link>
                         <button type="button" onClick={() => void restartLocalAI()} disabled={restarting} className={headerButton}>
-                            <RefreshCw className={`mr-2 h-4 w-4 ${restarting ? 'animate-spin' : ''}`} />Restart local AI server
+                            {restarting ? 'Restarting…' : 'Restart local AI server'}
                         </button>
-                        <Link to="/logs?container=local_ai_server" className={headerButton}><Terminal className="mr-2 h-4 w-4" />View logs</Link>
-                        <button type="button" onClick={refreshAll} disabled={loading} className={headerButton}>
-                            <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh
-                        </button>
-                    </div>}
+                        <Link to="/logs?container=local_ai_server" className={headerButton}>View logs</Link>
+                        <button type="button" onClick={refreshAll} disabled={loading} className={headerButton}>Refresh</button>
+                    </>}
                 />
 
-                <CardRow cards={cards} />
+                {cards}
 
                 <TabStrip tabs={MODEL_TABS} label="Models sections" />
 
@@ -1089,15 +1099,13 @@ const ModelsPage = () => {
                                     Runtime probe reports GPU unavailable in local_ai_server{runtimeGpu?.error ? ` (${runtimeGpu.error})` : ''}. CUDA-based STT/TTS may fail until runtime GPU is fixed.
                                 </div>
                             )}
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="space-y-4">
                                 {/* STT Model */}
-                                <div className="p-4 rounded-lg border border-border bg-muted/30">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Mic className="w-4 h-4 text-blue-500" />
-                                        <span className="text-sm font-medium">STT</span>
-                                        <HelpTooltip
-                                            content={
-                                                <>
+                                <section aria-labelledby="runtime-stt" className="rounded-xl border border-border bg-surface-1 p-5">
+                                    <h3 id="runtime-stt" className="mb-3 font-semibold">{`STT · ${activeModels.stt.loaded ? 'Loaded' : 'Not loaded'}`}</h3>
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                    <div className="min-w-0">
+                                    <Field label="Model" help={<>
                                                     <strong>STT</strong> — speech-to-text engine currently loaded by the Local AI Server.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                                         <li><code>faster_whisper</code> — accurate, multilingual; needs more RAM.</li>
@@ -1105,14 +1113,7 @@ const ModelsPage = () => {
                                                         <li><code>sherpa</code> — streaming, low latency.</li>
                                                         <li><code>tone</code> — Russian-specialized.</li>
                                                     </ul>
-                                                </>
-                                            }
-                                        />
-                                        <span className={`ml-auto px-2 py-0.5 rounded text-xs ${activeModels.stt.loaded ? 'bg-green-500/10 text-green-500' : 'bg-yellow-500/10 text-yellow-500'
-                                            }`}>
-                                            {activeModels.stt.loaded ? 'Loaded' : 'Not Loaded'}
-                                        </span>
-                                    </div>
+                                                </>}>
                                     <Select
                                         className="text-xs border-border"
                                         value={pendingChanges.stt || `${activeModels.stt.backend}:${activeModels.stt.path}`}
@@ -1150,6 +1151,7 @@ const ModelsPage = () => {
                                             <option value="faster_whisper:medium">Whisper Medium</option>
                                         </optgroup>
                                     </Select>
+                                    </Field>
                                     <div className="mt-2 text-xs text-muted-foreground truncate" title={activeModels.stt.display || activeModels.stt.path}>
                                         {activeModels.stt.display || getModelName(activeModels.stt.path)}
                                     </div>
@@ -1158,6 +1160,8 @@ const ModelsPage = () => {
                                             Language: <span className="font-medium">{activeModels.stt.language}</span>
                                         </div>
                                     )}
+                                    </div>
+                                    <div className="min-w-0 md:col-span-2">
                                     {/* Language / mode quick-switch for STT backends that support it */}
                                     {(() => {
                                         const selectedStt = pendingChanges.stt || `${activeModels.stt.backend}:${activeModels.stt.path}`;
@@ -1410,41 +1414,30 @@ const ModelsPage = () => {
                                         }
                                         return null;
                                     })()}
-                                </div>
+                                    </div>
+                                    </div>
+                                </section>
 
                                 {/* LLM Model */}
-                                <div className="p-4 rounded-lg border border-border bg-muted/30">
-                                    <div className="flex items-center gap-2 mb-3">
-                                        <Brain className="w-4 h-4 text-purple-500" />
-                                        <span className="text-sm font-medium">LLM</span>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>LLM</strong> — large language model loaded by <code>llama-cpp-python</code> in the Local AI Server.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>GGUF format only; quantized weights are fine (Q4_K_M is a good default).</li>
-                                                        <li>Larger models = better quality but slower TTFT.</li>
-                                                        <li>Chat format is auto-set when switching here.</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                        />
-                                        {runtimeMode === 'minimal' && (
-                                            <span className="ml-auto px-2 py-0.5 rounded text-xs bg-amber-500/10 text-amber-500">
-                                                Minimal mode
-                                            </span>
-                                        )}
-                                        <span className={`${runtimeMode === 'minimal' ? '' : 'ml-auto'} px-2 py-0.5 rounded text-xs ${activeModels.llm.loaded ? 'bg-green-500/10 text-green-500' : 'bg-yellow-500/10 text-yellow-500'
-                                            }`}>
-                                            {activeModels.llm.loaded ? 'Loaded' : 'Not Loaded'}
-                                        </span>
-                                    </div>
+                                <section aria-labelledby="runtime-llm" className="rounded-xl border border-border bg-surface-1 p-5">
+                                    <h3 id="runtime-llm" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">{`LLM · ${activeModels.llm.loaded ? 'Loaded' : 'Not loaded'}`}
+                                        {runtimeMode === 'minimal' && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
+                                    </h3>
                                     {runtimeMode === 'minimal' && (
                                         <div className="mb-3 flex items-start gap-1.5 text-xs text-amber-500 bg-amber-500/10 rounded px-2 py-1.5">
                                             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                                             <span>Minimal mode — no LLM loaded; tuning changes (context, max tokens, filler) have no effect. Set <code>LOCAL_AI_MODE=full</code> with an LLM model, or add a GPU.</span>
                                         </div>
                                     )}
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                    <Field label="Model" help={<>
+                                                    <strong>LLM</strong> — large language model loaded by <code>llama-cpp-python</code> in the Local AI Server.
+                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                        <li>GGUF format only; quantized weights are fine (Q4_K_M is a good default).</li>
+                                                        <li>Larger models = better quality but slower TTFT.</li>
+                                                        <li>Chat format is auto-set when switching here.</li>
+                                                    </ul>
+                                                </>}>
                                     <Select
                                         className="text-xs border-border"
                                         value={pendingChanges.llm || activeModels.llm.path}
@@ -1457,9 +1450,10 @@ const ModelsPage = () => {
                                             <option key={m.path} value={m.path}>{m.name}</option>
                                         ))}
                                     </Select>
+                                    </Field>
 
                                     {/* Tuning Controls */}
-                                    <div className="mt-3 flex gap-2">
+                                    <div className="flex gap-2">
                                         <div className="flex-1 min-w-0">
                                             <Field
                                                 label="Context"
@@ -1520,7 +1514,7 @@ const ModelsPage = () => {
                                         </div>
                                     </div>
 
-                                    <div className="mt-3 grid grid-cols-1 gap-2 text-xs">
+                                    <div className="grid grid-cols-1 gap-2 text-xs">
                                         <label className="flex items-center justify-between gap-3 rounded-md border border-border bg-background px-2 py-1.5">
                                             <span className="text-muted-foreground flex items-center gap-1">
                                                 Filler audio
@@ -1568,11 +1562,12 @@ const ModelsPage = () => {
                                             />
                                         </label>
                                     </div>
+                                    </div>
 
                                     {/* Runtime Stats */}
                                     {(activeModels.llm.prompt_fit?.system_prompt_tokens != null || activeModels.llm.prompt_fit?.safe_max_tokens != null) && (
                                         <div className="mt-3 rounded-md border border-border bg-muted/20 px-3 py-2">
-                                            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                                            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs md:grid-cols-4">
                                                 <div>
                                                     <span className="text-muted-foreground">Prompt tokens</span>
                                                     <span className="ml-1 font-mono font-medium">{activeModels.llm.prompt_fit?.system_prompt_tokens ?? '—'}</span>
@@ -1590,7 +1585,7 @@ const ModelsPage = () => {
                                                     <span className="ml-1 font-mono font-medium">{resolveToolPolicy()}</span>
                                                 </div>
                                                 {activeModels.llm.auto_context?.enabled && (
-                                                    <div className="col-span-2">
+                                                    <div className="col-span-2 md:col-span-4">
                                                         <span className="text-muted-foreground">Auto ctx</span>
                                                         <span className="ml-1 font-mono font-medium">{activeModels.llm.auto_context?.source || 'auto'}</span>
                                                     </div>
@@ -1598,16 +1593,14 @@ const ModelsPage = () => {
                                             </div>
                                         </div>
                                     )}
-                                </div>
+                                </section>
 
                                 {/* TTS Model */}
-                                <div className="p-4 rounded-lg border border-border bg-muted/30">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Volume2 className="w-4 h-4 text-green-500" />
-                                        <span className="text-sm font-medium">TTS</span>
-                                        <HelpTooltip
-                                            content={
-                                                <>
+                                <section aria-labelledby="runtime-tts" className="rounded-xl border border-border bg-surface-1 p-5">
+                                    <h3 id="runtime-tts" className="mb-3 font-semibold">{`TTS · ${activeModels.tts.loaded ? 'Loaded' : 'Not loaded'}`}</h3>
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                    <div className="min-w-0">
+                                    <Field label="Model" help={<>
                                                     <strong>TTS</strong> — text-to-speech engine currently loaded by the Local AI Server.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                                         <li><code>piper</code> — fast, lightweight, good voice quality.</li>
@@ -1615,14 +1608,7 @@ const ModelsPage = () => {
                                                         <li><code>melotts</code> — multilingual; requires backend rebuild.</li>
                                                         <li><code>silero</code> — Russian/EU languages; rebuild required.</li>
                                                     </ul>
-                                                </>
-                                            }
-                                        />
-                                        <span className={`ml-auto px-2 py-0.5 rounded text-xs ${activeModels.tts.loaded ? 'bg-green-500/10 text-green-500' : 'bg-yellow-500/10 text-yellow-500'
-                                            }`}>
-                                            {activeModels.tts.loaded ? 'Loaded' : 'Not Loaded'}
-                                        </span>
-                                    </div>
+                                                </>}>
                                     <Select
                                         className="text-xs border-border"
                                         value={pendingChanges.tts || `${activeModels.tts.backend}:${activeModels.tts.path}`}
@@ -1649,10 +1635,13 @@ const ModelsPage = () => {
                                             <option value="melotts:EN-AU">MeloTTS AU</option>
                                         </optgroup>
                                     </Select>
+                                    </Field>
                                     <div className="mt-2 text-xs text-muted-foreground truncate" title={activeModels.tts.display || activeModels.tts.path}>
                                         {activeModels.tts.display || getModelName(activeModels.tts.path)}
                                     </div>
-                                </div>
+                                    </div>
+                                    </div>
+                                </section>
                             </div>
                         </div>
                     )}

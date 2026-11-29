@@ -17,10 +17,15 @@ beforeEach(()=>{vi.clearAllMocks();localStorage.clear();state.resolved.transport
 const open=()=>render(<MemoryRouter><VADPage/></MemoryRouter>);
 describe('combined voice activity settings',()=>{
  it('renders saved resolved decisions and agent overrides without summary cards',async()=>{
-  open();expect(await screen.findByRole('table',{name:'Saved VAD resolution'})).toHaveTextContent('Local VAD');
-  expect(screen.getByRole('table',{name:'How interruptions are handled'})).toHaveTextContent('Provider with engine fallback after 250 ms');
-  expect(screen.getByRole('table',{name:'How interruptions are handled'})).toHaveTextContent('Provider handles');
-  expect(screen.getByRole('table',{name:'How interruptions are handled'})).toHaveTextContent('Engine barge-in with these settings');
+  open();expect(await screen.findByRole('list',{name:'Auto resolves to'})).toHaveTextContent('voice (full agent)Local VAD');
+  const grouped=screen.getByRole('list',{name:'How interruptions are handled'});
+  expect(grouped).toHaveTextContent('voice (full agent)Provider, engine fallback after 250 ms');
+  expect(grouped).toHaveTextContent('native (full agent)Provider handles interruptions');
+  expect(grouped).toHaveTextContent('modular (pipeline)Engine barge-in with these settings');
+  expect(screen.getByRole('table',{name:'How interruptions are handled per engine',hidden:true})).toHaveTextContent('Pipeline');
+  expect(screen.getAllByText('Show per engine')).toHaveLength(2);
+  expect(screen.getByText('Mode: Auto (per-provider)')).toBeInTheDocument();
+  expect(grouped.parentElement!.querySelectorAll('button')).toHaveLength(0);
   expect(screen.getByText(/1 of 2 agents override them \(sales\)/)).toBeInTheDocument();
   expect(screen.getAllByRole('button',{name:'Save Changes'})).toHaveLength(1);
  });
@@ -33,7 +38,7 @@ describe('combined voice activity settings',()=>{
  });
  it.each(['audiosocket','externalmedia','websocket'])('shows squelch only for AudioSocket with %s saved',async transport=>{
   state.resolved.transport=transport;state.config.audio_transport=transport;open();
-  await screen.findByRole('table',{name:'Saved VAD resolution'});
+  await screen.findByRole('list',{name:'Auto resolves to'});
   expect(Boolean(screen.queryByLabelText('Enable Upstream Squelch'))).toBe(transport==='audiosocket');
   if(transport!=='audiosocket')expect(screen.getByText(/Not in use: the audio transport is/)).toBeInTheDocument();
  });

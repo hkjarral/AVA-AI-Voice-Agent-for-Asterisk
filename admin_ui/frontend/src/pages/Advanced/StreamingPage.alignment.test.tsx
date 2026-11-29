@@ -21,6 +21,15 @@ describe('streaming form layout',()=>{
   expect(strip).toHaveTextContent('Fast');expect(strip.className).toContain('bg-green-500/10');
   fireEvent.change(screen.getByLabelText('Jitter Buffer (ms)'),{target:{value:'3000'}});
   expect(strip).toHaveTextContent('Slow');expect(strip.className).toContain('bg-red-500/10');
-  expect(screen.getByText(/Estimated first-byte latency ~4.0 s/)).toBeInTheDocument();
+  expect(document.querySelector('[data-readiness]')).toHaveTextContent('Estimated first-byte latency ~4.0 s · Slow');
+  expect(strip).toHaveTextContent('Estimated first-byte latency ~4.0 s · Slow· updates as you change options');
+  expect(strip.querySelectorAll('button')).toHaveLength(0);
+ });
+ it('names the Latency chip and draws each section as a bordered panel',async()=>{
+  render(<StreamingPage/>);await screen.findByLabelText('Downstream Mode');
+  const chips=screen.getByRole('navigation',{name:'Form sections'});
+  expect(Array.from(chips.querySelectorAll('button')).map(b=>b.textContent)).toEqual(['Playback & stream','Greeting readiness','Normalizer & egress','Latency','Diagnostics']);
+  expect(screen.getByRole('heading',{name:'Streaming'})).toBeInTheDocument();
+  expect(screen.getByRole('region',{name:'Audio stream parameters'}).className).toContain('border');
  });
 });

@@ -68,7 +68,7 @@ it('saves the labeled TLS verification option as a string', async () => {
   window.history.replaceState(null, '', '/env#ai-engine');
   savedEnv = {ASTERISK_ARI_WEBSOCKET_SCHEME:'wss'};
   render(<MemoryRouter><EnvPage /></MemoryRouter>);
-  const verify = await screen.findByRole('checkbox', {name:'Verify SSL Certificate'});
+  const verify = await screen.findByRole('switch', {name:/Verify SSL certificate/});
   expect(verify).toBeChecked();
   fireEvent.click(verify);
   fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));

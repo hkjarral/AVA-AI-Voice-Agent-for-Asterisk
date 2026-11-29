@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
-import { AlertCircle, CheckCircle2, Container, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Container, RefreshCw, XCircle } from 'lucide-react';
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useDockerCleanup } from '../../hooks/useDockerCleanup';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { Pill } from '../../components/ui/Pill';
-import HelpTooltip from '../../components/ui/HelpTooltip';
-import { CardRow, type MetricCard } from '../../components/shell/CardRow';
+import { Button } from '../../components/ui/Button';
+import { ShareBar } from '../../components/ui/ShareBar';
+import { StatusBadge } from '../../components/ui/StatusBadge';
+import { Figure, SummaryCard } from '../../components/ui/SummaryCard';
+import { formatDateHuman } from '../../utils/formatDate';
 import { ApiErrorInfo, buildDockerAccessHints, describeApiError } from '../../utils/apiErrors';
 import { PairingGuide, PairingNotes, useEnginePairing } from './EnginePairingCard';
-import { formatBytes, formatDate, formatDuration, parseDockerSize, relativeTime } from './systemFormat';
+import { formatBytes, formatDuration, parseDockerSize, relativeTime } from './systemFormat';
 
 interface MountInfo {
     type?: string; source?: string; destination?: string; rw?: boolean; mode?: string; propagation?: string; name?: string; driver?: string;
@@ -48,6 +51,8 @@ interface DiskUsage { images: UsageEntry; containers: UsageEntry; volumes: Usage
 interface Toast { id: number; message: string; type: 'success' | 'error' | 'warning' }
 
 const RESTART_DOWNTIME = 'Usually under a minute';
+// AVA's own services first (mock order), then everything else as Docker lists it.
+const SERVICE_ORDER = ['ai_engine', 'admin_ui', 'local_ai_server'];
 
 const mountSourceLabel = (m: MountInfo) => (m.type || '').toLowerCase() === 'volume'
     ? (m.name ? `volume:${m.name}` : (m.source || 'volume'))
@@ -70,12 +75,13 @@ function restartLine(row: OverviewContainer | undefined): string | null {
     return parts.join(' · ');
 }
 
-function Meter({ percent, label }: { percent: number; label: string }) {
-    const tone = percent >= 90 ? 'bg-danger' : 'bg-brand';
-    return <div role="meter" aria-label={label} aria-valuenow={Math.round(percent)} aria-valuemin={0} aria-valuemax={100} className="mt-1 h-1.5 w-20 rounded-full bg-muted">
-        <div className={`h-1.5 rounded-full ${tone}`} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}/>
-    </div>;
+// "22 h", "1 d 20 h", "5 min" — the uptime pill in the Containers card.
+function shortDuration(seconds: number | null): string {
+    const full = formatDuration(seconds);
+    return full.replace(/^(\d+ h) \d+ min$/, '$1');
 }
+
+const checkedAgo = (at: number) => Date.now() - at < 10_000 ? 'just now' : relativeTime(new Date(at).toISOString());
 
 function callsSentence(calls: number | null): string {
     if (calls === null) return 'Calls in progress could not be checked.';
@@ -161,8 +167,8 @@ const DockerPage = () => {
 
     const calls = overview?.calls_in_progress_known ? overview.calls_in_progress : null;
 
-    const usageEntries: [string, UsageEntry | undefined][] = [
-        ['Build cache', diskUsage?.build_cache], ['Images', diskUsage?.images], ['Containers', diskUsage?.containers], ['Volumes', diskUsage?.volumes],
+    const usageEntries: [string, UsageEntry | undefined, boolean][] = [
+        ['Build cache', diskUsage?.build_cache, false], ['Images', diskUsage?.images, true], ['Containers', diskUsage?.containers, true], ['Volumes', diskUsage?.volumes, true],
     ];
     const reclaimableBytes = diskUsage
         ? usageEntries.reduce((sum, [, entry]) => sum + (parseDockerSize(entry?.reclaimable) ?? 0), 0)
@@ -216,11 +222,11 @@ const DockerPage = () => {
         ...listed,
         ...[...live.values()].filter(row => !listed.some(c => c.name === row.name))
             .map(row => ({ id: row.id, name: row.name, image: row.image, status: row.state, state: row.state, mounts: [] })),
-    ];
+    ].map((row, index) => ({ row, rank: SERVICE_ORDER.includes(row.name) ? SERVICE_ORDER.indexOf(row.name) : SERVICE_ORDER.length, index }))
+        .sort((a, b) => a.rank - b.rank || a.index - b.index).map(({ row }) => row);
     const stateOf = (c: ContainerInfo) => live.get(c.name)?.state ?? c.state ?? c.status;
     const running = rows.filter(c => stateOf(c) === 'running').length;
     const removing = rows.filter(c => stateOf(c) === 'removing').length;
-    const restarted = [...live.values()].filter(row => row.restart_count > 0);
     const host = overview?.host ?? null;
 
     const pairingStatus = pairing.state ? { paired: 'Paired', not_paired: 'Not paired', unavailable: 'Unavailable' }[pairing.state.status] : pairing.error ? 'Unknown' : '…';
@@ -234,93 +240,22 @@ const DockerPage = () => {
         ...(host ? [`host disk ${formatBytes(host.disk_free_bytes)} free`, `Host CPU ${Math.round(host.cpu_percent)}%`, `RAM ${Math.round(host.memory_percent)}%`] : []),
     ];
 
-    const cards: MetricCard[] = [
-        {
-            id: 'containers', label: 'Containers', help: 'AVA services Docker is running on this server.',
-            figures: [
-                { value: running, caption: 'Running', help: 'Containers that are up now.' },
-                { value: removing, caption: 'Removing', help: 'Containers Docker is deleting. They disappear when done.' },
-            ],
-            note: restarted.length > 0 ? restarted.map(row => `${row.name} restarted ${row.restart_count}×`).join(' · ') : 'No restarts recorded.',
-        },
-        {
-            id: 'disk', label: 'Docker disk', help: 'Space Docker uses for images, build cache, containers and volumes.',
-            figures: [{ value: reclaimable ?? '—', caption: 'Reclaimable', help: 'Space Docker could free without touching running containers or your data.' }],
-            note: <div className="space-y-2">
-                {diskLoading && !diskUsage && <p>Loading disk usage...</p>}
-                {!diskLoading && !diskUsage && <p>Unable to load Docker disk usage</p>}
-                {diskUsage && <ul className="space-y-0.5">{usageEntries.map(([label, entry]) => <li key={label}>{`${label} ${entry?.size ?? '—'}`}</li>)}</ul>}
-                {diskError && <p role="alert" className="text-destructive">Disk usage refresh failed. Displayed values may be outdated.</p>}
-                {job && <div role="status" className="flex items-center gap-1">
-                    {job.status === 'running'
-                        ? `Cleanup running · ${Math.floor(job.elapsed_seconds)} s elapsed`
-                        : `Last cleanup: ${reclaimed || 'no space'} reclaimed in ${formatDuration(job.elapsed_seconds)}${job.status === 'success' ? '' : ` · ${job.status.replace('_', ' ')}`}`}
-                    <HelpTooltip content="Space freed by the last clean, and how long it took." ariaLabel="Last cleanup help"/>
-                </div>}
-                {job?.error && <p className="text-destructive">{job.error}</p>}
-                {cleanup.notice && <p role="status">{cleanup.notice}</p>}
-                {cleanup.error && <p role="alert" className="text-destructive">{cleanup.error}</p>}
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button type="button" onClick={() => void handlePrune('build_cache')} disabled={pruning}
-                        className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50">
-                        <Trash2 className="h-3.5 w-3.5"/>Clean Build Cache
-                    </button>
-                    <button type="button" onClick={() => void handlePrune('images')} disabled={pruning}
-                        className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50">
-                        <Trash2 className="h-3.5 w-3.5"/>Clean Unused Images
-                    </button>
-                    <button type="button" onClick={() => void fetchDiskUsage()} disabled={diskLoading} aria-label="Refresh disk usage" title="Refresh disk usage"
-                        className="rounded-md p-1 hover:bg-accent disabled:opacity-50">
-                        <RefreshCw className={`h-3.5 w-3.5 ${diskLoading ? 'animate-spin' : ''}`}/>
-                    </button>
-                </div>
-            </div>,
-        },
-        ...(host ? [{
-            id: 'host', label: 'Host', help: 'The whole server AVA runs on, not only Docker.',
-            subLabel: `${host.cpu_count} cores · ${formatBytes(host.memory_total_bytes)} RAM`,
-            figures: [
-                { value: <>{Math.round(host.cpu_percent)}%<Meter percent={host.cpu_percent} label="Host CPU use"/></>, caption: 'Host CPU', help: 'Processor use of the whole server, sampled a few seconds ago.' },
-                { value: <>{Math.round(host.memory_percent)}%<Meter percent={host.memory_percent} label="Host RAM use"/></>, caption: 'Host RAM', help: 'Memory in use on the whole server, out of the total installed.' },
-                { value: <>{Math.round(host.disk_percent)}%<Meter percent={host.disk_percent} label="Host disk use"/></>, caption: 'Host disk', help: "Disk space used on the server's main drive. AVA needs free space for models and updates." },
-            ],
-            note: <div className="space-y-0.5">
-                <p>{`RAM ${formatBytes(host.memory_used_bytes)} of ${formatBytes(host.memory_total_bytes)} · disk ${formatBytes(host.disk_used_bytes)} of ${formatBytes(host.disk_total_bytes)}`}</p>
-                <div className="flex items-center gap-1">{`${formatBytes(host.disk_free_bytes)} free · sampled ${relativeTime(overview!.sampled_at)}`}<HelpTooltip content="How old these host figures are." ariaLabel="Sample age help"/></div>
-            </div>,
-        }] : []),
-        {
-            id: 'pairing', label: 'Engine pairing', help: 'Whether the Admin UI and the engine share a signing key for privileged requests.',
-            figures: [{ value: pairingStatus, caption: 'Status', help: 'Paired means the Admin UI can send signed requests to the engine.' }],
-            note: <div className="space-y-2">
-                {pairing.checkedAt && <p>Last checked {new Date(pairing.checkedAt).toLocaleTimeString()}</p>}
-                <p>Re-pair if the engine was recreated outside the Admin UI.</p>
-                <PairingNotes state={pairing.state} error={pairing.error}/>
-                {(pairing.error || pairing.state?.mounts === 'unsafe') && <button type="button" onClick={pairing.recheck} className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-accent">Check pairing again</button>}
-                <PairingGuide/>
-            </div>,
-        },
-    ];
+    const sampledAgo = overview ? relativeTime(overview.sampled_at) : '';
+    const outlined = 'inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
 
     return (
         <div className="space-y-6">
             <PageHeader
-                title="Docker"
-                description="Containers that run AVA on this server."
+                title="Docker services"
                 readiness={{
                     label: `${running} ${running === 1 ? 'container' : 'containers'} running`,
                     facts,
-                    help: 'Containers, pairing, Docker disk and host figures from the last refresh.',
                     ready: loading ? undefined : !error && removing === 0 && pairing.state?.status === 'paired',
                 }}
-                actions={<div className="flex flex-wrap gap-2">
-                    {pairing.state && pairing.state.mounts !== 'unsafe' && <button type="button" onClick={() => void pairing.repair()} disabled={pairing.busy}
-                        className="inline-flex h-9 items-center rounded-md border border-input bg-background px-4 text-sm font-medium hover:bg-accent disabled:opacity-50">Re-pair engine</button>}
-                    <button type="button" onClick={refresh} disabled={loading}
-                        className="inline-flex h-9 items-center rounded-md border border-input bg-background px-4 text-sm font-medium hover:bg-accent disabled:opacity-50">
-                        <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`}/>Refresh
-                    </button>
-                </div>}
+                actions={<>
+                    {pairing.state && pairing.state.mounts !== 'unsafe' && <Button variant="secondary" size="sm" onClick={() => void pairing.repair()} disabled={pairing.busy}>Re-pair engine</Button>}
+                    <Button variant="secondary" size="sm" onClick={refresh} disabled={loading}>Refresh</Button>
+                </>}
             />
 
             {error && (
@@ -340,10 +275,71 @@ const DockerPage = () => {
             )}
             {overviewError && <p role="status" className="text-sm text-muted-foreground">Live figures unavailable: {overviewError}</p>}
 
-            <CardRow cards={cards}/>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                <SummaryCard title="Containers" meta="System services">
+                    <div className="mt-3 flex gap-6"><Figure value={running} caption="Running"/><Figure value={removing} caption="Removing"/></div>
+                    {live.size > 0 && <div className="mt-3 flex flex-wrap gap-1.5">
+                        {[...live.values()].filter(row => row.state === 'running').map(row => row.restart_count > 0
+                            ? <StatusBadge key={row.name} tone="abandoned">{`${row.name} · restarted ${row.restart_count}×`}</StatusBadge>
+                            : <StatusBadge key={row.name}>{`${row.name} ${shortDuration(row.uptime_seconds)}`}</StatusBadge>)}
+                    </div>}
+                </SummaryCard>
+
+                <SummaryCard title="Docker disk" meta={<span className="inline-flex items-center gap-2">Reclaimable storage
+                    <button type="button" onClick={() => void fetchDiskUsage()} disabled={diskLoading} aria-label="Refresh disk usage"
+                        className="font-medium text-primary hover:underline disabled:opacity-50">Refresh</button></span>}>
+                    <Figure className="mt-3" value={reclaimable ?? '—'} caption="Reclaimable"/>
+                    <div className="mt-3 space-y-0.5 text-xs">
+                        {diskLoading && !diskUsage && <p className="text-muted-foreground">Loading disk usage...</p>}
+                        {!diskLoading && !diskUsage && <p className="text-muted-foreground">Unable to load Docker disk usage</p>}
+                        {diskUsage && usageEntries.map(([label, entry, counted]) => <div key={label} className="flex justify-between gap-2">
+                            <span className="text-muted-foreground">{counted && entry ? `${label} · ${entry.total} total${label === 'Volumes' ? '' : `, ${entry.active} active`}` : label}</span>
+                            <span className="tabular-nums">{entry?.size ?? '—'}</span>
+                        </div>)}
+                        {job && <div role="status" className="flex justify-between gap-2">
+                            {job.status === 'running'
+                                ? <span className="text-muted-foreground">{`Cleanup running · ${Math.floor(job.elapsed_seconds)} s elapsed`}</span>
+                                : <><span className="text-muted-foreground">{`Last cleanup · ${formatDuration(job.elapsed_seconds)}${job.status === 'success' ? '' : ` · ${job.status.replace('_', ' ')}`}`}</span>
+                                    <span className="tabular-nums text-success">{`${reclaimed || 'no space'} reclaimed`}</span></>}
+                        </div>}
+                        {diskError && <p role="alert" className="text-destructive">Disk usage refresh failed. Displayed values may be outdated.</p>}
+                        {job?.error && <p className="text-destructive">{job.error}</p>}
+                        {cleanup.notice && <p role="status">{cleanup.notice}</p>}
+                        {cleanup.error && <p role="alert" className="text-destructive">{cleanup.error}</p>}
+                    </div>
+                    <div className="mt-auto flex flex-wrap gap-2 pt-3">
+                        <button type="button" onClick={() => void handlePrune('build_cache')} disabled={pruning} className={outlined}>Clean build cache</button>
+                        <button type="button" onClick={() => void handlePrune('images')} disabled={pruning} className={outlined}>Clean unused images</button>
+                    </div>
+                </SummaryCard>
+
+                <SummaryCard title="Engine pairing" meta="Admin ↔ engine trust" footnote={<span className="block space-y-2">
+                    <span className="block">Re-pair if the engine was recreated outside the Admin UI.</span>
+                    <span className="block text-foreground"><PairingGuide/></span>
+                </span>}>
+                    <Figure className="mt-3" value={pairingStatus} caption="Status"/>
+                    {pairing.checkedAt && <div className="mt-3 flex flex-wrap gap-1.5"><StatusBadge>{`Checked ${checkedAgo(pairing.checkedAt)}`}</StatusBadge></div>}
+                    <div className="mt-2 space-y-2 text-xs text-muted-foreground">
+                        <PairingNotes state={pairing.state} error={pairing.error}/>
+                        {(pairing.error || pairing.state?.mounts === 'unsafe') && <button type="button" onClick={pairing.recheck} className={outlined}>Check pairing again</button>}
+                    </div>
+                </SummaryCard>
+
+                {host && <SummaryCard title="Host" meta={`This server · ${host.cpu_count} cores · ${formatBytes(host.memory_total_bytes)}`}
+                    footnote={`${formatBytes(host.disk_free_bytes)} free · sampled ${sampledAgo}`}>
+                    <div className="mt-3 space-y-3">
+                        <ShareBar value={host.cpu_percent} label="CPU" valueLabel={`${Math.round(host.cpu_percent)}%`} ariaLabel="Host CPU use"/>
+                        <ShareBar value={host.memory_percent} label={`RAM · ${formatBytes(host.memory_used_bytes)} of ${formatBytes(host.memory_total_bytes)}`} valueLabel={`${Math.round(host.memory_percent)}%`} ariaLabel="Host RAM use"/>
+                        <ShareBar value={host.disk_percent} label={`Disk · ${formatBytes(host.disk_used_bytes)} of ${formatBytes(host.disk_total_bytes)}`} valueLabel={`${Math.round(host.disk_percent)}%`} ariaLabel="Host disk use"/>
+                    </div>
+                </SummaryCard>}
+            </div>
 
             <section aria-labelledby="docker-services" className="space-y-3">
-                <h2 id="docker-services" className="font-semibold">Services</h2>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <h2 id="docker-services" className="font-semibold">Service status</h2>
+                    <p className="text-xs text-muted-foreground">Current state of system containers · CPU and memory from Docker stats · left is host path or volume, right is container path</p>
+                </div>
                 {loading && rows.length === 0 ? (
                     <div className="p-8 text-center text-muted-foreground">Loading container status...</div>
                 ) : rows.length === 0 && !error ? (
@@ -351,15 +347,11 @@ const DockerPage = () => {
                 ) : rows.length > 0 && (
                     <div className="overflow-x-auto rounded-lg border bg-card">
                         <table className="w-full text-sm">
-                            <thead className="border-b text-left text-xs text-muted-foreground">
+                            <thead className="text-left">
                                 <tr>
-                                    <th className="px-4 py-2 font-medium">Container</th>
-                                    <th className="px-4 py-2 font-medium"><span className="inline-flex items-center gap-1">Image built<HelpTooltip content="When this container's image was built." ariaLabel="Image built help"/></span></th>
-                                    <th className="px-4 py-2 font-medium"><span className="inline-flex items-center gap-1">State<HelpTooltip content="Result of the container's own health check. Not shown when it has none." ariaLabel="Health help"/></span></th>
-                                    <th className="px-4 py-2 font-medium"><span className="inline-flex items-center gap-1">Uptime<HelpTooltip content="Time since this container last started." ariaLabel="Uptime help"/></span></th>
-                                    <th className="px-4 py-2 font-medium"><span className="inline-flex items-center gap-1">CPU · memory<HelpTooltip content="What this container uses right now, from Docker." ariaLabel="CPU · memory help"/></span></th>
-                                    <th className="px-4 py-2 font-medium"><span className="inline-flex items-center gap-1">Restarts<HelpTooltip content="How often Docker restarted this container, and why it last stopped." ariaLabel="Restarts help"/></span></th>
-                                    <th className="px-4 py-2 text-right font-medium"><span className="inline-flex items-center gap-1"><span className="sr-only">Actions</span><HelpTooltip content="Restart asks first. Logs opens Logs showing only this container." ariaLabel="Logs help"/></span></th>
+                                    {['Container', 'Mounts', 'State', 'Uptime', 'CPU · memory'].map(header =>
+                                        <th key={header} scope="col" className="border-b px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{header}</th>)}
+                                    <th scope="col" className="border-b px-4 py-2"><span className="sr-only">Actions</span></th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -374,30 +366,27 @@ const DockerPage = () => {
                                     const collapsed = (filtered.length > 0 ? filtered : mounts).slice(0, 2);
                                     const mountsToShow = expanded ? mounts : collapsed;
                                     const restarts = restartLine(row);
+                                    const built = row?.image_created_at ? `built ${relativeTime(row.image_created_at)} · ${formatDateHuman(row.image_created_at.replace(/(\.\d{3})\d+/, '$1'))}` : null;
                                     return <tr key={container.id} className="border-b align-top last:border-0">
                                         <td className="min-w-[16rem] px-4 py-3">
                                             <div className="font-medium">{name}</div>
-                                            <div className="max-w-[18rem] truncate font-mono text-xs text-muted-foreground" title={container.image}>{container.image}</div>
-                                            {mounts.length > 0 && <div className="mt-2 space-y-1">
-                                                {mountsToShow.map((m, idx) => <div key={idx} className="flex min-w-0 items-center gap-2 text-xs" title={`${mountSourceLabel(m)} → ${m.destination || ''}`}>
+                                            <div className="max-w-[24rem] truncate text-xs text-muted-foreground" title={container.image}>
+                                                <span className="font-mono">{container.image}</span>{built && <span>{` · ${built}`}</span>}
+                                            </div>
+                                            {row?.image_older_than_release && <div className="mt-1 text-xs text-brand-text">
+                                                Image is older than the running release · <Link to="/updates" className="underline">rebuild from Updates</Link>
+                                            </div>}
+                                            {restarts && <div className={`mt-1 text-xs ${row?.last_exit?.oom_killed ? 'text-danger' : 'text-brand-text'}`}>{restarts}</div>}
+                                        </td>
+                                        <td className="px-4 py-3 text-xs">
+                                            {mounts.length === 0 ? <span className="text-muted-foreground">—</span> : <div className="space-y-1">
+                                                {mountsToShow.map((m, idx) => <div key={idx} className="flex min-w-0 items-center gap-2" title={`${mountSourceLabel(m)} → ${m.destination || ''}`}>
                                                     <span className="truncate font-mono">{mountSourceLabel(m) || '<unknown>'}</span>
                                                     <span className="text-muted-foreground">→</span>
                                                     <span className="truncate font-mono">{m.destination || ''}</span>
                                                     <span className="text-muted-foreground">{m.rw === false ? 'ro' : 'rw'}</span>
                                                 </div>)}
-                                                {mounts.length > collapsed.length && <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                                                    {!expanded && <span>+{mounts.length - collapsed.length} more</span>}
-                                                    <button type="button" onClick={() => setExpandedMounts(prev => ({ ...prev, [container.id]: !expanded }))} className="text-primary hover:underline">
-                                                        {expanded ? 'Hide mounts' : `Show all (${mounts.length}) mounts`}
-                                                    </button>
-                                                </div>}
-                                            </div>}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <div>{formatDate(row?.image_created_at)}</div>
-                                            {row?.image_older_than_release && <div className="mt-1 flex min-w-[11rem] items-start gap-1 text-xs text-brand-text">
-                                                <span>Image is older than the running release · <Link to="/updates" className="underline">rebuild from Updates</Link></span>
-                                                <HelpTooltip content="This image was built before the running release. Rebuild it from Updates to get the current version." ariaLabel="Image older help"/>
+                                                {!expanded && mounts.length > collapsed.length && <div className="text-muted-foreground">+{mounts.length - collapsed.length} more</div>}
                                             </div>}
                                         </td>
                                         <td className="px-4 py-3">
@@ -412,15 +401,17 @@ const DockerPage = () => {
                                         <td className="whitespace-nowrap px-4 py-3 tabular-nums">
                                             {row?.stats_available ? `${row.cpu_percent ?? 0}% · ${formatBytes(row.memory_bytes)}` : '—'}
                                         </td>
-                                        <td className={`px-4 py-3 text-xs ${row?.last_exit?.oom_killed ? 'text-danger' : 'text-muted-foreground'}`}>{restarts ?? '—'}</td>
                                         <td className="px-4 py-3">
-                                            <div className="flex items-center justify-end gap-1">
-                                                <Link to={`/logs?container=${encodeURIComponent(name)}`} aria-label={`Logs for ${name}`} className="rounded-md px-2 py-1 text-xs font-medium text-primary hover:bg-accent">Logs</Link>
+                                            <div className="flex items-center justify-end gap-1.5">
                                                 <button type="button" onClick={() => void handleRestart(name)} disabled={isRestarting}
-                                                    aria-label={`Restart container ${name}`} title={`Restart container ${name}`}
-                                                    className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
-                                                    <RefreshCw className={`h-4 w-4 ${isRestarting ? 'animate-spin' : ''}`}/>
+                                                    aria-label={`Restart container ${name}`} className={outlined}>
+                                                    <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${isRestarting ? 'animate-spin' : ''}`}/>Restart
                                                 </button>
+                                                <Link to={`/logs?container=${encodeURIComponent(name)}`} aria-label={`Logs for ${name}`} className={outlined}>Logs</Link>
+                                                {mounts.length > collapsed.length && <button type="button" className={outlined}
+                                                    onClick={() => setExpandedMounts(prev => ({ ...prev, [container.id]: !expanded }))}>
+                                                    {expanded ? 'Hide mounts' : 'Show all mounts'}
+                                                </button>}
                                             </div>
                                         </td>
                                     </tr>;
