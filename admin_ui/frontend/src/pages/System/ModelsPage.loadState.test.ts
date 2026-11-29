@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { loadState } from './ModelsPage';
+
+const models = (loaded: boolean, path = '/app/models/x') => ({
+    stt: { path, loaded }, llm: { path, loaded }, tts: { path, loaded },
+});
+
+describe('loadState (three-tier load status)', () => {
+    it('is neutral while the server is being checked', () => {
+        expect(loadState('stt', { serverStatus: 'loading', runtimeMode: null, models: null })).toEqual({ tone: 'neutral', label: 'Checking…' });
+    });
+
+    it('is green Loaded when the server is connected or degraded and the engine is loaded', () => {
+        for (const serverStatus of ['connected', 'degraded'] as const) {
+            expect(loadState('tts', { serverStatus, runtimeMode: 'full', models: models(true) })).toEqual({ tone: 'completed', label: 'Loaded' });
+        }
+    });
+
+    it('is amber Not loaded for an expected gap', () => {
+        const amber = { tone: 'abandoned', label: 'Not loaded' };
+        expect(loadState('stt', { serverStatus: 'degraded', runtimeMode: 'full', models: models(false) })).toEqual(amber);
+        expect(loadState('llm', { serverStatus: 'connected', runtimeMode: 'minimal', models: models(false) })).toEqual(amber);
+        expect(loadState('tts', { serverStatus: 'connected', runtimeMode: 'full', models: models(false, '') })).toEqual(amber);
+        expect(loadState('stt', { serverStatus: 'connected', runtimeMode: 'full', models: null })).toEqual(amber);
+    });
+
+    it('is red for a blocker', () => {
+        expect(loadState('stt', { serverStatus: 'connected', runtimeMode: 'full', models: models(false) })).toEqual({ tone: 'failed', label: 'Not loaded' });
+        // Minimal mode only excuses the LLM.
+        expect(loadState('stt', { serverStatus: 'connected', runtimeMode: 'minimal', models: models(false) })).toEqual({ tone: 'failed', label: 'Not loaded' });
+        expect(loadState('llm', { serverStatus: 'error', runtimeMode: 'full', models: models(true) })).toEqual({ tone: 'failed', label: 'Unreachable' });
+    });
+});

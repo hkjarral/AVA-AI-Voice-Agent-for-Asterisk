@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { type AxiosRequestConfig } from 'axios';
 import type { LiveStatusSnapshot } from '../../hooks/useLiveStatus';
 import ModelsPage from './ModelsPage';
+
+// The status word lives in the Server card; load badges elsewhere may also read Unreachable (D96).
+const serverCard = () => within(screen.getByRole('region', { name: 'Server' }));
 
 vi.mock('axios');
 // The local LLM form on the Runtime tab has its own tests.
@@ -92,7 +95,7 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = snapshot('unreachable', 2);
         view.rerender(page());
         await act(async () => { old.resolve({ data: snapshot('ready', 1) }); });
-        expect(screen.getByText('Unreachable')).toBeInTheDocument();
+        expect(serverCard().getByText('Unreachable')).toBeInTheDocument();
         expect(screen.queryByText('Reachable')).not.toBeInTheDocument();
     });
 
@@ -104,7 +107,7 @@ describe('Models lifecycle ownership', () => {
         live.error = 'Synthetic stream disconnect';
         view.rerender(page());
         await act(async () => {});
-        expect(screen.getByText('Unreachable')).toBeInTheDocument();
+        expect(serverCard().getByText('Unreachable')).toBeInTheDocument();
     });
 
     it('uses a newer HTTP failure even when a ready stream event arrived during the request', async () => {
@@ -115,7 +118,7 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = snapshot('ready', 2);
         view.rerender(page());
         await act(async () => { pending.resolve({ data: snapshot('unreachable', 3) }); });
-        expect(screen.getByText('Unreachable')).toBeInTheDocument();
+        expect(serverCard().getByText('Unreachable')).toBeInTheDocument();
         expect(screen.queryByText('Reachable')).not.toBeInTheDocument();
     });
 
@@ -137,7 +140,7 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = newer;
         view.rerender(page());
         await act(async () => { auxiliary.resolve({ data: {} }); });
-        expect(screen.getByText(expected)).toBeInTheDocument();
+        expect(serverCard().getByText(expected)).toBeInTheDocument();
         expect(screen.queryByText(expected === 'Reachable' ? 'Unreachable' : 'Reachable')).not.toBeInTheDocument();
     });
 
