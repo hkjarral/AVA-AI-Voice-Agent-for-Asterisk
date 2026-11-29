@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import Wizard from './Wizard';
 
 vi.mock('axios');
-vi.mock('sonner',()=>({toast:{success:vi.fn(),warning:vi.fn(),error:vi.fn()}}));
+vi.mock('sonner',()=>({toast:{custom:vi.fn(),success:vi.fn(),warning:vi.fn(),error:vi.fn()}}));
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
 const saved = { provider: 'openai_realtime', openai_key: { set: true }, asterisk_host: '127.0.0.1', asterisk_username: 'test', asterisk_password: { set: true }, asterisk_app: 'custom-app' };
 describe('Fresh setup journey', () => {

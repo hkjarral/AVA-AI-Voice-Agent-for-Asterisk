@@ -5,7 +5,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { useSystemRecovery } from './useSystemRecovery';
 vi.mock('axios');
-vi.mock('sonner',()=>({toast:{warning:vi.fn(),error:vi.fn(),success:vi.fn()}}));
+vi.mock('sonner',()=>({toast:{custom:vi.fn(),warning:vi.fn(),error:vi.fn(),success:vi.fn()}}));
 describe('ARI recovery structured restart result',()=>{
     it.each(['recovered','failed','unavailable'])('does not claim restart or reload credentials after %s',async recovery_status=>{
         vi.clearAllMocks();

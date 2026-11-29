@@ -68,10 +68,10 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
         <h2 className="font-semibold">{title}{user && <span className="ml-2 font-normal text-muted-foreground">{user.username}</span>}</h2>
         <fieldset disabled={busy} className="grid max-w-2xl gap-4 sm:grid-cols-2">
             {editor.mode==='create' && <div  className="flex items-center gap-1"><label>Username<TextInput required minLength={3} maxLength={64} pattern="[A-Za-z][A-Za-z0-9._\x2d]{2,63}" autoComplete="off" className={field}
-                value={name} onChange={event=>setName(event.target.value)}/></label><HelpTooltip ariaLabel="Help for this setting" content="Operator account name used to sign in."/></div>}
+                value={name} onChange={event=>setName(event.target.value)}/></label></div>}
             {editor.mode!=='access' && <div  className="flex items-center gap-1"><label>{editor.mode==='create'?'Password':'New password'}
                 <TextInput required type="password" minLength={10} maxLength={1024} autoComplete="new-password" className={field}
-                    value={password} onChange={event=>setPassword(event.target.value)}/></label><HelpTooltip ariaLabel="Help for this setting" content="Set a password for this operator account."/></div>}
+                    value={password} onChange={event=>setPassword(event.target.value)}/></label></div>}
             {editor.mode!=='password' && <>
                 <div  className="flex items-center gap-1"><label>Role<Select className={field} value={role} onChange={event=>setRole(event.target.value as Role)}>
                     <option value="viewer">Viewer</option><option value="admin">Administrator</option>

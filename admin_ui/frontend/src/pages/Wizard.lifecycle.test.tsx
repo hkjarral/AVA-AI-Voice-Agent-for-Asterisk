@@ -12,7 +12,7 @@ import { saveWizardDraft } from '../utils/wizardDraft';
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
 vi.mock('../components/SetupHandoff', () => ({ default: () => <div>Mock handoff</div> }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 type Reply = { data: unknown };
 const deferred = <T,>() => {
     let resolve!: (value: T) => void;

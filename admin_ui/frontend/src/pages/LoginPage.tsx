@@ -64,7 +64,7 @@ const LoginPage: React.FC = () => {
                 <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
                     <div className="space-y-4">
                         <div className="relative [&>.inline-block]:absolute [&>.inline-block]:right-3 [&>.inline-block]:top-3 [&>.inline-block]:z-10">
-                            <label htmlFor="username" className="sr-only">Username</label><HelpTooltip ariaLabel="Help for this setting" content="Your AVA operator account name."/>
+                            <label htmlFor="username" className="sr-only">Username</label>
                             <div className="relative">
                                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                     <User className="h-5 w-5 text-muted-foreground" />
@@ -82,7 +82,7 @@ const LoginPage: React.FC = () => {
                             </div>
                         </div>
                         <div className="relative [&>.inline-block]:absolute [&>.inline-block]:right-3 [&>.inline-block]:top-3 [&>.inline-block]:z-10">
-                            <label htmlFor="password" className="sr-only">Password</label><HelpTooltip ariaLabel="Help for this setting" content="Password for this operator account."/>
+                            <label htmlFor="password" className="sr-only">Password</label>
                             <div className="relative">
                                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                     <Lock className="h-5 w-5 text-muted-foreground" />

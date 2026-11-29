@@ -72,7 +72,7 @@ export default function ApiTokensCard(){
         {!data&&!error && <p role="status">Loading tokens…</p>}
         {requestId&&data&&<form aria-label="Create API token" className="max-w-xl space-y-3" onSubmit={issue}>
             <fieldset disabled={busy} className="space-y-3"><div  className="flex items-center gap-1"><label className="block">Token name
-                <TextInput required maxLength={128} className={input} value={name} onChange={e=>setName(e.target.value)}/></label><HelpTooltip ariaLabel="Help for this setting" content="A name to help you identify this API token."/></div>
+                <TextInput required maxLength={128} className={input} value={name} onChange={e=>setName(e.target.value)}/></label></div>
                 <fieldset><legend className="font-medium">Read scopes</legend>{data.scopes.map(scope=><div key={scope} className="flex items-center gap-1"><label key={scope} className="mt-2 flex items-center gap-2">
                     <Toggle role="checkbox" checked={scopes.includes(scope)} onChange={e=>setScopes(e.target.checked?[...scopes,scope]:scopes.filter(s=>s!==scope))}/>
                     {scopeLabels[scope]??scope}</label><HelpTooltip ariaLabel="Help for this setting" content="Choose only the permissions this token needs."/></div>)}</fieldset>

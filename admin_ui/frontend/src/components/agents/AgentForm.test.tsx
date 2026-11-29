@@ -12,6 +12,9 @@ import AgentForm, { type Agent } from './AgentForm';
 
 const render = (ui: ReactElement) => testingRender(ui,{wrapper:MemoryRouter});
 vi.mock('axios');
+import { getActivity } from '../ui/notify';
+// Save errors are reported through notify(); toast rendering is mocked here, so read the recorded entry.
+const latestError = () => getActivity().entries[0]?.message ?? '';
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), custom: vi.fn() } }));
 const agent: Agent = {
     slug: 'sales', display_name: 'Sales', provider: 'managed', voice: 'keep-this-voice',
@@ -53,7 +56,7 @@ describe('Agent settings', () => {
         await userEvent.click(screen.getByText('Caller Inactivity Overrides'));
         await userEvent.type(screen.getByLabelText('Transfer message'), 'Please hold.');
         await userEvent.click(screen.getByRole('button', { name: /Save changes/i }));
-        expect(await screen.findByRole('alert')).toHaveTextContent('Choose an available fallback destination within this Agent’s transfer scope');
+        await waitFor(() => expect(latestError()).toContain('Choose an available fallback destination within this Agent’s transfer scope'));
         expect(axios.patch).not.toHaveBeenCalled();
     });
 
@@ -160,7 +163,7 @@ describe('Agent settings', () => {
         render(<AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={saved} />);
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
         await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
-        expect(await screen.findByRole('alert')).toHaveTextContent(data.detail);
+        await waitFor(() => expect(latestError()).toContain(data.detail));
         expect(saved).not.toHaveBeenCalled();
         expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
     });

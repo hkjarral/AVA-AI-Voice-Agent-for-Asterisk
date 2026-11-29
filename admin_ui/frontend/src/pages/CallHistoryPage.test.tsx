@@ -30,7 +30,7 @@ vi.mock('../auth/AuthContext', () => ({
 
 vi.mock('../lib/uiPreferences',()=>({useUiPreferences:()=>({preferences:mocks.preferences,loading:mocks.preferencesLoading,error:'',saving:false,save:mocks.savePreferences,retry:vi.fn()})}));
 vi.mock('axios');
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), error: vi.fn() } }));
 vi.mock('../hooks/useConfirmDialog', () => ({
     useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));

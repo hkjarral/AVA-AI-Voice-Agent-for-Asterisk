@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { EmailTemplateModal } from './EmailTemplateModal';
 
 vi.mock('axios');
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 vi.mock('@monaco-editor/react', () => ({
     default: ({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: { readOnly: boolean } }) => (
         <TextArea aria-label="Template source" value={value} readOnly={options.readOnly} onChange={event => onChange(event.target.value)} />

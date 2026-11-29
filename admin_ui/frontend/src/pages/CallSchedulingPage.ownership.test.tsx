@@ -12,7 +12,7 @@ const preferenceSave = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('../lib/uiPreferences', () => ({ useUiPreferences: () => ({ preferences: {}, loading: false, error: '', saving: false, save: preferenceSave, retry: () => {} }) }));
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
-vi.mock('sonner', () => ({ toast: { success: mocks.success, error: mocks.error, info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: mocks.success, error: mocks.error, info: vi.fn() } }));
 type Reply = { data: unknown };
 const deferred = <T,>() => {
     let resolve!: (value: T) => void;

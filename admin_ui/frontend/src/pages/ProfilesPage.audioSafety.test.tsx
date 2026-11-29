@@ -44,7 +44,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('axios');
 vi.mock('sonner', () => ({
-    toast: {
+    toast: { custom: vi.fn(),
         error: mocks.toastError,
         success: vi.fn(),
         warning: vi.fn(),

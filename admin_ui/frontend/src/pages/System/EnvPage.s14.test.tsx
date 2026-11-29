@@ -9,7 +9,7 @@ import { ConfirmDialogProvider } from '../../hooks/useConfirmDialog';
 
 vi.mock('axios');
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ token: 'synthetic-A', loading: false }) }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
 const plan = [{ service: 'ai_engine', method: 'recreate', endpoint: '/api/system/containers/ai_engine/restart' }];
 const noPending = { checked_at: 'x', pending: false, count: 0, variables: [], containers_to_restart: [], unknown_containers: [] };

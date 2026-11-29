@@ -21,7 +21,7 @@ const state = vi.hoisted(() => ({
     refetch: vi.fn(),
 }));
 vi.mock('axios', () => ({ default: { post: state.post, get: state.get } }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../../hooks/useRestartRequired', () => ({
     useRestartRequired: () => ({ restartRequired: state.restart, refetch: state.refetch }),
 }));

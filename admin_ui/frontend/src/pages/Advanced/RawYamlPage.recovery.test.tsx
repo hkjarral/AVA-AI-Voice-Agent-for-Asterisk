@@ -8,7 +8,8 @@ import { loadConfigYaml } from '../../utils/configCache';
 import RawYamlPage from './RawYamlPage';
 
 vi.mock('axios', () => ({ default: { post: vi.fn() } }));
-vi.mock('sonner', () => ({toast: {success: vi.fn(), error: vi.fn()}}));
+import {getActivity} from '../../components/ui/notify';
+vi.mock('sonner', () => ({toast: { custom: vi.fn(),success: vi.fn(), error: vi.fn()}}));
 vi.mock('@monaco-editor/react', () => ({
     default: ({value, onChange}: {value: string; onChange: (value: string) => void}) =>
         <TextArea aria-label="YAML editor" value={value} onChange={event => onChange(event.target.value)} />,
@@ -82,7 +83,8 @@ it('opens a deliberate override repair, keeps revision on save, and offers reloa
     fireEvent.change(editor, {target: {value: 'logging: {}'}});
     fireEvent.click(saveButton());
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', {content: 'logging: {}', repair_revision: revision}));
-    expect((await screen.findByRole('alert')).textContent).toMatch(/reload/i);
+    // The save error is reported through notify(); toast rendering is mocked here.
+    await waitFor(() => expect(getActivity().entries[0]?.message).toMatch(/reload/i));
     expect((editor as HTMLTextAreaElement).value).toBe('logging: {}');
     fireEvent.click(screen.getByRole('button', {name: /reload/i}));
     await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(valid.content));

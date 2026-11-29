@@ -42,6 +42,11 @@
     "src/pages/Wizard.tsx:98898a5fbb199fdc7be779f6e7c1694a68ce2de429a1c95050a0993fd759fc43": 1,
     "src/pages/Wizard.tsx:52109845c5f590e6ba29e8f525bdf01c2002f1289ce9f02a324a292eae0a0614": 1,
     "src/pages/Wizard.tsx:0d0a1ea4e0805134f2282a89f544ac8fba4bd4e3a5bb4339e529de46a3b27552": 1,
-    "src/pages/Wizard.tsx:fb74cc1ea823f571f2f8ff52976b35f3f6b7b421e5f79cf909e27d6c942eb519": 1
+    "src/pages/Wizard.tsx:fb74cc1ea823f571f2f8ff52976b35f3f6b7b421e5f79cf909e27d6c942eb519": 1,
+    "src/pages/LoginPage.tsx:6ec26df6401f9434288dfbbf572e790a75a8fe748a24d53201f4891872948bc8": 1,
+    "src/pages/LoginPage.tsx:285410404675df9a44a9072d52c0f647cfcdc8493967998f0c20b65329c6b07e": 1,
+    "src/pages/System/ApiTokensCard.tsx:a5a5ddbe4e203b882204f90a63fd7d15b3fb3fcaae14b705b0274a43af10ecc7": 1,
+    "src/pages/System/UsersPage.tsx:8a742ba03a4060cc451e3b885cdf2f8e5e6249a326f78f65df23f90d6402e7b5": 1,
+    "src/pages/System/UsersPage.tsx:be016ad8566d6d7eeba19720fdcbff526285a55e8e68ed302707e74418c8f948": 1
   }
 }
