@@ -136,6 +136,7 @@ class ChannelSession:
         }
         self.channel = None
         self.authority = None
+        self.slack_pins = {}
         self.denied = OrderedDict()
         self.next_cards = OrderedDict()
         self.count = 0
@@ -147,11 +148,16 @@ class ChannelSession:
         if self.name == "telegram":
             self.channel = self.runtime.make_channel(config["token"], self.telegram_connected)
         elif self.name == "slack":
-            installation = SlackInstallation(
-                config["team_id"], config["app_id"], config["bot_user_id"]
-            )
+            # Typed IDs are pins; without all three the adapter derives them from the tokens.
+            self.slack_pins = {
+                key: config[key]
+                for key in ("team_id", "app_id", "bot_user_id")
+                if config.get(key) is not None
+            }
             self.channel = self.runtime.make_slack(
-                installation=installation,
+                installation=(
+                    SlackInstallation(**self.slack_pins) if len(self.slack_pins) == 3 else None
+                ),
                 app_token=config["app_token"],
                 bot_token=config["bot_token"],
                 on_verified=self.slack_connected,
@@ -166,6 +172,8 @@ class ChannelSession:
                 on_qr=self.qr,
             )
         channel = self.channel
+        if self.name in {"telegram", "slack"}:
+            channel.on_group = lambda *change: self.group_changed(channel, *change)
         await channel.start(lambda event: self._handle(channel, event))
 
     async def telegram_connected(self, username, bot_id):
@@ -175,6 +183,8 @@ class ChannelSession:
         await self.connected(facts)
 
     async def slack_connected(self, installation, proactive):
+        if any(getattr(installation, key) != value for key, value in self.slack_pins.items()):
+            raise ConnectionError("slack_identity_mismatch")
         await self.connected(
             {
                 "team_id": installation.team_id,
@@ -225,6 +235,25 @@ class ChannelSession:
         }
 
         self.ensure_worker()
+
+    async def group_changed(self, channel, joined, group_id, title, added_by):
+        authority = self.authority
+        if channel is not self.channel or authority is None:
+            return
+        body = {
+            **self.binding,
+            "installation_binding": authority["installation_binding"],
+            "op": "group_joined" if joined else "group_left",
+            "group_id": group_id,
+        }
+        if joined:
+            body.update(title=title, added_by_external_id=added_by)
+        try:
+            await self.runtime.core.post(CONTROL, body)
+        except Exception:
+            # Best effort: Core may predate these ops, and one lost report must not
+            # hold the channel's native queue. Rejoining the group reports it again.
+            pass
 
     def current(self, authority):
         return (

@@ -30,9 +30,17 @@ The bot uses a dedicated IPv4 bridge on Linux. By default the host-side bridge a
 
 ## Telegram delivery
 
-AVA uses Telegram's long-polling Bot API. No public webhook or inbound port is needed. Create a bot through BotFather and enter its token in the local Admin UI. Keep group privacy mode enabled. In a group Telegram delivers commands addressed to the bot, replies intended for it, and messages sent through it. A general command reaches it when it was the last bot to speak. Bot administrators receive broader group traffic. Core still requires an approved group and a linked person on every request. Send a direct message to redeem a linking code. [Telegram bot privacy FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) and [start links](https://core.telegram.org/bots/features#deep-linking).
+AVA uses Telegram's long-polling Bot API. No public webhook or inbound port is needed. Create a bot through BotFather and enter its token in the local Admin UI. With group privacy mode enabled, Telegram delivers only commands addressed to the bot, replies intended for it, and messages sent through it. To let AVA read every message in a group, send `/setprivacy` to BotFather and choose **Disable**, or make the bot a group administrator. Core decides which groups AVA answers in. Send a direct message to redeem a linking code. [Telegram bot privacy FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) and [start links](https://core.telegram.org/bots/features#deep-linking).
 
 Telegram confirms an update when the bot requests a higher offset. AVA confirms each update before dispatch and answers a button callback before running its action. Buttons carry a short random reference to the original message, action, item, version and hash. Editing the message replaces its buttons. [Telegram Bot API](https://core.telegram.org/bots/api#getupdates).
+
+## Groups
+
+When someone adds the bot to a Telegram group or invites it to a Slack channel, the bot tells Core which group it joined and who added it (`group_joined`). When it leaves or is removed, the bot sends `group_left`. Core activates the group when a linked AVA account added it, and otherwise lists it for an administrator to allow. The bot reports only changes to its own membership and ignores other members joining or leaving.
+
+## Slack delivery
+
+AVA connects through Socket Mode, so no public URL is needed. Create the app from the manifest in the Admin UI and enter the app-level token (`xapp-`) and bot token (`xoxb-`). On each connection the bot reads the workspace and bot user from `auth.test`, the app from `bots.info`, and checks that the Socket Mode connection names the same app. A token pair from two different apps is refused. Team, app and bot user IDs typed in the Admin UI must match. The app needs the scopes `chat:write`, `app_mentions:read`, `im:history`, `users:read`, `channels:read`, `groups:read`, `channels:history` and `groups:history`; `im:write` allows AVA to start a direct message. A message that mentions AVA in a channel is handled once.
 
 
 ## Review a configuration change in chat

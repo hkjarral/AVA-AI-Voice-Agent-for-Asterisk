@@ -261,3 +261,70 @@ async def test_only_whatsapp_customer_message_request_carries_its_native_timesta
         )
     finally:
         await r.close()
+
+
+async def test_group_membership_ops_carry_the_bound_installation():
+    core = Core()
+    b = Builder()
+    core.channels = {"telegram": TELEGRAM, "slack": SLACK}
+    r = Runtime(core, make_channel=b.telegram, make_slack=b.slack, clock=lambda: 100)
+    await r.refresh()
+    try:
+        s, t = b.adapters["slack"], b.adapters["telegram"]
+        await s.on_group(True, "C123", "ops-team", "U222")
+        assert not [p for _, p in core.posts if p.get("op") == "group_joined"]
+        for native in (s, t):
+            await native.connect()
+        await s.on_group(True, "C123", "ops-team", "U222")
+        await t.on_group(True, "-100123", None, None)
+        await t.on_group(False, "-100123", "Ops team", None)
+        ops = [(path, p) for path, p in core.posts if p.get("op") in {"group_joined", "group_left"}]
+        assert ops == [
+            ("/internal/chat/control", {
+                "install_id": "9" * 32, "generation": 7, "channel": "slack", "api_version": 2,
+                "installation_binding": "b" * 32, "op": "group_joined", "group_id": "C123",
+                "title": "ops-team", "added_by_external_id": "U222"}),
+            ("/internal/chat/control", {
+                "install_id": "9" * 32, "generation": 3, "channel": "telegram", "api_version": 2,
+                "installation_binding": "a" * 32, "op": "group_joined", "group_id": "-100123",
+                "title": None, "added_by_external_id": None}),
+            ("/internal/chat/control", {
+                "install_id": "9" * 32, "generation": 3, "channel": "telegram", "api_version": 2,
+                "installation_binding": "a" * 32, "op": "group_left", "group_id": "-100123"}),
+        ]
+    finally:
+        await r.close()
+
+
+@pytest.mark.parametrize("pins", [{}, {"team_id": "T123"}, {"app_id": "A999"}])
+async def test_unpinned_slack_reports_derived_identity_and_refuses_other_pins(pins):
+    from ava_bot.channels.slack import SlackInstallation
+
+    core = Core()
+    b = Builder()
+    config = {k: v for k, v in SLACK.items() if k not in {"team_id", "app_id", "bot_user_id"}}
+    core.channels = {"slack": {**config, **pins}}
+    made = []
+
+    def slack(*, installation, on_verified, **kwargs):
+        made.append(installation)
+        n = b.slack(installation=installation, on_verified=on_verified, **kwargs)
+        n.connect = lambda: on_verified(SlackInstallation("T123", "A123", "U123"), False)
+        return n
+
+    r = Runtime(core, make_channel=b.telegram, make_slack=slack, clock=lambda: 100)
+    await r.refresh()
+    try:
+        assert made == [None]
+        if "app_id" in pins:
+            with pytest.raises(ConnectionError, match="slack_identity_mismatch"):
+                await b.adapters["slack"].connect()
+            assert not [p for _, p in core.posts if p.get("op") == "connected"]
+            return
+        await b.adapters["slack"].connect()
+        connected = [p for _, p in core.posts if p.get("op") == "connected"]
+        assert [(p["team_id"], p["app_id"], p["bot_user_id"]) for p in connected] == [
+            ("T123", "A123", "U123")
+        ]
+    finally:
+        await r.close()
