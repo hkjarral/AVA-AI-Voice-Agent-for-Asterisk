@@ -61,7 +61,7 @@ describe('provider connection results', () => {
             name: 'custom_llm', config: expect.objectContaining({ chat_base_url: editedUrl, api_key: 'not-needed' }),
         }));
         // The result is a click result: a persistent error toast, not a block in the form body.
-        expect(await screen.findByRole('alert')).toHaveTextContent('custom_llm · Models probe failed (HTTP 401) at http://192.168.10.10:9090');
+        expect(await screen.findByRole('alert')).toHaveTextContent(`custom_llm · Models probe failed (HTTP 401) at ${new URL(editedUrl).origin}`);
         expect(within(dialog).queryByText(/HTTP 401/)).not.toBeInTheDocument();
     });
 
