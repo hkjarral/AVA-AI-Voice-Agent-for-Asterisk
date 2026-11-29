@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { useUiPreferences, type DashboardPeriod } from '../../lib/uiPreferences';
 import { focusRing } from './fieldControl';
 
@@ -17,22 +17,24 @@ export function ChipGroup<T extends string>({ label, value, options, onChange, d
 }) {
     const refs = useRef<(HTMLButtonElement | null)[]>([]);
     const selected = options.findIndex(option => option.value === value);
-    const focusable = selected < 0 ? 0 : selected;
+    const [focused, setFocused] = useState<number | null>(null);
+    const focusable = focused ?? (selected < 0 ? 0 : selected);
     function move(event: KeyboardEvent, index: number) {
         const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
         const target = step ? (index + step + options.length) % options.length
             : event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : null;
         if (target === null) return;
         event.preventDefault();
+        // Arrows move focus only; Enter, Space or a click commits (and saves) the choice.
+        setFocused(target);
         refs.current[target]?.focus();
-        onChange(options[target].value);
     }
     return <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-md border p-1">
         {options.map((option, index) => {
             const checked = index === selected;
             return <button key={option.value} ref={node => { refs.current[index] = node; }} type="button" role="radio"
                 aria-checked={checked} tabIndex={index === focusable ? 0 : -1} disabled={disabled}
-                onClick={() => onChange(option.value)} onKeyDown={event => move(event, index)}
+                onClick={() => onChange(option.value)} onBlur={event => { if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setFocused(null); }} onKeyDown={event => move(event, index)}
                 className={`rounded px-2 py-1 text-xs tabular-nums disabled:opacity-50 ${focusRing} ${checked ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
                 {option.label}
             </button>;
