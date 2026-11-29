@@ -176,8 +176,10 @@ class UnifiedTransferTool(Tool):
             preparation_owner = await context.get_session()
             try:
                 try:
-                    await store_pending_deferred_transfer(context, action)
+                    status, _ = await store_pending_deferred_transfer(context, action)
                 except RuntimeError:
+                    return {"status": "failed", "message": "Call no longer admits a transfer."}
+                if status != "armed":
                     return {"status": "failed", "message": "Call no longer admits a transfer."}
                 await self._maybe_start_predial_transfer(context, action)
                 try:
@@ -188,7 +190,9 @@ class UnifiedTransferTool(Tool):
                         or (session.pending_deferred_transfer or {}).get("id") != action["id"]):
                     return {"status": "failed", "message": "Transfer was cancelled or call ownership changed."}
                 action["_preparing"] = False
-                await store_pending_deferred_transfer(context, action, session=session)
+                status, _ = await store_pending_deferred_transfer(context, action, session=session)
+                if status != "armed":
+                    return {"status": "failed", "message": "Transfer was cancelled or call ownership changed."}
                 return build_deferred_transfer_result(
                     action=action,
                     message=f"Transferring you to {description} now.",
