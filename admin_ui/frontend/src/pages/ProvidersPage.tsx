@@ -1219,7 +1219,7 @@ const ProvidersPage: React.FC = () => {
             <div id="provider-list" className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 scroll-mt-4">
              <TextInput type="search" aria-label="Search providers" placeholder="Search providers, models or voices…" value={search} onChange={event=>setSearch(event.target.value)} className="min-w-[16rem] flex-1"/>
              <Select aria-label="Type" value={typeFilter} onChange={event=>setTypeFilter(event.target.value)} className="w-auto"><option value="all">Type · All</option><option value="full">Full agents</option><option value="stt">STT</option><option value="llm">LLM</option><option value="tts">TTS</option></Select>
-             <Select aria-label="Status" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)} className="w-auto"><option value="all">Status · All</option><option value="enabled">Enabled</option><option value="failing">Failing</option><option value="disabled">Disabled</option><option value="attention">Needs attention</option></Select>
+             <span className="inline-flex items-center gap-1"><Select aria-label="Status" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)} className="w-auto"><option value="all">Status · All</option><option value="enabled">Enabled</option><option value="failing">Failing</option><option value="disabled">Disabled</option><option value="attention">Needs attention</option></Select><HelpTooltip ariaLabel="Status filter help" content="Enabled and disabled come from configuration. Failing includes degraded and error health in the last 24 hours."/></span>
              <span className="text-xs text-muted-foreground tabular-nums">{scopedEntries.length} providers · showing {shownEntries.length}</span>
             </div>
             {assistantDocument && <AssistantSettings onClose={()=>setAssistantDocument(null)} onSave={async selection=>{
@@ -1257,7 +1257,7 @@ const ProvidersPage: React.FC = () => {
                                 ) : (
                                     <Server className="w-4 h-4 mr-2" />
                                 )}
-                                Test Connection
+                                Test connection
                             </button>
             );return <ProviderEditor
                 backTo={`/providers?tab=${isFullAgentProvider(config.providers?.[editingProvider||''],editingProvider||'')?'full':'modular'}`} page={providerPage} name={providerLabel(editingProvider||'',providerForm)} pills={<><StatusBadge>{isFullAgentProvider(providerForm,editingProvider||'')?`Full agent · ${providerForm.type||'Provider'}`:(providerForm.type||'Provider')}</StatusBadge>{config.default_provider===editingProvider&&<StatusBadge tone="abandoned">Default</StatusBadge>}</>}
@@ -1287,7 +1287,7 @@ const ProvidersPage: React.FC = () => {
                                 ) : (
                                     <Server className="w-4 h-4 mr-2" />
                                 )}
-                                Test Connection
+                                Test connection
                             </button>
 
                         </div>

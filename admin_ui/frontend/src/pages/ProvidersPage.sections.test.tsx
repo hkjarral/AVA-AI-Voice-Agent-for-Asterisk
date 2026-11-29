@@ -43,7 +43,7 @@ it('filters provider cards by search and shows text actions without glyphs',asyn
  fireEvent.change(search,{target:{value:'nothing-matches'}});
  expect(screen.queryByRole('button',{name:'Settings for voice'})).toBeNull();
  expect(screen.getByText('1 providers · showing 0')).toBeVisible();
- expect(screen.queryAllByRole('button',{name:/help/i})).toHaveLength(0);
+ expect(screen.getAllByRole('button',{name:/help/i}).map(button=>button.getAttribute('aria-label'))).toEqual(['Status filter help']);
 });
 it('keeps one close action, puts Test connection beside Save and drops the suffix sentence on the provider page',async()=>{
  open('/providers/voice');
@@ -52,7 +52,7 @@ it('keeps one close action, puts Test connection beside Save and drops the suffi
  expect(screen.getByRole('button',{name:'Close settings'})).toBeVisible();
  expect(screen.getByRole('link',{name:'Back to Providers'})).toBeVisible();
  const titleRow=document.querySelector('[data-page-title-row]') as HTMLElement;
- expect(within(titleRow).getByRole('button',{name:'Test Connection'})).toBeVisible();
+ expect(within(titleRow).getByRole('button',{name:'Test connection'})).toBeVisible();
  expect(screen.queryByText(/automatically suffixed/)).toBeNull();
  expect(within(titleRow).getByText('Full agent · google_live')).toBeVisible();
 });

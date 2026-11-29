@@ -52,7 +52,7 @@ describe('provider connection results', () => {
         const dialog = await openEditor();
         fireEvent.change(within(dialog).getByDisplayValue(originalUrl), { target: { value: editedUrl } });
         vi.mocked(axios.post).mockResolvedValueOnce({ data: { success: false, message: 'Models probe failed (HTTP 401) at http://192.168.10.10:9090' } });
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Test connection' }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/providers/test', {
             name: 'custom_llm', config: expect.objectContaining({ chat_base_url: editedUrl, api_key: 'not-needed' }),
         }));
@@ -66,19 +66,19 @@ describe('provider connection results', () => {
         const dialog = await openEditor();
         let resolve: (value: any) => void = () => undefined;
         vi.mocked(axios.post).mockReturnValueOnce(new Promise(r => { resolve = r; }));
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Test connection' }));
         fireEvent.change(within(dialog).getByDisplayValue(originalUrl), { target: { value: editedUrl } });
         await act(async () => resolve({ data: { success: true, message: 'Obsolete success' } }));
         expect(within(dialog).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
         expect(screen.queryByText('Obsolete success')).not.toBeInTheDocument();
-        expect(within(dialog).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
+        expect(within(dialog).getByRole('button', { name: 'Test connection' })).toBeEnabled();
     });
 
     it('does not publish a late result after closing the editor', async () => {
         const dialog = await openEditor();
         let resolve: (value: any) => void = () => undefined;
         vi.mocked(axios.post).mockReturnValueOnce(new Promise(r => { resolve = r; }));
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Test connection' }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Close settings' }));
         await act(async () => resolve({ data: { success: true, message: 'Obsolete success' } }));
         expect(screen.queryByText('Obsolete success')).not.toBeInTheDocument();
@@ -88,14 +88,14 @@ describe('provider connection results', () => {
         const dialog = await openEditor();
         let resolve: (value: unknown) => void = () => undefined;
         vi.mocked(axios.post).mockReturnValueOnce(new Promise(r => { resolve = r; }));
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Test connection' }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Close settings' }));
         fireEvent.click(screen.getByRole('button', { name: 'Settings for custom_llm' }));
         const reopened = await screen.findByRole('region', { name: 'Edit Provider: custom_llm' });
         await act(async () => resolve({ data: { success: true, message: 'Obsolete reopened success' } }));
         expect(within(reopened).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
         expect(screen.queryByText('Obsolete reopened success')).not.toBeInTheDocument();
-        expect(within(reopened).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
+        expect(within(reopened).getByRole('button', { name: 'Test connection' })).toBeEnabled();
     });
 
     it('keeps concurrent card requests, loading states and results independent', async () => {
@@ -130,7 +130,7 @@ describe('provider connection results', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Test connection for custom_llm' }));
         fireEvent.click(screen.getByRole('button', { name: 'Settings for other_llm' }));
         const dialog = await screen.findByRole('region', { name: 'Edit Provider: other_llm' });
-        expect(within(dialog).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
+        expect(within(dialog).getByRole('button', { name: 'Test connection' })).toBeEnabled();
         await act(async () => resolve({ data: { success: true, message: 'Card connected independently' } }));
         expect(within(dialog).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
         fireEvent.click(within(dialog).getByRole('button', { name: 'Close settings' }));
@@ -140,7 +140,7 @@ describe('provider connection results', () => {
     it('renders structured backend errors as readable messages', async () => {
         const dialog = await openEditor();
         vi.mocked(axios.post).mockRejectedValueOnce({ response: { data: { detail: { message: 'Blocked metadata destination' } } } });
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Test connection' }));
         expect(await within(dialog).findByRole('status',{name:'Connection test result'})).toHaveTextContent('Blocked metadata destination');
     });
 
