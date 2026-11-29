@@ -64,20 +64,24 @@ const select = (id: string) => fireEvent.click(screen.getByRole('button', { name
 const latestSignal = (id: string) => vi.mocked(axios.get).mock.calls.filter(([url]) => url === `/api/outbound/campaigns/${id}/leads`).slice(-1)[0]?.[1]?.signal;
 const flush = async (work: () => void) => act(async () => { work(); });
 
-describe('stable scheduling header clocks', () => {
-    it.each([[13, '01:11:43 PM'], [11, '11:11:43 AM']])('reserves clock width at hour %s without sharing the title or action rows', async (hour, clock) => {
+describe('scheduling header (mock: title row with actions, one readiness line, tabs)', () => {
+    it.each([[13, '1:11 PM'], [11, '11:11 AM']])('shows server time without seconds at hour %s and keeps the campaign clock in its panel', async (hour, clock) => {
         vi.mocked(Date.now).mockReturnValue(Date.UTC(2026, 10, 12, Number(hour), 11, 43));
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await screen.findByText('Synthetic lead A');
-        const clocks=screen.getByLabelText('Scheduling clocks');
-        const values=within(clocks).getAllByText(String(clock));
-        expect(values).toHaveLength(2);
-        for(const value of values) expect(value).toHaveClass('tabular-nums','min-w-[11ch]','inline-block');
-        const title=screen.getByRole('heading',{name:'Call Scheduling'});
+        const title=screen.getByRole('heading',{level:1,name:'Call scheduling'});
+        const row=title.closest('[data-page-title-row]')!;
         const actions=screen.getByLabelText('Scheduling actions');
-        expect(title.parentElement?.parentElement).not.toContainElement(actions);
-        expect(actions).not.toContainElement(clocks);
-        expect(title.parentElement?.parentElement).not.toContainElement(clocks);
+        expect(row).toContainElement(actions);
+        expect(within(actions).getAllByRole('button').map(button=>button.textContent)).toEqual(['Refresh','New campaign']);
+        const readiness=row.parentElement!.querySelector('[data-readiness]')!;
+        expect(readiness.textContent).toBe(`2 campaigns dialing·Server time ${clock} · UTC·Next dial unavailable`);
+        expect(readiness).toHaveClass('tabular-nums');
+        expect(readiness.textContent).not.toMatch(/:43/);
+        expect(readiness.parentElement!.nextElementSibling).toHaveAttribute('role','tablist');
+        expect(screen.queryByLabelText('Scheduling clocks')).toBeNull();
+        expect(screen.getByLabelText('Campaign clock')).toHaveTextContent(/Now \d\d:\d\d UTC · within window/);
+        expect(screen.queryByRole('button',{name:/help$/})).toBeNull();
     });
 });
 
@@ -160,7 +164,7 @@ describe('query refresh lifecycle', () => {
         const change = (first: boolean) => {
             if (kind === 'search') fireEvent.change(screen.getByLabelText('Search campaign leads'), { target: { value: first ? 'one' : 'two' } });
             else if (kind === 'state') fireEvent.change(screen.getByLabelText('Lead state filter'), { target: { value: first ? 'pending' : 'failed' } });
-            else fireEvent.click(screen.getByRole('button', { name: first ? 'Next' : 'Prev' }));
+            else fireEvent.click(screen.getByRole('button', { name: first ? 'Next page' : 'Previous page' }));
         };
         change(true);
         expect(screen.queryByText('Synthetic lead A')).not.toBeInTheDocument();
@@ -312,20 +316,20 @@ describe('campaign removal and recycle ownership', () => {
     it('closes recycle when its campaign disappears during a poll', async () => {
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await screen.findByText('Synthetic lead A');
-        fireEvent.click(screen.getByRole('button', { name: 'Recycle' }));
-        await screen.findByRole('dialog', { name: 'Recycle Lead' });
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await screen.findByRole('dialog', { name: 'Retry lead' });
         loadCampaigns = async () => ({ data: [campaign('B')] });
         await act(async () => { await poll?.(); });
         await screen.findByText('Synthetic lead B');
-        expect(screen.queryByRole('dialog', { name: 'Recycle Lead' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: 'Retry lead' })).not.toBeInTheDocument();
         expect(axios.post).not.toHaveBeenCalled();
     });
 
     it('allows recycling an owned current lead', async () => {
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await screen.findByText('Synthetic lead A');
-        fireEvent.click(screen.getByRole('button', { name: 'Recycle' }));
-        const dialog = await screen.findByRole('dialog', { name: 'Recycle Lead' });
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Retry lead' });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/outbound/leads/lead-A/recycle', { mode: 'redial' }));
         await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('Lead re-queued for re-dial'));
@@ -341,13 +345,13 @@ describe('campaign removal and recycle ownership', () => {
         mocks.confirm.mockReturnValue(confirmation.promise);
         fireEvent.click(within(screen.getByText('Synthetic lead B').closest('tr')!).getByRole('button', { name: 'Delete' }));
         await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
-        fireEvent.click(screen.getByRole('button', { name: 'Recycle' }));
-        await screen.findByRole('dialog', { name: 'Recycle Lead' });
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await screen.findByRole('dialog', { name: 'Retry lead' });
         const detailReads = vi.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/campaigns/B/')).length;
         loadCampaigns = async () => { throw new Error('Current campaign list unavailable'); };
         fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
         expect(screen.queryByText('Synthetic lead B')).not.toBeInTheDocument();
-        expect(screen.queryByRole('dialog', { name: 'Recycle Lead' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: 'Retry lead' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
         await screen.findByText('Current campaign list unavailable');
         await flush(() => confirmation.resolve(true));
@@ -379,18 +383,18 @@ describe('campaign removal and recycle ownership', () => {
         loadLeads = async (id, config) => rows(id, `${id} page ${config?.params.page}`);
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await screen.findByText('Synthetic lead A page 1');
-        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
         await screen.findByText('Synthetic lead A page 2');
         loadCampaigns = async () => ({ data: [campaign('B')] });
         fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
         await screen.findByText('Synthetic lead B page 1');
-        expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
-        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
         await screen.findByText('Synthetic lead B page 2');
         loadCampaigns = async () => ({ data: [campaign('A')] });
         fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
         await screen.findByText('Synthetic lead A page 1');
-        expect(screen.getByRole('button', { name: 'Prev' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled();
         expect(axios.post).not.toHaveBeenCalled();
     });
 
@@ -439,7 +443,7 @@ describe('voicemail campaign checkbox persistence', () => {
     it('serializes an unchecked new-campaign checkbox as JSON false', async () => {
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await screen.findByText('Synthetic lead A');
-        fireEvent.click(screen.getByRole('button', { name: 'New Campaign' }));
+        fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
         expect(voicemailCheckbox()).toBeChecked();
         fireEvent.click(voicemailCheckbox());
         const dialog = screen.getByRole('dialog', { name: 'Create Campaign' });
@@ -488,11 +492,11 @@ function LocationProbe() { const location = useLocation(); return <output aria-l
 describe('scheduling shell', () => {
     it('synchronizes the VICIdial tab with the URL and preserves other parameters', async () => {
         render(<MemoryRouter initialEntries={['/scheduling?tab=campaigns&keep=yes']}><CallSchedulingPage /><LocationProbe /></MemoryRouter>);
-        const tab = await screen.findByRole('tab', { name: 'VICIdial Remote Agents' });
+        const tab = await screen.findByRole('tab', { name: 'VICIdial remote agents' });
         fireEvent.click(tab);
         expect(screen.getByLabelText('Current scheduling URL')).toHaveTextContent('tab=vicidial');
         expect(screen.getByLabelText('Current scheduling URL')).toHaveTextContent('keep=yes');
-        expect(screen.getByRole('tab', { name: 'VICIdial Remote Agents' })).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByRole('tab', { name: 'VICIdial remote agents' })).toHaveAttribute('aria-selected', 'true');
     });
     it('opens lead details without discarding the selected campaign', async () => {
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
@@ -520,7 +524,7 @@ it('offers Restore for ignored rows and retains the reversible recycle confirmat
     await screen.findByText('Synthetic lead A');
     expect(screen.getByRole('button', { name: 'Ignored' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
-    expect(await screen.findByRole('dialog', { name: 'Recycle Lead' })).toHaveTextContent('Keep attempt history; set lead back to pending.');
+    expect(await screen.findByRole('dialog', { name: 'Retry lead' })).toHaveTextContent('Keep attempt history; set lead back to pending.');
 });
 
 describe('scheduling summary and lead filters', () => {
@@ -528,15 +532,19 @@ describe('scheduling summary and lead filters', () => {
         loadLeads=async()=>({data:{leads:[{...lead('A'),last_call_history_call_id:'synthetic-history-proof'}],total_pages:2}});
         render(<MemoryRouter><CallSchedulingPage/></MemoryRouter>);
         await screen.findByText('Synthetic lead A');
-        for(const name of ['Refresh','New Campaign','Edit','Clone','Archive','Start','Prev','Next'])expect(screen.getByRole('button',{name})).toBeVisible();
+        for(const name of ['Refresh','New campaign','Edit','Clone','Archive','Start','Previous page','Next page'])expect(screen.getByRole('button',{name})).toBeVisible();
         expect(screen.getByRole('tab',{name:'AVA campaigns'})).toBeVisible();
-        expect(screen.getByRole('tab',{name:'VICIdial Remote Agents'})).toBeVisible();
+        expect(screen.getByRole('tab',{name:'VICIdial remote agents'})).toBeVisible();
         expect(screen.getByRole('checkbox',{name:'Show archived'})).toBeVisible();
         expect(screen.getByRole('button',{name:/Fixture campaign A/})).toBeVisible();
         expect(screen.getByRole('textbox',{name:'Search campaign leads'})).toBeVisible();
         expect(screen.getByRole('combobox',{name:'Lead state filter'})).toBeVisible();
         const row=screen.getByText('Synthetic lead A').closest('tr')!;
-        for(const name of ['Details','Recycle','Ignore','Delete'])expect(within(row).getByRole('button',{name})).toBeVisible();
+        for(const name of ['Details','Retry','Ignore'])expect(within(row).getByRole('button',{name})).toBeVisible();
+        // Delete lead and Delete campaign live in their ⋯ menus (mock), confirm kept.
+        fireEvent.click(within(row).getByLabelText('More actions for Synthetic lead A'));
+        expect(within(row).getByRole('button',{name:'Delete'})).toBeVisible();
+        fireEvent.click(screen.getByLabelText('More actions for Fixture campaign A'));
         expect(screen.getAllByRole('button',{name:'Delete'}).find(button=>!button.closest('tr'))).toBeVisible();
         fireEvent.click(within(row).getByRole('button',{name:'Details'}));
         expect(screen.getByRole('button',{name:'Open Call History'})).toBeVisible();
@@ -560,8 +568,8 @@ describe('scheduling summary and lead filters', () => {
         expect(within(attention).queryByText('Retries exhausted')).toBeNull();
         expect(within(attention).queryByText('Not available')).toBeNull();
         for(const caption of ['Consent declined','Dial errors','Unreachable'])expect(within(attention).getByText(caption)).toBeVisible();
-        fireEvent.focus(screen.getByRole('button',{name:'Projected finish help'}));
-        expect(screen.getByRole('tooltip')).toHaveTextContent('When the queue would empty if dialing continues at the last-hour observed pace.');
+        expect(screen.getByRole('region', { name: 'Queue' })).toHaveTextContent('At the current pace the queue empties by');
+        expect(screen.queryByRole('button',{name:/help$/})).toBeNull();
         expect(axios.get).toHaveBeenCalledWith('/api/outbound/summary', expect.objectContaining({ signal: expect.any(AbortSignal) }));
         expect(axios.get).toHaveBeenCalledWith('/api/outbound/campaigns/A/summary', expect.anything());
     });
@@ -653,4 +661,41 @@ it('quotes CSV punctuation and multiline text while exporting spreadsheet formul
         expect(csv).toMatch(/^"Name","Number","State","Agent","Attempts","Last outcome","Last attempt"\r\n/);
         for (const row of cases) expect(csv).toContain(`${row.encoded},"'+synthetic-number","pending","","0","",""`);
     } finally { vi.unstubAllGlobals(); }
+});
+
+describe('scheduling cards and leads match the mock', () => {
+    it('shows Draft only when above zero, accent queue bar, tinted pills and lead rows with display names', async () => {
+        loadCampaigns = async () => ({ data: [{ ...campaign('A'), default_context: 'demo_agent' }, campaign('B')] });
+        const original = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/outbound/meta'
+            ? { data: { agents: [{ slug: 'demo_agent', display_name: 'Appointments' }], iana_timezones: ['UTC'], server_timezone: 'UTC' } }
+            : original(url, config));
+        loadLeads = async () => ({ data: { leads: [{ ...lead('A'), context_override: 'demo_agent', state: 'failed', last_outcome: 'error', attempt_count: 2 }], total: 1, total_pages: 3 } });
+        const view = render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
+        await screen.findByText('Synthetic lead A');
+        const campaigns = screen.getByRole('region', { name: 'Campaigns' });
+        expect(within(campaigns).queryByText('Draft')).toBeNull();
+        for (const caption of ['Dialing', 'Scheduled', 'Paused', 'Completed']) expect(within(campaigns).getByText(caption)).toBeVisible();
+        const queue = screen.getByRole('region', { name: 'Queue' });
+        expect(within(queue).getByRole('img', { name: 'Queue progress' }).querySelector('[data-share-fill]')).toHaveClass('bg-brand-text');
+        expect(within(screen.getByRole('region', { name: 'Outcomes' })).getByRole('button', { name: 'Failed' })).toHaveClass('text-danger');
+        const row = screen.getByText('Synthetic lead A').closest('tr')!;
+        expect(within(row).getByText('Dial error')).toHaveClass('text-brand-text');
+        expect(within(row).getByText('Appointments')).toBeVisible();
+        expect(within(row).getByText('Failed')).toHaveClass('text-danger');
+        expect(within(row).queryByText('error')).toBeNull();
+        expect(within(screen.getByRole('navigation', { name: 'Lead pages' })).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Previous page', 'Page 1', 'Page 2', 'Page 3', 'Next page']);
+        expect(screen.getAllByRole('columnheader')[0]).toHaveClass('uppercase');
+        view.unmount();
+        loadCampaigns = async () => ({ data: [campaign('A'), { ...campaign('B'), status: 'draft' }] });
+        render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
+        await screen.findByText('Synthetic lead A');
+        expect(within(screen.getByRole('region', { name: 'Campaigns' })).getByText('Draft')).toBeVisible();
+    });
+    it('folds Needs attention into the State select', async () => {
+        render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
+        await screen.findByText('Synthetic lead A');
+        fireEvent.change(screen.getByRole('combobox', { name: 'Lead state filter' }), { target: { value: '__attention' } });
+        await waitFor(() => expect(vi.mocked(axios.get).mock.calls.filter(([url]) => url === '/api/outbound/campaigns/A/leads').slice(-1)[0]?.[1]?.params).toMatchObject({ attention: true, state: undefined }));
+    });
 });

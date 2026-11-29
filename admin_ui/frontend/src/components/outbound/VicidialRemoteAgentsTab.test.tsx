@@ -326,6 +326,15 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect(screen.getByRole('button', { name: 'Detect SIP endpoints' })).toBeInTheDocument();
     });
 
+    it('reloads when the page header Refresh bumps the token and carries no intro card', async () => {
+        const view = render(<VicidialRemoteAgentsTab refreshToken={0} />);
+        expect(await screen.findByText('Step 1 · Connect APIs')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'VICIdial Remote Agents' })).toBeNull();
+        const loads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => url === '/api/outbound/vicidial/connections').length;
+        const before = loads();
+        view.rerender(<VicidialRemoteAgentsTab refreshToken={1} />);
+        await waitFor(() => expect(loads()).toBe(before + 1));
+    });
     it('shows independent setup progress and the missing call direction', async () => {
         render(<VicidialRemoteAgentsTab />);
 
@@ -334,7 +343,7 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect(screen.getByText('Step 4 · Verify real calls')).toBeInTheDocument();
         expect(within(screen.getByRole('region', { name: 'Connections' })).getByText('1 of 1')).toBeInTheDocument();
         expect(within(screen.getByRole('region', { name: 'Remote agents' })).getByText('Mappings valid')).toBeInTheDocument();
-        expect(screen.getByText('Dial attempts that never reached AVA are excluded.')).toBeInTheDocument();
+        expect(screen.getByText('Dial attempts that never reached AVA are counted in VICIdial, not here.')).toBeInTheDocument();
         expect(
             screen.getByText('Configuration valid — inbound call test required')
         ).toBeInTheDocument();
@@ -482,7 +491,7 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
             '/history?id=record-1'
         );
 
-        fireEvent.change(screen.getByLabelText('Activity range'), { target: { value: '30d' } });
+        fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Activity range' })).getByRole('radio', { name: '30d' }));
         await waitFor(() =>
             expect(axios.get).toHaveBeenCalledWith('/api/outbound/vicidial/activity', {
                 params: { range: '30d', mapping_id: undefined, limit: 10 },
@@ -511,7 +520,7 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect((await screen.findAllByText('Activity unavailable')).length).toBeGreaterThan(0);
         expect(screen.getByText('VICIdial Lab')).toBeInTheDocument();
         failed = false;
-        fireEvent.change(screen.getByLabelText('Activity range'), { target: { value: '30d' } });
+        fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Activity range' })).getByRole('radio', { name: '30d' }));
         await waitFor(() => expect(screen.queryAllByText('Activity unavailable')).toHaveLength(0));
         expect(screen.getByText('Handled by AVA')).toBeInTheDocument();
     });
@@ -535,8 +544,8 @@ it('keeps a newer VICIdial range summary when an older response arrives late', a
     const result = (range: string, duration: number) => ({ data: { generated_at: '2026-11-28T12:00:00Z', connections: { total: 1, verified: 1, last_verified_at: null }, mappings: { total: 1, valid: 1, logged_in_now: null, logged_in_available: false, extensions_reachable: 1 }, activity: { range, handled: 3, finalized: 2, median_duration_s: duration }, attention: { unconfirmed_or_errors: 1, confirmed_failures: 0, needs_real_call_test: 1 } } });
     vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/outbound/vicidial/summary' ? (config?.params as { range: string }).range === '7d' ? old : result('30d', 90) : original(url, config));
     render(<VicidialRemoteAgentsTab />);
-    await screen.findByLabelText('Activity range');
-    fireEvent.change(screen.getByLabelText('Activity range'), { target: { value: '30d' } });
+    await screen.findByRole('radiogroup', { name: 'Activity range' });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Activity range' })).getByRole('radio', { name: '30d' }));
     await waitFor(() => expect(screen.getByRole('region', { name: 'Activity' })).toHaveTextContent('1m 30s'));
     await act(async () => resolveOld(result('7d', 999)));
     await waitFor(() => expect(screen.getByRole('region', { name: 'Activity' })).toHaveTextContent('1m 30s'));
