@@ -269,6 +269,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Agent imports and other agent reads no longer fail with a missing-table error when they run while the agents store is first being created; the new store reads as empty until it is ready.
 - Saving one Dashboard card period no longer drops the account's other remembered card choices on the server.
 
 - Dashboard response latency help and its visible definition now use the API definition, including historical per-call timing samples.

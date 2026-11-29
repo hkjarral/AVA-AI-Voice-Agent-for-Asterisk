@@ -33,6 +33,18 @@ def _agent_reader(path=None):
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
+        # A store being created by another thread exists before its schema is
+        # committed; until then it has no agents, like a missing file. The check
+        # never waits on a lock: a locked store is left to the caller's policy.
+        db.execute("PRAGMA busy_timeout=0")
+        try:
+            empty = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agents'").fetchone() is None
+        except sqlite3.OperationalError:
+            empty = False
+        db.execute("PRAGMA busy_timeout=5000")  # sqlite3.connect's default wait
+        if empty:
+            yield None
+            return
         yield db
 
 
