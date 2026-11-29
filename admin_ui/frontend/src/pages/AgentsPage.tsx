@@ -1,6 +1,9 @@
 import { ImportAgentModal } from '../components/agents/AgentFileActions';
 import SavedAgentActions from '../components/agents/SavedAgentActions';
 import { Button, Field, Select, TextArea, TextInput } from '@/components/ui';
+import { PeriodChips, useStoredPeriod, type Period } from '../components/ui/PeriodChips';
+import { ShareBar } from '../components/ui/ShareBar';
+import { Figure, SummaryCard } from '../components/ui/SummaryCard';
 import { useQuery } from '../lib/query';
 import { Skeleton } from '../components/ui/Skeleton';
 import { useState } from 'react';
@@ -8,9 +11,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../components/ui/PageHeader';
-import { CardRow } from '../components/shell/CardRow';
 import { TabStrip } from '../components/shell/TabStrip';
-import HelpTooltip from '../components/ui/HelpTooltip';
 import AgentDefaults from './AgentDefaults';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { Plus, Users, AlertCircle, Search, LayoutGrid, List, RefreshCw } from 'lucide-react';
@@ -38,6 +39,42 @@ interface AgentMetrics {
     totals: { calls: number };
 }
 
+interface OverviewAgents {
+    state: string;
+    issues: number | null;
+    issues_state?: string;
+    rows: {
+        slug: string;
+        enabled: boolean;
+        issues: { code: string; detail: string; href: string }[];
+        /** Calls for the requested window (O5); null without calls.read, absent on older builds. */
+        calls?: number | null;
+    }[];
+}
+
+const AGENTS_PERIOD_KEY = 'agents';
+const periodTitle = (period: Period) =>
+    period === 'all' ? 'All time' : period === '24h' ? 'Last 24 hours' : period === '7d' ? 'Last 7 days' : 'Last 30 days';
+const seconds = (ms: number | null | undefined) => (ms == null ? '—' : `${(ms / 1000).toFixed(2)} s`);
+const clockDuration = (value: number | null | undefined) => {
+    if (value == null) return '—';
+    const rounded = Math.round(value);
+    return `${Math.floor(rounded / 60)}m ${String(rounded % 60).padStart(2, '0')}s`;
+};
+// Short labels for the reason codes the overview projection supplies (src: services/dashboard.py `_issues`).
+const ISSUE_LABELS: Record<string, string> = {
+    route_missing: 'No engine selected',
+    route_invalid: 'Route unreadable',
+    credential_missing: 'Missing credential',
+    provider_missing: 'Provider missing',
+    component_missing: 'Provider missing',
+    provider_disabled: 'Provider disabled',
+    component_disabled: 'Provider disabled',
+    provider_invalid: 'Provider invalid',
+    pipeline_missing: 'Pipeline missing',
+    pipeline_disabled: 'Pipeline disabled',
+};
+
 interface MigrationStatus {
     drift: boolean;
     last_default_promotion?: string | null;
@@ -60,7 +97,9 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
     };
     const defaults = params.get('tab') === 'defaults';
     const [engine, setEngine] = useState('all');
-    const [period, setPeriod] = useState('24h');
+    const storedPeriod = useStoredPeriod(AGENTS_PERIOD_KEY);
+    const [chosenPeriod, setPeriod] = useState<Period | null>(null);
+    const period: Period = chosenPeriod ?? storedPeriod.period ?? '24h';
     const metrics = useQuery<AgentMetrics>(
         'agents/metrics/' + period,
         async () => {
@@ -89,12 +128,32 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
     const statsMap: Record<string, AgentMetric> = Object.fromEntries(
         (metrics.error ? [] : (metrics.data?.agents ?? [])).map(row => [row.agent, row])
     );
-    const topAgents = [...(metrics.error ? [] : (metrics.data?.agents ?? []))]
+    // Per-agent calls for the chosen window come from the Overview agent rows (O5); fall back to the
+    // call-summary count when the field is absent (older backend) or null (no calls.read).
+    const windowCalls = useQuery<Record<string, number> | null>(
+        'agents/window-calls/' + period,
+        async () => {
+            const { data } = await axios.get<{ agents?: OverviewAgents }>('/api/home/overview?section=agents&window=' + period);
+            const rows = data?.agents?.rows;
+            if (!Array.isArray(rows) || !rows.some(row => typeof row.calls === 'number')) return null;
+            return Object.fromEntries(rows.map(row => [row.slug, typeof row.calls === 'number' ? row.calls : 0]));
+        },
+        { enabled: !defaults }
+    );
+    const callsMap = windowCalls.error ? null : (windowCalls.data ?? null);
+    const callsFor = (slug: string) => callsMap ? (callsMap[slug] ?? 0) : (statsMap[slug]?.calls ?? 0);
+    const routed = callsMap ? Object.values(callsMap).reduce((sum, n) => sum + n, 0) : (metrics.error ? null : (metrics.data?.totals.calls ?? null));
+    const ranked = (callsMap ? Object.keys(callsMap) : Object.keys(statsMap))
+        .map(slug => ({ slug, calls: callsFor(slug) }))
         .filter(row => row.calls > 0)
-        .sort((a, b) => b.calls - a.calls)
-        .slice(0, 5);
-    const metricText = (value: number | null | undefined, unit: string) =>
-        value == null ? '—' : `${Math.round(value)}${unit}`;
+        .sort((a, b) => b.calls - a.calls);
+    const topAgents = ranked.slice(0, 3);
+    const statsFor = (slug: string): AgentMetric | undefined => {
+        const row = statsMap[slug];
+        if (!row && !callsMap) return undefined;
+        const empty: AgentMetric = { agent: slug, calls: 0, transfers: 0, median_duration_s: null, median_latency_ms: null, measured_calls: 0, issues: 0 };
+        return { ...(row ?? empty), calls: callsFor(slug) };
+    };
     const [layout, setLayout] = useState<'cards' | 'list'>(() => {
         try {
             return localStorage.getItem('agents-layout') === 'list' ? 'list' : 'cards';
@@ -119,18 +178,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
             axios.get<Agent[]>('/api/agents'),
             axios.get<MigrationStatus>('/api/agents-migration/status').catch(() => null),
             axios
-                .get<{
-                    agents: {
-                        state: string;
-                        issues: number | null;
-                        issues_state?: string;
-                        rows: {
-                            slug: string;
-                            enabled: boolean;
-                            issues: { code: string; detail: string; href: string }[];
-                        }[];
-                    };
-                }>('/api/home/overview?section=agents')
+                .get<{ agents: OverviewAgents }>('/api/home/overview?section=agents')
                 .catch(() => null),
             axios.get<{ tools: ToolDef[] }>('/api/tools/catalog').catch(() => null),
         ]);
@@ -162,7 +210,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
             : 'Failed to load agents. Check backend logs and try again.'
         : null;
     const loadAll = async () => {
-        await Promise.all([directory.refetch(), metrics.refetch()]);
+        await Promise.all([directory.refetch(), metrics.refetch(), windowCalls.refetch()]);
     };
 
     const handleCopyDialplan = async (slug: string) => {
@@ -269,7 +317,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
         })
         .sort(
             (a, b) =>
-                (statsMap[b.slug]?.calls ?? 0) - (statsMap[a.slug]?.calls ?? 0) ||
+                callsFor(b.slug) - callsFor(a.slug) ||
                 a.display_name.localeCompare(b.display_name)
         );
 
@@ -300,35 +348,39 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
             )}
 
             <PageHeader
-                eyebrow="Voice workspace"
                 title="Agents"
-                description={`${agents.length} agents · ${enabled} enabled · Default agent: ${defaultName} · ${attentionAvailable ? overview?.issues : '—'} need attention`}
+                readiness={{
+                    label: `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'} · ${enabled} enabled`,
+                    ready: attentionAvailable ? overview?.issues === 0 : undefined,
+                    facts: [`Default agent: ${defaultName}`, `${attentionAvailable ? overview?.issues : '—'} need attention`],
+                }}
                 actions={
                     <div className="flex flex-wrap gap-2">
                         <Button variant="secondary" onClick={() => setImporting(true)}>
                             Import agent file
                         </Button>
-                        <button
-                            type="button"
-                            onClick={loadAll}
-                            aria-label="Refresh agents"
-                            className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-border hover:bg-accent"
-                        >
-                            <RefreshCw className="h-4 w-4" />
-                        </button>
                         {canDescribe && (
                             <Link
                                 to="/agents/new/describe"
-                                className="inline-flex min-h-11 items-center rounded-lg border border-border px-4 text-sm font-medium hover:bg-accent"
+                                className="inline-flex items-center rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm font-medium hover:bg-surface-2"
                             >
                                 Describe an agent
                             </Link>
                         )}
+                        <button
+                            type="button"
+                            onClick={loadAll}
+                            aria-label="Refresh agents"
+                            title="Refresh agents"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border hover:bg-accent"
+                        >
+                            <RefreshCw aria-hidden="true" className="h-4 w-4" />
+                        </button>
                         <Link
                             to="/agents/new"
-                            className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
+                            className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
                         >
-                            <Plus className="h-4 w-4" />
+                            <Plus aria-hidden="true" className="h-4 w-4" />
                             New agent
                         </Link>
                     </div>
@@ -355,239 +407,149 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                             </button>
                         </p>
                     )}
-                    <CardRow
-                        cards={[
-                            {
-                                id: 'agents',
-                                label: 'Agents',
-                                help: 'Issues are counted inside Enabled, not as an additional group.',
-                                figures: [
-                                    {
-                                        value: enabled,
-                                        caption: 'Enabled',
-                                        help: 'Enabled agents, including those with blocking issues.',
-                                    },
-                                    {
-                                        value: attentionAvailable ? overview?.issues : '—',
-                                        caption: 'Issues',
-                                        help: 'Enabled agents with an authoritative blocking configuration issue.',
-                                    },
-                                    {
-                                        value: agents.length - enabled,
-                                        caption: 'Disabled',
-                                        help: 'Agents that are disabled.',
-                                    },
-                                    {
-                                        value: agents.length,
-                                        caption: 'Total',
-                                        help: 'All configured agents.',
-                                    },
-                                ],
-                                note: `Default agent: ${defaultName}`,
-                            },
-                            {
-                                id: 'calls',
-                                label: 'Calls by agent',
-                                help: 'Calls routed to each agent in the selected period.',
-                                figures: [],
-                                content: (
-                                    <div className="mt-3 space-y-3">
-                                    <div className="flex items-center gap-1">
-                                        <Select
-                                            aria-label="Calls by agent period"
-                                            className="min-w-0 flex-1 text-xs"
-                                            value={period}
-                                            onChange={event => setPeriod(event.target.value)}
-                                        >
-                                            <option value="24h">Last 24 hours · UTC</option>
-                                            <option value="7d">7 days · UTC</option>
-                                            <option value="30d">30 days · UTC</option>
-                                            <option value="all">All</option>
-                                        </Select>
-                                        <HelpTooltip content="Time range for the calls and shares on this card." />
-                                    </div>
-
-                                        {topAgents.map(row => {
-                                            const total = metrics.data?.totals.calls ?? 0;
-                                            const share = total ? (row.calls / total) * 100 : 0;
-                                            return (
-                                                <div key={row.agent}>
-                                                    <div className="flex items-center justify-between gap-2 text-xs">
-                                                        <span>
-                                                            {agents.find(
-                                                                agent => agent.slug === row.agent
-                                                            )?.display_name ?? row.agent}
-                                                        </span>
-                                                        <span>
-                                                            {row.calls} calls{' '}
-                                                            <HelpTooltip content="Calls routed to this agent in the selected period." />
-                                                        </span>
-                                                    </div>
-                                                    <div className="mt-1 flex items-center gap-2">
-                                                        <div className="h-2 flex-1 overflow-hidden rounded bg-secondary">
-                                                            <div
-                                                                className="h-full bg-primary"
-                                                                style={{ width: `${share}%` }}
-                                                            />
-                                                        </div>
-                                                        <span className="text-xs">
-                                                            {share.toFixed(0)}%
-                                                        </span>
-                                                        <HelpTooltip content="This agent's share of all calls routed in the period." />
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                        {!topAgents.length && (
-                                            <p className="text-sm text-muted-foreground">
-                                                {metrics.loading
-                                                    ? 'Loading call statistics…'
-                                                    : metrics.error
-                                                      ? 'Call statistics unavailable.'
-                                                      : 'No calls in this period.'}
-                                            </p>
-                                        )}
-                                    </div>
-                                ),
-                            },
-                            {
-                                id: 'quality',
-                                label: 'Quality by agent',
-                                help: 'Typical reply time and call length (medians) for the busiest agents in the selected period.',
-                                figures: [],
-                                content: (
-                                    <div className="mt-3 space-y-3">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                        <SummaryCard title="Agents" meta={`${agents.length.toLocaleString()} configured`}
+                            footnote={<>Default agent <span className="font-medium text-foreground">{defaultName}</span> takes calls without a specific target.<br />Issues are counted inside Enabled.</>}>
+                            <div className="mt-3 grid grid-cols-4 gap-2">
+                                <Figure value={enabled} caption="Enabled" />
+                                <Figure value={<span className={attentionAvailable && (overview?.issues ?? 0) > 0 ? 'text-brand-text' : undefined}>{attentionAvailable ? overview?.issues : '—'}</span>} caption="Issues" />
+                                <Figure value={<span className="text-muted-foreground">{agents.length - enabled}</span>} caption="Disabled" />
+                                <Figure value={agents.length} caption="Total" />
+                            </div>
+                        </SummaryCard>
+                        <SummaryCard title="Calls by agent" meta={periodTitle(period)}>
+                            <Figure className="mt-3" inline size="lg" value={routed == null ? '—' : routed.toLocaleString()} caption="Routed" />
+                            <div className="mt-2 flex items-center justify-between gap-2">
+                                <span className="text-xs text-muted-foreground">Share of calls</span>
+                                <PeriodChips label="Calls by agent period" storageKey={AGENTS_PERIOD_KEY} value={period} onChange={setPeriod} />
+                            </div>
+                            <div className="mt-3 grid gap-2">
+                                {topAgents.map(row => (
+                                    <ShareBar key={row.slug} value={row.calls} max={routed ?? 0}
+                                        label={agents.find(agent => agent.slug === row.slug)?.display_name ?? row.slug}
+                                        valueLabel={`${routed ? Math.round((row.calls / routed) * 100) : 0}%`} />
+                                ))}
+                                {!topAgents.length && (
+                                    <p className="text-xs text-muted-foreground">
+                                        {metrics.loading || windowCalls.loading
+                                            ? 'Loading call statistics…'
+                                            : metrics.error && !callsMap
+                                              ? 'Call statistics unavailable.'
+                                              : 'No calls in this period.'}
+                                    </p>
+                                )}
+                            </div>
+                        </SummaryCard>
+                        <SummaryCard title="Quality by agent" meta={periodTitle(period)} footnote="Same statistics as the Dashboard · top agents by calls">
+                            {topAgents.length ? (
+                                <table className="mt-3 w-full text-xs tabular-nums">
+                                    <caption className="sr-only">Quality by agent</caption>
+                                    <thead>
+                                        <tr className="text-muted-foreground">
+                                            <th scope="col" className="pb-1 text-left font-normal"><span className="sr-only">Agent</span></th>
+                                            <th scope="col" className="pb-1 text-right font-normal">Median latency</th>
+                                            <th scope="col" className="pb-1 pl-3 text-right font-normal">Median duration</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
                                         {topAgents.map(row => (
-                                            <div key={row.agent} className="text-xs">
-                                                <p className="font-medium">
-                                                    {agents.find(agent => agent.slug === row.agent)
-                                                        ?.display_name ?? row.agent}
-                                                </p>
-                                                <div>
-                                                    {metricText(row.median_duration_s, 's')} median
-                                                    duration{' '}
-                                                    <HelpTooltip content="Median call duration in the selected period." />
-                                                </div>
-                                                <div>
-                                                    {metricText(row.median_latency_ms, 'ms')} median
-                                                    latency{' '}
-                                                    <HelpTooltip content="Median measured reply latency in the selected period. An em dash means no measured sample." />
-                                                </div>
-                                            </div>
+                                            <tr key={row.slug}>
+                                                <th scope="row" className="truncate py-1 text-left font-normal">{agents.find(agent => agent.slug === row.slug)?.display_name ?? row.slug}</th>
+                                                <td className="py-1 text-right font-medium">{seconds(statsMap[row.slug]?.median_latency_ms)}</td>
+                                                <td className="py-1 pl-3 text-right font-medium">{clockDuration(statsMap[row.slug]?.median_duration_s)}</td>
+                                            </tr>
                                         ))}
-                                        {!topAgents.length && (
-                                            <p className="text-sm text-muted-foreground">
-                                                {metrics.loading
-                                                    ? 'Loading quality statistics…'
-                                                    : metrics.error
-                                                      ? 'Quality statistics unavailable.'
-                                                      : 'No quality data in this period.'}
-                                            </p>
-                                        )}
-                                    </div>
-                                ),
-                            },
-                            {
-                                id: 'attention',
-                                label: 'Needs attention',
-                                help: 'Enabled agents that would fail a call right now, and why.',
-                                figures: [
-                                    {
-                                        value: attentionAvailable ? overview?.issues : '—',
-                                        caption: 'Agents',
-                                        help: 'Enabled agents with a blocking issue in the overview projection.',
-                                    },
-                                ],
-                                content: (
-                                    <div className="mt-3 space-y-2 text-xs">
-                                        {attentionAvailable ? (
-                                            agents
-                                                .filter(agent => issuesFor(agent.slug).length)
-                                                .slice(0, 5)
-                                                .map(agent => (
-                                                    <p key={agent.slug}>
-                                                        {agent.display_name}:{' '}
-                                                        {issuesFor(agent.slug)
-                                                            .map(issue => issue.detail)
-                                                            .join(' · ')}
-                                                    </p>
-                                                ))
-                                        ) : (
-                                            <p>Agent attention checks are unavailable.</p>
-                                        )}
-                                        <button
-                                            onClick={() => setStatus('attention')}
-                                            className="min-h-11 text-brand-text underline"
-                                        >
-                                            Show these agents →
-                                        </button>
-                                    </div>
-                                ),
-                            },
-                        ]}
-                    />
+                                    </tbody>
+                                </table>
+                            ) : (
+                                <p className="mt-3 text-xs text-muted-foreground">
+                                    {metrics.loading
+                                        ? 'Loading quality statistics…'
+                                        : metrics.error
+                                          ? 'Quality statistics unavailable.'
+                                          : 'No quality data in this period.'}
+                                </p>
+                            )}
+                        </SummaryCard>
+                        <SummaryCard title="Needs attention" meta="Now">
+                            {attentionAvailable ? (() => {
+                                const counts = new Map<string, number>();
+                                for (const agent of agents) {
+                                    const labels = new Set(issuesFor(agent.slug).map(issue => ISSUE_LABELS[issue.code] ?? issue.detail));
+                                    for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+                                }
+                                const reasons = [...counts].sort((a, b) => b[1] - a[1]);
+                                const issues = overview?.issues ?? 0;
+                                return <>
+                                    <Figure className="mt-3" inline size="lg" value={<span className={issues > 0 ? 'text-brand-text' : undefined}>{issues}</span>} caption={issues === 1 ? 'Agent' : 'Agents'} />
+                                    {reasons.length > 0 && <div className="mt-3 grid grid-cols-3 gap-2">
+                                        {reasons.slice(0, 3).map(([label, count]) => <Figure key={label} size="sm" value={count} caption={label} />)}
+                                    </div>}
+                                    {reasons.slice(3).map(([label, count]) => <p key={label} className="mt-1 text-xs text-muted-foreground tabular-nums">{count} · {label}</p>)}
+                                </>;
+                            })() : <p className="mt-3 text-xs text-muted-foreground">Agent attention checks are unavailable.</p>}
+                            <p className="mt-auto pt-3 text-xs text-muted-foreground">Enabled agents that cannot take a call right now.</p>
+                            <button type="button" onClick={() => setStatus('attention')} className="mt-1 self-start text-left text-xs text-brand-text hover:underline">
+                                Show these agents →
+                            </button>
+                        </SummaryCard>
+                    </div>
 
                     <section aria-label="Manage agents" className="space-y-4">
-                        <div role="group" aria-label="Agent filters and view" className="flex flex-wrap items-center gap-3 lg:flex-nowrap">
-                            <div className="relative min-w-0 flex-1 basis-64 lg:basis-auto">
-                                <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
+                        <div role="group" aria-label="Agent filters and view" className="flex min-w-0 items-center gap-2 rounded-xl border bg-card p-3">
+                            <div className="relative min-w-0 flex-1">
+                                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                                 <TextInput
                                     aria-label="Search agents"
                                     value={query}
                                     onChange={event => setQuery(event.target.value)}
                                     placeholder="Search agents, voices or tools…"
-                                    className="h-11 bg-card pl-10 pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    className="h-9 py-1.5 pl-9"
                                 />
                             </div>
-                            <HelpTooltip content="Search agent names, voices, engines and configured tools." />
                             <Select
                                 aria-label="Filter by status"
                                 value={status}
                                 onChange={event => setStatus(event.target.value)}
-                                className="h-11 bg-card focus-visible:ring-2 focus-visible:ring-ring lg:w-44 lg:shrink-0"
+                                className="h-9 w-auto py-1.5"
                             >
-                                <option value="all">All statuses</option>
+                                <option value="all">Status · All</option>
                                 <option value="enabled">Enabled</option>
                                 <option value="attention">Needs attention</option>
                                 <option value="disabled">Disabled</option>
                             </Select>
-                            <HelpTooltip content="Show all agents, enabled agents, agents needing attention or disabled agents." />
                             <Select
                                 aria-label="Filter by engine"
                                 value={engine}
                                 onChange={event => setEngine(event.target.value)}
-                                className="h-11 max-w-full bg-card focus-visible:ring-2 focus-visible:ring-ring lg:w-52 lg:shrink-0"
+                                className="h-9 w-auto max-w-56 py-1.5"
                             >
-                                <option value="all">All engines</option>
+                                <option value="all">Engine · All</option>
                                 {engines.map(value => (
                                     <option key={value}>{value}</option>
                                 ))}
                             </Select>
-                            <HelpTooltip content="Show agents that use this engine, or agents with no engine selected." />
-                            <div
-                                className="flex shrink-0 rounded-lg border border-border bg-card p-1"
-                                role="group"
-                                aria-label="Agent view"
-                            >
+                            <div className="flex shrink-0 rounded-lg border border-border p-0.5" role="group" aria-label="Agent view">
                                 <button
+                                    type="button"
                                     aria-label="Cards view"
                                     aria-pressed={layout === 'cards'}
                                     onClick={() => changeLayout('cards')}
-                                    className={`inline-flex h-11 w-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring ${layout === 'cards' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}
+                                    className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs ${layout === 'cards' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}
                                 >
-                                    <LayoutGrid className="h-4 w-4" />
+                                    <LayoutGrid aria-hidden="true" className="h-3.5 w-3.5" />Cards
                                 </button>
                                 <button
+                                    type="button"
                                     aria-label="List view"
                                     aria-pressed={layout === 'list'}
                                     onClick={() => changeLayout('list')}
-                                    className={`inline-flex h-11 w-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring ${layout === 'list' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}
+                                    className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs ${layout === 'list' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}
                                 >
-                                    <List className="h-4 w-4" />
+                                    <List aria-hidden="true" className="h-3.5 w-3.5" />List
                                 </button>
                             </div>
-                            <HelpTooltip content="Switch between agent cards and a compact table." />
-                            <p aria-live="polite" className="shrink-0 whitespace-nowrap text-sm text-muted-foreground">
+                            <p aria-live="polite" className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
                                 {visibleAgents.length} of {agents.length} agents
                             </p>
                         </div>
@@ -597,7 +559,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                                     <AgentOverview
                                         key={agent.slug}
                                         agent={agent}
-                                        stats={statsMap[agent.slug]}
+                                        stats={statsFor(agent.slug)}
                                         tools={configuredTools(agent, catalog)}
                                         issues={issuesFor(agent.slug)}
                                         catalogAvailable={catalogAvailable}
@@ -634,7 +596,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
                                             <AgentOverview
                                                 key={agent.slug}
                                                 agent={agent}
-                                                stats={statsMap[agent.slug]}
+                                                stats={statsFor(agent.slug)}
                                                 tools={configuredTools(agent, catalog)}
                                                 issues={issuesFor(agent.slug)}
                                                 catalogAvailable={catalogAvailable}
@@ -696,7 +658,7 @@ const AgentsPage = ({ canDescribe = false }: { canDescribe?: boolean }) => {
 
                     <footer className="flex flex-wrap justify-between gap-3 text-sm text-muted-foreground">
                         <span>
-                            Showing {visibleAgents.length} of {agents.length} · sorted by calls ·{' '}
+                            Showing {visibleAgents.length} of {agents.length} agents · sorted by calls ·{' '}
                             <button
                                 onClick={() => {
                                     setQuery('');

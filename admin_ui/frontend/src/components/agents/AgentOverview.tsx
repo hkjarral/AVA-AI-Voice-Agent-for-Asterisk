@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom';
-import { Copy, Star, Trash2, ArrowUpRight } from 'lucide-react';
+import { Copy, Star, Trash2 } from 'lucide-react';
 import type { Agent } from './AgentForm';
 import { AgentAvatar } from './AgentAvatar';
-import HelpTooltip from '../ui/HelpTooltip';
+import { StatusBadge } from '../ui/StatusBadge';
+import { Figure } from '../ui/SummaryCard';
 import {ExportAgentButton} from './AgentFileActions';
 import { agentEngine, toolLabel } from './agentSummary';
 
@@ -13,10 +14,12 @@ export interface AgentStat {
     median_duration_s: number | null;
     median_latency_ms: number | null;
 }
-const duration = (seconds: number) => {
+const duration = (seconds: number | null) => {
+    if (seconds == null) return '—';
     const rounded = Math.round(seconds);
-    return rounded < 60 ? `${rounded}s` : `${Math.floor(rounded / 60)}m ${rounded % 60}s`;
+    return `${Math.floor(rounded / 60)}m ${String(rounded % 60).padStart(2, '0')}s`;
 };
+const latency = (ms: number | null) => (ms == null ? '—' : `${(ms / 1000).toFixed(2)} s`);
 type Issue = { code: string; detail: string; href: string };
 export default function AgentOverview({
     agent,
@@ -45,55 +48,47 @@ export default function AgentOverview({
     const noEngine = agentEngine(agent) === 'No engine selected';
     const iconButton =
         'inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+    const status = (
+        <span className="flex flex-wrap items-center gap-2 text-xs">
+            <StatusBadge tone={agent.is_active === 1 ? 'completed' : 'neutral'}>{agent.is_active === 1 ? 'Enabled' : 'Disabled'}</StatusBadge>
+            <span className={`break-words ${noEngine ? 'text-brand-text' : 'text-muted-foreground'}`}>{agentEngine(agent)}</span>
+        </span>
+    );
+    const details = [agent.role_label, agent.extension && `Extension ${agent.extension}`, agent.voice && `Voice: ${agent.voice}`].filter(Boolean).join(' · ');
     const identity = (
-        <div className="min-w-0 space-y-2">
+        <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
                 <Link to={href} className="break-words font-semibold hover:underline">
                     {agent.display_name}
                 </Link>
-                {agent.is_default === 1 && (
-                    <span className="rounded-md bg-primary/10 px-2 py-1 text-xs text-primary">
-                        Default
-                    </span>
-                )}
+                {agent.is_default === 1 && <StatusBadge>Default</StatusBadge>}
             </div>
-            <span className="inline-flex rounded-full bg-secondary px-2 py-1 text-xs text-muted-foreground">
-                {agent.is_active === 1 ? 'Enabled' : 'Disabled'}
-            </span>
-            {agent.role_label && (
-                <p className="text-sm text-muted-foreground">{agent.role_label}</p>
-            )}
-            <p
-                className={`break-words text-sm ${noEngine ? 'text-danger' : 'text-muted-foreground'}`}
-            >
-                {agentEngine(agent)}
-            </p>
-            {agent.extension && (
-                <p className="text-xs text-muted-foreground">Extension {agent.extension}</p>
-            )}
-            {agent.voice && <p className="text-xs text-muted-foreground">Voice: {agent.voice}</p>}
-            <p className="text-xs text-muted-foreground">
-                {agent.is_operator_managed ? 'Managed in Admin UI' : 'Imported from YAML'}
-            </p>
+            {status}
+            {details && <p className="text-xs text-muted-foreground">{details}</p>}
         </div>
     );
+    const source = (
+        <span className="text-xs text-muted-foreground">
+            {agent.is_operator_managed ? 'Managed in Admin UI' : 'Imported from YAML'}
+        </span>
+    );
     const problem = issues.length > 0 && (
-        <div className="text-sm text-danger">
+        <p className="text-xs text-brand-text">
             {issues.some(issue => issue.code === 'route_missing')
                 ? 'No engine selected'
                 : issues.map(issue => issue.detail).join(' · ')}{' '}
             · calls to this agent fail ·{' '}
-            <Link to={href} className="underline">
+            <Link to={href} className="font-medium underline">
                 Fix in settings →
             </Link>
-            <HelpTooltip content={issues.map(issue => issue.detail).join(' ')} />
-        </div>
+        </p>
     );
     const toolChips = (
         <div>
+            <p className="mb-1 text-xs text-muted-foreground">Tools</p>
             <Link
                 to={`${href}?section=tools`}
-                className="inline-flex min-h-11 flex-wrap items-center gap-1.5 text-xs"
+                className="inline-flex flex-wrap items-center gap-1.5 text-xs"
             >
                 <span className="sr-only">Configured tools: </span>
                 {tools.slice(0, 2).map(tool => (
@@ -114,31 +109,21 @@ export default function AgentOverview({
                         {catalogAvailable ? 'No tools configured' : 'Review tools'}
                     </span>
                 )}
-                <ArrowUpRight className="h-3 w-3" />
             </Link>
             {!catalogAvailable && (
                 <p className="text-xs text-muted-foreground">Global tool summary unavailable</p>
             )}
         </div>
     );
-    const metrics = stats ? (
-        <div className="space-y-1 text-xs text-muted-foreground">
-            <div>
-                <span className="font-medium text-foreground">{stats.calls}</span> calls{' '}
-                <HelpTooltip content="Calls routed to this agent in the selected period." /> ·{' '}
-                {stats.transfers} transfers{' '}
-                <HelpTooltip content="Calls with a transferred outcome in the selected period." />
-            </div>
-            <div>
-                {stats.median_duration_s == null ? '—' : duration(stats.median_duration_s)} median
-                duration{' '}
-                <HelpTooltip content="Median length of calls routed to this agent in the selected period." />
-            </div>
-            <div>
-                {stats.median_latency_ms == null ? '—' : `${Math.round(stats.median_latency_ms)}ms`}{' '}
-                median latency{' '}
-                <HelpTooltip content="Median measured reply latency in the selected period. An em dash means no measured sample." />
-            </div>
+    const figures = stats ? ([
+        [stats.calls.toLocaleString(), 'Calls'],
+        [stats.transfers.toLocaleString(), 'Transfers'],
+        [duration(stats.median_duration_s), 'Median duration'],
+        [latency(stats.median_latency_ms), 'Median latency'],
+    ] as const) : null;
+    const metrics = figures ? (
+        <div aria-label={`${agent.display_name} call statistics`} className="grid grid-cols-4 gap-2">
+            {figures.map(([value, caption]) => <Figure key={caption} size="sm" value={value} caption={caption} />)}
         </div>
     ) : (
         <span className="text-sm text-muted-foreground">Statistics unavailable</span>
@@ -149,14 +134,14 @@ export default function AgentOverview({
             <Link
                 to={href}
                 aria-label={`Edit ${agent.display_name}`}
-                className="inline-flex min-h-11 items-center rounded-lg border border-border px-4 text-sm font-medium hover:bg-accent"
+                className="inline-flex h-9 items-center rounded-lg border border-border px-3 text-sm font-medium hover:bg-accent"
             >
                 Edit
             </Link>
             <details className="relative">
                 <summary
                     aria-label={`More actions for ${agent.display_name}`}
-                    className="flex h-11 cursor-pointer items-center rounded-lg border border-border px-3"
+                    className="flex h-9 cursor-pointer list-none items-center rounded-lg border border-border px-3"
                 >
                     ⋯
                 </summary>
@@ -197,8 +182,8 @@ export default function AgentOverview({
             <tr aria-label={agent.display_name} className="border-t border-border align-top">
                 <td className="p-4">
                     <div className="flex gap-3">
-                        <AgentAvatar appearance={agent} size="small" />
-                        {identity}
+                        <AgentAvatar appearance={agent} size="tiny" />
+                        <div className="min-w-0 space-y-1.5">{identity}{source}</div>
                     </div>
                     {problem}
                 </td>
@@ -210,16 +195,19 @@ export default function AgentOverview({
     return (
         <article
             aria-label={agent.display_name}
-            className="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm"
+            className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-card p-4"
         >
-            <div className="flex justify-between gap-4">
+            <div className="flex items-start gap-3">
+                <AgentAvatar appearance={agent} size="tiny" />
                 {identity}
-                <AgentAvatar appearance={agent} />
             </div>
             {problem}
             {toolChips}
-            <div className="mt-auto border-t border-border pt-4">{metrics}</div>
-            <div className="border-t border-border pt-3">{controls}</div>
+            <div className="mt-auto border-t border-border pt-3">{metrics}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                {source}
+                {controls}
+            </div>
         </article>
     );
 }

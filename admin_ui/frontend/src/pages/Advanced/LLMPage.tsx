@@ -1,5 +1,4 @@
 import { Link } from 'react-router-dom';
-import HelpTooltip from '../../components/ui/HelpTooltip';
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { InheritedField, SetPerAgentNotice, omitUnusedText, useTextOwnership } from '@/components/config/SetPerAgentNotice';
 import { envString, envStrings, isSecretMarker, type EnvValue } from '../../utils/envValue';
@@ -266,17 +265,17 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
                 </div>
             )}
 
-            <PageHeader eyebrow={scope === 'local' ? undefined : 'Settings'} title={scope === 'defaults' ? 'Agent defaults' : scope === 'runtime' ? 'Runtime defaults' : scope === 'local' ? 'Local LLM' : 'LLM Defaults'}
-                description={scope === 'defaults' ? 'Fallback greeting and instructions for agents and routes without their own text.' : scope === 'local' ? 'Prompting and tool calling for the local language model. The local AI server reads them after a restart.' : 'Set default parameters for Large Language Model interactions.'}
-                actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult} applyHint={scope === 'defaults' ? 'Applies to new calls' : undefined}
+            <PageHeader eyebrow={scope === 'local' || scope === 'defaults' ? undefined : 'Settings'} title={scope === 'defaults' ? 'Agent defaults' : scope === 'runtime' ? 'Runtime defaults' : scope === 'local' ? 'Local LLM' : 'LLM Defaults'}
+                description={scope === 'defaults' ? 'Fallbacks used when an agent leaves a field empty. Every agent can set its own greeting and prompt. Moved here from LLM Defaults.' : scope === 'local' ? 'Prompting and tool calling for the local language model. The local AI server reads them after a restart.' : 'Set default parameters for Large Language Model interactions.'}
+                actions={scope !== 'defaults' && <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
                     onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>}/>
             <fieldset className="min-w-0 space-y-6" disabled={form.saving}>
             {scope === 'runtime' && <p className="text-sm text-muted-foreground"><Link to="/agents?tab=defaults" className="text-brand-text underline">Greeting and prompt fallbacks moved to Agents → Defaults →</Link></p>}
-            {showDefaults && <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
+            {showDefaults && <DefaultsSection plain={scope === 'defaults'}>
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
-                        <SetPerAgentNotice prefix="llm" existing report={scope === 'defaults' ? undefined : report}>
+                        <SetPerAgentNotice prefix="llm" existing report={scope === 'defaults' ? undefined : report} intro={scope !== 'defaults'}>
                         <FallbackTextField always={scope === 'defaults'} name="initial_greeting"><FormInput
                             label={scope === 'defaults' ? 'Initial greeting (fallback)' : 'Initial Greeting'}
                             value={llmConfig.initial_greeting || ''}
@@ -284,7 +283,7 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
                             placeholder="Hello, how can I help you today?"
                             tooltip="The first message spoken by the AI when the call starts."
                         /></FallbackTextField>
-                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? <>Used by {report.usage['llm.initial_greeting']?.length ?? 0} of {agentCount ?? '—'} agents that have no greeting of their own. {(report.usage['llm.initial_greeting'] || []).map((agent,index)=><span key={agent.slug}>{index > 0 && ', '}<Link className="text-brand-text underline" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit?section=conversation'}>{agent.display_name}</Link></span>)}</> : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own greeting speak this one."/></div>}
+                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? <>Used by {report.usage['llm.initial_greeting']?.length ?? 0} of {agentCount ?? '—'} agents that have no greeting of their own. {(report.usage['llm.initial_greeting'] || []).map((agent,index)=><span key={agent.slug}>{index > 0 && ', '}<Link className="text-brand-text underline" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit?section=conversation'}>{agent.display_name}</Link></span>)}</> : 'Agent usage is unavailable.'}</p></div>}
                         <FallbackTextField always={scope === 'defaults'} name="prompt"><div className="space-y-2">
                             <Field label={scope === 'defaults' ? 'System prompt (fallback)' : 'System Prompt'} help={
                                         <>
@@ -302,15 +301,19 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
                                 placeholder="You are a helpful AI assistant..."
                             />
                             </Field>
-                            <p className="text-xs text-muted-foreground">
+                            {scope !== 'defaults' && <p className="text-xs text-muted-foreground">
                                 The core personality and instructions for the AI.
-                            </p>
+                            </p>}
                         </div></FallbackTextField>
-                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? <>Used by {report.usage['llm.prompt']?.length ?? 0} of {agentCount ?? '—'} agents that have no prompt of their own. {(report.usage['llm.prompt'] || []).map((agent,index)=><span key={agent.slug}>{index > 0 && ', '}<Link className="text-brand-text underline" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit?section=conversation'}>{agent.display_name}</Link></span>)}</> : 'Agent usage is unavailable.'}</p><HelpTooltip content="Agents without their own prompt use this one."/></div>}
+                        {scope === 'defaults' && <div className="flex gap-1 text-xs text-muted-foreground"><p>{report ? <>Used by {report.usage['llm.prompt']?.length ?? 0} of {agentCount ?? '—'} agents that have no prompt of their own. {(report.usage['llm.prompt'] || []).map((agent,index)=><span key={agent.slug}>{index > 0 && ', '}<Link className="text-brand-text underline" to={'/agents/'+encodeURIComponent(agent.slug)+'/edit?section=conversation'}>{agent.display_name}</Link></span>)}</> : 'Agent usage is unavailable.'}</p></div>}
                         </SetPerAgentNotice>
                     </div>
                 </ConfigCard>
-            </ConfigSection>}
+                {scope === 'defaults' && <div className="flex justify-end">
+                    <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult} applyHint="Applies to new calls"
+                        onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>
+                </div>}
+            </DefaultsSection>}
 
             {showLocal && <>
             <ConfigSection title="Local LLM Prompting" description="Chat template and voice preamble for the local LLM (llama-cpp). Requires local_ai_server restart.">
@@ -463,5 +466,11 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
         </div>
     );
 };
+
+// Agents → Defaults shows the fallback fields without the extra section heading (mock).
+function DefaultsSection({ plain, children }: { plain: boolean; children: ReactNode }) {
+    return plain ? <div className="space-y-4">{children}</div>
+        : <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">{children}</ConfigSection>;
+}
 
 export default LLMPage;

@@ -45,13 +45,14 @@ export function useTextOwnership(enabled = true) {
 type Scope = {prefix: string; existing: boolean; report?: Ownership; providerDisabled?:boolean};
 const TextScope = createContext<Scope | null>(null);
 
-export function SetPerAgentNotice({prefix, existing, report, providerDisabled, children}: Scope & {children?:ReactNode}) {
+/** `intro={false}` drops the "set per agent" sentence where the page already is the agent fallback (Agents → Defaults). */
+export function SetPerAgentNotice({prefix, existing, report, providerDisabled, intro = true, children}: Scope & {intro?: boolean; children?:ReactNode}) {
     const unused = existing && report && !report.unmanaged_routes
         ? report.deprecations.filter(key => key.startsWith(prefix + '.') && !key.slice(prefix.length+1).includes('.') && !report.usage[key]?.length)
         : [];
     return <TextScope.Provider value={{prefix, existing, report, providerDisabled}}>
         <div className="space-y-1 text-sm text-muted-foreground">
-            <p>Greeting and prompt are set per agent. <Link className="text-brand-text underline" to="/agents">Manage agents</Link></p>
+            {intro && <p>Greeting and prompt are set per agent. <Link className="text-brand-text underline" to="/agents">Manage agents</Link></p>}
             {unused.map(key => <p key={key}>A value for <code>{key}</code> is still in your configuration file and is no longer used.</p>)}
         </div>
         {children}

@@ -7,6 +7,7 @@ import axios from 'axios';
 import AgentsPage from './AgentsPage';
 import AgentEditorPage from './AgentEditorPage';
 import {ConfirmDialogProvider} from '../hooks/useConfirmDialog';
+vi.mock('../lib/uiPreferences', () => ({ useUiPreferences: () => ({ preferences: {}, loading: false, error: '', saving: false, save: async () => true, retry: () => {} }) }));
 vi.mock('axios');
 const agent={slug:'desk',display_name:'Front desk',provider:'local',prompt:'Welcome',is_active:1,is_default:1,is_operator_managed:0};
 beforeEach(()=>{
