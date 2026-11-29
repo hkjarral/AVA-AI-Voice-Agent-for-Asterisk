@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select, TextInput, TextArea } from '../ui';
 import { api, detail } from './model';
+import { notify } from '../ui/notify';
 type Preview = {
     id: string;
     filename: string;
@@ -39,11 +40,9 @@ export function UploadPreview({
         [source, setSource] = useState(''),
         [effective, setDate] = useState(''),
         [folder, setFolder] = useState('General');
-    const [busy, setBusy] = useState(false),
-        [error, setError] = useState('');
+    const [busy, setBusy] = useState(false);
     async function upload(file: File) {
         setBusy(true);
-        setError('');
         try {
             const { data } = await axios.post<Preview>(api + '/uploads', file, {
                 params: { filename: file.name },
@@ -56,7 +55,7 @@ export function UploadPreview({
             setDate('');
             setFolder('General');
         } catch (e) {
-            setError(detail(e, 'Upload failed. Check the file format and try again.'));
+            notify('error', detail(e, 'Upload failed. Check the file format and try again.'));
         } finally {
             setBusy(false);
         }
@@ -65,7 +64,6 @@ export function UploadPreview({
         if (!item) return;
         if (!accept && !await confirm({title:'Discard this converted text?',description:'Nothing has been saved.',confirmText:'Discard'})) return;
         setBusy(true);
-        setError('');
         try {
             if (accept) {
                 const { data } = await axios.post(api + '/uploads/' + item.id + '/accept', {
@@ -76,13 +74,14 @@ export function UploadPreview({
                     text,
                 });
                 setItem(null);
+                notify('success', `${title.trim()} imported`, { record: true });
                 onAccepted(data.path);
             } else {
                 await axios.delete(api + '/uploads/' + item.id);
                 setItem(null);
             }
         } catch (e) {
-            setError(detail(e, 'Could not finish this upload. Your preview is still here.'));
+            notify('error', detail(e, 'Could not finish this upload. Your preview is still here.'));
         } finally {
             setBusy(false);
         }
@@ -157,7 +156,6 @@ export function UploadPreview({
                     </Button>
                 </>
             )}
-            {error && <p role="alert">{error}</p>}
         </section>
     );
 }

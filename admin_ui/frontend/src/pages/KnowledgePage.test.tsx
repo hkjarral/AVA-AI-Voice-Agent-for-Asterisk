@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, useLocation, createMemoryRouter, RouterProvider, Outlet } from 'react-router-dom';
 import axios from 'axios';
 import KnowledgePage from './KnowledgePage';
+import { getActivity } from '../components/ui/notify';
 import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
 
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: async () => true }) }));
@@ -222,7 +223,10 @@ it('shows the current mounted note count and uses only the confirmed adoption pr
     await waitFor(() =>
         expect(axios.post).toHaveBeenCalledWith('/api/knowledge/vault-adoption', { proof: 'bound-proof' })
     );
-    expect(await screen.findByText(/notes are still being prepared for search/, {selector:'p[role="status"]'})).toBeTruthy();
+    // The adoption result is a recorded toast, not a line inserted under the tabs.
+    const result = await screen.findByText(/notes are still being prepared for search/);
+    expect(result.closest('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
+    expect(getActivity().entries[0]?.message).toMatch(/notes are still being prepared for search/);
 });
 
 it('shows refusal and discards only the pending upload', async () => {
@@ -362,6 +366,7 @@ it('rebuilds only on the administrator click, locks the pending action and refre
     expect(screen.getByText('Rebuilding the search index…')).toBeTruthy();
     complete({data:{}});
     expect(await screen.findByText('Index rebuilt.')).toBeTruthy();
+    expect(getActivity().entries[0]).toMatchObject({kind:'success',message:'Index rebuilt.'});
     await waitFor(()=>expect(vi.mocked(axios.get).mock.calls.filter(([url])=>url==='/api/knowledge/summary').length).toBeGreaterThan(summaryBefore));
     expect((button as HTMLButtonElement).disabled).toBe(false);
 });

@@ -10,6 +10,7 @@ import { UploadPreview } from '../components/knowledge/UploadPreview';
 import { api, detail, type Tree } from '../components/knowledge/model';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { hasActiveSave, hasPendingSettings } from '../hooks/settingsNavigation';
+import { notify } from '../components/ui/notify';
 
 export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
     const navigate = useNavigate();
@@ -34,8 +35,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
     const path = routePath === 'new' ? null : routePath;
     const [folder, setFolder] = useState('');
     const [candidate, setCandidate] = useState<{ note_count: number; proof: string } | null>(null);
-    const [busy, setBusy] = useState(''),
-        [notice, setNotice] = useState('');
+    const [busy, setBusy] = useState('');
     const version = useRef(0);
     const refresh = () => reload(n => n + 1);
     useEffect(() => {
@@ -80,12 +80,11 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
     }
     async function mutate(label: string, fn: () => Promise<void>) {
         setBusy(label);
-        setNotice('');
         try {
             await fn();
             refresh();
         } catch (e) {
-            setNotice(detail(e, 'The action could not be completed. Reload and retry.'));
+            notify('error', detail(e, 'The action could not be completed. Reload and retry.'));
         } finally {
             setBusy('');
         }
@@ -111,7 +110,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                             onClick={() =>
                                 mutate('rebuild', async () => {
                                     await axios.post(api + '/rebuild');
-                                    setNotice('Index rebuilt.');
+                                    notify('success', 'Index rebuilt.', { record: true });
                                 })
                             }
                         >
@@ -136,7 +135,6 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
             </div>
             <TabStrip tabs={[{id:'notes',label:'Notes'},{id:'import',label:'Import a document'},{id:'test',label:'Test a question'},{id:'recovery',label:'Recovery (host administrator)'}]}/></>}
             {busy === 'rebuild' && <p role="status">Rebuilding the search index…</p>}
-            {notice && <p role="status">{notice}</p>}
             {error && (
                 <div role="alert" className="space-y-2">
                     <p>{error}</p>
@@ -168,10 +166,11 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                     const { data } = await axios.post(api + '/vault-adoption', {
                                         proof: candidate.proof,
                                     });
-                                    setNotice(
+                                    notify('success',
                                         data.external_revisions == null
                                             ? 'AVA is using this folder. Its notes are still being prepared for search. Try Test a question in a moment, or choose Rebuild index if notes stay missing.'
-                                            : 'This folder is ready. Use Test a question to check a note.'
+                                            : 'This folder is ready. Use Test a question to check a note.',
+                                        { record: true }
                                     );
                                 }
                             })
