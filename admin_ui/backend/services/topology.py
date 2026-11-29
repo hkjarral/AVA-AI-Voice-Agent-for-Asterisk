@@ -54,7 +54,25 @@ def _stamp(value):
     except (ValueError,OverflowError): return None
 
 
-def _route(value):
+ROLE_PLACES={'local','cloud','provider','none'}
+
+
+def _roles(value):
+    """Where each role runs; absent from an older engine, never guessed."""
+    if not isinstance(value,dict): return None
+    return {role:value.get(role) if value.get(role) in ROLE_PLACES else 'none' for role in ('stt','llm','tts')}
+
+
+def _activity(value):
+    if not isinstance(value,dict) or value.get('state') not in {'greeting','listening','processing','speaking'}: return None
+    return {'state':value['state'],'at':_stamp(value.get('at'))}
+
+
+def _count(value):
+    return value if type(value) is int and 0<=value<=2**31-1 else None
+
+
+def _route(value, roles=None):
     value=value if isinstance(value,dict) else {}
     kind=value.get('kind') if value.get('kind') in {'provider','pipeline','unresolved'} else 'unresolved'
     mode=value.get('mode') if value.get('mode') in MODES else 'unresolved'
@@ -66,6 +84,8 @@ def _route(value):
     if (kind=='provider' and (not result['provider_instance'] or not result['provider_kind'])
             or kind=='pipeline' and (not result['pipeline_name'] or not all(result['components'].values()))):
         result['kind']=result['mode']='unresolved'
+    if roles is not None and result['kind']!='unresolved':
+        result['local_components']=[role for role in ('stt','llm','tts') if roles[role]=='local']
     return result
 
 
@@ -96,7 +116,10 @@ def session_details(data, *, include_calls, include_names=True, names=None):
             'reachable':data.get('reachable') if type(data.get('reachable')) is bool else None,
             'topology_agent_counts':[{'agent_slug':slug,'agent_name':names.get(slug,'Unmatched or removed agent'),'count':count}
                                      for slug,count in totals.items()] if available else [],
-            'topology_sessions_truncated':bool(data.get('topology_sessions_truncated'))}
+            'topology_sessions_truncated':bool(data.get('topology_sessions_truncated')),
+            'pbx_observed_channels':_count(data.get('pbx_observed_channels')),
+            'engine_admitted_sessions':_count(data.get('engine_admitted_sessions')),
+            'observed_at':_stamp(data.get('observed_at'))}
     if not include_calls: return result
     safe=[]
     if available:
@@ -106,8 +129,10 @@ def session_details(data, *, include_calls, include_names=True, names=None):
                 result['topology_sessions_truncated']=True
                 continue
             slug=canonical_agent_slug(row.get('agent_slug'))
+            roles=_roles(row.get('route_roles'))
             safe.append({'reference':row['reference'],'agent_slug':slug,'agent_name':names.get(slug,'Unmatched or removed agent'),
-                         'effective_route':_route(row.get('effective_route')),
+                         'effective_route':_route(row.get('effective_route'),roles),'route_roles':roles,
+                         'last_activity':_activity(row.get('last_activity')),
                          'routing_method':row.get('routing_method') if row.get('routing_method') in METHODS else None,
                          'started_at':_stamp(row.get('started_at')),'observed_at':_stamp(row.get('observed_at')),
                          'status':display_id(row.get('status'),None),'conversation_state':display_id(row.get('conversation_state'),None)})

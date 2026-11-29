@@ -29,6 +29,7 @@
     "GET /api/calls/{record_id}/recording/audio",
     "GET /api/calls/{record_id}/recording/download",
     "GET /api/calls/{record_id}/transcript",
+    "GET /api/calls/live/{reference}",
     "GET /api/support/call-logs",
     "GET /api/support/call-preview",
     "POST /api/support/call-bundle"

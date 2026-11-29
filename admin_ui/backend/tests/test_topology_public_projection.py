@@ -183,3 +183,54 @@ async def test_cancelled_reader_does_not_cancel_shared_name_read_or_cache_failur
     finally:
         release.set()
         await connection_check.stop_cached_checks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route,roles,local',[
+    (dict(kind='provider',provider_instance='onsite',provider_kind='local',mode='full_agent'),
+     {'stt':'local','llm':'local','tts':'local'},['stt','llm','tts']),
+    (dict(kind='provider',provider_instance='blue',provider_kind='google_live',mode='full_agent'),
+     {'stt':'provider','llm':'provider','tts':'provider'},[]),
+    (dict(kind='pipeline',pipeline_name='mixed',components=(('stt','a'),('llm','b'),('tts','c')),local_components=('llm',),mode='hybrid'),
+     {'stt':'cloud','llm':'local','tts':'cloud'},['llm']),
+])
+async def test_activity_fields_pass_through_and_local_components_follow_route_roles(route,roles,local):
+    from src.core.models import CallSession,EffectiveRoute
+    from src.core.session_store import SessionStore
+    from api import live_status
+    from services import topology
+    store=SessionStore()
+    session=CallSession(call_id='PRIVATE-channel',caller_channel_id='PRIVATE-channel',conversation_state='processing')
+    session.agent_slug='sales'
+    session.effective_route=EffectiveRoute(**route)
+    session.transcript.append('caller','PRIVATE spoken text')
+    await store.upsert_call(session)
+    stats=await store.get_session_stats(3)
+    normalized=live_status.normalize_probe_results({'sessions':{**stats,'reachable':True}})
+    details=topology.public_snapshot({'components':normalized},ADMIN,names={'sales':'Sales'})['components']['sessions']['details']
+    assert (details['pbx_observed_channels'],details['engine_admitted_sessions'])==(3,1)
+    assert details['observed_at'] is not None
+    row=details['topology_sessions'][0]
+    assert row['route_roles']==roles
+    assert row['effective_route']['local_components']==local
+    assert row['last_activity']['state']=='processing' and row['last_activity']['at']
+    assert 'PRIVATE' not in json.dumps(details)
+
+
+def test_activity_fields_are_allowlisted_and_absent_values_stay_unknown():
+    from services import topology
+    data=sample()
+    data.update(pbx_observed_channels='many',engine_admitted_sessions=-1)
+    row=data['topology_sessions'][0]
+    row['route_roles']={'stt':'local','llm':'PRIVATE','tts':None,'extra':'cloud'}
+    row['last_activity']={'state':'PRIVATE','at':'2026-11-26T12:00:00Z'}
+    result=topology.session_details(data,include_calls=True)
+    assert (result['pbx_observed_channels'],result['engine_admitted_sessions'])==(None,None)
+    projected=result['topology_sessions'][0]
+    assert projected['route_roles']=={'stt':'local','llm':'none','tts':'none'}
+    assert projected['last_activity'] is None
+    assert projected['effective_route']['local_components']==['stt']
+    del row['route_roles']
+    legacy=topology.session_details(data,include_calls=True)['topology_sessions'][0]
+    assert legacy['route_roles'] is None and legacy['effective_route']['local_components']==[]
+    assert 'PRIVATE' not in json.dumps(result)
