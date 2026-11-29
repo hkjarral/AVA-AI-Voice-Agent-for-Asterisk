@@ -10,7 +10,7 @@ import {SetPerAgentNotice, omitUnusedText, useTextOwnership} from '../components
 import {useResourceConfig} from '../hooks/useResourceConfig';
 import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
 import {SaveBar} from '../components/ui/SaveBar';
-import {Button, Field, PageHeader, PeriodChips, Select, Skeleton, StatusBadge, TextInput, useStoredPeriod, type Period} from '../components/ui';
+import {Button, Field, PageHeader, Select, Skeleton, StatusBadge, TextInput, useStoredPeriod, type Period} from '../components/ui';
 import {formatAgo} from '../utils/formatDate';
 import AssistantSettings from '../components/assistant/AssistantSettings';
 import { providerDefault } from '../config/providerCatalog';
@@ -1206,8 +1206,7 @@ const ProvidersPage: React.FC = () => {
             {!editingProvider && !assistantDocument && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
 
             <TabStrip tabs={[{id:'full',label:'Full agents'},{id:'modular',label:'Modular providers'}]}/>
-            <div className="flex justify-end"><PeriodChips label="Period" value={period} storageKey="providers" onChange={setChosenPeriod}/></div>
-            <ProviderOverview tab={activeTab} period={period} entries={scopedEntries} config={config} health={providerHealth} healthUnavailable={providerHealthUnavailable} summary={summary} summaryUnavailable={summaryUnavailable} cost={cost} costUnavailable={costUnavailable} onAttention={()=>setStatusFilter('attention')}/>
+            <ProviderOverview tab={activeTab} period={period} onPeriodChange={setChosenPeriod} entries={scopedEntries} config={config} health={providerHealth} healthUnavailable={providerHealthUnavailable} summary={summary} summaryUnavailable={summaryUnavailable} cost={cost} costUnavailable={costUnavailable} onAttention={()=>setStatusFilter('attention')}/>
             <div id="provider-list" className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 scroll-mt-4">
              <TextInput type="search" aria-label="Search providers" placeholder="Search providers, models or voices…" value={search} onChange={event=>setSearch(event.target.value)} className="min-w-[16rem] flex-1"/>
              <Select aria-label="Type" value={typeFilter} onChange={event=>setTypeFilter(event.target.value)} className="w-auto"><option value="all">Type · All</option><option value="full">Full agents</option><option value="stt">STT</option><option value="llm">LLM</option><option value="tts">TTS</option></Select>

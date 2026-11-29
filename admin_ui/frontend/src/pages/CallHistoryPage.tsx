@@ -424,11 +424,14 @@ const CallHistoryPage = () => {
     >();
     const transcriptAvailable =
         canContent && Boolean(selectedCall?.conversation_history?.length || recordingAvailable);
-    // Transcript is the first tab whenever the call has one; an explicit Details link still wins.
+    // Transcript is the first tab whenever the call has one; an explicit Details or Timeline link still wins.
+    const requestedTab = new URLSearchParams(location.search).get('tab');
     const activeTab =
-        transcriptAvailable && new URLSearchParams(location.search).get('tab') !== 'details'
-            ? 'transcript'
-            : 'details';
+        requestedTab === 'timeline'
+            ? 'timeline'
+            : transcriptAvailable && requestedTab !== 'details'
+              ? 'transcript'
+              : 'details';
     const detailRequest = useRef<AbortController | null>(null);
     useEffect(() => () => detailRequest.current?.abort(), []);
     const callDetailsDialogRef = useRef<HTMLDivElement>(null);
@@ -1241,8 +1244,12 @@ const CallHistoryPage = () => {
                                     ? [
                                           { id: 'transcript', label: 'Transcript' },
                                           { id: 'details', label: 'Details' },
+                                          { id: 'timeline', label: 'Timeline' },
                                       ]
-                                    : [{ id: 'details', label: 'Details' }]
+                                    : [
+                                          { id: 'details', label: 'Details' },
+                                          { id: 'timeline', label: 'Timeline' },
+                                      ]
                             }
                         />
                         <div hidden={activeTab !== 'transcript'}>
@@ -1275,13 +1282,7 @@ const CallHistoryPage = () => {
                                     Loading full call details…
                                 </div>
                             )}
-                            <div hidden={activeTab !== 'details'} className="space-y-6">
-                                {!isAdmin && canContent && (
-                                    <ScopedCallLogs
-                                        key={modalCall.call_id}
-                                        callId={modalCall.call_id}
-                                    />
-                                )}
+                            <div hidden={activeTab !== 'timeline'}>
                                 <div
                                     key={modalCall.call_id}
                                     className="grid items-start gap-4 xl:grid-cols-2"
@@ -1289,6 +1290,14 @@ const CallHistoryPage = () => {
                                     <CallStages callId={modalCall.call_id} />
                                     <CallComparison callId={modalCall.call_id} />
                                 </div>
+                            </div>
+                            <div hidden={activeTab !== 'details'} className="space-y-6">
+                                {!isAdmin && canContent && (
+                                    <ScopedCallLogs
+                                        key={modalCall.call_id}
+                                        callId={modalCall.call_id}
+                                    />
+                                )}
                                 {selectedCall &&
                                     selectedCall.routing_method !== 'system_phone' &&
                                     canContent &&

@@ -203,7 +203,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                             {tree.folders.map((f, i) => (
                                 <section key={f} className="space-y-1">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <h3 className="mr-auto break-words font-medium">{f}</h3><Button size="sm" variant="ghost" onClick={()=>document.getElementById('folder-'+f)?.scrollIntoView?.()}>Open ›</Button>
+                                        <h3 className="mr-auto break-words font-medium">{f}</h3>
                                         {isAdmin && (
                                             <>
                                                 <Button
@@ -227,6 +227,9 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                             </>
                                         )}
                                     </div>
+                                    {!tree.notes.some(n => n.folder === f) && (
+                                        <p className="text-sm text-muted-foreground">No notes in this folder</p>
+                                    )}
                                     <ul id={'folder-'+f}>
                                         {tree.notes
                                             .filter(n => n.folder === f)

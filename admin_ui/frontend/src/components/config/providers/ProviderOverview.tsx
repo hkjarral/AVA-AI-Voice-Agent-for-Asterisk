@@ -1,5 +1,5 @@
 import type {ReactNode} from 'react';
-import {Figure, StatusBadge, SummaryCard, type BadgeTone, type Period} from '../../ui';
+import {Figure, PeriodChips, StatusBadge, SummaryCard, type BadgeTone, type Period} from '../../ui';
 import {bestStageProviders,type ProviderSummary} from './providerSummary';
 export interface ProviderCost {rate_table_date:string|null;total_estimate:number|null;currency?:string;providers:{provider:string;unit:string;status:string;rate?:number|null;total?:number|null}[]|null}
 type Health=Record<string,{status:string;total:number;failures:number;summary?:string}>;
@@ -17,7 +17,7 @@ function Rows({label,columns,rows}:{label:string;columns:string[];rows:{key:stri
   {rows.map(row=><div key={row.key} role="row" className="contents">{row.cells.map((cell,index)=><span key={index} role="cell" className={index?'text-right tabular-nums':'min-w-0 truncate'}>{cell}</span>)}</div>)}
  </div>;
 }
-export function ProviderOverview({tab,entries,config,health,healthUnavailable,summary,summaryUnavailable,period='all',onAttention}:{tab:'full'|'modular';entries:[string,any][];config:any;health:Health;healthUnavailable:boolean;summary:ProviderSummary|null;summaryUnavailable:boolean;cost:ProviderCost|null;costUnavailable:boolean;period?:Period;onAttention:()=>void}) {
+export function ProviderOverview({tab,entries,config,health,healthUnavailable,summary,summaryUnavailable,period='all',onPeriodChange,onAttention}:{tab:'full'|'modular';entries:[string,any][];config:any;health:Health;healthUnavailable:boolean;summary:ProviderSummary|null;summaryUnavailable:boolean;cost:ProviderCost|null;costUnavailable:boolean;period?:Period;onPeriodChange?:(period:Period)=>void;onAttention:()=>void}) {
  const enabled=entries.filter(([,p])=>p.enabled!==false).length;
  const contexts=Object.values(config.contexts||{}) as any[];
  const usages=entries.filter(([key])=>contexts.some(agent=>agent.provider===key)).length;
@@ -60,13 +60,19 @@ export function ProviderOverview({tab,entries,config,health,healthUnavailable,su
   {!!attentionChips?.length&&<div className="mt-3 flex flex-wrap gap-2">{attentionChips}</div>}
   {attentionLink}
  </SummaryCard>;
+ const periodRow=(caption:string)=>onPeriodChange&&<div className="mt-3 flex items-center justify-between gap-2">
+  <span className="text-xs text-muted-foreground">{caption}</span>
+  <PeriodChips label="Period" value={period} storageKey="providers" onChange={onPeriodChange}/>
+ </div>;
  const latencyBody=summaryUnavailable?<p className="mt-3 text-sm text-muted-foreground">Latency unavailable</p>:!summary?<p className="mt-3 text-sm text-muted-foreground">Loading latency…</p>:null;
  const latency=tab==='full'
   ? <SummaryCard title="Latency by provider" meta={periodCaption} footnote={`Same statistic as the Dashboard · caller stops speaking to first reply audio · ${measured.toLocaleString('en-US')} of ${plural(calls,'call')} measured`}>
+     {periodRow('Period')}
      {latencyBody??<>{leadingRows.length?<Rows label="Provider first reply latency" columns={['Median first reply','Calls']} rows={leadingRows.map(row=>({key:row.provider,cells:[row.provider,seconds(row.median_first_reply_ms,row.measured_calls),row.calls.toLocaleString('en-US')]}))}/>:<p className="mt-3 text-sm text-muted-foreground">No measured calls</p>}
       <a href="#provider-list" className="mt-2 inline-block text-xs text-brand-text hover:underline">All providers →</a></>}
     </SummaryCard>
   : <SummaryCard title="Stage latency" meta={periodCaption} footnote="Pipeline calls only · the three stages add up to the Dashboard's response latency">
+     {periodRow('Period')}
      {latencyBody??<Rows label="Stage latency" columns={['Best median','Provider']} rows={STAGES.map(([kind,,label])=>({key:kind,cells:[label,best[kind]?seconds(best[kind]!.median_stage_ms,best[kind]!.measured_calls,2):'—',best[kind]?.provider||'No measured calls']}))}/>}
     </SummaryCard>;
  const cost=<SummaryCard title="Cost" meta={`Estimate · ${periodCaption}`} footnote="Estimate from published list prices, not an invoice · your own rates arrive in 8.1">

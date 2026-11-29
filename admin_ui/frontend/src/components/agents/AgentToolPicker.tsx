@@ -3,7 +3,6 @@ import { Toggle } from '@/components/ui';
 import AgentCompletionSettings from './AgentCompletionSettings';
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { FormLabel } from '../ui/FormComponents';
 import HelpTooltip from '../ui/HelpTooltip';
 import TransferAccessEditor from './TransferAccessEditor';
 import type { TransferDestination } from './agentToolInventory';
@@ -67,7 +66,6 @@ const AgentToolPicker: React.FC<Props> = ({
         return (
             <div className="space-y-2">
                 <AgentKnowledgeGrant state={state} onChange={onChange} providerKind={providerKind} hasLocalPrompt={hasLocalPrompt}/>
-                <FormLabel tooltip="Choose which tools this agent can use in each call phase.">Tools</FormLabel>
                 <div className="text-sm text-muted-foreground border border-border rounded-lg p-3 bg-muted/20">
                     Couldn&apos;t load the tool catalog (is the AI engine running?). Existing tool selections are preserved on save.
                 </div>
@@ -78,7 +76,6 @@ const AgentToolPicker: React.FC<Props> = ({
     return (
         <div className="space-y-3">
             <AgentKnowledgeGrant state={state} onChange={onChange} providerKind={providerKind} hasLocalPrompt={hasLocalPrompt}/>
-            <FormLabel tooltip="Choose which tools this agent can use in each call phase. Global tools are on for every agent unless you turn them off here.">Tools</FormLabel>
             {state.storedJson?.tool_configs_json && (
                 <p className="text-sm text-muted-foreground">This Agent has stored tool policies that the form cannot display. Saving preserves those policies.</p>
             )}

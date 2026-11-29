@@ -206,7 +206,7 @@ it.each([false,true])('saves completion with knowledge/opaque policy and explici
     const combined={...agent,tool_configs_json:JSON.stringify(policies)};
     vi.mocked(axios.patch).mockImplementation(async(_url,payload)=>({data:{...combined,...payload as object}}));
     const view=render(<AgentForm isOpen agent={combined} initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByRole('option',{name:'Desk'});
+    await screen.findByRole('checkbox',{name:'Desk'});
     await userEvent.selectOptions(screen.getByLabelText('Agent completion destinations'),'selected');
     await userEvent.click(screen.getByRole('checkbox',{name:'survey · caller opt-in required'}));
     expect(screen.queryByRole('option',{name:'Hand off to survey'})).not.toBeInTheDocument();
@@ -223,5 +223,5 @@ it.each([false,true])('saves completion with knowledge/opaque policy and explici
     view.unmount();
     render(<AgentForm isOpen agent={{...combined,...payload} as Agent} initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()}/>);
     expect(await screen.findByRole('checkbox',{name:'survey · caller opt-in required'})).toBeChecked();
-    expect(screen.getByLabelText('Knowledge folders')).toHaveValue(['Desk']);
+    expect(await screen.findByRole('checkbox',{name:'Desk'})).toBeChecked();
 });

@@ -3,6 +3,7 @@ import {fireEvent,render,screen,within} from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import {expect,it,vi} from 'vitest';
 import {ProviderOverview} from './ProviderOverview';
+vi.mock('../../../lib/uiPreferences',()=>({useUiPreferences:()=>({preferences:{},loading:false,error:'',saving:false,save:async()=>true,retry:()=>{}})}));
 const base={entries:[['cloud_llm',{enabled:true,capabilities:['llm']}]] as [string,any][],config:{},health:{},healthUnavailable:false,summary:{period:'all',full_agents:[],modular:[]},summaryUnavailable:false,costUnavailable:false,onAttention:vi.fn()};
 it('shows the agreed cost placeholder without provider price rows or glyphs',()=>{
  render(<ProviderOverview {...base} tab="modular" cost={{rate_table_date:null,total_estimate:null,providers:[{provider:'cloud_llm',unit:'token',status:'no_rate'}]}}/>);
@@ -44,6 +45,26 @@ it('shows the full-agent inventory, tinted health figures and attention chips fr
  fireEvent.click(within(health).getByRole('button',{name:'Show providers that need attention →'}));
  expect(base.onAttention).toHaveBeenCalled();
  expect(screen.getByLabelText('Latency by provider')).toHaveTextContent('Last 7 days');
+ expect(within(health).queryByRole('radiogroup')).toBeNull();
+});
+it('places the period chips in the latency card, not the fixed 24-hour health card',()=>{
+ const onPeriodChange=vi.fn();
+ const view=render(<ProviderOverview {...base} tab="full" period="30d" cost={null} onPeriodChange={onPeriodChange}/>);
+ const health=screen.getByLabelText('Health');
+ expect(within(health).queryByRole('radiogroup')).toBeNull();
+ expect(within(health).getByText('Last 24 hours · full agents')).toBeVisible();
+ const latency=screen.getByLabelText('Latency by provider');
+ expect(within(latency).getByText('Period')).toBeVisible();
+ expect(within(latency).queryByText('Median first reply')).toBeNull();
+ const chips=within(latency).getByRole('radiogroup',{name:'Period'});
+ expect(within(chips).getByRole('radio',{name:'30d'})).toHaveAttribute('aria-checked','true');
+ fireEvent.click(within(chips).getByRole('radio',{name:'7d'}));
+ expect(onPeriodChange).toHaveBeenCalledWith('7d');
+ expect(screen.getByLabelText('Latency by provider')).toHaveTextContent('Last 30 days');
+ expect(screen.getByLabelText('Cost')).toHaveTextContent('Estimate · Last 30 days');
+ view.unmount();
+ render(<ProviderOverview {...base} tab="modular" period="30d" cost={null} onPeriodChange={onPeriodChange}/>);
+ expect(within(screen.getByRole('region',{name:'Stage latency'})).getByRole('radiogroup',{name:'Period'})).toBeVisible();
 });
 it('shows modular health and stage latency as aligned tables',()=>{
  const entries=[['a_stt',{capabilities:['stt']}],['b_llm',{capabilities:['llm']}],['c_tts',{capabilities:['tts']}]] as [string,any][];

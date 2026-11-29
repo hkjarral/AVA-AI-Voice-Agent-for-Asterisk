@@ -24,23 +24,23 @@ function Harness({opaque=false, disabled=false}: {opaque?:boolean;disabled?:bool
 beforeEach(()=>{vi.mocked(axios.get).mockResolvedValue({data:{folders:['Desk','Public']}});});
 it('saves scoped dialplan completion and knowledge together, preserving unknown policies on reopen', async()=>{
     render(<Harness/>);
-    await screen.findByRole('option',{name:'Public'});
+    await screen.findByRole('checkbox',{name:'Public'});
     fireEvent.change(screen.getByLabelText('Agent completion destinations'),{target:{value:'selected'}});
     fireEvent.click(screen.getByRole('checkbox',{name:'survey · caller opt-in required'}));
     expect(screen.queryByRole('checkbox',{name:'private'})).not.toBeInTheDocument();
     expect(screen.queryByRole('option',{name:'Hand off to survey'})).not.toBeInTheDocument();
-    const folders=screen.getByLabelText('Knowledge folders') as HTMLSelectElement;
-    for(const option of folders.options) option.selected=option.value==='Public';
-    fireEvent.change(folders);
+    fireEvent.click(screen.getByRole('checkbox',{name:'Desk'}));
+    fireEvent.click(screen.getByRole('checkbox',{name:'Public'}));
     const saved=JSON.parse(screen.getByTestId('saved').textContent!);
     expect(saved).toEqual({...original,search_knowledge:{folders:['Public']},hangup_call:{destination_keys:['survey']}});
     expect(JSON.parse(serializeAgentConfig(parseAgentConfig({tool_configs_json:JSON.stringify(saved)})).tool_configs_json!)).toEqual(saved);
     expect(inactivityFallbackDestinations(destinations,'inherit',[])).toEqual([]);
 });
-it('keeps opaque policy inaccessible and unchanged',()=>{
+it('keeps opaque policy inaccessible and unchanged',async()=>{
     render(<Harness opaque/>);
     expect(screen.queryByLabelText('Agent completion destinations')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Knowledge folders')).toBeDisabled();
+    const folders=await screen.findByRole('group',{name:'Knowledge folders'});
+    for(const box of within(folders).getAllByRole('checkbox')) expect(box).toBeDisabled();
     expect(JSON.parse(screen.getByTestId('saved').textContent!)).toEqual({__ava_stored_json__:'«secret:signed-fixture»'});
 });
 it('offers no completion routes when global tools disable them',()=>{
