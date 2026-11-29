@@ -96,7 +96,7 @@ it.each([0,1])('keeps both fallback fields editable with %i inheriting agents an
     expect(url).toBe('/api/config/yaml');expect(yaml.load(body.content)).toEqual({llm:{initial_greeting:'New zero-safe greeting',prompt:'New zero-safe prompt'},other:'keep'});
     expect(vi.mocked(axios.get).mock.calls.every(([url])=>url==='/api/config/yaml'||url==='/api/system/config-state'||url.includes('deprecations'))).toBe(true);
 });
-it('matches the Defaults mock: one intro line, no stale per-agent sentence, save row at the bottom', async () => {
+it('matches the Defaults mock: one intro line, no stale per-agent sentence, header save kept', async () => {
     render(<MemoryRouter><AgentDefaults agents={[]} /></MemoryRouter>);
     const greeting = await screen.findByLabelText('Initial greeting (fallback)');
     expect(screen.getByRole('heading', { level: 1, name: 'Agent defaults' })).toBeVisible();
@@ -105,8 +105,9 @@ it('matches the Defaults mock: one intro line, no stale per-agent sentence, save
     expect(screen.queryByText(/Greeting and prompt are set per agent/)).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Default Parameters' })).toBeNull();
     expect(screen.queryByText('The core personality and instructions for the AI.')).toBeNull();
+    // Settings writes stay in the header save bar (saveBehaviour guard), not the mock's bottom row.
     const save = screen.getByRole('button', { name: 'Save Changes' });
-    expect(greeting.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(save.compareDocumentPosition(greeting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText('Applies to new calls')).toBeVisible();
     await screen.findAllByText(/^Used by/);
     expect(screen.queryByRole('button', { name: 'Help' })).toBeNull();

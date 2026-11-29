@@ -267,7 +267,7 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
 
             <PageHeader eyebrow={scope === 'local' || scope === 'defaults' ? undefined : 'Settings'} title={scope === 'defaults' ? 'Agent defaults' : scope === 'runtime' ? 'Runtime defaults' : scope === 'local' ? 'Local LLM' : 'LLM Defaults'}
                 description={scope === 'defaults' ? 'Fallbacks used when an agent leaves a field empty. Every agent can set its own greeting and prompt. Moved here from LLM Defaults.' : scope === 'local' ? 'Prompting and tool calling for the local language model. The local AI server reads them after a restart.' : 'Set default parameters for Large Language Model interactions.'}
-                actions={scope !== 'defaults' && <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
+                actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult} applyHint={scope === 'defaults' ? 'Applies to new calls' : undefined}
                     onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>}/>
             <fieldset className="min-w-0 space-y-6" disabled={form.saving}>
             {scope === 'runtime' && <p className="text-sm text-muted-foreground"><Link to="/agents?tab=defaults" className="text-brand-text underline">Greeting and prompt fallbacks moved to Agents → Defaults →</Link></p>}
@@ -309,10 +309,6 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
                         </SetPerAgentNotice>
                     </div>
                 </ConfigCard>
-                {scope === 'defaults' && <div className="flex justify-end">
-                    <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult} applyHint="Applies to new calls"
-                        onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>
-                </div>}
             </DefaultsSection>}
 
             {showLocal && <>
