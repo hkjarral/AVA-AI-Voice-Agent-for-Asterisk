@@ -136,6 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard Overview now follows the agreed layout: compact cards with Completed, Transferred and Total figures, tinted outcome pills that open Call history filtered, a one-line Conversation quality footnote with correct plurals, the Agents roster caption, and a Latest calls table with time over caller, mm:ss durations, tinted outcomes and outlined Review buttons. Shared period chips (24h · 7d · 30d · All) are a keyboard-accessible radio group that can remember a choice per account; shared cards, chips, table headers, page headers and the restart confirmation no longer carry help glyphs, and dates use human-readable helpers.
 
+- Docker services follows the agreed layout: Containers, Docker disk, Engine pairing and Host cards in that order with per-container uptime pills, disk rows with the last cleanup, accent host bars and a relative pairing check; the service table drops help glyphs from its headers, shows the image build age with its date beside the image, keeps restart and OOM notes in the row, lists AVA services first and uses outlined Restart, Logs and Show all mounts buttons. Restart and clean confirmations are unchanged.
+
 - Dashboard live activity, including `/api/home/activity` with the new runtime DTO, counts ordinary Agent calls and excludes internal `system_phone` sessions. Legacy all-session observations retain their explicit compatibility scope instead of proving ordinary-call activity.
 
 - The 7.x upgrade guide explains how to find the installation, choose backup storage, confirm restoration and carry local commits forward. It includes the exact terminal prompts and the next step after common refusals.

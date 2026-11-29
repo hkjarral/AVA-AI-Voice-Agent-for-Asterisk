@@ -85,10 +85,10 @@ const mount = () => render(<MemoryRouter><ConfirmDialogProvider><DockerPage /></
 beforeEach(() => { vi.resetAllMocks(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => { vi.restoreAllMocks(); });
 
-it('renders the header readiness line and the four cards without a tab strip', async () => {
+it('renders the header readiness line and the four cards in mock order', async () => {
     mockApi();
     mount();
-    expect(await screen.findByRole('heading', { name: 'Docker' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Docker services' })).toBeVisible();
     expect(await screen.findByText('2 containers running')).toBeVisible();
     expect(screen.getByText('1 removing')).toBeVisible();
     expect(screen.getByText('9.5 GB reclaimable')).toBeVisible();
@@ -96,36 +96,39 @@ it('renders the header readiness line and the four cards without a tab strip', a
     expect(screen.getByText('Host CPU 23%')).toBeVisible();
     expect(screen.getByText('RAM 57%')).toBeVisible();
     expect(screen.queryByRole('tablist')).toBeNull();
-    const cards = screen.getAllByRole('article');
-    expect(cards.map(card => within(card).getAllByText(/./)[0].textContent)).toEqual(['Containers', 'Docker disk', 'Host', 'Engine pairing']);
-    const disk = cards[1];
-    expect(within(disk).getByText('Build cache 7.1GB')).toBeVisible();
-    expect(within(disk).getByText(/Last cleanup: 1.2GB reclaimed in 42 s/)).toBeVisible();
-    expect(within(cards[2]).getByText('4 cores · 16 GB RAM')).toBeVisible();
-    expect(within(cards[3]).getByText('Re-pair if the engine was recreated outside the Admin UI.')).toBeVisible();
+    const cards = ['Containers', 'Docker disk', 'Engine pairing', 'Host'].map(name => screen.getByRole('region', { name }));
+    const order = cards.map(card => screen.getAllByRole('region').indexOf(card));
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    const [containersCard, disk, pairingCard, host] = cards;
+    expect(within(containersCard).getByText('ai_engine · restarted 3×')).toBeVisible();
+    expect(within(containersCard).getByText('admin_ui 2 h')).toBeVisible();
+    expect(within(disk).getByText('Build cache')).toBeVisible();
+    expect(within(disk).getByText('Images · 9 total, 3 active')).toBeVisible();
+    expect(within(disk).getByText('Last cleanup · 42 s')).toBeVisible();
+    expect(within(disk).getByText('1.2GB reclaimed')).toBeVisible();
+    expect(within(host).getByText('This server · 4 cores · 16 GB')).toBeVisible();
+    expect(within(host).getByText('RAM · 9.0 GB of 16 GB')).toBeVisible();
+    expect(within(host).getByRole('img', { name: 'Host disk use' })).toBeVisible();
+    expect(within(pairingCard).getByText('Re-pair if the engine was recreated outside the Admin UI.')).toBeVisible();
+    expect(within(pairingCard).getByText('Checked just now')).toBeVisible();
 });
 
 it('keeps every V1 control on the page', async () => {
     mockApi();
     mount();
     await screen.findByRole('button', { name: 'Restart container ai_engine' });
-    for (const name of ['Refresh', 'Re-pair engine', 'Clean Build Cache', 'Clean Unused Images', 'Refresh disk usage', 'Restart container ai_engine', 'Show all (3) mounts']) {
+    for (const name of ['Refresh', 'Re-pair engine', 'Clean build cache', 'Clean unused images', 'Refresh disk usage', 'Restart container ai_engine', 'Show all mounts']) {
         expect(await screen.findByRole('button', { name })).toBeVisible();
     }
     expect(screen.getAllByText('Check or restore engine pairing')[0]).toBeInTheDocument();
 });
 
-it('has help text for every card figure and column', async () => {
+it('has no help glyphs on cards, column headers or row notes (R3)', async () => {
     mockApi();
     mount();
     await screen.findByRole('button', { name: 'Restart container ai_engine' });
-    for (const label of ['Sample age help', 'Last cleanup help', 'CPU · memory help', 'Restarts help', 'Health help', 'Uptime help', 'Image built help', 'Logs help', 'Image older help']) {
-        expect(screen.getAllByRole('button', { name: label }).length).toBeGreaterThan(0);
-    }
-    // Shared card titles and figures carry no help glyph (R3).
-    for (const label of ['Host CPU help', 'Host RAM help', 'Host disk help', 'Reclaimable help']) {
-        expect(screen.queryByRole('button', { name: label })).toBeNull();
-    }
+    expect(screen.queryAllByRole('button', { name: / help$/ })).toEqual([]);
+    expect(screen.getAllByRole('columnheader').map(th => th.textContent)).toEqual(['Container', 'Mounts', 'State', 'Uptime', 'CPU · memory', 'Actions']);
 });
 
 it('shows OOM restart line, health only where defined, image-older note and the Logs target', async () => {
@@ -138,6 +141,7 @@ it('shows OOM restart line, health only where defined, image-older note and the 
     expect(within(engine).getByText(/Image is older than the running release/)).toBeVisible();
     expect(within(engine).getByRole('link', { name: 'Logs for ai_engine' })).toHaveAttribute('href', '/logs?container=ai_engine');
     expect(within(engine).getByText('22 h 36 min')).toBeVisible();
+    expect(within(engine).getByText(/· built 3 d ago · \d{1,2} [A-Z][a-z]{2} \d{4}$/)).toBeVisible();
     const admin = rowOf('admin_ui');
     expect(within(admin).queryByText(/Healthy|Unhealthy/)).toBeNull();
     expect(within(admin).queryByText(/Image is older/)).toBeNull();
@@ -147,8 +151,10 @@ it('shows OOM restart line, health only where defined, image-older note and the 
 it('expands all mounts inline', async () => {
     mockApi();
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Show all (3) mounts' }));
+    expect(await screen.findByText('+2 more')).toBeVisible();
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all mounts' }));
     expect(screen.getByText('/app/models')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Hide mounts' })).toBeVisible();
 });
 
 it('restart confirm shows no calls in progress and restarts only after confirmation', async () => {
@@ -179,8 +185,8 @@ it('clean confirm names the size it will reclaim', async () => {
     mockApi();
     mount();
     await screen.findByText('9.5 GB reclaimable');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Clean Unused Images' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Clean Unused Images' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Clean unused images' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Clean unused images' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/Frees about 2.4GB/)).toBeVisible();
     expect(within(dialog).getByText('Calls in progress')).toBeVisible();
@@ -188,11 +194,19 @@ it('clean confirm names the size it will reclaim', async () => {
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/docker/prune', expect.objectContaining({ prune_images: true }), expect.anything()));
 });
 
+it('lists AVA services first', async () => {
+    mockApi();
+    mount();
+    await screen.findByRole('button', { name: 'Restart container ai_engine' });
+    const names = screen.getAllByRole('row').slice(1).map(row => row.querySelector('td div')?.textContent);
+    expect(names).toEqual(['ai_engine', 'admin_ui', 'old_job']);
+});
+
 it('keeps the container list and actions when the overview is unavailable', async () => {
     mockApi(0, true);
     mount();
     expect(await screen.findByRole('button', { name: 'Restart container ai_engine' })).toBeVisible();
     expect(screen.getByText(/Live figures unavailable/)).toBeVisible();
-    expect(screen.queryByText('Host CPU')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Host' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Restart container ai_engine' })).toBeVisible();
 });
