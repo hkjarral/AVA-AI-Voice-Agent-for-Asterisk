@@ -273,16 +273,16 @@ it('unmounts transcripts immediately on grant revocation, logout, and Overview u
  auth.capabilities.push('calls.content');view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot()} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);fireEvent.click(screen.getByRole('button',{name:/Reception.*1 active/}));auth.isAuthenticated=false;view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot()} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(screen.queryByRole('dialog',{name:'Live transcript'})).toBeNull();
  auth.isAuthenticated=true;view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot()} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);fireEvent.click(screen.getByRole('button',{name:/Reception.*1 active/}));view.unmount();expect(drawerUnmount).toHaveBeenCalledTimes(3);
 });
-it('lights PBX before engine admission independently of route focus and keeps missing counts unknown',()=>{
+it('lights PBX before engine admission independently of route focus and restores legacy calls when counters are absent',()=>{
  const data=snapshot([]);data.components.sessions.details.pbx_observed_channels=1;data.components.sessions.details.engine_admitted_sessions=0;const view=mount({snapshot:data});
  expect(screen.getByRole('button',{name:/Asterisk/})).toHaveClass('topology-on-route');expect(screen.getByRole('button',{name:/AI Engine/})).not.toHaveClass('topology-on-route');
  data.components.sessions.details.engine_admitted_sessions=1;view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={{...data}} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(screen.getByRole('button',{name:/AI Engine/})).toHaveClass('topology-on-route');
- view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot()} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(screen.getByRole('button',{name:/AI Engine/})).toHaveAttribute('data-activity','unknown');
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot()} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(screen.getByRole('button',{name:/AI Engine/})).toHaveAttribute('data-activity','in-use');
 });
 it('pulses only the observed current local role and keeps in-use rings static for greeting and stale data',()=>{
  const local={...call,route_roles:{stt:'local',llm:'local',tts:'local'} as const,last_activity:{state:'listening',at:call.observed_at} as const,effective_route:{...call.effective_route,provider_kind:'local'}};const view=mount({snapshot:snapshot([local])});
  expect(screen.getByRole('button',{name:/STT Model name/})).toHaveClass('topology-current');expect(screen.getByRole('button',{name:/LLM Model name/})).toHaveClass('topology-on-route');expect(screen.getByRole('button',{name:/LLM Model name/})).not.toHaveClass('topology-current');expect(screen.getByRole('button',{name:/Local AI/})).toHaveClass('topology-current');
- view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([{...local,last_activity:{state:'greeting',at:call.observed_at}}])} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(view.container.querySelectorAll('.topology-current')).toHaveLength(0);expect(screen.getByRole('button',{name:/STT Model name/})).toHaveClass('topology-on-route');
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([{...local,last_activity:{state:'greeting',at:call.observed_at}}])} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(view.container.querySelectorAll('.topology-model.topology-current,[data-anchor=runtime].topology-current,.topology-pipeline-components .topology-current')).toHaveLength(0);expect(screen.getByRole('button',{name:/STT Model name/})).toHaveClass('topology-on-route');
  view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([local])} isStale canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(view.container.querySelector('.topology-map')).toHaveAttribute('data-motion','paused');expect(view.container.querySelector('.topology-map')).toHaveAttribute('data-stale','true');
 });
 
@@ -309,8 +309,8 @@ it('aggregates simultaneous observed local roles and preserves forced visibility
  expect(screen.getByRole('button',{name:/STT Model name/})).toHaveClass('topology-current');expect(screen.getByRole('button',{name:/TTS Model name/})).toHaveClass('topology-current');expect(screen.getByText(/temporarily shown/)).toBeVisible();
  fireEvent.click(screen.getByRole('button',{name:/Reception.*1 active/}));expect(screen.getByRole('button',{name:/STT Model name/})).toHaveClass('topology-current');expect(screen.getByRole('button',{name:/TTS Model name/})).not.toHaveClass('topology-current');expect(screen.getByRole('button',{name:/After-hours.*1 active/})).toBeVisible();
 });
-it('keeps legacy locality unknown rather than reviving local provider-name or component-list guesses',()=>{
- const legacy={...fixtureCall,effective_route:{...fixtureCall.effective_route,provider_kind:'local',local_components:['stt','llm','tts'] as const}};
+it('keeps present route roles authoritative over legacy locality',()=>{
+ const legacy={...fixtureCall,route_roles:{},effective_route:{...fixtureCall.effective_route,provider_kind:'local',local_components:['stt','llm','tts'] as const}};
  mount({snapshot:snapshot([{...legacy,effective_route:{...legacy.effective_route,local_components:['stt','llm','tts']}}])});expect(screen.getByRole('button',{name:/Local AI/})).toHaveAttribute('data-activity','unknown');expect(screen.getByRole('button',{name:/Local AI/})).not.toHaveClass('topology-on-route');
 });
 
@@ -323,4 +323,41 @@ it('adds role-proven runtime geometry when locality arrives without a route-name
 it('refreshes an open agent picker when its current call sample changes',()=>{
  const second={...call,reference:'fedcba9876543210'};const view=mount({snapshot:snapshot([call,second])});fireEvent.click(screen.getByRole('button',{name:/Reception.*2 active/}));
  view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([call,{...second,reference:'1111111111111111'}])} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(screen.queryByRole('button',{name:'Follow fedcba9876543210'})).toBeNull();expect(screen.getByRole('button',{name:'Follow 1111111111111111'})).toBeVisible();
+});
+
+it('restores legacy ingress rings from observed calls but keeps unobserved call data unknown',()=>{
+ const view=mount();expect(screen.getByRole('button',{name:/Asterisk/})).toHaveClass('topology-on-route');expect(screen.getByRole('button',{name:/AI Engine/})).toHaveClass('topology-on-route');
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([])} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(screen.getByRole('button',{name:/AI Engine/})).toHaveAttribute('data-activity','idle');
+ view.unmount();mount({snapshot:null});expect(screen.getByRole('button',{name:/AI Engine/})).toHaveAttribute('data-activity','unknown');
+});
+it('does not override present zero, partial, or invalid counters with legacy call activity',()=>{
+ const view=mount();
+ for(const counters of [{pbx_observed_channels:0,engine_admitted_sessions:0},{pbx_observed_channels:0},{engine_admitted_sessions:'invalid'}]){
+  const data=snapshot();Object.assign(data.components.sessions.details,counters);view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={data} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(screen.getByRole('button',{name:/Asterisk/})).not.toHaveClass('topology-on-route');expect(screen.getByRole('button',{name:/AI Engine/})).not.toHaveClass('topology-on-route');
+ }
+});
+it('restores legacy local-provider and hybrid usage, wires and hidden-group reveal without guessing a current stage',async()=>{
+ const legacy={...fixtureCall,effective_route:{...fixtureCall.effective_route,provider_kind:'local'}};const view=mount({snapshot:snapshot([legacy])});
+ fireEvent.click(screen.getByRole('button',{name:'Customize map'}));fireEvent.click(screen.getByRole('checkbox',{name:'Fully local agents'}));
+ expect(screen.getByRole('group',{name:'Fully local agents'})).toBeVisible();expect(screen.getByRole('button',{name:/Local AI/})).toHaveClass('topology-on-route');expect(screen.getAllByRole('button',{name:/STT Model name|LLM Model name|TTS Model name/}).every(node=>node.classList.contains('topology-on-route'))).toBe(true);expect(screen.getByRole('button',{name:/Local AI/})).not.toHaveClass('topology-current');
+ await act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});expect(view.container.querySelector('[data-edge="runtime"]')).toHaveClass('topology-flow-active');
+ const hybrid={...fixtureCall,effective_route:{...fixtureCall.effective_route,kind:'pipeline' as const,provider_kind:null,pipeline_name:'appointments',mode:'hybrid' as const,local_components:['stt','tts'] as ('stt'|'tts')[],components:{stt:'recognition',llm:'thinking',tts:'speech'}}};view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([hybrid])} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);
+ expect(screen.getByRole('group',{name:'Fully local agents'})).toBeVisible();expect(screen.getByRole('button',{name:/STT Model name/})).toHaveClass('topology-on-route');expect(screen.getByRole('button',{name:/LLM Model name/})).not.toHaveClass('topology-on-route');
+ await act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});expect(view.container.querySelector('[data-edge="runtime:pipeline:appointments"]')).toHaveClass('topology-flow-active');
+});
+it('lets advertised cloud roles override a legacy local route and pulses the actual cloud speech tile',()=>{
+ const remote={...fixtureCall,route_roles:{stt:'cloud',llm:'cloud',tts:'cloud'} as const,last_activity:{state:'listening',at:fixtureCall.observed_at} as const,effective_route:{...fixtureCall.effective_route,kind:'pipeline' as const,provider_kind:'local',pipeline_name:'appointments',mode:'hybrid' as const,local_components:['stt','llm','tts'] as ('stt'|'llm'|'tts')[],components:{stt:'recognition',llm:'thinking',tts:'speech'}}};mount({snapshot:snapshot([remote])});
+ expect(screen.getByRole('button',{name:/Local AI/})).not.toHaveClass('topology-on-route');expect(screen.getByRole('button',{name:/STT Model name/})).not.toHaveClass('topology-on-route');const group=screen.getByRole('group',{name:'appointments'});expect(within(group).getByText('STT').parentElement).toHaveClass('topology-current');expect(within(group).getByText('TTS').parentElement).not.toHaveClass('topology-current');
+});
+it('keeps the persisted reduced-motion stylesheet static for every map node and wire while retaining in-use styling',async()=>{
+ const [fs,nodeProcess]=await Promise.all([vi.importActual<{readFileSync:(path:string,encoding:string)=>string}>('node:fs'),vi.importActual<{cwd:()=>string}>('node:process')]);const css=fs.readFileSync(nodeProcess.cwd()+'/src/components/SystemTopology.css','utf8');
+ const reduced=css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([^}]+})\s*}/)?.[1];expect(reduced).toContain('.topology-map *');expect(reduced).toContain('animation:none!important');expect(reduced).toContain('transition:none!important');expect(css).toContain('.topology-on-route{border-color:hsl(var(--success))');expect(css).toContain('topology-activity 1.2s');
+});
+
+it('keeps retained legacy ingress static and muted when the current call sample is unavailable',()=>{
+ const view=mount();const unavailable=snapshot([]);unavailable.components.sessions.details={reachable:true,topology_available:false};
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={unavailable} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);const engine=screen.getByRole('button',{name:/AI Engine/});expect(engine).toHaveClass('topology-on-route');expect(engine).toHaveAttribute('data-service-motion','paused');expect(engine).toHaveAttribute('data-service-stale','true');
+});
+it('does not fabricate idle legacy ingress for counts-only callers without a call list',()=>{
+ const counts=snapshot([]);delete counts.components.sessions.details.topology_sessions;counts.components.sessions.details.topology_agent_counts=[{agent_slug:'desk',count:3}];mount({snapshot:counts,canReadCalls:false});expect(screen.getByRole('button',{name:/Asterisk/})).toHaveAttribute('data-activity','unknown');expect(screen.getByRole('button',{name:/AI Engine/})).toHaveAttribute('data-activity','unknown');
 });

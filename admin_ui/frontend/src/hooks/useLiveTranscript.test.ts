@@ -235,24 +235,57 @@ describe('useLiveTranscript lifecycle', () => {
         expect(result.current.messages[0].id).toBe(1);
     });
     it.each([401, 403, 404])(
-        'stops and clears on %s even after visibility resumes',
+        'clears selected text and all polling work on %s, ignoring an abandoned completion',
         async status => {
+            const abandoned = deferred<Response>();
+            const terminal = deferred<Response>();
             const fetcher = vi
                 .fn()
                 .mockResolvedValueOnce(response())
-                .mockResolvedValue(new Response('{}', { status }));
+                .mockReturnValueOnce(abandoned.promise)
+                .mockReturnValueOnce(terminal.promise);
             vi.stubGlobal('fetch', fetcher);
-            const { result } = renderHook(() => useLiveTranscript(reference));
+            const { result, unmount } = renderHook(() => useLiveTranscript(reference));
             await tick();
+            expect(result.current.messages).toHaveLength(1);
+            expect(result.current.data?.reference).toBe(reference);
             await tick(1000);
+            const abandonedSignal = fetcher.mock.calls[1][1].signal as AbortSignal;
+            visible = false;
+            act(() => document.dispatchEvent(new Event('visibilitychange')));
+            expect(abandonedSignal.aborted).toBe(true);
+            visible = true;
+            act(() => document.dispatchEvent(new Event('visibilitychange')));
+            const terminalSignal = fetcher.mock.calls[2][1].signal as AbortSignal;
+            expect(terminalSignal.aborted).toBe(false);
+            await act(async () => terminal.resolve(new Response('{}', { status })));
             expect(result.current.state).toBe(status === 404 ? 'expired' : 'no-access');
             expect(result.current.messages).toEqual([]);
+            expect(result.current.data).toBeNull();
+            expect(result.current.lastSuccessAt).toBeNull();
+            expect(vi.getTimerCount()).toBe(0);
+            await act(async () =>
+                abandoned.resolve(
+                    response(
+                        payload({
+                            cursor: 2,
+                            messages: [message(2, 2, 1, 'An obsolete fictional reply.')],
+                        })
+                    )
+                )
+            );
+            expect(result.current.state).toBe(status === 404 ? 'expired' : 'no-access');
+            expect(result.current.messages).toEqual([]);
+            expect(result.current.data).toBeNull();
             visible = false;
             act(() => document.dispatchEvent(new Event('visibilitychange')));
             visible = true;
             act(() => document.dispatchEvent(new Event('visibilitychange')));
             await tick(10000);
-            expect(fetcher).toHaveBeenCalledTimes(2);
+            expect(fetcher).toHaveBeenCalledTimes(3);
+            expect(vi.getTimerCount()).toBe(0);
+            unmount();
+            expect(vi.getTimerCount()).toBe(0);
         }
     );
     it('performs six five-second 503 retries then stays unavailable', async () => {

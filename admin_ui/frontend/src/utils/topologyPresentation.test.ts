@@ -53,7 +53,7 @@ describe('observed route activity',()=>{
   for(const [roles,expected] of [[{stt:'provider',llm:'provider',tts:'provider'},[]],[{stt:'local',llm:'local',tts:'local'},['stt','llm','tts']],[{stt:'local',llm:'cloud',tts:'local'},['stt','tts']],[{stt:'none',llm:'local',tts:'none'},['llm']]] as const){
    expect(localCallRoles({...call,route_roles:roles})).toEqual(expected);
   }
-  expect(localCallRoles({...call,effective_route:{...call.effective_route,provider_kind:'local',local_components:['stt','llm','tts']}})).toEqual([]);
+  expect(localCallRoles({...call,route_roles:{},effective_route:{...call.effective_route,provider_kind:'local',local_components:['stt','llm','tts']}})).toEqual([]);
  });
  it('maps only timestamped current activity and never invents a greeting stage',()=>{
   for(const [state,expected] of [['listening','stt'],['processing','llm'],['speaking','tts'],['greeting',null]] as const){
@@ -64,7 +64,27 @@ describe('observed route activity',()=>{
  });
  it('requires runtime role proof for active model health after configured routes change',()=>{
   const remote={...catalog,agents:[catalog.agents[0]],pipelines:[]};
-  expect(localRuntimeHealth(remote,[{...call,effective_route:{...call.effective_route,provider_kind:'local',local_components:['stt']}}]).required).toEqual([]);
+  expect(localRuntimeHealth(remote,[{...call,route_roles:{},effective_route:{...call.effective_route,provider_kind:'local',local_components:['stt']}}]).required).toEqual([]);
   expect(localRuntimeHealth(remote,[{...call,route_roles:{stt:'local',llm:'cloud',tts:'local'}}]).required).toEqual(['stt','tts']);
+ });
+});
+
+describe('legacy activity compatibility',()=>{
+ it('uses the observed legacy call count only when both counters are wholly absent',()=>{
+  expect(sessionActivity({},2)).toEqual({asterisk:true,engine:true});expect(sessionActivity({},0)).toEqual({asterisk:false,engine:false});expect(sessionActivity()).toEqual({asterisk:null,engine:null});
+  for(const details of [{pbx_observed_channels:0},{engine_admitted_sessions:0},{pbx_observed_channels:undefined},{engine_admitted_sessions:'invalid'},{pbx_observed_channels:-1}]){
+   const result=sessionActivity(details,2);expect(result.asterisk).not.toBe(true);expect(result.engine).not.toBe(true);
+  }
+  expect(sessionActivity({pbx_observed_channels:0,engine_admitted_sessions:0},2)).toEqual({asterisk:false,engine:false});
+ });
+ it('restores local-provider and component-list dependencies only without advertised route roles',()=>{
+  expect(localCallRoles({...call,effective_route:{...call.effective_route,provider_kind:'local'}})).toEqual(['stt','llm','tts']);
+  const legacy={...call,effective_route:{...call.effective_route,kind:'pipeline' as const,mode:'hybrid' as const,local_components:['stt','tts'] as ('stt'|'tts')[]}};
+  expect(localCallRoles(legacy)).toEqual(['stt','tts']);
+  for(const route_roles of [{},{stt:'cloud',llm:'cloud',tts:'cloud'}] as const)expect(localCallRoles({...legacy,route_roles})).toEqual([]);
+  const remote={...catalog,agents:[catalog.agents[0]],pipelines:[]};
+  expect(localRuntimeHealth(remote,[legacy],{state:'ready',details:{models:{stt:{loaded:true},tts:{loaded:true}}}})).toMatchObject({required:['stt','tts'],usageKnown:true,label:'Ready'});
+  expect(localRuntimeHealth(remote,[{...call,effective_route:{...call.effective_route,provider_kind:'local'}}]).required).toEqual(['stt','llm','tts']);
+  expect(localRuntimeHealth(remote,[{...legacy,route_roles:{stt:'cloud',llm:'cloud',tts:'cloud'}}],{state:'unreachable',details:{models:{stt:{loaded:false}}}})).toMatchObject({required:[],issue:false,label:'Not used by any agent'});
  });
 });

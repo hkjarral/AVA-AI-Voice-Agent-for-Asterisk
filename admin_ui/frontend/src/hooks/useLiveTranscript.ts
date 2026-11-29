@@ -159,6 +159,8 @@ export function useLiveTranscript(reference: string | null): LiveTranscriptResul
                     [401, 403, 404].includes(error.status)
                 ) {
                     stopped = true;
+                    if (staleTimer) clearTimeout(staleTimer);
+                    staleTimer = undefined;
                     publish(empty(error.status === 404 ? 'expired' : 'no-access'));
                 } else if (error instanceof LiveTranscriptError && error.status === 429) {
                     delay = Math.max(1000, error.retryAfterMs);

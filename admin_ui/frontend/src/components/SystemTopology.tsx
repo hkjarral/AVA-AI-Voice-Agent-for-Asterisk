@@ -67,7 +67,9 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     const routeCalls = chosen.filter(c => c.effective_route.kind !== 'unresolved');
     const localRoles = new Set(routeCalls.flatMap(localCallRoles));
     const currentLocalRoles=new Set(routeCalls.flatMap(call=>{const role=activityRole(call);return role&&call.route_roles?.[role]==='local'?[role]:[];}));
-    const serviceActivity=sessionActivity(counterDetails);
+    const serviceActivity=sessionActivity(counterDetails,canReadCalls&&Array.isArray(details?.topology_sessions)?calls.length:undefined);
+    const serviceUsesCounters=['pbx_observed_channels','engine_admitted_sessions'].some(field=>Object.prototype.hasOwnProperty.call(counterDetails??{},field));
+    const serviceFresh=serviceUsesCounters?countersFresh:fresh;
     const sharedLocal = modelCalls.some(c => localCallRoles(c).length>0);
     const visible = visibleGroups(groups, hidden, sharedLocal);
     const providers = visible.filter(g => g.kind === 'provider' || g.kind === 'unresolved');
@@ -75,7 +77,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     const local = visible.find(g => g.id === 'local');
     const forced = groups.filter(g => hidden.includes(g.id) && (g.count > 0 || (g.id === 'local' && sharedLocal)));
     const hiddenCount = groups.filter(g => hidden.includes(g.id) && !visible.includes(g)).length;
-    const runtimeActive = routeCalls.some(c => localCallRoles(c).length>0)?true:chosen.some(call=>(['stt','llm','tts'] as const).some(role=>!call.route_roles?.[role]))||counts.reduce((total:number,row:{count:number})=>total+row.count,0)>calls.length?null:false;
+    const runtimeActive = routeCalls.some(c => localCallRoles(c).length>0)?true:chosen.some(call=>Object.prototype.hasOwnProperty.call(call,'route_roles')&&(['stt','llm','tts'] as const).some(role=>!call.route_roles?.[role]))||counts.reduce((total:number,row:{count:number})=>total+row.count,0)>calls.length?null:false;
     const onRoute = (group: TopologyGroup) => group.calls.some(c => chosen.some(row => row.reference === c.reference));
     // Activity is rendered immediately; measurements only determine line geometry.
     const activeEdges=new Set<string>();
@@ -214,7 +216,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
     </section>;}
     const modelRows=snapshot?.components.local_ai_server?.details?.models;
     const localStale=isStale||snapshot?.components.local_ai_server?.freshness!=='fresh';
-    function mainNode(id:string,title:string,icon:ReactNode,component:string,active:boolean|null,current=active===true) {return <button data-anchor={id} data-service-stale={id==='runtime'?undefined:!countersFresh} data-service-motion={id==='runtime'?undefined:countersFresh&&!paused?'running':'paused'} data-activity={active===null?'unknown':active?'in-use':'idle'} className={`${nodeClass(active,component==='local_ai_server'?localHealth.issue:['error','unreachable','degraded'].includes(snapshot?.components[component]?.state??''))} ${current?'topology-current':''} topology-main-node`} onClick={()=>showDetail(title,`${componentState(component)}. ${component==='local_ai_server'?'Only models needed by your agents are checked.':snapshot?.components[component]?.summary??'No current status is available.'}`,id==='asterisk'?'/asterisk':id==='runtime'?'/models':'/docker')}>
+    function mainNode(id:string,title:string,icon:ReactNode,component:string,active:boolean|null,current=active===true) {return <button data-anchor={id} data-service-stale={id==='runtime'?undefined:!serviceFresh} data-service-motion={id==='runtime'?undefined:serviceFresh&&!paused?'running':'paused'} data-activity={active===null?'unknown':active?'in-use':'idle'} className={`${nodeClass(active,component==='local_ai_server'?localHealth.issue:['error','unreachable','degraded'].includes(snapshot?.components[component]?.state??''))} ${current?'topology-current':''} topology-main-node`} onClick={()=>showDetail(title,`${componentState(component)}. ${component==='local_ai_server'?'Only models needed by your agents are checked.':snapshot?.components[component]?.summary??'No current status is available.'}`,id==='asterisk'?'/asterisk':id==='runtime'?'/models':'/docker')}>
         {icon}<strong>{title}</strong><span>{componentState(component)}</span><small>{snapshot?.components[component]?.age_seconds!=null?`${Math.floor(snapshot.components[component].age_seconds!)}s since last check`:'Last check time unavailable'}</small>
     </button>;}
     const pickerCalls=picker?callsForAgent(picker.agent):[];
