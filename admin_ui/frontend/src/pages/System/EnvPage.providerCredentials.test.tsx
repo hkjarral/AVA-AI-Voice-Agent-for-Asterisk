@@ -111,7 +111,7 @@ describe('EnvPage provider credential audit', () => {
     it('tests saved ARI and SMTP credentials without serializing their markers', async () => {
         vi.mocked(axios.post).mockResolvedValue({ data: { success: true } });
         render(<MemoryRouter><EnvPage /></MemoryRouter>);
-        fireEvent.click(await screen.findByRole('button', { name: 'Test Connection' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Test connection' }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/test-ari', expect.anything(), expect.anything()));
         expect(vi.mocked(axios.post).mock.calls[0][1]).not.toHaveProperty('password');
         fireEvent.change(screen.getByLabelText('Send Test Email To'), { target: { value: 'test@example.invalid' } });
@@ -141,7 +141,8 @@ it('lists shared provider credentials and ARI settings as read-only references t
     render(<MemoryRouter><EnvPage/></MemoryRouter>);
     expect(await screen.findByRole('link',{name:'OpenAI API Key — Managed on Providers'})).toHaveAttribute('href','/providers');
     expect(screen.getByRole('link',{name:'Asterisk Host — Managed on Asterisk'})).toHaveAttribute('href','/asterisk');
-    expect(screen.queryByLabelText('Asterisk Host')).toBeNull();
+    expect(screen.getByLabelText('Asterisk Host')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('Asterisk Host')).toHaveValue('test-pbx');
     expect(screen.queryByRole('button',{name:'Replace OpenAI API Key'})).toBeNull();
 });
 
