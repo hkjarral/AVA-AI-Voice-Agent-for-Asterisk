@@ -3,6 +3,7 @@ import {Link} from 'react-router-dom';
 import axios from 'axios';
 import {Button,Field,TextInput} from '../ui';
 import {Modal} from '../ui/Modal';
+import {notify} from '../ui/notify';
 
 type ImportSettings = {
     voice:string|null;greeting:string|null;prompt:string|null;
@@ -35,13 +36,12 @@ function validPreview(data:Preview|undefined):data is Preview {
 export function ExportAgentButton({slug,displayName}:{slug:string;displayName:string}) {
     const pending=useRef<AbortController|null>(null);
     const [busy,setBusy]=useState(false);
-    const [failure,setFailure]=useState('');
     useEffect(()=>()=>{pending.current?.abort();pending.current=null;},[slug]);
     async function download() {
         if (pending.current) return;
         const controller=new AbortController();
         pending.current=controller;
-        setBusy(true);setFailure('');
+        setBusy(true);
         try {
             const {data}=await axios.get('/api/agents/'+encodeURIComponent(slug)+'/export',{signal:controller.signal});
             if (controller.signal.aborted) return;
@@ -60,15 +60,14 @@ export function ExportAgentButton({slug,displayName}:{slug:string;displayName:st
             const response=(err as {response?:{status:number;data?:{detail?:unknown}}}).response;
             const field=['display_name','greeting','prompt'].find(name=>response?.status===422 &&
                 response.data?.detail===`Cannot export ${name} because it contains a credential or stored-value marker.`);
-            if (!controller.signal.aborted) setFailure(field
+            if (!controller.signal.aborted) notify('error',field
                 ? `Cannot export ${field} because it contains a credential or stored-value marker.`
                 : 'Could not export this agent. Try again.');
         } finally {
             if (pending.current===controller) {pending.current=null;setBusy(false);}
         }
     }
-    return <><Button variant="secondary" loading={busy} aria-label={'Export '+displayName} onClick={()=>void download()}>Export</Button>
-        {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}</>;
+    return <Button variant="secondary" loading={busy} aria-label={'Export '+displayName} onClick={()=>void download()}>Export</Button>;
 }
 
 function readFile(file:File):Promise<string> {
@@ -148,12 +147,14 @@ export function ImportAgentModal({onClose,onImported}:{onClose:()=>void;onImport
         try {
             const {data}=await axios.post<Imported>('/api/agents/import',inspection.doc,{headers:{'If-Match':inspection.etag}});
             if (!validPreview(data) || !Number.isInteger(data.revision)) throw new Error();
+            notify('success',`${data.display_name} was created switched off.`,{record:true,
+                href:'/agents/'+encodeURIComponent(data.slug)+'/edit',hrefLabel:'Open '+data.display_name});
             if (mounted.current) {setInspection(null);setCreated(data);onImported();}
         } catch (err) {
             if (mounted.current) {
                 setInspection(null);
                 const status=(err as {response?:{status:number}}).response?.status;
-                setError(status===412 || status===409 || status===422 || status===413 ? refusal(status) :
+                notify('error',status===412 || status===409 || status===422 || status===413 ? refusal(status) :
                     'Could not confirm the import. Check the Agents list before choosing the file again.');
             }
         } finally {writing.current=false;if (mounted.current) setSaving(false);}

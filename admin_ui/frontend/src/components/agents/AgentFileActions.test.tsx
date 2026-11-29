@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import axios from 'axios';
 import {ExportAgentButton,ImportAgentModal} from './AgentFileActions';
+import {clearActivity,getActivity} from '../ui/notify';
 
 vi.mock('axios');
 const etag='"'+'a'.repeat(64)+'"';
@@ -13,7 +14,7 @@ const preview={display_name:'Sales (imported)',slug:'sales-imported',engine:{kin
 const input=()=>screen.getByLabelText('Agent file');
 const file=(value:unknown,name='agent.json')=>new File([JSON.stringify(value)],name,{type:'application/json'});
 const mount=(onImported=vi.fn())=>render(<MemoryRouter><ImportAgentModal onClose={vi.fn()} onImported={onImported}/></MemoryRouter>);
-beforeEach(()=>{vi.resetAllMocks();});
+beforeEach(()=>{vi.resetAllMocks();clearActivity();});
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();});
 it('inspects before confirmation, shows a safe inactive preview and reports the actual collision-resolved result',async()=>{
     const imported=vi.fn();vi.mocked(axios.post).mockResolvedValueOnce({data:preview,headers:{etag}}).mockResolvedValueOnce({data:{...preview,display_name:'Sales (imported 2)',slug:'sales-imported-2',revision:44}});
@@ -29,8 +30,10 @@ it('inspects before confirmation, shows a safe inactive preview and reports the 
     expect(axios.post).toHaveBeenCalledWith('/api/agents/import/inspect',documentData,expect.anything());
     fireEvent.click(screen.getByRole('button',{name:'Import agent'}));
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/agents/import',documentData,{headers:{'If-Match':etag}}));
-    expect(await screen.findByRole('link',{name:'Open Sales (imported 2)'})).toHaveAttribute('href','/agents/sales-imported-2/edit');
+    expect(await within(screen.getByRole('dialog')).findByRole('link',{name:'Open Sales (imported 2)'})).toHaveAttribute('href','/agents/sales-imported-2/edit');
     expect(imported).toHaveBeenCalledTimes(1);
+    // A long-running result: shown as a toast and kept in the bell's recent activity.
+    expect(getActivity().entries[0]).toMatchObject({kind:'success',message:'Sales (imported 2) was created switched off.',href:'/agents/sales-imported-2/edit'});
 });
 it('rejects malformed and oversized selections locally and never reuses a stale preview',async()=>{
     let late:(value:unknown)=>void=()=>{};
@@ -86,9 +89,12 @@ it('shows the server-projected settings that will be saved before the import act
 it('shows the field and fixed private-data reason when an export refuses prose',async()=>{
     const detail='Cannot export prompt because it contains a credential or stored-value marker.';
     vi.mocked(axios.get).mockRejectedValueOnce({response:{status:422,data:{detail}}});
-    render(<ExportAgentButton slug="desk" displayName="Desk"/>);
+    const view=render(<div data-testid="header-row"><ExportAgentButton slug="desk" displayName="Desk"/></div>);
     fireEvent.click(screen.getByRole('button',{name:'Export Desk'}));
     expect(await screen.findByRole('alert')).toHaveTextContent(detail);
+    // The header row keeps its shape; the failure is a toast and a bell entry.
+    expect(view.getByTestId('header-row').children).toHaveLength(1);
+    expect(getActivity().entries[0]).toMatchObject({kind:'error',message:detail});
 });
 
 it('requires a fresh inspection when the server detects a changed import preview',async()=>{

@@ -46,6 +46,7 @@ import AzureProviderForm from '../components/config/providers/AzureProviderForm'
 import { Capability, capabilityFromKey, ensureModularKey, isFullAgentProvider, getEffectiveFullAgentKind } from '../utils/providerNaming';
 import { GOOGLE_LIVE_DEFAULT_MODEL } from '../utils/googleLiveModels';
 import { enforceOpenAIRealtimeGaAudioContract } from '../utils/providerAudioContracts';
+import { notify } from '../components/ui/notify';
 
 const stripModularSuffix = (name: string): string => (name || '').replace(/_(stt|llm|tts)$/i, '');
 const FULL_AGENT_TYPES = ['openai_realtime', 'deepgram', 'google_live', 'elevenlabs_agent', 'grok', 'local'];
@@ -868,21 +869,16 @@ const ProvidersPage: React.FC = () => {
         try {
             const response = await axios.post('/api/config/providers/test', { name, config: providerData });
             if (isCurrent()) {
-                setTestResults(prev => ({
-                    ...prev,
-                    [name]: {
-                        success: response.data.success === true,
-                        message: response.data.message || 'Provider returned no test details',
-                        fingerprint,
-                    },
-                }));
+                const success = response.data.success === true;
+                const message = response.data.message || 'Provider returned no test details';
+                setTestResults(prev => ({ ...prev, [name]: { success, message, fingerprint } }));
+                notify(success ? 'success' : 'error', `${name} · ${message}`);
             }
         } catch (err: any) {
             if (isCurrent()) {
-                setTestResults(prev => ({
-                    ...prev,
-                    [name]: { success: false, message: testErrorMessage(err), fingerprint },
-                }));
+                const message = testErrorMessage(err);
+                setTestResults(prev => ({ ...prev, [name]: { success: false, message, fingerprint } }));
+                notify('error', `${name} · ${message}`);
             }
         } finally {
             if (testRequestRef.current.get(name) === requestId) {
@@ -1130,11 +1126,6 @@ const ProvidersPage: React.FC = () => {
                         </div></details>
                     </div>
                 </div>
-                {result && (
-                    <div className={`rounded p-2 text-xs ${result.success ? 'bg-green-500/10 text-green-600 dark:text-green-400' : 'bg-red-500/10 text-red-700 dark:text-red-400'}`}>
-                        {result.message}
-                    </div>
-                )}
             </ConfigCard>
         );
     };
@@ -1303,11 +1294,6 @@ const ProvidersPage: React.FC = () => {
                 }
             >
                 <ProviderSettingsSections settingsTab={routeProviderKey?settingsTab:'all'}><fieldset disabled={form.saving} className="space-y-4">
-                    {getTestResult(providerForm.name || 'new_provider', providerForm) && (
-                        <div role="status" aria-label="Connection test result" className={`rounded-lg border p-3 text-sm break-words ${getTestResult(providerForm.name || 'new_provider', providerForm)?.success ? 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400' : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'}`}>
-                            {getTestResult(providerForm.name || 'new_provider', providerForm)?.message}
-                        </div>
-                    )}
 <ProviderFormSection tab="connection">                    <div className="rounded-lg border border-border bg-card/40 p-4 space-y-3">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">

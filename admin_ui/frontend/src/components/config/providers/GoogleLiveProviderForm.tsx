@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { useConfirmDialog } from '../../../hooks/useConfirmDialog';
 import { AlertTriangle, Upload, Trash2, CheckCircle, XCircle, Loader2, FileJson } from 'lucide-react';
 import HelpTooltip from '../../ui/HelpTooltip';
+import { notify } from '../../ui/notify';
 import ProviderCredentialsCard, { applyCredentialPatch } from './ProviderCredentialsCard';
 import OutputResamplerField from './OutputResamplerField';
 import {
@@ -69,7 +70,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
     const [credentials, setCredentials] = useState<CredentialsStatus | null>(null);
     const [uploading, setUploading] = useState(false);
     const [verifying, setVerifying] = useState(false);
-    const [verifyResult, setVerifyResult] = useState<{ status: 'success' | 'error'; message: string } | null>(null);
     const [uploadError, setUploadError] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const providerCredentialsBase = providerKey
@@ -178,7 +178,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
 
         setUploading(true);
         setUploadError(null);
-        setVerifyResult(null);
 
         const formData = new FormData();
         formData.append('file', file);
@@ -224,7 +223,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
             if (providerKey) {
                 applyCredentialPatch({ credentials_path: undefined }, onChange);
             }
-            setVerifyResult(null);
             toast.success('Service account credentials deleted');
         } catch (e: any) {
             toast.error(e.response?.data?.detail || 'Failed to delete credentials');
@@ -234,11 +232,10 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
     // Verify credentials
     const handleVerifyCredentials = async () => {
         setVerifying(true);
-        setVerifyResult(null);
 
         try {
             const res = await axios.post(providerKey ? `${providerCredentialsBase}/verify` : `${providerCredentialsBase}/verify`);
-            setVerifyResult({ status: 'success', message: res.data.message || 'Credentials verified!' });
+            notify('success', res.data.message || 'Credentials verified!');
             // Auto-switch to a Vertex-compatible model on successful verification
             const currentModel = config.llm_model || '';
             if (!isGoogleLiveModelCompatible(currentModel, true)) {
@@ -250,7 +247,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                 });
             }
         } catch (e: any) {
-            setVerifyResult({ status: 'error', message: e.response?.data?.detail || 'Verification failed' });
+            notify('error', e.response?.data?.detail || 'Verification failed');
         } finally {
             setVerifying(false);
         }
@@ -401,13 +398,6 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 {uploadError && (
                                     <ProviderFormSection tab="connection"><p className="text-xs text-red-600 flex items-center gap-1">
                                         <XCircle className="w-3 h-3" /> {uploadError}
-                                    </p></ProviderFormSection>
-                                )}
-
-                                {verifyResult && (
-                                    <ProviderFormSection tab="connection"><p className={`text-xs flex items-center gap-1 ${verifyResult.status === 'success' ? 'text-green-600' : 'text-red-600'}`}>
-                                        {verifyResult.status === 'success' ? <CheckCircle className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
-                                        {verifyResult.message}
                                     </p></ProviderFormSection>
                                 )}
 

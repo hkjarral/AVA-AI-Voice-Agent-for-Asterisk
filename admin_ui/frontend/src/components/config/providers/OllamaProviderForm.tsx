@@ -2,7 +2,8 @@ import {ProviderFormSection} from './ProviderSettingsSections';
 import { Field, Select, TextInput } from '@/components/ui';
 import React, { useState } from 'react';
 import axios from 'axios';
-import { Loader2, CheckCircle2, XCircle, Server, Cpu, Wrench } from 'lucide-react';
+import { Loader2, Server, Cpu, Wrench } from 'lucide-react';
+import { notify } from '../../ui/notify';
 
 interface OllamaModel {
   name: string;
@@ -18,32 +19,23 @@ interface OllamaProviderFormProps {
 
 const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChange }) => {
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; message: string; models?: OllamaModel[] } | null>(null);
   const [availableModels, setAvailableModels] = useState<OllamaModel[]>([]);
 
   const handleTestConnection = async () => {
     setTesting(true);
-    setTestResult(null);
 
     try {
       const res = await axios.post('/api/ollama/test', {
         base_url: config.base_url || 'http://localhost:11434'
       });
 
-      setTestResult({
-        success: res.data.success,
-        message: res.data.message,
-        models: res.data.models
-      });
+      notify(res.data.success ? 'success' : 'error', res.data.message);
 
       if (res.data.success && res.data.models) {
         setAvailableModels(res.data.models);
       }
     } catch (err: any) {
-      setTestResult({
-        success: false,
-        message: err.response?.data?.message || 'Connection test failed'
-      });
+      notify('error', err.response?.data?.message || 'Connection test failed');
     } finally {
       setTesting(false);
     }
@@ -119,17 +111,6 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
           )}
           {testing ? 'Testing...' : 'Test Connection'}
         </button>
-
-        {testResult && (
-          <div className={`flex items-center gap-2 ${testResult.success ? 'text-green-500' : 'text-red-500'}`}>
-            {testResult.success ? (
-              <CheckCircle2 className="w-4 h-4" />
-            ) : (
-              <XCircle className="w-4 h-4" />
-            )}
-            <span className="text-sm">{testResult.message}</span>
-          </div>
-        )}
       </div></ProviderFormSection>
 
       {/* Model Selection */}
