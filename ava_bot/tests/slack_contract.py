@@ -12,7 +12,10 @@ PROOF = "contract installation verification"
 
 
 class Response(dict):
-    headers = {"x-oauth-scopes": "chat:write,app_mentions:read,im:history"}
+    headers = {
+        "x-oauth-scopes": "chat:write,app_mentions:read,im:history,users:read,"
+        "channels:read,groups:read,channels:history,groups:history"
+    }
 
 
 class NativeAPI(FakePeer):
