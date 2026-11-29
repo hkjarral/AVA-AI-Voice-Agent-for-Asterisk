@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Provider directories and settings now share scoped summaries and URL tabs while retaining existing controls; rejected changes show server reference errors and keep editable drafts.
 
+- Tools now match the agreed layout: tabs ordered Pre-call · In-call (default) · Post-call · MCP servers · Catalog, Tool defaults as a header button, one search row with the defaults caption, bordered tool rows with tinted Enabled pills and Configure › buttons, custom-tool delete inside a row ⋯ menu, a gold Global pill on post-call rows, MCP servers with a switch, a one-line server summary and relative check times, and a compact Catalog table (Tool · Phase · Source · Params · Description). Help glyphs on non-field elements are removed.
+
 - Audio profiles now match the agreed layout: one titled panel with the default profile first then by name, tinted support pills, six value tiles without help glyphs, an inline Used by line and Edit · Clone · Delete · Restore text actions (Restore keeps its confirmation).
 
 - Pipelines now match the agreed layout: one slim default-pipeline row with a search box, compact cards with a Default pill, a tinted health pill, stage dots, "Edited N ago" when the server records an edit time, and Edit · ⋯ text actions (Clone, Set as default, Delete) without help glyphs.

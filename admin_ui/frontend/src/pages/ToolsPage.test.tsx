@@ -206,7 +206,8 @@ describe('Tools list and dedicated editors', () => {
         expect(screen.getByRole('textbox', { name: 'Agent Name' })).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
         fireEvent.click(screen.getByRole('tab', { name: 'Catalog' }));
-        expect(screen.getByRole('heading', { name: 'Tool Catalog (Read-only)' })).toBeVisible();
+        expect(screen.getByText(/^Read-only · every tool registered in the AI Engine/)).toBeVisible();
+        expect(screen.getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['', 'Tool', 'Phase', 'Source', 'Params', 'Description']);
         expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
         expect(axios.post).not.toHaveBeenCalled();
     });
@@ -238,7 +239,7 @@ describe('Tools list and dedicated editors', () => {
         fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://example.com/new-lookup' } });
         await waitFor(() => expect(screen.getByRole('button', { name: 'Update tool' })).toBeEnabled());
         fireEvent.click(screen.getByRole('button', { name: 'Update tool' }));
-        expect(screen.getByRole('button', { name: query ? 'Add Tool' : 'Configure lookup' })).toHaveFocus();
+        expect(screen.getByRole('button', { name: query ? '+ Add tool' : 'Configure lookup' })).toHaveFocus();
         expectNoConfigurationWrites();
         fireEvent.click(await screen.findByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
@@ -265,10 +266,10 @@ describe('Tools list and dedicated editors', () => {
     it('restores focus to Add Tool when a new HTTP draft is cancelled', async () => {
         const user = userEvent.setup();
         render(<ToolsPage />);
-        await user.click(await screen.findByRole('button', { name: 'Add Tool' }));
+        await user.click(await screen.findByRole('button', { name: '+ Add tool' }));
         expect(screen.getByRole('heading', { name: 'Add In-Call HTTP Tool' })).toHaveFocus();
         await user.click(screen.getByRole('button', { name: 'Cancel' }));
-        expect(screen.getByRole('button', { name: 'Add Tool' })).toHaveFocus();
+        expect(screen.getByRole('button', { name: '+ Add tool' })).toHaveFocus();
         expectNoConfigurationWrites();
     });
 
@@ -468,7 +469,7 @@ describe('A2A setup', () => {
     it('creates a credential-backed A2A tool and saves/applies without changing HTTP tools', async () => {
         vi.mocked(axios.post).mockImplementation(async url => ({ data: url === '/api/tools/a2a/credentials' ? { bearer_token_file: credential } : url === '/api/tools/a2a/validate' ? { valid: true } : url === '/api/config/yaml' ? { recommended_apply_method: 'hot_reload' } : { tool_generation: 9 } }));
         render(<ToolsPage />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(await screen.findByRole('button', { name: '+ Add tool' }));
         fireEvent.change(screen.getByLabelText('Tool type'), { target: { value: 'a2a_agent' } });
         fireEvent.change(screen.getByLabelText('Tool Name'), { target: { value: 'delegate' } });
         const setup=screen.getByText('Connect a remote A2A agent',{selector:'summary'}).closest('details');
@@ -521,7 +522,7 @@ describe('A2A setup', () => {
     it('keeps the editor open after validation fails', async () => {
         vi.mocked(axios.post).mockRejectedValue({response: {data: {detail: 'A2A agent_url is invalid'}}});
         render(<ToolsPage />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(await screen.findByRole('button', { name: '+ Add tool' }));
         fireEvent.change(screen.getByLabelText('Tool type'), { target: { value: 'a2a_agent' } });
         fireEvent.change(screen.getByLabelText('Tool Name'), { target: { value: 'delegate' } });
         fireEvent.click(screen.getByRole('button', { name: 'Update tool' }));
@@ -554,7 +555,7 @@ it('does not stage a cancelled A2A edit when validation finishes late', async ()
     let finish: ((result: {data: {valid: boolean}}) => void) | undefined;
     vi.mocked(axios.post).mockImplementation(url => String(url).endsWith('/a2a/validate') ? new Promise(resolve => { finish = resolve; }) : Promise.resolve({data: {}}));
     render(<ToolsPage />);
-    fireEvent.click(await screen.findByRole('button', {name: 'Add Tool'}));
+    fireEvent.click(await screen.findByRole('button', {name: '+ Add tool'}));
     fireEvent.change(screen.getByLabelText('Tool type'), {target: {value: 'a2a_agent'}});
     fireEvent.change(screen.getByLabelText('Tool Name'), {target: {value: 'delegate'}});
     fireEvent.click(screen.getByRole('button', {name: 'Update tool'}));
