@@ -581,7 +581,7 @@ describe('CallHistoryPage deep links', () => {
                     <CallHistoryPage />
                 </MemoryRouter>
             );
-            expect(await screen.findByRole('heading', { name: 'What happened' })).toBeVisible();
+            expect(await screen.findByRole('heading', { name: 'What happened', hidden: true })).toBeInTheDocument();
             expect(screen.queryByRole('heading', { name: 'Call notes' })).toBeNull();
             expect(vi.mocked(axios.get).mock.calls.some(([path]) => path.endsWith('/notes'))).toBe(
                 false
@@ -607,7 +607,7 @@ describe('CallHistoryPage deep links', () => {
                 <CallHistoryPage />
             </MemoryRouter>
         );
-        expect(await screen.findByRole('heading', { name: 'What happened' })).toBeVisible();
+        expect(await screen.findByRole('heading', { name: 'What happened', hidden: true })).toBeInTheDocument();
         expect(screen.getAllByText('Call AVA · System call')).toHaveLength(3);
         expect(screen.queryByRole('heading', { name: 'Call notes' })).toBeNull();
         expect(vi.mocked(axios.get).mock.calls.some(([path]) => path.endsWith('/notes'))).toBe(
@@ -675,7 +675,7 @@ describe('CallHistoryPage deep links', () => {
                     expect(await screen.findByText(label)).toBeVisible();
             }
             expect(
-                await screen.findByRole('heading', { name: 'What happened' })
+                await screen.findByRole('heading', { name: 'What happened', hidden: true })
             ).toBeInTheDocument();
             expect(
                 vi.mocked(axios.get).mock.calls.some(([url]) => url.endsWith('/recording'))
@@ -723,9 +723,27 @@ describe('CallHistoryPage deep links', () => {
         );
     });
 
-    it('shows nine observed stages and explains the failure on the call detail', async () => {
+    it('keeps the stage timeline and comparison on their own Timeline tab', async () => {
         render(
             <MemoryRouter initialEntries={['/history?id=record-1']}>
+                <CallHistoryPage />
+            </MemoryRouter>
+        );
+        const tabs = await screen.findAllByRole('tab');
+        expect(tabs.map(t => t.textContent)).toEqual(['Details', 'Timeline']);
+        expect(screen.getByRole('tab', { name: 'Details' })).toHaveAttribute('aria-selected', 'true');
+        expect(await screen.findByRole('heading', { name: 'What happened', hidden: true })).not.toBeVisible();
+        fireEvent.click(screen.getByRole('tab', { name: 'Timeline' }));
+        expect(screen.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true');
+        expect(await screen.findByRole('heading', { name: 'What happened' })).toBeVisible();
+        expect(
+            await screen.findByRole('heading', { name: 'Compared with the last good call' })
+        ).toBeVisible();
+    });
+
+    it('shows nine observed stages and explains the failure on the call detail', async () => {
+        render(
+            <MemoryRouter initialEntries={['/history?id=record-1&tab=timeline']}>
                 <CallHistoryPage />
             </MemoryRouter>
         );
@@ -770,7 +788,7 @@ describe('CallHistoryPage deep links', () => {
             };
         });
         render(
-            <MemoryRouter initialEntries={['/history?id=record-1']}>
+            <MemoryRouter initialEntries={['/history?id=record-1&tab=timeline']}>
                 <CallHistoryPage />
             </MemoryRouter>
         );
@@ -781,7 +799,7 @@ describe('CallHistoryPage deep links', () => {
 
     it('labels the basis for a successful comparison and links its revisions', async () => {
         render(
-            <MemoryRouter initialEntries={['/history?id=record-1']}>
+            <MemoryRouter initialEntries={['/history?id=record-1&tab=timeline']}>
                 <CallHistoryPage />
             </MemoryRouter>
         );
@@ -805,7 +823,7 @@ describe('CallHistoryPage deep links', () => {
             };
         });
         render(
-            <MemoryRouter initialEntries={['/history?id=record-1']}>
+            <MemoryRouter initialEntries={['/history?id=record-1&tab=timeline']}>
                 <CallHistoryPage />
             </MemoryRouter>
         );
@@ -858,7 +876,7 @@ describe('CallHistoryPage deep links', () => {
         const dialog = await screen.findByRole('dialog', { name: /12025550123/ });
         await waitFor(() => expect(dialog).toHaveFocus());
 
-        await screen.findByRole('link', { name: /Provider setting updated/ });
+        await screen.findByRole('link', { name: /Provider setting updated/, hidden: true });
         await screen.findByLabelText('New note');
         const controls = dialog.querySelectorAll<HTMLElement>(
             'button:not([disabled]), a[href], summary, input:not([disabled]), textarea:not([disabled]), select:not([disabled])'
@@ -1677,7 +1695,7 @@ describe('CallHistoryPage deep links', () => {
         });
         const view=render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage/></MemoryRouter>);
         const tabs=await screen.findAllByRole('tab');
-        expect(tabs.map(t=>t.textContent)).toEqual(['Transcript','Details']);
+        expect(tabs.map(t=>t.textContent)).toEqual(['Transcript','Details','Timeline']);
         expect(screen.getByRole('tab',{name:'Transcript'})).toHaveAttribute('aria-selected','true');
         expect(screen.getByText('AVA 0:04')).toBeVisible();
         fireEvent.click(screen.getByRole('tab',{name:'Details'}));
