@@ -2,7 +2,6 @@ import ReactMarkdown from 'react-markdown';
 import guidedSetup from '../../content/pbx-guided-setup.md?raw';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import HelpTooltip from '../ui/HelpTooltip';
 import { Button, Field, Select, TextInput, Toggle } from '../ui';
 import { AgentRouteTest } from './AgentRouteTest';
 import { ConnectionCheckList, type Report } from './ConnectionCheckList';
@@ -379,11 +378,12 @@ function SetupTransaction({
                 {detecting && <p role="status">Detecting Asterisk…</p>}
                 {externalControls && !detecting && setup?.detection && <dl aria-label="Asterisk detection" className="grid gap-3 text-sm sm:grid-cols-2">
                     {[
-                        ['Asterisk flavour', setup.detection.flavour || 'Not detected', 'Asterisk flavour reported by the existing PBX detection.'],
-                        ['Asterisk version', setup.detection.version || 'Not detected', 'Version observed by the existing PBX detection.'],
-                        ['Configuration path', setup.detection.config_dir || 'Not checked from here', 'Configuration directory observed on the Asterisk host.'],
-                        ['Dialplan mode', setup.detection.mode, 'Existing PBX setup mode: automatic or guided; this does not prove the dialplan is loaded.'],
-                    ].map(([label, value, help]) => <div key={label}><dt className="text-muted-foreground">{label} <HelpTooltip content={help} ariaLabel={label + ' help'}/></dt><dd className="break-all font-medium">{value}</dd></div>)}
+                        ['Asterisk flavour', setup.detection.flavour || 'Not detected'],
+                        ['Asterisk version', setup.detection.version || 'Not detected'],
+                        ['Configuration path', setup.detection.config_dir || 'Not checked from here'],
+                        ['Dialplan mode', setup.detection.mode],
+                    ].map(([label, value]) => <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-all font-medium">{value}</dd></div>)}
+                    <div className="text-xs text-muted-foreground sm:col-span-2">Values come from the existing PBX detection; the dialplan mode does not prove the dialplan is loaded.</div>
                 </dl>}
                 {!detecting && setup?.journal_damaged && (
                     <section role="alert" className="space-y-2">

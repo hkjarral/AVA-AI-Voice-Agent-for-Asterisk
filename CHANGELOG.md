@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Provider directories and settings now share scoped summaries and URL tabs while retaining existing controls; rejected changes show server reference errors and keep editable drafts.
 
+- Setup now shows the agreed summary cards (Asterisk, Engine, Providers, Readiness) from the setup summary, hiding any card whose check is unavailable, folds today's detailed checks and controls under "Show all checks" without unmounting them, uses one readiness line and compact header buttons without help glyphs, and flattens What's new in 8.0 into one list.
+
 - Knowledge now uses the shared card pattern: no eyebrow, a readiness line with correct plurals, four summary cards with figures and one footnote each, a human-readable measured date and no help glyphs.
 
 - Tools now match the agreed layout: tabs ordered Pre-call · In-call (default) · Post-call · MCP servers · Catalog, Tool defaults as a header button, one search row with the defaults caption, bordered tool rows with tinted Enabled pills and Configure › buttons, custom-tool delete inside a row ⋯ menu, a gold Global pill on post-call rows, MCP servers with a switch, a one-line server summary and relative check times, and a compact Catalog table (Tool · Phase · Source · Params · Description). Help glyphs on non-field elements are removed.

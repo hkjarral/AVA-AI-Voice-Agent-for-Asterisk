@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import HelpTooltip from '../ui/HelpTooltip';
 import { Button } from '../ui';
 import {ControlSocketAccess, type SocketDetection} from './ControlSocketAccess';
 
@@ -77,7 +76,6 @@ export function ConnectionCheckList({ refresh = 0, socket, externalControls, onR
                                 {externalControls && (index === 0 || group(check.id) !== group(checks[index - 1].id)) && <h3 className="pt-2 font-semibold">{group(check.id)}</h3>}
                                 <div className="flex flex-wrap justify-between gap-x-3">
                                     <strong>{check.title}</strong>
-                                    {externalControls && <HelpTooltip content={check.source + ": " + check.detail} ariaLabel={check.title + " help"}/>}
                                     <span className={externalControls ? "rounded-full border px-2 py-0.5 text-xs " + (check.status === "fail" ? "text-destructive" : check.status === "pass" ? "text-success" : "text-muted-foreground") : undefined}>{labels[check.status] ?? labels.unknown}</span>
                                 </div>
                                 <p>{check.detail}</p>
