@@ -431,6 +431,9 @@ _call_start_times = {}  # call_id -> timestamp
 
 # In-memory set to prevent duplicate cleanup (race condition guard)
 _cleanup_in_progress: set = set()  # call_ids currently being cleaned up
+# Event-driven live-status pushes wait this long so a burst of call events
+# collapses into one publish; the timer loop remains the heartbeat.
+_LIVE_STATUS_EVENT_DEBOUNCE_SECONDS = 0.25
 _cleanup_completed_at: dict = {}  # call_id -> epoch seconds (best-effort dedupe for repeated StasisEnd/Destroyed)
 _cleanup_lock = asyncio.Lock()  # Lock to make cleanup guard atomic (AAVA-148)
 
@@ -953,6 +956,8 @@ class Engine:
         # Best-effort Admin UI status publisher. Disabled unless a push token is configured.
         self.live_status_publisher = LiveStatusPublisher.from_env("ai_engine", logger=logger)
         self._live_status_task: Optional[asyncio.Task] = None
+        self._live_status_event_task: Optional[asyncio.Task] = None
+        self._live_status_event_dirty = False
 
         # Event handlers
         self.ari_client.on_event("StasisStart", self._handle_stasis_start)
@@ -1051,6 +1056,46 @@ class Engine:
                 await self.conversation_coordinator.register_call(session)
             else:
                 await self.conversation_coordinator.sync_from_session(session)
+        if new:
+            self._publish_live_status_soon("call_admitted")
+
+    def _publish_live_status_soon(self, reason: str) -> None:
+        """Schedule a debounced live-status push; never blocks or raises."""
+        try:
+            publisher = getattr(self, "live_status_publisher", None)
+            if not publisher or not publisher.enabled:
+                return
+            pending = getattr(self, "_live_status_event_task", None)
+            if pending is not None and not pending.done():
+                self._live_status_event_dirty = True
+                return
+            self._live_status_event_dirty = False
+            self._live_status_event_task = asyncio.create_task(
+                self._publish_live_status_after_debounce(reason),
+                name="live-status-event-publish",
+            )
+        except Exception as exc:
+            logger.debug("Live-status event publish not scheduled", reason=reason, error=str(exc))
+
+    async def _publish_live_status_after_debounce(self, reason: str) -> None:
+        try:
+            while True:
+                await asyncio.sleep(_LIVE_STATUS_EVENT_DEBOUNCE_SECONDS)
+                publisher = getattr(self, "live_status_publisher", None)
+                if not publisher or not publisher.enabled:
+                    return
+                # Events seen before the build are covered by it; later ones rerun once.
+                self._live_status_event_dirty = False
+                components = await self._build_live_status_components()
+                task = publisher.publish_now(components, name="live-status-event-publish")
+                if task is not None:
+                    await task
+                if not self._live_status_event_dirty:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Live-status event publish failed", reason=reason, error=str(exc))
 
     async def start(self):
         """Start the engine and ARI reconnect supervisor."""
@@ -10875,6 +10920,7 @@ class Engine:
                         channel_name=channel_name,
                         pre_stasis_count=len(self._pre_stasis_channels),
                     )
+                    self._publish_live_status_soon("caller_channel_observed")
             
             # Cache called_number variables - these are set early in dialplan
             # but may not be available via GET when StasisStart fires (timing race)
@@ -11927,6 +11973,7 @@ class Engine:
             await self.playback_manager.discard_terminal_playbacks(call_id)
             # Finally remove the session.
             await self.session_store.remove_call(call_id)
+            self._publish_live_status_soon("call_ended")
 
             # Best-effort cleanup of attended transfer agent channel mappings for this call.
             try:
@@ -20757,6 +20804,7 @@ class Engine:
         # Capture the identity that actually resolved, not the dialplan alias.
         session.agent_slug = canonical_agent_slug(getattr(no_input_context, "agent_slug", None)) if no_input_context else None
         await self._save_session(session)
+        Engine._publish_live_status_soon(self, "agent_resolved")
         # Resolve agent-scoped tools from the generation captured when the call
         # entered Stasis. A reload racing with routing cannot move this call to
         # the newly published generation.
