@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Provider directories and settings now share scoped summaries and URL tabs while retaining existing controls; rejected changes show server reference errors and keep editable drafts.
 
+- Pipelines now match the agreed layout: one slim default-pipeline row with a search box, compact cards with a Default pill, a tinted health pill, stage dots, "Edited N ago" when the server records an edit time, and Edit · ⋯ text actions (Clone, Set as default, Delete) without help glyphs.
+
 - Pipeline directories and settings now show agent usage guards and retain failed drafts; successful saves return to the directory after the save completes.
 
 - Configuration writes now reject unknown agent provider or pipeline references and refuse deletion of resources still used by agents under the shared write lock.
