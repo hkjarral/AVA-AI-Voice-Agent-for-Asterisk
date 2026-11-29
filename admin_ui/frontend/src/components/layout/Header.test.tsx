@@ -19,11 +19,11 @@ it('places the monochrome notices bell before Ask AVA without replacing header a
  expect(screen.getByRole('button',{name:/Current theme/})).toBeVisible();
  expect(screen.getByText('History')).toBeVisible();
 });
-it('does not mount or poll notices without config.read while preserving Ask AVA access',async()=>{
+it('keeps the bell for recent activity but does not poll notices without config.read',async()=>{
  vi.useFakeTimers();auth.capabilities=['calls.read'];
  render(<MemoryRouter><Header/></MemoryRouter>);
  await act(async()=>{vi.advanceTimersByTime(120000);});
- expect(screen.queryByRole('button',{name:'Notifications'})).toBeNull();
+ expect(screen.getByRole('button',{name:'Notifications'})).toBeVisible();
  expect(screen.getByRole('button',{name:'Ask AVA'})).toBeVisible();
  expect(axios.get).not.toHaveBeenCalled();
 });

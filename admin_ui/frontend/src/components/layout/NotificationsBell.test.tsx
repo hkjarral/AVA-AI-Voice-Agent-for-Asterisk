@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NotificationsBell } from './NotificationsBell';
+import { clearActivity, notify } from '../ui/notify';
 
 vi.mock('axios');
 const attention = {id:'attention',kind:'agents_attention',title:'Review agents',detail:'One agent needs attention.',href:'/agents?attention=1',severity:'warn',created_at:'2026-11-28T10:00:00Z',read:false};
@@ -13,6 +14,7 @@ const payload = {items:[attention,release],unread:1};
 const mount = () => render(<MemoryRouter><NotificationsBell/></MemoryRouter>);
 beforeEach(()=>{
  vi.resetAllMocks();
+ clearActivity();
  let server=structuredClone(payload);
  vi.mocked(axios.get).mockImplementation(async()=>({data:structuredClone(server)}));
  vi.mocked(axios.post).mockImplementation(async url=>{
@@ -83,14 +85,15 @@ it('preserves a notice and unread count when marking it read fails', async()=>{
  expect(screen.getByLabelText('1 unread notification')).toBeVisible();
  expect(screen.getByRole('button',{name:'Mark read'})).toBeEnabled();
 });
-it('shows a no-access state and stops forbidden polling after a 403',async()=>{
+it('omits server notices and stops forbidden polling after a 403 while keeping recent activity',async()=>{
  vi.useFakeTimers();
  vi.mocked(axios.get).mockRejectedValue({response:{status:403}});
  mount();
  await act(async()=>{});
  fireEvent.click(screen.getByRole('button',{name:'Notifications'}));
  await act(async()=>{});
- expect(screen.getByText('You do not have access to notifications.')).toBeVisible();
+ expect(screen.queryByText(/Nothing needs your attention|Loading notifications/)).toBeNull();
+ expect(screen.getByRole('region',{name:'Recent activity'})).toHaveTextContent('No recent activity');
  expect(screen.queryByRole('button',{name:'Retry'})).toBeNull();
  const count=vi.mocked(axios.get).mock.calls.length;
  await act(async()=>{vi.advanceTimersByTime(120000);});
@@ -115,4 +118,31 @@ it('closes on Escape and restores keyboard focus to the bell', async()=>{
  fireEvent.keyDown(await screen.findByRole('dialog',{name:'Notifications'}),{key:'Escape'});
  expect(screen.queryByRole('dialog')).toBeNull();
  expect(bell).toHaveFocus();
+});
+it('lists recent activity under the notices and counts unseen entries until the popover opens',async()=>{
+ mount();
+ await screen.findByLabelText('1 unread notification');
+ act(()=>{notify('error','Could not restart ai_engine',{href:'/docker',hrefLabel:'Open Docker'});notify('success','Saved',{record:false});});
+ expect(screen.getByLabelText('2 unread notifications')).toBeVisible();
+ fireEvent.click(screen.getByRole('button',{name:'Notifications'}));
+ const panel=await screen.findByRole('dialog',{name:'Notifications'});
+ const recent=within(panel).getByRole('region',{name:'Recent activity'});
+ expect(within(panel).getByRole('link',{name:'Review agents'}).compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(within(recent).getAllByRole('listitem')).toHaveLength(1);
+ expect(recent).toHaveTextContent('Could not restart ai_engine');
+ expect(recent).toHaveTextContent(/\ds ago/);
+ expect(within(recent).getByRole('link',{name:'Open Docker'})).toHaveAttribute('href','/docker');
+ expect(screen.getByLabelText('1 unread notification')).toBeVisible();
+});
+it('shows only recent activity without polling when server notices are not permitted',async()=>{
+ vi.useFakeTimers();
+ render(<MemoryRouter><NotificationsBell serverNotices={false}/></MemoryRouter>);
+ act(()=>{notify('error','Import failed');});
+ expect(screen.getByLabelText('1 unread notification')).toBeVisible();
+ fireEvent.click(screen.getByRole('button',{name:'Notifications'}));
+ await act(async()=>{vi.advanceTimersByTime(120000);});
+ expect(axios.get).not.toHaveBeenCalled();
+ expect(screen.getByRole('region',{name:'Recent activity'})).toHaveTextContent('Import failed');
+ expect(screen.queryByText(/Loading notifications|Nothing needs your attention/)).toBeNull();
+ expect(screen.queryByLabelText(/unread notification/)).toBeNull();
 });

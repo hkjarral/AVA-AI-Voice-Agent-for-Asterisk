@@ -49,7 +49,7 @@ const Header = ({onOpenNavigation, navigationOpen}: {onOpenNavigation?: () => vo
             </div>
 
             <div className="flex items-center gap-2">
-                {capabilities.includes('config.read') && <NotificationsBell/>}
+                <NotificationsBell serverNotices={capabilities.includes('config.read')}/>
                 {capabilities.includes('calls.read') && <button onClick={() => openAskAva()} className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent">Ask AVA</button>}
                 <button
                     type="button"

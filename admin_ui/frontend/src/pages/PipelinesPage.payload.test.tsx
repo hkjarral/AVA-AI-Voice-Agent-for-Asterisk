@@ -34,10 +34,10 @@ it('preserves the original edit endpoint and YAML request body',async()=>{
 });
 
 it('keeps the draft and declines a stale whole-document write',async()=>{
-    const dialog=await edit();
+    await edit();
     mock.config={...mock.config,operator_note:'concurrent update'};
     fireEvent.keyDown(window,{key:'s',ctrlKey:true});
-    await waitFor(()=>expect(within(dialog).getByRole('alert').textContent).toMatch(/configuration changed/i));
+    await waitFor(()=>expect(screen.getByRole('alert').textContent).toMatch(/configuration changed/i));
     expect(axios.post).not.toHaveBeenCalled();
     expect(screen.getByDisplayValue('Front desk')).toBeTruthy();
 });
@@ -155,7 +155,7 @@ it('shows exact reference validation save refusal and preserves the editable dra
     const dialog = await edit();
     vi.mocked(axios.post).mockRejectedValueOnce({isAxiosError: true, response: referenceErrors.unknownProvider});
     fireEvent.click(within(dialog).getByRole('button', {name: 'Save Changes'}));
-    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('Unknown provider'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Unknown provider'));
     expect(screen.getByDisplayValue('Front desk')).toBeTruthy();
     expect(within(dialog).getByRole('button', {name: 'Save Changes'}).hasAttribute('disabled')).toBe(false);
 });

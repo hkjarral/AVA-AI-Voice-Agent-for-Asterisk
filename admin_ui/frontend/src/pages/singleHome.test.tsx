@@ -48,7 +48,7 @@ it('edits existing ARI values on Asterisk even when PBX diagnostics are unavaila
     fireEvent.change(within(dialog).getByLabelText('ARI Password'),{target:{value:'fixture-replacement'}});
     fireEvent.click(within(dialog).getByRole('button',{name:'Save Changes'}));
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/env',{ASTERISK_HOST:'new-host',ARI_PASSWORD:'fixture-replacement'}));
-    expect(await within(dialog).findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=31');
+    expect(await screen.findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=31');
     expect(within(dialog).queryByDisplayValue('fixture-replacement')).toBeNull();
 });
 

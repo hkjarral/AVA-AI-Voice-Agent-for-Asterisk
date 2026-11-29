@@ -26,7 +26,7 @@ it('explains defaults, unavailable evidence and saves versioned rules with selec
     fireEvent.change(screen.getByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
     fireEvent.click(screen.getByRole('checkbox',{name:'Monitor PJSIP 100'}));
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    expect(await screen.findByText('Saved.')).toBeVisible();
+    expect(await screen.findByText(/^Saved( ·|$)/)).toBeVisible();
     expect(axios.put).toHaveBeenCalledWith('/api/chat/alert-settings',{enabled:snapshot.enabled,daily_time:null,registration_reads:false,selected_extensions:['PJSIP/100'],thresholds:{...snapshot.thresholds,wait_hold:90},expected:1});
 });
 it('blocks invalid ranges and requires refresh after a stale or uncertain save',async()=>{

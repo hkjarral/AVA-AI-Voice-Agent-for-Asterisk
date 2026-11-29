@@ -102,7 +102,8 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             expect(input).toHaveValue(kind === 'pipeline' ? 'Keep this draft' : 24000);
             expect(mocks.config.pipelines.spare.description).toBeUndefined();
             expect(mocks.config.profiles.spare?.internal_rate_hz).toBe(16000);
-            expect(mocks.custom).not.toHaveBeenCalled();
+            // The rejection is reported as a persistent error toast; no saved receipt is shown.
+            expect(mocks.custom).not.toHaveBeenCalledWith(expect.any(Function),{duration:6000,position:'bottom-right'});
             fireEvent.click(save);
             await waitFor(() => expect(queryEditor(kind)).not.toBeInTheDocument());
             expect(axios.post).toHaveBeenCalledTimes(2);

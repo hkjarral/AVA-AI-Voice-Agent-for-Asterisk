@@ -108,7 +108,8 @@ it('matches the Defaults mock: one intro line, no stale per-agent sentence, head
     // Settings writes stay in the header save bar (saveBehaviour guard), not the mock's bottom row.
     const save = screen.getByRole('button', { name: 'Save Changes' });
     expect(save.compareDocumentPosition(greeting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText('Applies to new calls')).toBeVisible();
+    // The apply hint arrives with the saved toast; the header row never carries it.
+    expect(screen.queryByText('Applies to new calls')).toBeNull();
     await screen.findAllByText(/^Used by/);
     expect(screen.queryByRole('button', { name: 'Help' })).toBeNull();
     for (const line of screen.getAllByText(/^Used by/)) expect(line.parentElement?.querySelector('button')).toBeNull();

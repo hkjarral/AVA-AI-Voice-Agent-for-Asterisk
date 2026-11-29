@@ -30,3 +30,28 @@ if (typeof window !== 'undefined') {
     value: _ss, configurable: true, writable: true,
   });
 }
+
+export {};
+
+// Click results and save receipts are sonner toasts (components/ui/notify). Mount the
+// app-level Toaster for every jsdom test, as App.tsx does, and reset it between tests.
+if (typeof window !== 'undefined') {
+  // Do not import app modules here: they would bind to the real sonner before a test's vi.mock('sonner').
+  const [{beforeEach, afterEach}, {createElement, act}, {createRoot}, {Toaster, toast}] = await Promise.all([
+    import('vitest'), import('react'), import('react-dom/client'), import('sonner'),
+  ]);
+  let host: HTMLDivElement | null = null;
+  let root: ReturnType<typeof createRoot> | null = null;
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    if (Toaster) act(() => root!.render(createElement(Toaster)));
+  });
+  afterEach(() => {
+    toast?.dismiss?.();
+    act(() => root?.unmount());
+    host?.remove();
+    root = null; host = null;
+  });
+}

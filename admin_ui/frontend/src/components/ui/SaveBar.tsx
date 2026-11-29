@@ -1,8 +1,11 @@
-import {Link} from 'react-router-dom';
+import {useEffect} from 'react';
 import {createPortal} from 'react-dom';
 import type {SaveResult} from '../../hooks/useSettingsForm';
 import {Button} from './Button';
 import {useSavedNotice} from '../shell/SavedNotice';
+import {notify} from './notify';
+
+const reported = new WeakSet<object>();
 
 type ApplyHint = 'Applies immediately' | 'Applies to new calls' | 'Restart needed' | 'Restart needed, waits for active calls';
 
@@ -20,19 +23,17 @@ type Props = {
 
 export function SaveBar({dirty, saving, disabled, error, lastResult, receiptOnly, applyHint, onSave, onReset}: Props) {
     const hint = applyAdvice(lastResult?.applyPlan) ?? applyHint;
-    const revision = lastResult?.revision ?? lastResult?.revisions?.[0]?.rev;
     const footer = useSavedNotice(lastResult, !dirty && !saving && error == null, hint);
-    const reset = !receiptOnly && dirty ? <Button variant="secondary" disabled={saving} onClick={onReset}>Reset</Button> : null;
-    return <div className="flex max-w-full flex-wrap items-center gap-3" data-settings-save={receiptOnly ? undefined : true}>
-        <div className="min-w-0 text-sm">
-            {error != null && <p role="alert" className="text-danger">{error instanceof Error ? error.message : 'Could not save settings.'}</p>}
-            {footer === undefined && <div role="status" aria-live="polite">
-                {lastResult && !dirty && <p>Saved.{lastResult.history === 'unavailable' ? ' History could not be recorded.' :
-                    revision ? <> <Link className="text-brand-text underline" to={`/changes?rev=${revision}`}>Recorded in Change History</Link></> : null}</p>}
-                {hint && <p className="text-muted-foreground">{hint}</p>}
-            </div>}
-        </div>
+    // Click results go to the shared toast and bell; the header row never changes shape.
+    useEffect(() => {
+        if (error == null || receiptOnly) return;
+        if (typeof error === 'object') {if (reported.has(error)) return; reported.add(error);}
+        notify('error', error instanceof Error ? error.message : 'Could not save settings.');
+    }, [error, receiptOnly]);
+    if (receiptOnly) return null;
+    const reset = dirty ? <Button variant="secondary" disabled={saving} onClick={onReset}>Reset</Button> : null;
+    return <div className="flex max-w-full flex-wrap items-center gap-3" data-settings-save>
         {footer === undefined ? reset : footer && reset ? createPortal(reset, footer) : null}
-        {!receiptOnly && <Button loading={saving} disabled={!dirty || disabled} onClick={onSave}>Save Changes</Button>}
+        <Button loading={saving} disabled={!dirty || disabled} onClick={onSave}>Save Changes</Button>
     </div>;
 }

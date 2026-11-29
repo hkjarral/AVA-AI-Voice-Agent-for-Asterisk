@@ -56,7 +56,7 @@ it('saves a complete version-bound map and preserves other enabled choices', asy
     expect(await screen.findByRole('switch', { name: 'Enable Extension directory' })).toBeChecked();
     fireEvent.click(screen.getByRole('switch', { name: 'Enable Configuration counts' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
-    await screen.findByText('Saved.');
+    await screen.findByText(/^Saved( ·|$)/);
     expect(axios.put).toHaveBeenCalledTimes(1);
     expect(axios.put).toHaveBeenCalledWith('/api/frogman/groups', {
         expected: 3, connection_version: 8,
@@ -138,7 +138,7 @@ it('does not trust a mismatched save acknowledgement or repeat the PUT', async (
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await screen.findByRole('alert');
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
-    expect(screen.queryByText('Saved.')).toBeNull();
+    expect(screen.queryByText(/^Saved( ·|$)/)).toBeNull();
     expect(axios.put).toHaveBeenCalledTimes(1);
 });
 
@@ -218,6 +218,6 @@ it('reports only the accepted current ring-group choice with its exact revisions
     vi.mocked(axios.put).mockResolvedValue({data:groups(4)});
     fireEvent.click(screen.getByRole('switch',{name:'Enable Ring groups'}));
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    await screen.findByText('Saved.');
+    await screen.findByText(/^Saved( ·|$)/);
     expect(revision).toHaveBeenLastCalledWith(4,8,false);
 });

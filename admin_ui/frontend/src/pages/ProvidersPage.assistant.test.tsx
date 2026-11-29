@@ -32,7 +32,7 @@ async function open() {
 }
 it('requires a deliberate provider choice and opt-in confirmation, then records only the assistant selection on Ctrl+S',async()=>{
     f.config.operator_assistant={business_profile:{bot_name:'Pip'}};
-    const {d,checkbox,field,save}=await open();
+    const {checkbox,field,save}=await open();
     expect(document.querySelectorAll('[data-settings-save]')).toHaveLength(1);
     expect(save).toBeDisabled();fireEvent.click(checkbox);
     expect(field).toHaveValue('');expect(save).toBeDisabled();
@@ -47,8 +47,8 @@ it('requires a deliberate provider choice and opt-in confirmation, then records 
     const [url,body]=vi.mocked(axios.post).mock.calls[0];
     expect(url).toBe('/api/config/yaml');
     expect(yaml.load((body as {content:string}).content)).toEqual({...f.config,operator_assistant:{business_profile:{bot_name:'Pip'},enabled:true,provider:'example_llm'}});
-    expect(await within(d).findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=82');
-    expect(within(d).getByText('Restart needed, waits for active calls')).toBeVisible();
+    expect(await screen.findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=82');
+    expect(screen.getByText('Saved · Restart needed, waits for active calls')).toBeVisible();
     expect(hasPendingSettings()).toBe(false);
 });
 it('resets and confirms discarding assistant edits independently of provider editing',async()=>{
@@ -64,8 +64,8 @@ it('resets and confirms discarding assistant edits independently of provider edi
     expect(axios.post).not.toHaveBeenCalled();
 });
 it('keeps the reviewed assistant selection when an independent YAML edit prevents saving',async()=>{
-    const {d,checkbox,field,save}=await open();fireEvent.click(checkbox);fireEvent.change(field,{target:{value:'example_llm'}});
+    const {checkbox,field,save}=await open();fireEvent.click(checkbox);fireEvent.change(field,{target:{value:'example_llm'}});
     f.config={...f.config,operator_note:'an independent update'};fireEvent.click(save);
-    expect(await within(d).findByRole('alert')).toHaveTextContent(/configuration changed/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/configuration changed/i);
     expect(field).toHaveValue('example_llm');expect(save).toBeEnabled();expect(axios.post).not.toHaveBeenCalled();
 });

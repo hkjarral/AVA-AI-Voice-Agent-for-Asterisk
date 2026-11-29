@@ -27,7 +27,7 @@ it('previews the actual greeting and saves only after an explicit edit',async()=
     fireEvent.change(screen.getByLabelText('Tone'),{target:{value:'friendly'}});
     expect(screen.getByText('Hi! I’m Pip, your phone-system assistant for Elm Clinic.')).toBeVisible();
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    expect(await screen.findByText('Saved.')).toBeVisible();
+    expect(await screen.findByText(/^Saved( ·|$)/)).toBeVisible();
     expect(axios.put).toHaveBeenCalledWith('/api/chat/business-profile',{expected:'first',profile:updated});
 });
 it('keeps the draft when another administrator saves first and offers to load the latest',async()=>{

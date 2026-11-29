@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { setNotifyNavigator } from '../ui/notify';
 import { Modal } from '../ui/Modal';
 import Sidebar, { rememberNavigationDefaults } from './Sidebar';
 import Header from './Header';
@@ -23,6 +24,11 @@ const AppShell = ({ children }: { children: ReactNode }) => {
     const mobile = useSyncExternalStore(subscribeViewport, isCompact, () => false);
     const [menu, setMenu] = useState(false);
     const { key } = useLocation();
+    const navigate = useNavigate();
+    useEffect(() => {
+        setNotifyNavigator(to => void navigate(to));
+        return () => setNotifyNavigator(null);
+    }, [navigate]);
     useEffect(() => {
         setMenu(false);
     }, [key, mobile]);

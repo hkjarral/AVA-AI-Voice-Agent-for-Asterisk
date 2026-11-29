@@ -22,7 +22,7 @@ it('shows unset-hours guidance and saves bounded controls with account caps',asy
     fireEvent.change(screen.getByLabelText('Calling hours start'),{target:{value:'09:00'}});
     fireEvent.change(screen.getByLabelText('Calling hours end'),{target:{value:'17:00'}});
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    expect(await screen.findByText('Saved.')).toBeVisible();
+    expect(await screen.findByText(/^Saved( ·|$)/)).toBeVisible();
     expect(axios.put).toHaveBeenCalledWith('/api/chat/calling',{timezone:'America/Los_Angeles',window_start:'09:00',window_end:'17:00',
         daily_cap:5,ring_timeout_seconds:25,connected_cap_seconds:180,outbound_agent_slug:null,account_caps:{one:3},expected:1});
 });
