@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ProvidersPage from './ProvidersPage';
+import { getActivity } from '../components/ui/notify';
 vi.mock('../auth/AuthContext',()=>({useAuth:()=>({user:null,token:null})}));
 
 const mocks = vi.hoisted(() => ({
@@ -113,7 +114,9 @@ describe('ProvidersPage provider save contracts', () => {
         edit(/Pronunciation replacements/, '{"Acme":"Ack-mee"}');
         vi.mocked(axios.post).mockRejectedValueOnce(new Error('Save rejected'));
         save();
-        await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('Failed to save configuration', expect.anything()));
+        // One error toast through notify (recorded in the bell), no second legacy toast.
+        await waitFor(() => expect(getActivity().entries[0]?.message).toContain('Save rejected'));
+        expect(mocks.toastError).not.toHaveBeenCalledWith('Failed to save configuration', expect.anything());
         expect(dialog.getByLabelText(/Transcription keyterms/,{selector:'input,select,textarea'})).toHaveValue('Acme\nSan José');
         expect(saved()).not.toHaveProperty('keyterms');
         save();

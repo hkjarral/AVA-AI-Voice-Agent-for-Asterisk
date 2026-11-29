@@ -8,6 +8,7 @@ import {Button, PageHeader, Select, Skeleton, StatusBadge, TextInput, type Badge
 import {formatAgo} from '../utils/formatDate';
 import { providerDefault } from '../config/providerCatalog';
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { notify } from '../components/ui/notify';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { usePendingAction } from '../hooks/usePendingAction';
@@ -127,6 +128,8 @@ const PipelinesPage = () => {
     }
 
     const [isNewPipeline, setIsNewPipeline] = useState(false);
+    // A create error is a click result: the shared toast and bell, never text in the header row.
+    useEffect(() => { if (isNewPipeline && form.error instanceof Error) notify('error', form.error.message); }, [isNewPipeline, form.error]);
     const { restartRequired, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
     const providers = config?.providers || {};
@@ -507,7 +510,6 @@ const PipelinesPage = () => {
             return result;
         } catch (err) {
             const message = referenceErrorMessage(err, 'Failed to save configuration');
-            toast.error('Failed to save configuration');
             throw new Error(message);
         }
     }
@@ -684,7 +686,7 @@ const PipelinesPage = () => {
                 onSave={()=>void form.save()} tabs={[{id:'general',label:'General'},{id:'language-model',label:'Language model'},{id:'speech-playback',label:'Speech & playback'}]}
                 savedResult={isNewPipeline ? form.lastResult : undefined}
                 saving={form.saving}
-                actions={<div className="flex flex-wrap items-center gap-2">{isNewPipeline ? <><Button loading={form.saving} onClick={()=>void form.save()}>Create pipeline</Button>{form.error instanceof Error && <p role="alert">{form.error.message}</p>}</> : <SaveBar dirty={form.dirty} saving={form.saving} lastResult={form.lastResult} error={form.error} applyHint="Applies to new calls" onReset={()=>form.reset()} onSave={()=>void form.save()}/>}</div>}
+                actions={<div className="flex flex-wrap items-center gap-2">{isNewPipeline ? <><Button loading={form.saving} onClick={()=>void form.save()}>Create pipeline</Button></> : <SaveBar dirty={form.dirty} saving={form.saving} lastResult={form.lastResult} error={form.error} applyHint="Applies to new calls" onReset={()=>form.reset()} onSave={()=>void form.save()}/>}</div>}
                 secondaryActions={<Button variant="secondary" onClick={()=>void closeEditor()}>Cancel</Button>}
             >
                 <SetPerAgentNotice prefix={'pipelines.'+editingPipeline+'.options.llm'} existing={!isNewPipeline} report={report}>

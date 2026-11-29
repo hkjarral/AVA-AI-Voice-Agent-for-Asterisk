@@ -97,7 +97,10 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             if(kind==='profile')expect(screen.getByRole('button', { name: `Delete ${kind} spare` })).toBeDisabled();
             else expect(screen.queryByRole('button',{name:'Delete pipeline spare'})).not.toBeInTheDocument();
             await act(async () => request.reject(new Error('save failed')));
-            expect(mocks.error).toHaveBeenCalledWith('Failed to save configuration', ...(kind === 'profile' ? [expect.any(Object)] : []));
+            // SaveBar reports the rejection once through notify; no legacy toast.error.
+            expect(mocks.error).not.toHaveBeenCalledWith('Failed to save configuration', expect.anything());
+            expect(mocks.error).not.toHaveBeenCalledWith('Failed to save configuration');
+            expect(mocks.custom).toHaveBeenCalledWith(expect.any(Function), {duration:Infinity,position:'bottom-right'});
             expect(save).toBeEnabled();
             expect(input).toHaveValue(kind === 'pipeline' ? 'Keep this draft' : 24000);
             expect(mocks.config.pipelines.spare.description).toBeUndefined();
@@ -184,7 +187,7 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
                 expect(within(failure).getByRole('alert')).toHaveTextContent('delete failed');
                 expect(remove).toBeInTheDocument();
                 fireEvent.click(within(failure).getAllByRole('button',{name:'Close'}).find(button=>button.textContent==='Close')!);
-            } else expect(mocks.error).toHaveBeenCalled();
+            } else expect(mocks.custom).toHaveBeenCalledWith(expect.any(Function), {duration:Infinity,position:'bottom-right'});
             fireEvent.click(remove);
             await waitFor(() => expect(screen.queryByRole('button', { name: `Delete ${kind} spare` })).not.toBeInTheDocument());
             expect(axios.post).toHaveBeenCalledTimes(2);

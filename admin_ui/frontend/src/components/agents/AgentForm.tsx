@@ -27,6 +27,7 @@ import {
     ToolDef, AgentToolState, parseAgentConfig, serializeAgentConfig, phaseOf, isToolChecked,
 } from './agentToolConfig';
 import { PromptToolHighlight } from '../ui/PromptToolHighlight';
+import { notify } from '../ui/notify';
 import { canonicalToolName, type ToolStatus } from '../../utils/promptTools';
 import { voiceControlState, type ProviderVoiceMeta } from '../../utils/agentVoice';
 
@@ -126,6 +127,8 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
         invalidate: ['agents', 'changes', 'home'],
     });
     const {saving} = form;
+    // A create error is a click result: the shared toast and bell, never text in the header row.
+    useEffect(() => { if (isNew && form.error instanceof Error) notify('error', form.error.message); }, [isNew, form.error]);
     const { displayName, slug, voice, audioProfile, extension, roleLabel, greeting, prompt, notes, isActive,
         emailRecipient, emailFrom, emailEnabled, appearance, toolState } = form.value ?? original;
     function setField<K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) {
@@ -543,9 +546,6 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
                 actions={
                     isNew ? (
                         <div className="flex flex-wrap items-center gap-2">
-                            {form.error instanceof Error && (
-                                <p role="alert">{form.error.message}</p>
-                            )}
                             <Button
                                 loading={saving || readingImage}
                                 onClick={() => void form.save()}

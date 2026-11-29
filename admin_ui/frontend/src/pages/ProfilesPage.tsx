@@ -18,6 +18,7 @@ import { FormInput, FormSelect } from '../components/ui/FormComponents';
 import { getCachedConfig, loadConfigYaml } from '../utils/configCache';
 import AudioResetButton, { AudioResetResponse } from '../components/config/AudioResetButton';
 import AudioEnvironmentOverrideWarning from '../components/config/AudioEnvironmentOverrideWarning';
+import { notify } from '../components/ui/notify';
 
 type ApplyState = {
     pendingApply: boolean;
@@ -141,7 +142,8 @@ const ProfilesPage = () => {
         }
     };
 
-    const saveConfig = async (newConfig: any) => {
+    // The settings form reports its own failure through SaveBar; other callers report here.
+    const saveConfig = async (newConfig: any, report = true) => {
         try {
             const sanitized = sanitizeConfigForSave(newConfig);
             const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
@@ -151,9 +153,8 @@ const ProfilesPage = () => {
             return settingsSaveResult(response.data);
         } catch (err) {
             console.error('Failed to save config', err);
-            toast.error('Failed to save configuration', {
-                description: (err as any)?.response?.data?.detail || (err as Error)?.message,
-            });
+            const detail = (err as any)?.response?.data?.detail || (err as Error)?.message;
+            if (report) notify('error', `Failed to save configuration${typeof detail === 'string' && detail ? ` · ${detail}` : ''}`);
             return false;
         }
     };
@@ -243,7 +244,7 @@ const ProfilesPage = () => {
         if (live.yamlError || !equalSettings(live.config?.profiles?.[editingProfile], form.savedValue))
             throw new Error('The saved profile changed. Reopen it before editing.');
         const config = {...live.config, profiles:{...live.config.profiles, [editingProfile]:edited}};
-        const result = await saveConfig(config);
+        const result = await saveConfig(config, false);
         if (!result) throw new Error('Failed to save the profile.');
         setEditingProfile(null);
         return result;

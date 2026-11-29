@@ -137,6 +137,8 @@ const ProvidersPage: React.FC = () => {
 
     const deletedProviderFieldsRef = useRef<Set<string>>(new Set());
     const [isNewProvider, setIsNewProvider] = useState(false);
+    // A create error is a click result: the shared toast and bell, never text in the header row.
+    useEffect(() => { if (isNewProvider && form.error instanceof Error) notify('error', form.error.message); }, [isNewProvider, form.error]);
     const [testingProviders, setTestingProviders] = useState<Set<string>>(new Set());
     const [testResults, setTestResults] = useState<{ [key: string]: { success: boolean; message: string; fingerprint: string } | undefined }>({});
     const providerFormRef = useRef(providerForm);
@@ -252,7 +254,7 @@ const ProvidersPage: React.FC = () => {
     async function saveConfig(next: any) {
         try { await writeSettings(next, config); return true; }
         catch (err) {
-            toast.error('Failed to save configuration', {description:err instanceof Error ? err.message : undefined});
+            notify('error', `Failed to save configuration${err instanceof Error && err.message ? ` · ${err.message}` : ''}`);
             return false;
         }
     }
@@ -847,7 +849,6 @@ const ProvidersPage: React.FC = () => {
             return result;
         } catch (err) {
             const message = referenceErrorMessage(err, 'Failed to save configuration');
-            toast.error('Failed to save configuration', {description:message});
             throw new Error(message);
         }
     }
@@ -1254,7 +1255,6 @@ const ProvidersPage: React.FC = () => {
                 backTo={`/providers?tab=${isFullAgentProvider(config.providers?.[editingProvider||''],editingProvider||'')?'full':'modular'}`} page={providerPage} name={providerLabel(editingProvider||'',providerForm)} pills={<><StatusBadge>{isFullAgentProvider(providerForm,editingProvider||'')?`Full agent · ${providerForm.type||'Provider'}`:(providerForm.type||'Provider')}</StatusBadge>{config.default_provider===editingProvider&&<StatusBadge tone="abandoned">Default</StatusBadge>}</>}
                 isOpen={!!editingProvider}
                 headerActions={isNewProvider ? <div className="flex flex-wrap items-center gap-2">
-                    {form.error instanceof Error && <p role="alert">{form.error.message}</p>}
                     <Button loading={form.saving} onClick={()=>void form.save()}>Create provider</Button>
                 </div> : <div className="flex flex-wrap items-center gap-2">{providerPage&&testButton}<SaveBar dirty={form.dirty} saving={form.saving} lastResult={form.lastResult} error={form.error}
                     onReset={()=>{deletedProviderFieldsRef.current.clear();form.reset();}} onSave={()=>{void form.save();}}/></div>}
