@@ -44,6 +44,17 @@ beforeEach(() => {
     });
 });
 describe('Knowledge workspace', () => {
+    it('lists notes under each folder without an Open control and marks empty folders', async () => {
+        mount();
+        const list = within(await screen.findByRole('complementary', { name: 'Folders and notes' }));
+        expect(await list.findByRole('button', { name: 'Hours' })).toBeTruthy();
+        expect(list.queryByRole('button', { name: /^Open/ })).toBeNull();
+        const general = list.getByRole('heading', { name: 'General' }).closest('section')!;
+        expect(within(general).getByText('No notes in this folder')).toBeTruthy();
+        const desk = list.getByRole('heading', { name: 'Desk' }).closest('section')!;
+        expect(within(desk).queryByText('No notes in this folder')).toBeNull();
+        expect(list.getByRole('button', { name: 'Move General up' })).toBeTruthy();
+    });
     it('uses the shared shell width without a nested page maximum', async () => {
         const view = mount();
         await screen.findByRole('heading', {name:'Knowledge'});
