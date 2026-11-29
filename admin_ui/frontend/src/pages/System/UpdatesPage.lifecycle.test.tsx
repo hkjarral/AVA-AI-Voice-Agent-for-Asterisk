@@ -314,8 +314,8 @@ describe('update preview ownership', () => {
     const confirmation = deferred<boolean>();
     mocks.confirm.mockReturnValue(confirmation.promise);
     fireEvent.click(proceed());
-    if (setting === 'ui') fireEvent.click(screen.getByRole('checkbox', { name: /Update UI too/ }));
-    else if (setting === 'cli') fireEvent.click(screen.getByRole('checkbox', { name: /Update agent CLI too/ }));
+    if (setting === 'ui') fireEvent.click(screen.getByRole('switch', { name: 'Update UI too' }));
+    else if (setting === 'cli') fireEvent.click(screen.getByRole('switch', { name: 'Update agent CLI too' }));
     else if (setting === 'cli path') fireEvent.change(screen.getByLabelText('Agent CLI install path'), { target: { value: '/synthetic/agent' } });
     else if (setting === 'preview refresh') fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }));
     else fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
@@ -339,7 +339,7 @@ describe('update preview ownership', () => {
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
     main(); await screen.findByText('synthetic-main');
-    fireEvent.click(screen.getByRole('checkbox', { name: /Update UI too/ }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Update UI too' }));
     await waitFor(() => expect(proceed()).toBeEnabled());
     fireEvent.change(screen.getByLabelText('Agent CLI install path'), { target: { value: ' /synthetic/agent ' } });
     fireEvent.click(proceed());
@@ -401,7 +401,7 @@ describe('updater action and job lifecycle', () => {
     await screen.findByText('synthetic log old-job');
     await check();
     fireEvent.click(screen.getByRole('button', { name: 'Load full log' }));
-    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await screen.findByText('synthetic log new-job');
     await flush(() => oldLog.resolve({ data: { log: 'obsolete full log' } }));
     expect(screen.queryByText('obsolete full log')).not.toBeInTheDocument();
@@ -415,7 +415,7 @@ describe('updater action and job lifecycle', () => {
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
     expect((onCheck(), screen.getByRole('button', { name: 'Update running…' }))).toBeDisabled();
-    expect((onJobs(), screen.getByRole('button', { name: 'Rollback' }))).toBeDisabled();
+    expect((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" }))).toBeDisabled();
     await flush(() => pending.resolve({ data: { job: failedJob, log_tail: 'restored terminal job' } }));
     await screen.findByText('restored terminal job');
     expect(proceed()).toBeEnabled();
@@ -516,8 +516,8 @@ describe('updater action and job lifecycle', () => {
     const confirmation = deferred<boolean>();
     mocks.confirm.mockReturnValue(confirmation.promise);
     fireEvent.click(proceed());
-    expect((onJobs(), screen.getByRole('button', { name: 'Rollback' }))).toBeDisabled();
-    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    expect((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" }))).toBeDisabled();
+    fireEvent.click((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
     await flush(() => confirmation.resolve(false));
     expect(proceed()).toBeEnabled();
@@ -527,7 +527,7 @@ describe('updater action and job lifecycle', () => {
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
     mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/rollback', { from_job_id: 'old-job', force_active_calls: false }));
   });
 
@@ -549,7 +549,7 @@ describe('updater action and job lifecycle', () => {
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
     mocks.confirm.mockResolvedValueOnce(false);
-    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await waitFor(() => expect(proceed()).toBeEnabled());
     expect(mocks.confirm).toHaveBeenCalledTimes(1);
     expect(axios.post).not.toHaveBeenCalled();
@@ -563,7 +563,7 @@ describe('updater action and job lifecycle', () => {
     fireEvent.click(proceed());
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
     if (change === 'target') main();
-    else if (change === 'ui') fireEvent.click(screen.getByRole('checkbox', { name: /Update UI too/ }));
+    else if (change === 'ui') fireEvent.click(screen.getByRole('switch', { name: 'Update UI too' }));
     else fireEvent.change(screen.getByLabelText('Agent CLI install path'), { target: { value: '/synthetic/changed-agent' } });
     await flush(() => submission.reject(readFailure(503)));
     await screen.findByText('Update to v-fixture failed: Synthetic HTTP 503');
@@ -576,7 +576,7 @@ describe('updater action and job lifecycle', () => {
     await check();
     const confirmation = deferred<boolean>();
     mocks.confirm.mockResolvedValueOnce(true).mockReturnValueOnce(confirmation.promise);
-    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(2));
     if (change === 'unmount') view.unmount();
     else {
@@ -632,10 +632,10 @@ describe('updater metadata ownership', () => {
     loadHistory = async () => ({ data: { jobs: [{ ...failedJob, ref: 'new-history-ref' }] } });
     await check();
     onJobs();
-    await screen.findByText('new-history-ref');
+    await screen.findAllByText('new-history-ref');
     await flush(() => oldHistory.resolve({ data: { jobs: [{ ...failedJob, ref: 'obsolete-history-ref' }] } }));
     expect(screen.queryByText('obsolete-history-ref')).not.toBeInTheDocument();
-    expect(screen.getByText('new-history-ref')).toBeInTheDocument();
+    expect(screen.getAllByText('new-history-ref').length).toBeGreaterThan(0);
   });
 
   it('aborts an unfinished status check without persisting its late result after unmount', async () => {
@@ -659,7 +659,7 @@ describe('uncertain submission recovery', () => {
     loadHistory = async () => ({ data: { jobs: [{ job_id: 'reserved-job', status: 'starting' }, failedJob] } });
     loadJob = async id => ({ data: { job: { job_id: id, status: 'running' }, log_tail: 'reserved server job' } });
     vi.mocked(axios.post).mockRejectedValueOnce(readFailure(503));
-    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await screen.findByText('reserved server job');
     expect(localStorage.getItem('aava_update_job_id')).toBe('reserved-job');
     expect(screen.getByText(/Following job reserved-job from Recent Runs/)).toBeInTheDocument();
@@ -675,7 +675,7 @@ describe('uncertain submission recovery', () => {
     const rejection = readFailure(409);
     rejection.response.data = { detail: 'Another update job is already running: other-operator-job' };
     vi.mocked(axios.post).mockRejectedValueOnce(rejection);
-    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await screen.findByText('other operator progress');
     expect(screen.getByText(/Following job other-operator-job from Recent Runs. No action was repeated./)).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Another update job is already running: other-operator-job');
@@ -701,7 +701,7 @@ describe('uncertain submission recovery', () => {
     await check();
     loadHistory = async () => ({ data: { jobs: [{ job_id: 'unrelated-job', status: 'running' }] } });
     vi.mocked(axios.post).mockRejectedValueOnce(readFailure(404));
-    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await screen.findByText(/Synthetic HTTP 404/);
     expect(axios.get).not.toHaveBeenCalledWith('/api/system/updates/history', expect.objectContaining({ params: { limit: 25 } }));
     expect(localStorage.getItem('aava_update_job_id')).toBeNull();
@@ -713,7 +713,7 @@ describe('uncertain submission recovery', () => {
     loadHistory = async () => ({ data: { jobs: [{ job_id: 'reserved-before-disconnect', status: 'starting' }] } });
     loadJob = async id => ({ data: { job: { job_id: id, status: 'running' }, log_tail: 'reconnected after lost response' } });
     vi.mocked(axios.post).mockRejectedValueOnce(Object.assign(new Error('Synthetic connection lost'), { isAxiosError: true }));
-    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await screen.findByText('reconnected after lost response');
     expect(localStorage.getItem('aava_update_job_id')).toBe('reserved-before-disconnect');
     expect(axios.post).toHaveBeenCalledTimes(1);
@@ -745,7 +745,7 @@ describe('uncertain submission recovery', () => {
     fireEvent.click(proceed());
     await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/system/updates/history', expect.objectContaining({ params: { limit: 25 } })));
     expect(proceed()).toBeDisabled();
-    expect((onJobs(), screen.getByRole('button', { name: 'Rollback' }))).toBeDisabled();
+    expect((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" }))).toBeDisabled();
     fireEvent.click(proceed());
     expect(axios.post).toHaveBeenCalledTimes(1);
     await flush(() => history.resolve({ data: { jobs: [] } }));
@@ -772,7 +772,7 @@ describe('uncertain submission recovery', () => {
     vi.mocked(axios.post).mockReturnValue(receipt.promise);
     const firstPage = render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
-    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: 'Rollback' })));
+    fireEvent.click(action === 'update' ? proceed() : (onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
     firstPage.unmount();
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
@@ -810,7 +810,7 @@ describe('uncertain submission recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
     await screen.findByText('synthetic-main');
     expect(screen.getByRole('combobox', { name: 'Target branch' })).toBeEnabled();
-    expect((onJobs(), screen.getByRole('button', { name: 'Rollback' }))).toBeEnabled();
+    expect((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" }))).toBeEnabled();
     expect(screen.queryByText('Synthetic full browser cache')).not.toBeInTheDocument();
     expect(proceed()).toBeEnabled();
   });
@@ -848,7 +848,7 @@ describe('immutable rollback source', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
-    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Copy' })));
+    fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Copy guarded rollback commands' })));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const script = writeText.mock.calls[0][0] as string;
     expect(script).toContain('set -e');
@@ -867,7 +867,7 @@ describe('manual recovery capacity guard', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
-    fireEvent.click(await (onJobs(), screen.findByRole('button', { name: 'Copy' })));
+    fireEvent.click(await (onJobs(), screen.findByRole('button', { name: 'Copy guarded rollback commands' })));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     const commands = writeText.mock.calls[0][0] as string;
     expect(commands).toContain('python3 cli/internal/updatepreflight/probe.py');
@@ -894,7 +894,7 @@ describe('interrupted update cancellation', () => {
     fireEvent.click(cancel);fireEvent.click(cancel);
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
     expect(axios.post).toHaveBeenCalledWith('/api/system/updates/jobs/old-job/cancel', { expected_state: 'c'.repeat(64) });
-    await waitFor(() => expect((onJobs(), screen.getByRole('button', { name: 'Rollback' }))).toBeEnabled());
+    await waitFor(() => expect((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" }))).toBeEnabled());
     expect(axios.post).not.toHaveBeenCalledWith('/api/system/updates/rollback', expect.anything());
   });
 

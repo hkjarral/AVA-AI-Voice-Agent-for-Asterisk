@@ -40,7 +40,7 @@ function mockApi() {
 }
 
 const mount = () => render(<MemoryRouter><ConfirmDialogProvider><UpdatesPage/></ConfirmDialogProvider></MemoryRouter>);
-const card = (label: string) => screen.getAllByRole('article').find(a => a.textContent?.startsWith(label))!;
+const card = (label: string) => screen.getByRole('region', { name: label });
 const check = async () => { fireEvent.click(screen.getByRole('button', { name: 'Check updates' })); await screen.findByText('v8.0.1 available'); };
 
 beforeEach(() => {
@@ -63,21 +63,23 @@ it('shows not-checked cards, header facts and the Check & target tab by default'
     expect(screen.getByRole('button', { name: 'Force refresh' })).toHaveAttribute('title', 'Force refresh (ignore cached status)');
     expect(screen.getByRole('link', { name: 'Docker installation guide' })).toBeVisible();
     for (const name of [/Stable/, /Main \(hotfixes\)/, /Advanced/]) expect(screen.getByRole('radio', { name })).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: /Update UI too/ })).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: /Update agent CLI too/ })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Update UI too' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Update agent CLI too' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Agent CLI install path' })).toBeInTheDocument();
+    const target = screen.getByRole('region', { name: 'Target and preview' });
+    expect(within(target).getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    expect(within(target).getByRole('button', { name: 'Refresh preview' })).toBeInTheDocument();
+    expect(within(target).getByText('Click “Check updates” first.')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Proceed' })).toBeNull();
 });
 
-it('has help on every card figure and every target option', async () => {
+it('has no help glyphs on cards, target options or toggle cards (R3)', async () => {
     mount();
     await screen.findByText('Running unknown version');
-    for (const label of ['Stable target help', 'Main target help', 'Advanced target help', 'Update UI help', 'Update agent CLI help', 'Agent CLI install path help']) {
-        expect(screen.getAllByRole('button', { name: label }).length).toBeGreaterThan(0);
-    }
-    // Shared card titles and figures carry no help glyph (R3).
-    for (const label of ['About Running', 'About Available', 'About Last job', 'About Rollback point', 'Version help', 'Restores help']) {
-        expect(screen.queryByRole('button', { name: label })).toBeNull();
-    }
+    expect(screen.queryAllByRole('button', { name: / help$|^About / })).toEqual([]);
+    expect(screen.getByText('unknown until checked')).toBeVisible();
+    expect(screen.getByText('Allow admin_ui rebuild/restart')).toBeVisible();
+    expect(screen.getByText('Best-effort')).toBeVisible();
 });
 
 it('fills the cards after a check: running, available with notes link, failed last job, rollback point', async () => {
@@ -91,14 +93,16 @@ it('fills the cards after a check: running, available with notes link, failed la
     expect(within(card('Running')).getByText('Updated 2 d ago')).toBeVisible();
     expect(within(card('Available')).getByRole('link', { name: 'Release notes' })).toHaveAttribute('href', expect.stringContaining('/releases/tag/v8.0.1'));
     expect(within(card('Last job')).getByText('Failed')).toBeVisible();
-    expect(within(card('Last job')).getByText(/Exit code 2/)).toBeVisible();
+    expect(within(card('Last job')).getByText('exit 2')).toBeVisible();
+    expect(within(card('Last job')).getByText('bad-job')).toBeVisible();
     expect(within(card('Last job')).getByRole('link', { name: 'Open its log' })).toHaveAttribute('href', '/?tab=jobs');
     const point = card('Rollback point');
     expect(within(point).getByText('8.0.0')).toBeVisible();
-    expect(within(point).getByText(/covers config \+ compose/)).toBeVisible();
+    expect(within(point).getByText('config + compose')).toBeVisible();
+    expect(within(point).getByText('job good-job')).toBeVisible();
+    expect(within(point).getByText('Restores to')).toBeVisible();
     expect(within(point).getByText('Call history and recordings are not touched.')).toBeVisible();
     expect(within(point).getByRole('button', { name: 'Roll back →' })).toBeEnabled();
-    expect(within(point).getByRole('button', { name: 'Roll back help' })).toBeInTheDocument();
     expect(screen.getByText('Last job failed')).toBeVisible();
 });
 
@@ -156,7 +160,10 @@ it('Jobs tab holds the run history controls', async () => {
     await check();
     fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
     expect(screen.getByRole('button', { name: 'Refresh history' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Rollback' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Copy' })).toHaveAttribute('title', 'Copy guarded rollback commands');
+    const job = within(screen.getByRole('list', { name: 'Update jobs' })).getAllByRole('listitem')[0];
+    expect(within(job).getByText('Failed')).toBeVisible();
+    expect(within(job).getByText(/^\d{1,2} [A-Z][a-z]{2} \d{4} · 1 h ago · exit 2 · UI no · Rebuild ai_engine · Restart admin_ui · Files —$/)).toBeVisible();
+    expect(within(job).getByRole('button', { name: "Rollback using this job's backup" })).toBeVisible();
+    expect(within(job).getByRole('button', { name: 'Copy guarded rollback commands' })).toHaveAttribute('title', 'Copy guarded rollback commands');
     expect(screen.queryByRole('button', { name: 'Proceed' })).toBeNull();
 });
