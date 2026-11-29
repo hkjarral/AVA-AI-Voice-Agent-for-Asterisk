@@ -47,6 +47,7 @@ from prometheus_client import Gauge, Counter
 
 from .realtime_stage import NativeAudioTurn
 from .base import AIProviderInterface, ProviderCapabilities
+from src.core.transcript_log import append_history
 from ..utils.voice_catalog import known_voice_map
 from ..utils.provider_catalog import provider_default
 from ..audio import (
@@ -172,6 +173,7 @@ class GoogleLiveProvider(AIProviderInterface):
     - Input: 8kHz µ-law → 16kHz PCM16 → Gemini Live API
     - Output: 24kHz PCM16 from Gemini → 8kHz µ-law/PCM16 → AudioSocket
     """
+    transcript_capability = "finals_lagged"
     DEFAULT_LIVE_MODEL = provider_default("google_live", "llm_model")
     GEMINI_3_8_LIVE_MODEL = "gemini-3.8-live"
     GEMINI_3_8_THINKING_MODEL = "gemini-3.8-live-extended-thinking"
@@ -3077,11 +3079,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 elif role == "assistant" and self._stage_audio.text_purpose(self._in_audio_burst) == "model_reply":
                     session.stage_events.mark("model_output_first", source="provider")
                 # Add to conversation history
-                session.conversation_history.append({
-                    "role": role,  # "user" or "assistant"
-                    "content": text,
-                    "timestamp": time.time()
-                })
+                append_history(session, role, text)
                 # Update session
                 await session_store.upsert_call(session)
                 logger.debug(

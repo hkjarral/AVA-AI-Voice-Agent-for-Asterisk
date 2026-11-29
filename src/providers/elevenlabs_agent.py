@@ -68,6 +68,7 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
     Provides STT + LLM + TTS in a single WebSocket connection,
     similar to Deepgram Voice Agent and OpenAI Realtime providers.
     """
+    transcript_capability = "finals_no_corrections"
 
     # The ElevenLabs dashboard may define the first message independently of
     # AVA's per-agent greeting override.

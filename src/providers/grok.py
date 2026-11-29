@@ -33,6 +33,7 @@ from prometheus_client import Gauge, Info
 
 from .realtime_stage import RealtimeStageTurn
 from .base import AIProviderInterface, ProviderCapabilities
+from src.core.transcript_log import append_history
 from ..audio import (
     convert_pcm16le_to_target_format,
     mulaw_to_pcm16le,
@@ -101,6 +102,7 @@ class GrokProvider(AIProviderInterface):
        emitted as AgentAudio / AgentAudioDone events.
     4. stop_session() -> closes the WebSocket and cancels background tasks.
     """
+    transcript_capability = "finals"
 
     _GREETING_QUIET_SECONDS = 1.0
     _GREETING_RECOVERY_SECONDS = 6.0
@@ -2865,7 +2867,6 @@ class GrokProvider(AIProviderInterface):
 
     async def _track_conversation(self, role: str, text: str):
         """Track conversation turns for email tools (similar to Deepgram implementation)."""
-        import time
         
         if not self._call_id or not text:
             return
@@ -2882,11 +2883,7 @@ class GrokProvider(AIProviderInterface):
             session = await self._session_store.get_by_call_id(self._call_id)
             if session:
                 # Add to conversation history
-                session.conversation_history.append({
-                    "role": role,  # "user" or "assistant"
-                    "content": text,
-                    "timestamp": time.time()
-                })
+                append_history(session, role, text)
                 # Update session
                 await self._session_store.upsert_call(session)
                 logger.debug(
