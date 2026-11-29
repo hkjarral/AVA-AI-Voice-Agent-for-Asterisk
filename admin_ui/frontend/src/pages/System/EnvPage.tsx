@@ -16,6 +16,7 @@ import { AlertTriangle, AlertCircle, CheckCircle, XCircle, Loader2, KeyRound } f
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { TextArea } from '../../components/ui/TextArea';
+import { TextInput } from '../../components/ui/TextInput';
 import { Toggle } from '../../components/ui/Toggle';
 import { FormInput, FormLabel, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
 import { ProviderCredentialGuide, ProviderSecretInput } from '../../components/config/providers/ProviderCredentialGuide';
@@ -96,7 +97,7 @@ function ManagedField({ label, value, to, place }: { label: string; value: strin
     return <div className="space-y-1">
         {/* The input comes first in the DOM so the label names it, not the help button. */}
         <label className="flex flex-col gap-1 text-sm font-medium">
-            <input readOnly value={value} className="order-last block w-full cursor-not-allowed rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-muted-foreground"/>
+            <TextInput readOnly value={value} className="order-last cursor-not-allowed bg-surface-2 text-muted-foreground"/>
             <span className="flex items-center gap-1">{label}<HelpTooltip content={`Read-only here. Change it on the ${place} page.`} ariaLabel={`${label} help`} /></span>
         </label>
         <Link to={to} aria-label={`${label} — Managed on ${place}`} className="text-xs text-muted-foreground hover:underline">{`Managed on ${place}`}</Link>
