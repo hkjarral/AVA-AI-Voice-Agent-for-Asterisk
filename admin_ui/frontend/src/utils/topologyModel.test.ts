@@ -43,3 +43,9 @@ describe('runtime topology mapping',()=>{
   expect(callDuration(call.started_at,0)).toBe('0:00'); expect(callDuration(null)).toBe('Duration unavailable');
  });
 });
+
+it('never combines calls whose agent identity cannot be resolved',()=>{
+ const rows=[{...call,agent_slug:null},{...call,agent_slug:null,reference:'fedcba9876543210'}];
+ const tiles=buildTopology(catalog,rows).flatMap(group=>group.agents).filter(agent=>agent.calls.length);
+ expect(tiles).toHaveLength(2);expect(tiles.every(agent=>agent.calls.length===1)).toBe(true);
+});

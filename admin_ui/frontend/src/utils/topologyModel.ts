@@ -7,6 +7,8 @@ export type Route = {
 };
 export type RuntimeCall = {
     reference: string; agent_slug: string | null; agent_name?: string;
+    route_roles?: Partial<Record<'stt' | 'llm' | 'tts', 'local' | 'cloud' | 'provider' | 'none'>>;
+    last_activity?: {state: 'greeting' | 'listening' | 'processing' | 'speaking'; at: string};
     effective_route: Route; routing_method: string | null;
     started_at: string | null; observed_at: string; status: string; conversation_state: string;
 };
@@ -50,8 +52,12 @@ export function buildTopology(catalog: TopologyCatalog, calls: RuntimeCall[], co
         group.count += agent.count;
     };
     const byAgent = new Map<string | null, RuntimeCall[]>();
-    for (const call of calls) byAgent.set(call.agent_slug, [...(byAgent.get(call.agent_slug) ?? []), call]);
-    for (const [slug, agentCalls] of byAgent) {
+    for (const call of calls) {
+        const key=catalog.agents.some(agent=>agent.slug===call.agent_slug)?call.agent_slug:`call:${call.reference}`;
+        byAgent.set(key,[...(byAgent.get(key)??[]),call]);
+    }
+    for (const agentCalls of byAgent.values()) {
+        const slug=agentCalls[0].agent_slug;
         const agent = catalog.agents.find(a => a.slug === slug);
         const routes = new Map<string, RuntimeCall[]>();
         for (const call of agentCalls) {
@@ -60,7 +66,7 @@ export function buildTopology(catalog: TopologyCatalog, calls: RuntimeCall[], co
             const id = route.kind === 'provider' && route.provider_kind === null ? 'unresolved' : routeGroup(route, catalog);
             routes.set(id, [...(routes.get(id) ?? []), call]);
         }
-        for (const [id, rows] of routes) append(id, {id: slug ?? 'unmatched', slug, name: agent?.name ?? rows[0].agent_name ?? 'Unmatched or removed agent', enabled: agent?.enabled ?? true, calls: rows, count: rows.length});
+        for (const [id, rows] of routes) append(id, {id: agent ? agent.slug : `call:${rows[0].reference}`, slug, name: agent?.name ?? rows[0].agent_name ?? 'Unmatched or removed agent', enabled: agent?.enabled ?? true, calls: rows, count: rows.length});
     }
     for (const agent of catalog.agents) if (!byAgent.has(agent.slug)) {
         const count = counts.find(c => c.agent_slug === agent.slug)?.count ?? 0;
@@ -68,12 +74,12 @@ export function buildTopology(catalog: TopologyCatalog, calls: RuntimeCall[], co
     }
     // Exact counts can exceed the bounded reference sample. Keep the remainder
     // unresolved rather than assigning unobserved calls to a configured route.
-    for (const count of counts) if (byAgent.has(count.agent_slug)) {
-        const missing = Math.max(0, count.count - (byAgent.get(count.agent_slug)?.length ?? 0));
+    for (const count of counts) if (calls.some(call=>call.agent_slug===count.agent_slug)) {
+        const missing = Math.max(0, count.count - calls.filter(call=>call.agent_slug===count.agent_slug).length);
         const agent = catalog.agents.find(a => a.slug === count.agent_slug);
         if (missing) append('unresolved', {id: count.agent_slug ?? 'unmatched', slug: count.agent_slug, name: agent?.name ?? count.agent_name ?? 'Unmatched or removed agent', enabled: agent?.enabled ?? true, calls: [], count: missing});
     }
-    for (const count of counts) if (count.count > 0 && !byAgent.has(count.agent_slug) && !catalog.agents.some(a => a.slug === count.agent_slug)) append('unresolved', {id: count.agent_slug ?? 'unmatched', slug: count.agent_slug, name: count.agent_name ?? 'Unmatched or removed agent', enabled: true, calls: [], count: count.count});
+    for (const count of counts) if (count.count > 0 && !calls.some(call=>call.agent_slug===count.agent_slug) && !catalog.agents.some(a => a.slug === count.agent_slug)) append('unresolved', {id: count.agent_slug ?? 'unmatched', slug: count.agent_slug, name: count.agent_name ?? 'Unmatched or removed agent', enabled: true, calls: [], count: count.count});
     return [...groups.values()];
 }
 export function visibleGroups(groups: TopologyGroup[], hidden: string[], sharedLocal: boolean) {
