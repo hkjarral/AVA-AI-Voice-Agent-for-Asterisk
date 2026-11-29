@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { Brain, Download, ExternalLink, Loader2, Mic, Play, Trash2, Volume2, Wrench } from 'lucide-react';
-import HelpTooltip from '../ui/HelpTooltip';
 import { Field } from '../ui/Field';
 import { Pill } from '../ui/Pill';
 import { Select } from '../ui/Select';
@@ -200,11 +199,8 @@ export function ModelLibrary(props: Props) {
             </button>;
         }
         if (download?.state === 'failed') {
-            return <span className="inline-flex items-center gap-1">
-                <button type="button" onClick={() => setWhyOpen(whyOpen === row.id ? null : row.id)} aria-expanded={whyOpen === row.id}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-destructive px-2.5 py-1.5 text-xs font-medium text-destructive-foreground hover:bg-destructive/90">Failed · why?</button>
-                <HelpTooltip content="The download stopped. Click to see why and try again." ariaLabel="Failed download help"/>
-            </span>;
+            return <button type="button" onClick={() => setWhyOpen(whyOpen === row.id ? null : row.id)} aria-expanded={whyOpen === row.id}
+                className="inline-flex items-center gap-1.5 rounded-md bg-destructive px-2.5 py-1.5 text-xs font-medium text-destructive-foreground hover:bg-destructive/90">Failed · why?</button>;
         }
         return <button type="button" onClick={() => props.onDownload(model, type)} disabled={!!downloadingModel} aria-label={`Download ${row.name}`}
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
@@ -213,10 +209,10 @@ export function ModelLibrary(props: Props) {
     }
 
     return <section className="space-y-4" aria-label="Model library">
-        <div role="tablist" aria-label="Model types" className="flex gap-2">
-            {LIBRARY_TYPES.map(({ id, label, icon: Icon }) => <button key={id} type="button" role="tab" aria-selected={type === id} onClick={() => selectType(id)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm ${type === id ? 'bg-primary text-primary-foreground' : 'bg-card text-muted-foreground hover:bg-accent'}`}>
-                <Icon className="h-3.5 w-3.5"/>{label} ({(catalog[id] ?? []).length})
+        <div role="tablist" aria-label="Model types" className="flex gap-4">
+            {LIBRARY_TYPES.map(({ id, label }) => <button key={id} type="button" role="tab" aria-selected={type === id} onClick={() => selectType(id)}
+                className={`border-b-2 px-1 pb-1 text-sm font-medium ${type === id ? 'border-brand-text text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
+                {`${label} · ${(catalog[id] ?? []).length}`}
             </button>)}
         </div>
 
@@ -241,12 +237,9 @@ export function ModelLibrary(props: Props) {
             </Field>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1">Recommended<HelpTooltip content="A good default for servers like this one." ariaLabel="Recommended help"/></span>
-            <span className="inline-flex items-center gap-1">Quality<HelpTooltip content="Faster favours speed; Natural and Clearer favour sound or accuracy." ariaLabel="Quality help"/></span>
-            <span className="inline-flex items-center gap-1">Fit<HelpTooltip content="Whether this model fits this server's free disk, memory and GPU." ariaLabel="Fit help"/></span>
-            {type === 'tts' && <span className="inline-flex items-center gap-1">Play<HelpTooltip content="Speaks a short sample with this voice through the local server. Only the active voice can play." ariaLabel="Play help"/></span>}
-        </div>
+        <p className="text-xs text-muted-foreground tabular-nums">
+            {`Recommended first · ${allRows.filter(row => row.installed).length} installed · ${formatBytes(allRows.filter(row => row.installed).reduce((sum, row) => sum + row.sizeBytes, 0))}`}
+        </p>
 
         {loading ? <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground"/></div>
             : rows.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground">{installedOnly ? 'No installed models match.' : 'No models match.'}</p>
@@ -280,10 +273,8 @@ export function ModelLibrary(props: Props) {
                                     {type === 'tts' && row.installed && (row.active
                                         ? <button type="button" onClick={() => void playSample(row)} disabled={sample?.id === row.id && sample.state === 'playing'} aria-label={`Play sample of ${row.name}`}
                                             className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50"><Play className="h-3.5 w-3.5"/>Play</button>
-                                        : <span className="inline-flex items-center gap-1">
-                                            <button type="button" disabled aria-label={`Play sample of ${row.name}`} className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium opacity-50"><Play className="h-3.5 w-3.5"/>Play</button>
-                                            <HelpTooltip content="Set active to preview. The local server can only speak with its loaded voice." ariaLabel={`Why Play is off for ${row.name}`}/>
-                                        </span>)}
+                                        : <button type="button" disabled aria-label={`Play sample of ${row.name}`} title="Set active to preview. The local server can only speak with its loaded voice."
+                                            className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium opacity-50"><Play className="h-3.5 w-3.5"/>Play</button>)}
                                     {actionFor(row)}
                                 </div>
                             </div>
@@ -307,8 +298,7 @@ export function ModelLibrary(props: Props) {
                                 {model?.tool_calling_note && <><dt className="text-muted-foreground">Tools</dt><dd>{model.tool_calling_note}</dd></>}
                                 <dt className="text-muted-foreground">Source</dt>
                                 <dd className="flex items-center gap-1">{row.fit?.source_page_url
-                                    ? <><a href={row.fit.source_page_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-text hover:underline">Source page<ExternalLink className="h-3 w-3"/></a>
-                                        <HelpTooltip content="The model's own page. Check its licence there." ariaLabel="Source page help"/></>
+                                    ? <a href={row.fit.source_page_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-text hover:underline">Source page<ExternalLink className="h-3 w-3"/></a>
                                     : '—'}</dd>
                                 <dt className="text-muted-foreground">Licence</dt><dd>As stated on the source page</dd>
                             </dl>}

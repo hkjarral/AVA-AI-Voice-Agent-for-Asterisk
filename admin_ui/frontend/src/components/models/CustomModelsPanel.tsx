@@ -194,10 +194,8 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                 </div>
                 <label className="flex items-center gap-2 cursor-pointer shrink-0 mt-1">
                     <Toggle
-                        role="checkbox"
                         checked={!!enabled}
                         onChange={(e) => toggle(e.target.checked)}
-                        className="w-4 h-4 rounded border-border accent-primary"
                     />
                     <span className="text-sm font-medium">{enabled ? 'Enabled' : 'Disabled'}</span>
                     <HelpTooltip content="Show community models you add here in the model library. They are not tested by AVA." ariaLabel="Community models help" />

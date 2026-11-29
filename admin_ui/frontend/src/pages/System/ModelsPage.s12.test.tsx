@@ -93,19 +93,26 @@ it('renders header, four cards and the Runtime tab with the moved local LLM form
     mount();
     expect(await screen.findByText('Local AI server reachable')).toBeVisible();
     for (const fact of ['CPU', 'no GPU', 'STT loaded', 'LLM not loaded', 'TTS loaded']) expect(screen.getAllByText(fact)[0]).toBeVisible();
-    const cards = screen.getAllByRole('article');
-    expect(cards).toHaveLength(4);
+    expect(screen.getByRole('heading', { name: 'Models' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Models' }).closest('[data-page-title-row]')?.nextElementSibling).toHaveTextContent('Local AI server');
+    const cards = ['Server', 'Hardware', 'Loaded models', 'Model storage'].map(name => screen.getByRole('region', { name }));
     expect(within(cards[0]).getByText('Reachable')).toBeVisible();
+    expect(within(cards[0]).getByText(/^Checked \d+ s ago$/)).toBeVisible();
     expect(await within(cards[1]).findByText('12%')).toBeVisible();
     expect(within(cards[1]).getByText('LLM not recommended on CPU')).toBeVisible();
     expect(within(cards[2]).getByText('Not loaded · minimal mode')).toBeVisible();
     expect(within(cards[2]).getByText('Vosk small')).toBeVisible();
-    expect(await within(cards[3]).findByText(/40 GB free/)).toBeVisible();
+    expect(within(cards[1]).getByText('CPU use')).toBeVisible();
+    expect(within(cards[2]).getByText('Change the active model on the Runtime tab.')).toBeVisible();
+    expect(await within(cards[3]).findByText('40 GB')).toBeVisible();
+    for (const caption of ['Installed', 'On disk', 'Free']) expect(within(cards[3]).getByText(caption)).toBeVisible();
+    expect(within(cards[3]).getByText(/^\d+ TTS$/)).toBeVisible();
+    for (const block of ['runtime-stt', 'runtime-llm', 'runtime-tts']) expect(document.getElementById(block)?.textContent).toMatch(/^(STT|LLM|TTS) · (Loaded|Not loaded)/);
     expect(screen.getByRole('tab', { name: 'Runtime' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('region', { name: 'Local LLM form' })).toBeVisible();
 });
 
-it('keeps the V1 header actions and help on every card figure', async () => {
+it('keeps the V1 header actions and no help glyphs on cards or runtime headings', async () => {
     mockApi();
     mount();
     await screen.findByText('Local AI server reachable');
@@ -113,9 +120,8 @@ it('keeps the V1 header actions and help on every card figure', async () => {
     expect(screen.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', '/logs?container=local_ai_server');
     expect(screen.getByRole('button', { name: 'Restart local AI server' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeVisible();
-    for (const label of ['LLM on CPU help']) {
-        expect(screen.getAllByRole('button', { name: label }).length).toBeGreaterThan(0);
-    }
+    expect(screen.queryByRole('button', { name: 'LLM on CPU help' })).toBeNull();
+    for (const name of ['Server', 'Hardware', 'Loaded models', 'Model storage']) expect(within(screen.getByRole('region', { name })).queryAllByRole('button')).toEqual([]);
     // Shared card titles and figures carry no help glyph (R3).
     for (const label of ['About Server', 'About Hardware', 'About Loaded models', 'About Model storage', 'CPU help', 'RAM help', 'STT help']) {
         expect(screen.queryByRole('button', { name: label })).toBeNull();
@@ -157,7 +163,9 @@ it('shows fit pills, recommended first, filters and delete disabled for the acti
     expect(within(items[0]).getByText('Faster')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Delete model vosk-small' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Download Whisper big' })).toBeEnabled();
-    for (const label of ['Help for Language', 'Help for Installed only', 'Help for Search', 'Recommended help', 'Quality help', 'Fit help']) {
+    expect(screen.getByText(/^Recommended first · \d+ installed · /)).toBeVisible();
+    for (const label of ['Recommended help', 'Quality help', 'Fit help']) expect(screen.queryByRole('button', { name: label })).toBeNull();
+    for (const label of ['Help for Language', 'Help for Installed only', 'Help for Search']) {
         expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
     fireEvent.change(screen.getByLabelText('Language'), { target: { value: 'fr-FR' } });
@@ -176,7 +184,7 @@ it('opens a details card on row click with the source link and licence line', as
     const card = screen.getByLabelText('Vosk French details');
     expect(within(card).getByRole('link', { name: /Source page/ })).toHaveAttribute('href', 'https://huggingface.co/a/b');
     expect(within(card).getByText('As stated on the source page')).toBeVisible();
-    expect(within(card).getByRole('button', { name: 'Source page help' })).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Source page help' })).toBeNull();
 });
 
 it('fills the download button with progress and turns it red on failure with reason and retry', async () => {
@@ -191,7 +199,7 @@ it('fills the download button with progress and turns it red on failure with rea
     mount('/models?tab=library&type=stt');
     const failed = await screen.findByRole('button', { name: 'Failed · why?' });
     expect(failed).toHaveClass('bg-destructive');
-    expect(screen.getByRole('button', { name: 'Failed download help' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Failed download help' })).toBeNull();
     fireEvent.click(failed);
     const panel = screen.getByRole('alert');
     expect(within(panel).getByText('The source answered HTTP 404.')).toBeVisible();
@@ -205,7 +213,7 @@ it('offers Play only on installed voices and enables it only for the active voic
     mount('/models?tab=library&type=tts');
     expect(await screen.findByRole('button', { name: 'Play sample of Lessac' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Play sample of Amy' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Why Play is off for Amy' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Play sample of Amy' })).toHaveAttribute('title', expect.stringContaining('Set active to preview'));
     expect(screen.queryByRole('button', { name: 'Play sample of Ryan' })).toBeNull();
 });
 
