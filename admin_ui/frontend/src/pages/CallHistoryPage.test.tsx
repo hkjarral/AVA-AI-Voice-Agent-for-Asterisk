@@ -1011,7 +1011,7 @@ describe('CallHistoryPage deep links', () => {
 
         fireEvent.click(await screen.findByRole('button',{name:'More filters ▾'}));
         fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
-        fireEvent.click(await screen.findByLabelText('Abandoned'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Abandoned' }));
         expect(screen.getByRole('combobox',{name:'Outcome'})).toHaveValue('__advanced');
         expect(screen.getByRole('option',{name:'Outcome · Hiding selected'})).toBeVisible();
 

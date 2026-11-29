@@ -1517,10 +1517,9 @@ const CallSchedulingPage = () => {
                         <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
                             <span>{campaigns.filter(c => c.status !== 'archived').length} active</span>
                             <span aria-hidden="true">·</span>
-                            <label className="flex cursor-pointer items-center gap-1 text-brand-text">
-                                <Toggle role="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
+                            <button type="button" aria-pressed={showArchived} onClick={() => setShowArchived(value => !value)} className="text-brand-text hover:underline">
                                 Show archived
-                            </label>
+                            </button>
                         </div>
                     </div>
                     <div className="max-h-[520px] overflow-auto">

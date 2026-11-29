@@ -339,7 +339,7 @@ describe('campaign removal and recycle ownership', () => {
         render(<MemoryRouter><CallSchedulingPage /></MemoryRouter>);
         await screen.findByText('Synthetic lead A');
         loadCampaigns = async () => ({ data: [{ ...campaign('B'), archived_at: '2026-11-11T12:00:00Z' }] });
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
         await screen.findByText('Synthetic lead B');
         const confirmation = deferred<boolean>();
         mocks.confirm.mockReturnValue(confirmation.promise);
@@ -349,7 +349,7 @@ describe('campaign removal and recycle ownership', () => {
         await screen.findByRole('dialog', { name: 'Retry lead' });
         const detailReads = vi.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/campaigns/B/')).length;
         loadCampaigns = async () => { throw new Error('Current campaign list unavailable'); };
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
         expect(screen.queryByText('Synthetic lead B')).not.toBeInTheDocument();
         expect(screen.queryByRole('dialog', { name: 'Retry lead' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
@@ -368,7 +368,7 @@ describe('campaign removal and recycle ownership', () => {
         await waitFor(() => expect(latestSignal('A')).toBeDefined());
         const signal = latestSignal('A');
         loadCampaigns = async () => { throw new Error('Current campaign list unavailable'); };
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
         expect(signal?.aborted).toBe(true);
         await screen.findByText('Current campaign list unavailable');
         await flush(() => result === 'success' ? pending.resolve(rows('A', 'hidden campaign')) : pending.reject(new Error('obsolete detail failure')));
@@ -386,13 +386,13 @@ describe('campaign removal and recycle ownership', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
         await screen.findByText('Synthetic lead A page 2');
         loadCampaigns = async () => ({ data: [campaign('B')] });
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
         await screen.findByText('Synthetic lead B page 1');
         expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled();
         fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
         await screen.findByText('Synthetic lead B page 2');
         loadCampaigns = async () => ({ data: [campaign('A')] });
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
         await screen.findByText('Synthetic lead A page 1');
         expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled();
         expect(axios.post).not.toHaveBeenCalled();
@@ -407,7 +407,7 @@ describe('campaign removal and recycle ownership', () => {
         await waitFor(() => expect(vi.mocked(axios.get).mock.calls.filter(([url]) => url === '/api/outbound/campaigns')).toHaveLength(2));
         const signal = vi.mocked(axios.get).mock.calls.filter(([url]) => url === '/api/outbound/campaigns').slice(-1)[0]?.[1]?.signal;
         loadCampaigns = async () => ({ data: [campaign('B')] });
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Show archived' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
         await screen.findByText('Synthetic lead B');
         expect(signal?.aborted).toBe(true);
         await flush(() => old.resolve({ data: [campaign('A'), campaign('B')] }));
@@ -535,7 +535,7 @@ describe('scheduling summary and lead filters', () => {
         for(const name of ['Refresh','New campaign','Edit','Clone','Archive','Start','Previous page','Next page'])expect(screen.getByRole('button',{name})).toBeVisible();
         expect(screen.getByRole('tab',{name:'AVA campaigns'})).toBeVisible();
         expect(screen.getByRole('tab',{name:'VICIdial remote agents'})).toBeVisible();
-        expect(screen.getByRole('checkbox',{name:'Show archived'})).toBeVisible();
+        expect(screen.getByRole('button',{name:'Show archived'})).toBeVisible();
         expect(screen.getByRole('button',{name:/Fixture campaign A/})).toBeVisible();
         expect(screen.getByRole('textbox',{name:'Search campaign leads'})).toBeVisible();
         expect(screen.getByRole('combobox',{name:'Lead state filter'})).toBeVisible();

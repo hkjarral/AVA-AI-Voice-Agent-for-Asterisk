@@ -1,4 +1,4 @@
-import { Field, Select, TextInput, Toggle } from '@/components/ui';
+import { Field, Select, TextInput } from '@/components/ui';
 import { useQuery, useQueryStore } from '../lib/query';
 import { Skeleton } from '../components/ui/Skeleton';
 import { useAuth } from '../auth/AuthContext';
@@ -1044,10 +1044,10 @@ const CallHistoryPage = () => {
                         <div role="group" aria-labelledby="outcome-filter-label" className="flex flex-wrap gap-2">
                             {filterOptions?.outcomes.length ? (
                                 filterOptions.outcomes.map(o => (
-                                    <label key={o} className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${filters.outcomes.includes(o) ? (filters.outcome_mode === 'exclude' ? 'border-danger/40 bg-danger-muted line-through' : 'border-brand-text/40 bg-brand-muted') : 'hover:bg-muted'}`}>
-                                        <Toggle role="checkbox" className="sr-only" checked={filters.outcomes.includes(o)} onChange={() => toggleOutcome(o)} />
+                                    <button key={o} type="button" aria-pressed={filters.outcomes.includes(o)} onClick={() => toggleOutcome(o)}
+                                        className={`rounded-md border px-2 py-1 text-xs ${filters.outcomes.includes(o) ? (filters.outcome_mode === 'exclude' ? 'border-danger/40 bg-danger-muted line-through' : 'border-brand-text/40 bg-brand-muted') : 'hover:bg-muted'}`}>
                                         {outcomeLabel(o)}
-                                    </label>
+                                    </button>
                                 ))
                             ) : (
                                 <span className="text-xs text-muted-foreground">No outcomes recorded yet</span>
