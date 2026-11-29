@@ -194,9 +194,7 @@ describe('CallHistoryPage deep links', () => {
         render(<MemoryRouter><CallHistoryPage/></MemoryRouter>);
         expect(await screen.findByText('Caller hung up 55%')).toBeVisible();
         expect(screen.getByText('45% AVA hung up')).toBeVisible();
-        fireEvent.focus(screen.getByRole('button',{name:'Who hung up help'}));
-        expect(screen.getByRole('tooltip')).toHaveTextContent('Unknown: 1 calls recorded before 8.0');
-        fireEvent.keyDown(screen.getByRole('button',{name:'Who hung up help'}),{key:'Escape'});
+        expect(screen.queryByRole('button',{name:'Who hung up help'})).toBeNull();
         const quality=screen.getByLabelText('Conversation quality');
         expect(within(quality).getByText('Exchanges (median)')).toBeVisible();expect(within(quality).getByText('4')).toBeVisible();
         // Shared card figures carry no help glyph (R3).

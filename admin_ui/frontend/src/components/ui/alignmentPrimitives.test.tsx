@@ -33,9 +33,14 @@ it('offers exactly 24h · 7d · 30d · All as an accessible radio group without 
     expect(change).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('radio', { name: 'All' }));
     expect(change).toHaveBeenCalledWith('all');
+    // Arrows move focus only; the choice (and its save) is committed by Enter, Space or a click.
+    change.mockClear();
     fireEvent.keyDown(screen.getByRole('radio', { name: '7d' }), { key: 'ArrowRight' });
-    expect(change).toHaveBeenLastCalledWith('30d');
+    expect(change).not.toHaveBeenCalled();
     expect(screen.getByRole('radio', { name: '30d' })).toHaveFocus();
+    expect(screen.getByRole('radio', { name: '30d' })).toHaveAttribute('tabindex', '0');
+    fireEvent.click(screen.getByRole('radio', { name: '30d' }));
+    expect(change).toHaveBeenCalledWith('30d');
 });
 
 it('lets a card supply its own chip set and allows no chip to be checked', () => {

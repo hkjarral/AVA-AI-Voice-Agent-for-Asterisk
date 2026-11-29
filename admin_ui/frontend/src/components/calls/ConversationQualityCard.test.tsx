@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { ConversationQualityCard, conversationQualityCard } from './ConversationQualityCard';
 import {CardRow} from '../shell/CardRow';
@@ -13,10 +13,9 @@ it('splits only known hangups and explains unknown older records', () => {
     );
     expect(screen.getByText('Caller hung up 25%')).toBeVisible();
     expect(screen.getByText('75% AVA hung up')).toBeVisible();
-    fireEvent.focus(screen.getByRole('button', { name: 'Who hung up help' }));
-    expect(screen.getByRole('tooltip')).toHaveTextContent(
-        'Unknown: 2,128 calls recorded before 8.0'
-    );
+    // No help glyph (R3); the unknown count stays in the bar's accessible name.
+    expect(screen.queryByRole('button', { name: 'Who hung up help' })).toBeNull();
+    expect(screen.getByRole('img', { name: 'Caller 25%, AVA 75% · 2,128 without a recorded ended-by' })).toBeVisible();
 });
 it('leaves the split empty when no ended-by sample exists', () => {
     render(
