@@ -224,6 +224,8 @@ const UpdatesPage = () => {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [rollbackPoint, setRollbackPoint] = useState<RollbackPoint | null>(null);
+  const [openLog, setOpenLog] = useState<{ id: string; text: string | null } | null>(null);
+  const autoLoadedLog = useRef<string | null>(null);
   const [searchParams] = useSearchParams();
   const pageTab = searchParams.get('tab') === 'jobs' ? 'jobs' : 'check';
 
@@ -741,6 +743,30 @@ const UpdatesPage = () => {
     }
   };
 
+  // Jobs tab ?job=<id>: open that run with its full log loaded (the followed job reuses Load full log).
+  const expandedJobId = pageTab === 'jobs' ? searchParams.get('job') : null;
+  const followedTerminal = Boolean(job) && isTerminalUpdateStatus(job?.status);
+  useEffect(() => {
+    if (!expandedJobId || expandedJobId !== jobId || !followedTerminal) return;
+    if (autoLoadedLog.current === expandedJobId) return;
+    autoLoadedLog.current = expandedJobId;
+    void fetchFullLog();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expandedJobId, jobId, followedTerminal]);
+  useEffect(() => {
+    if (!expandedJobId || expandedJobId === jobId) return;
+    const abort = new AbortController();
+    setOpenLog({ id: expandedJobId, text: null });
+    axios.get<{ log: string }>(`/api/system/updates/jobs/${expandedJobId}/log`, { signal: abort.signal, timeout: 15000 })
+      .then(response => { if (!abort.signal.aborted) setOpenLog({ id: expandedJobId, text: response.data.log || '' }); })
+      .catch(error => {
+        if (abort.signal.aborted) return;
+        setOpenLog({ id: expandedJobId, text: '' });
+        notify('error', apiErrorMessage(error, 'Failed to load full log'));
+      });
+    return () => abort.abort();
+  }, [expandedJobId, jobId]);
+
   const runUpdate = async () => {
     if (actionLock.current || running || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
         (activeCallOverrideRequired && !forceActiveCalls)) return;
@@ -945,6 +971,76 @@ const UpdatesPage = () => {
   const headerFacts = [availableFact, ...(lastJobStatus ? [`Last job ${lastJobStatus}`] : []), 'Web updates need Docker 23+'];
   const branchSha = status ? [status.local?.branch, status.local?.head_sha?.slice(0, 7)].filter(Boolean).join(' · ') : '';
 
+  // The followed job's live tail shows only while it runs; finished jobs open from the Last job card (D96 round 2).
+  const jobStatus = String(job?.status || '').toLowerCase();
+  const jobLive = Boolean(job) && !isTerminalUpdateStatus(jobStatus);
+  const openJobId = expandedJobId;
+  const ownershipNotice = jobOwnershipRefusal && !planOwnershipRefusal && !submissionOwnershipRefusal && <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
+    <OwnershipRecoveryNotice />
+  </div>;
+  const failureEvidence = job?.failure_reason && !jobOwnershipRefusal && (
+    <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure} runtimeEvidence={job.runtime_failure} retryReason={job.build_retry?.reason}
+      onReviewUpdate={() => checkUpdates()}
+      onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running}/>
+  );
+  const jobOutput = <div className="border border-border rounded-lg bg-card/30 p-3">
+    <div className="mb-2 flex items-center justify-between gap-2">
+      <div className="text-xs text-muted-foreground">{jobLive ? 'Live output (tail)' : 'Job log'}</div>
+      {jobId && (
+        <button
+          onClick={fetchFullLog}
+          disabled={fullLogLoading}
+          className="text-xs px-2 py-1 rounded-md border border-border hover:bg-accent disabled:opacity-50"
+          title="Load full log"
+        >
+          {fullLogLoading ? 'Loading…' : 'Load full log'}
+        </button>
+      )}
+    </div>
+    <pre className="text-xs font-mono whitespace-pre-wrap break-words max-h-[340px] overflow-auto">
+      {logTail || (job && isTerminalUpdateStatus(jobStatus) ? 'No log available for this job.' : 'No output yet.')}
+    </pre>
+  </div>;
+  const liveJob = job && jobLive && <section aria-label="Current job" className="space-y-3 rounded-lg border bg-card p-5">
+    <div className="flex items-center gap-2 text-sm">
+      <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground" />
+      <div className="font-medium capitalize">{String(job.status || 'running').replace(/_/g, ' ')}</div>
+      {job.exit_code !== undefined && job.exit_code !== null && <div className="text-muted-foreground">exit={job.exit_code}</div>}
+    </div>
+    {['starting', 'running', 'stale'].includes(jobStatus) && (
+      <div className="space-y-2 rounded-md border border-border p-3 text-sm">
+        <p className="text-muted-foreground">If this job seems stuck, follow its latest output. For a job marked Starting, wait 10 minutes after its last activity. AVA checks Docker before it can mark the job cancelled.</p>
+        {cancelError && <div role="alert" className="text-destructive">{cancelError}</div>}
+        <a href="/help" className="inline-block text-primary underline">Help → Operations &amp; Production → Interrupted Updates</a>
+        {job.control_version ? (
+          <button type="button" onClick={cancelInterruptedJob} disabled={actionPending}
+            className="rounded-md border border-border px-3 py-2 text-left font-medium hover:bg-accent disabled:opacity-50">
+            Cancel this update and allow rollback
+          </button>
+        ) : <p className="text-muted-foreground">AVA cannot confirm that this job has stopped. Open Interrupted Updates and follow the numbered checks on the server.</p>}
+      </div>
+    )}
+    {ownershipNotice}
+    {failureEvidence}
+    {jobOutput}
+  </section>;
+  const submissionNotice = submissionError && <div role="alert" className="text-sm text-destructive">
+    {submissionOwnershipRefusal ? <div className="space-y-2">
+      {!planOwnershipRefusal && <OwnershipRecoveryNotice />}
+      <details>
+        <summary className="cursor-pointer text-xs">Technical details</summary>
+        <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{submissionError}</pre>
+      </details>
+    </div> : submissionError}
+  </div>;
+  // Jobs tab: the entry named by ?job= is expanded; the followed job is listed even before history loads.
+  const runs = openJobId && job?.job_id === openJobId && !history.some(h => h.job_id === openJobId) ? [job, ...history] : history;
+  const openRunDetails = (id: string) => id === jobId
+    ? (jobLive ? <p className="text-xs text-muted-foreground">Live output is pinned above.</p> : <div className="space-y-3">{ownershipNotice}{failureEvidence}{jobOutput}</div>)
+    : <pre className="max-h-[340px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-card/30 p-3 font-mono text-xs">
+      {openLog?.id !== id || openLog.text === null ? 'Loading…' : openLog.text || 'No log available for this job.'}
+    </pre>;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -968,7 +1064,7 @@ const UpdatesPage = () => {
           <Figure className="mt-3" value={status ? latestTag || 'None' : '—'} caption={!status ? 'Not checked' : status.update_available ? 'Update available' : 'Latest release'}/>
         </SummaryCard>
         <SummaryCard title="Last job" meta={lastJob ? (lastJob.ref || undefined) : undefined}
-          footnote={lastJob ? <>{`${relativeTime(lastJob.finished_at || lastJob.started_at)} · `}<Link to="?tab=jobs" className="text-brand-text hover:underline">Open its log</Link></>
+          footnote={lastJob ? <>{`${relativeTime(lastJob.finished_at || lastJob.started_at)} · `}<Link to={lastJob.job_id ? `?tab=jobs&job=${encodeURIComponent(lastJob.job_id)}` : '?tab=jobs'} className="text-brand-text hover:underline">Open its log</Link></>
             : status ? 'No update jobs yet.' : 'Check updates to load jobs.'}>
           <Figure className="mt-3" value={<span className={lastJobFailed ? 'text-danger' : undefined}>{lastJobStatus ? lastJobStatus.charAt(0).toUpperCase() + lastJobStatus.slice(1) : 'None'}</span>}
             caption={lastJob ? `exit ${lastJob.exit_code ?? '—'}` : 'Status'}/>
@@ -991,79 +1087,6 @@ const UpdatesPage = () => {
           </div>}
         </SummaryCard>
       </div>
-
-      {job && <section aria-label="Current job" className="space-y-3 rounded-lg border bg-card p-5">
-          {job && (
-            <div className="flex items-center gap-2 text-sm">
-              {String(job.status || '').toLowerCase() === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-primary" />
-              ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(String(job.status || '').toLowerCase()) ? (
-                <XCircle className="w-4 h-4 text-destructive" />
-              ) : (
-                <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground" />
-              )}
-              <div className="font-medium capitalize">{String(job.status || 'running').replace(/_/g, ' ')}</div>
-              {job.exit_code !== undefined && job.exit_code !== null && <div className="text-muted-foreground">exit={job.exit_code}</div>}
-            </div>
-          )}
-
-          {job && ['starting', 'running', 'stale'].includes(String(job.status || '').toLowerCase()) && (
-            <div className="space-y-2 rounded-md border border-border p-3 text-sm">
-              <p className="text-muted-foreground">If this job seems stuck, follow its latest output. For a job marked Starting, wait 10 minutes after its last activity. AVA checks Docker before it can mark the job cancelled.</p>
-              {cancelError && <div role="alert" className="text-destructive">{cancelError}</div>}
-              <a href="/help" className="inline-block text-primary underline">Help → Operations &amp; Production → Interrupted Updates</a>
-              {job.control_version ? (
-                <button type="button" onClick={cancelInterruptedJob} disabled={actionPending}
-                  className="rounded-md border border-border px-3 py-2 text-left font-medium hover:bg-accent disabled:opacity-50">
-                  Cancel this update and allow rollback
-                </button>
-              ) : <p className="text-muted-foreground">AVA cannot confirm that this job has stopped. Open Interrupted Updates and follow the numbered checks on the server.</p>}
-            </div>
-          )}
-
-          {jobOwnershipRefusal && !planOwnershipRefusal && !submissionOwnershipRefusal && <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
-            <OwnershipRecoveryNotice />
-          </div>}
-          {job?.failure_reason && !jobOwnershipRefusal && (
-            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure} runtimeEvidence={job.runtime_failure} retryReason={job.build_retry?.reason}
-              onReviewUpdate={() => checkUpdates()}
-              onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running}/>
-          )}
-
-          <div className="border border-border rounded-lg bg-card/30 p-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="text-xs text-muted-foreground">Live output (tail)</div>
-              {jobId && (
-                <button
-                  onClick={fetchFullLog}
-                  disabled={fullLogLoading}
-                  className="text-xs px-2 py-1 rounded-md border border-border hover:bg-accent disabled:opacity-50"
-                  title="Load full log"
-                >
-                  {fullLogLoading ? 'Loading…' : 'Load full log'}
-                </button>
-              )}
-            </div>
-            <pre className="text-xs font-mono whitespace-pre-wrap break-words max-h-[340px] overflow-auto">
-              {logTail ||
-                (job && isTerminalUpdateStatus(String(job.status || '').toLowerCase())
-                  ? 'No log available for this job.'
-                  : 'No output yet.')}
-            </pre>
-          </div>
-        </section>}
-
-      {submissionError && <div className="space-y-2">
-          {submissionError && <div role="alert" className="text-sm text-destructive">
-            {submissionOwnershipRefusal ? <div className="space-y-2">
-              {!planOwnershipRefusal && <OwnershipRecoveryNotice />}
-              <details>
-                <summary className="cursor-pointer text-xs">Technical details</summary>
-                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{submissionError}</pre>
-              </details>
-            </div> : submissionError}
-          </div>}
-      </div>}
 
       <TabStrip tabs={UPDATE_TABS} label="Updates sections" />
 
@@ -1359,11 +1382,15 @@ const UpdatesPage = () => {
               {running ? 'Update running…' : 'Proceed'}
             </Button>
           </div>
+          {submissionNotice}
+          {liveJob}
         </div>
         </section>
       </div>}
 
       {pageTab === 'jobs' && <div className="space-y-6">
+        {submissionNotice}
+        {liveJob}
         <section aria-label="Recent runs" className="rounded-lg border bg-card p-5">
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="font-semibold">Jobs</h2>
@@ -1378,8 +1405,8 @@ const UpdatesPage = () => {
         {historyError && <div className="text-sm text-destructive mb-2">{historyError}</div>}
         {!initialized && <div className="text-sm text-muted-foreground mb-2">Click “Check updates” to load history.</div>}
 
-        {history.length ? <ul aria-label="Update jobs" className="divide-y divide-border rounded-lg border border-border">
-          {history.map((h) => {
+        {runs.length ? <ul aria-label="Update jobs" className="divide-y divide-border rounded-lg border border-border">
+          {runs.map((h) => {
             const st = String(h.status || '').toLowerCase();
             const plan = h.plan || {};
             const rebuild = Array.isArray(plan.services_rebuild) ? plan.services_rebuild.join(', ') : '';
@@ -1423,6 +1450,10 @@ const UpdatesPage = () => {
                     </Button>
                   </>) : null}
                 </div>
+                {h.job_id === openJobId && <div className="basis-full space-y-2">
+                  <div className="flex justify-end"><Link to="?tab=jobs" className="text-xs text-brand-text hover:underline">Hide log</Link></div>
+                  {openRunDetails(h.job_id)}
+                </div>}
               </li>
             );
           })}

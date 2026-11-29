@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import savedPayload from '../__payloads__/ModelsPage.json';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,9 @@ import axios from 'axios';
 import ModelsPage from './ModelsPage';
 import { clearActivity, getActivity } from '../../components/ui/notify';
 import type { LiveStatusSnapshot } from '../../hooks/useLiveStatus';
+
+// The status word lives in the Server card; load badges elsewhere may also read Unreachable (D96).
+const serverCard = () => within(screen.getByRole('region', { name: 'Server' }));
 
 vi.mock('axios');
 // The local LLM form on the Runtime tab has its own tests.
@@ -193,7 +196,7 @@ describe('ModelsPage Local AI status', () => {
             components: { local_ai_server: { ...failed, freshness: 'fresh', updated_at: '2026-06-27T05:31:24Z' } },
         };
         view.rerender(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Unreachable')).toBeInTheDocument());
+        await waitFor(() => expect(serverCard().getByText('Unreachable')).toBeInTheDocument());
     });
 
     it('does not hide a current outage behind stale ready status', async () => {
@@ -203,7 +206,7 @@ describe('ModelsPage Local AI status', () => {
         };
         mockModelsPageApis('error');
         render(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Unreachable')).toBeInTheDocument());
+        await waitFor(() => expect(serverCard().getByText('Unreachable')).toBeInTheDocument());
     });
 
     it('falls back to legacy health status when pushed Local AI state is unknown', async () => {
@@ -228,7 +231,7 @@ describe('ModelsPage Local AI status', () => {
         await waitFor(() => {
             expect(vi.mocked(axios.get)).toHaveBeenCalledWith('/api/system/health', expect.objectContaining({ signal: expect.any(AbortSignal) }));
         });
-        await waitFor(() => expect(screen.getByText('Unreachable')).toBeInTheDocument());
+        await waitFor(() => expect(serverCard().getByText('Unreachable')).toBeInTheDocument());
         expect(screen.getByText(/Local AI Server is not reachable/i)).toBeInTheDocument();
     });
     it.each(['/app/models/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17', '/models/custom-b'])('retains and applies explicit SenseVoice settings at %s after a failure', async path => {

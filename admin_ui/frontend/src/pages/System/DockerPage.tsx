@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
-import { AlertCircle, Container, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronDown, Container, RefreshCw } from 'lucide-react';
 import { notify } from '../../components/ui/notify';
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
@@ -53,14 +53,45 @@ const RESTART_DOWNTIME = 'Usually under a minute';
 // AVA's own services first (mock order), then everything else as Docker lists it.
 const SERVICE_ORDER = ['ai_engine', 'admin_ui', 'local_ai_server'];
 
-const mountSourceLabel = (m: MountInfo) => (m.type || '').toLowerCase() === 'volume'
-    ? (m.name ? `volume:${m.name}` : (m.source || 'volume'))
-    : (m.source || m.name || '');
+const isVolume = (m: MountInfo) => (m.type || '').toLowerCase() === 'volume';
+const COMPOSE_PREFIX = /^asterisk-ai-voice-agent[_-]/;
+const volumeLabel = (m: MountInfo) => (m.name || m.source || 'volume').replace(COMPOSE_PREFIX, '');
 
-const isInterestingMount = (m: MountInfo) => {
-    const dest = (m.destination || '').toLowerCase();
-    return dest.includes('asterisk_media') || dest.includes('data') || dest.includes('/mnt/');
-};
+// Longest common directory of the bind sources ("/srv/app" for /srv/app/config + /srv/app/main.py).
+function sharedDir(sources: string[]): string {
+    if (sources.length === 0) return '';
+    const split = sources.map(s => s.split('/'));
+    // A lone source shares its parent directory; otherwise every segment all sources agree on.
+    const limit = Math.min(...split.map(parts => parts.length - 1));
+    let n = 0;
+    while (n < limit && split.every(parts => parts[n] === split[0][n])) n++;
+    return split[0].slice(0, n).join('/');
+}
+
+function MountRow({ from, to, readOnly }: { from: string; to: string; readOnly: boolean }) {
+    return <li className="flex min-w-0 items-center gap-2">
+        <span className="truncate font-mono">{`${from} → ${to}`}</span>
+        {readOnly && <StatusBadge>ro</StatusBadge>}
+    </li>;
+}
+
+function MountDetail({ mounts }: { mounts: MountInfo[] }) {
+    const binds = mounts.filter(m => !isVolume(m));
+    const volumes = mounts.filter(isVolume);
+    const prefix = sharedDir(binds.map(m => m.source || m.name || ''));
+    const strip = (source: string) => prefix && source.startsWith(`${prefix}/`) ? source.slice(prefix.length + 1) : source || '<unknown>';
+    return <div className="grid gap-4 text-xs md:grid-cols-2">
+        {binds.length > 0 && <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">Bind mounts</span>
+                {prefix && <span className="text-muted-foreground">{`under ${prefix}`}</span>}</div>
+            <ul className="space-y-1">{binds.map((m, idx) => <MountRow key={idx} from={strip(m.source || m.name || '')} to={m.destination || ''} readOnly={m.rw === false}/>)}</ul>
+        </div>}
+        {volumes.length > 0 && <div className="min-w-0 space-y-1">
+            <div className="font-medium">Volumes</div>
+            <ul className="space-y-1">{volumes.map((m, idx) => <MountRow key={idx} from={volumeLabel(m)} to={m.destination || ''} readOnly={m.rw === false}/>)}</ul>
+        </div>}
+    </div>;
+}
 
 const stateTone = (state: string) => state === 'running' ? 'success' : ['exited', 'dead'].includes(state) ? 'danger' : state === 'paused' || state === 'created' ? 'neutral' : 'info';
 
@@ -370,15 +401,14 @@ const DockerPage = () => {
                                     const isRestarting = actionLoading === name;
                                     const mounts = container.mounts || [];
                                     const expanded = !!expandedMounts[container.id];
-                                    const filtered = mounts.filter(isInterestingMount);
-                                    const collapsed = (filtered.length > 0 ? filtered : mounts).slice(0, 2);
-                                    const mountsToShow = expanded ? mounts : collapsed;
+                                    const volumeCount = mounts.filter(isVolume).length;
+                                    const detailId = `mounts-${container.id}`;
                                     const restarts = restartLine(row);
                                     const built = row?.image_created_at ? `built ${relativeTime(row.image_created_at)} · ${formatDateHuman(row.image_created_at.replace(/(\.\d{3})\d+/, '$1'))}` : null;
-                                    return <tr key={container.id} className="border-b align-top last:border-0">
-                                        <td className="min-w-[16rem] px-4 py-3">
+                                    return <Fragment key={container.id}><tr className={`align-top ${expanded ? '' : 'border-b'}`}>
+                                        <td className="min-w-[14rem] px-4 py-3">
                                             <div className="font-medium">{name}</div>
-                                            <div className="max-w-[24rem] truncate text-xs text-muted-foreground" title={container.image}>
+                                            <div className="max-w-[14rem] truncate text-xs text-muted-foreground" title={container.image}>
                                                 <span className="font-mono">{container.image}</span>{built && <span>{` · ${built}`}</span>}
                                             </div>
                                             {row?.image_older_than_release && <div className="mt-1 text-xs text-brand-text">
@@ -387,14 +417,14 @@ const DockerPage = () => {
                                             {restarts && <div className={`mt-1 text-xs ${row?.last_exit?.oom_killed ? 'text-danger' : 'text-brand-text'}`}>{restarts}</div>}
                                         </td>
                                         <td className="px-4 py-3 text-xs">
-                                            {mounts.length === 0 ? <span className="text-muted-foreground">—</span> : <div className="space-y-1">
-                                                {mountsToShow.map((m, idx) => <div key={idx} className="flex min-w-0 items-center gap-2" title={`${mountSourceLabel(m)} → ${m.destination || ''}`}>
-                                                    <span className="truncate font-mono">{mountSourceLabel(m) || '<unknown>'}</span>
-                                                    <span className="text-muted-foreground">→</span>
-                                                    <span className="truncate font-mono">{m.destination || ''}</span>
-                                                    <span className="text-muted-foreground">{m.rw === false ? 'ro' : 'rw'}</span>
-                                                </div>)}
-                                                {!expanded && mounts.length > collapsed.length && <div className="text-muted-foreground">+{mounts.length - collapsed.length} more</div>}
+                                            {mounts.length === 0 ? <span className="text-muted-foreground">—</span> : <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                <span className="whitespace-nowrap">{`${mounts.length} ${mounts.length === 1 ? 'mount' : 'mounts'} · ${volumeCount} ${volumeCount === 1 ? 'volume' : 'volumes'}`}</span>
+                                                <button type="button" aria-expanded={expanded} aria-controls={detailId}
+                                                    onClick={() => setExpandedMounts(prev => ({ ...prev, [container.id]: !expanded }))}
+                                                    className="inline-flex items-center gap-0.5 whitespace-nowrap font-medium text-primary hover:underline">
+                                                    <ChevronDown aria-hidden="true" className={`h-3.5 w-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`}/>
+                                                    {expanded ? 'Hide mounts' : 'Show mounts'}
+                                                </button>
                                             </div>}
                                         </td>
                                         <td className="px-4 py-3">
@@ -409,20 +439,20 @@ const DockerPage = () => {
                                         <td className="whitespace-nowrap px-4 py-3 tabular-nums">
                                             {row?.stats_available ? `${row.cpu_percent ?? 0}% · ${formatBytes(row.memory_bytes)}` : '—'}
                                         </td>
-                                        <td className="px-4 py-3">
+                                        <td className="whitespace-nowrap px-4 py-3">
                                             <div className="flex items-center justify-end gap-1.5">
                                                 <button type="button" onClick={() => void handleRestart(name)} disabled={isRestarting}
                                                     aria-label={`Restart container ${name}`} className={outlined}>
                                                     <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${isRestarting ? 'animate-spin' : ''}`}/>Restart
                                                 </button>
                                                 <Link to={`/logs?container=${encodeURIComponent(name)}`} aria-label={`Logs for ${name}`} className={outlined}>Logs</Link>
-                                                {mounts.length > collapsed.length && <button type="button" className={outlined}
-                                                    onClick={() => setExpandedMounts(prev => ({ ...prev, [container.id]: !expanded }))}>
-                                                    {expanded ? 'Hide mounts' : 'Show all mounts'}
-                                                </button>}
                                             </div>
                                         </td>
-                                    </tr>;
+                                    </tr>
+                                    {expanded && <tr id={detailId} className="border-b last:border-0">
+                                        <td colSpan={6} className="bg-surface-2/40 px-4 pb-3 pt-1"><MountDetail mounts={mounts}/></td>
+                                    </tr>}
+                                    </Fragment>;
                                 })}
                             </tbody>
                         </table>

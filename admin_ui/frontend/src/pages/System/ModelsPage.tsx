@@ -6,7 +6,7 @@ import { useAsyncScope } from '../../hooks/useAsyncScope';
 import { RefreshCw, CheckCircle2, AlertTriangle, Play } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { StatusBadge } from '../../components/ui/StatusBadge';
+import { StatusBadge, type BadgeTone } from '../../components/ui/StatusBadge';
 import { Figure, SummaryCard } from '../../components/ui/SummaryCard';
 import { TabStrip } from '../../components/shell/TabStrip';
 import { ModelLibrary, libraryType, type CatalogFit, type DownloadState, type InstalledModel, type ModelInfo, type ModelType } from '../../components/models/ModelLibrary';
@@ -113,6 +113,24 @@ interface ApplyProgressState {
 }
 
 type ServerStatus = 'connected' | 'degraded' | 'error' | 'loading';
+
+type LoadEngine = 'stt' | 'llm' | 'tts';
+interface LoadContext {
+    serverStatus: ServerStatus;
+    runtimeMode: string | null;
+    models: Partial<Record<LoadEngine, { path: string; loaded: boolean }>> | null;
+}
+
+/** Three-tier load status (green loaded · amber expected gap · red blocker · grey while checking). */
+// eslint-disable-next-line react-refresh/only-export-components
+export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, models }: LoadContext): { tone: BadgeTone; label: string } {
+    if (serverStatus === 'loading') return { tone: 'neutral', label: 'Checking…' };
+    if (serverStatus === 'error') return { tone: 'failed', label: 'Unreachable' };
+    const model = models?.[engine];
+    if (model?.loaded) return { tone: 'completed', label: 'Loaded' };
+    const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal') || !model?.path;
+    return { tone: expected ? 'abandoned' : 'failed', label: 'Not loaded' };
+}
 
 const MODEL_TABS = [
     { id: 'runtime', label: 'Runtime' },
@@ -962,7 +980,7 @@ const ModelsPage = () => {
         openRebuildDialog(backend, names[backend] || model.backend || 'Backend', seconds[backend] ?? 180);
     };
 
-    const loadedLine = (loaded: boolean | undefined, name: string) => (serverStatus === 'connected' || serverStatus === 'degraded') && loaded ? name : 'Not loaded · minimal mode';
+    const loadOf = (engine: LoadEngine) => loadState(engine, { serverStatus, runtimeMode, models: activeModels });
     const sttName = activeModels ? activeModels.stt.display || getModelName(activeModels.stt.path) : '';
     const llmName = activeModels ? activeModels.llm.display || getModelName(activeModels.llm.path) : '';
     const ttsName = activeModels ? activeModels.tts.display || getModelName(activeModels.tts.path) : '';
@@ -970,8 +988,8 @@ const ModelsPage = () => {
     const onGpu = runtimeGpuKnown ? runtimeGpuUsable : gpuDetected;
     const device = onGpu ? 'GPU' : 'CPU';
     const serverLabel = serverStatus === 'connected' ? 'Local AI server reachable' : serverStatus === 'degraded' ? 'Local AI server degraded' : serverStatus === 'error' ? 'Local AI server unreachable' : 'Checking local AI server';
-    const loadedFact = (label: string, loaded?: boolean) => `${label} ${activeModels && loaded ? 'loaded' : 'not loaded'}`;
-    const headerFacts = [device, gpuDetected || runtimeGpuDetected ? 'GPU' : 'no GPU', loadedFact('STT', activeModels?.stt.loaded), loadedFact('LLM', activeModels?.llm.loaded), loadedFact('TTS', activeModels?.tts.loaded)];
+    const loadedFact = (engine: LoadEngine) => `${engine.toUpperCase()} ${loadOf(engine).label.toLowerCase()}`;
+    const headerFacts = [device, gpuDetected || runtimeGpuDetected ? 'GPU' : 'no GPU', loadedFact('stt'), loadedFact('llm'), loadedFact('tts')];
     const installedCount = (type: ModelType) => installedModels.filter(m => m.type === type).length;
     const installedMb = installedModels.reduce((sum, m) => sum + (m.size_mb || 0), 0);
     const probe = runtimeGpuKnown
@@ -979,11 +997,10 @@ const ModelsPage = () => {
         : serverStatus === 'error' ? 'The server did not answer the health check.' : 'Runtime probe did not report GPU details.';
 
     const statusWord = serverStatus === 'connected' ? 'Reachable' : serverStatus === 'degraded' ? 'Degraded' : serverStatus === 'error' ? 'Unreachable' : '…';
-    const loadedRow = (label: string, loaded: boolean | undefined, name: string) => {
-        const ok = (serverStatus === 'connected' || serverStatus === 'degraded') && !!loaded;
-        return <div key={label} className="flex justify-between gap-3"><span className="text-muted-foreground">{label}</span>
-            <span className={`min-w-0 truncate text-right font-medium ${ok ? 'text-success' : 'text-danger'}`}>{loadedLine(loaded, name)}</span></div>;
-    };
+    const loadBadge = (engine: LoadEngine) => { const state = loadOf(engine); return <StatusBadge tone={state.tone}>{state.label}</StatusBadge>; };
+    const loadedRow = (engine: LoadEngine, name: string) => <div key={engine} className="flex items-center justify-between gap-3">
+        <span className="text-muted-foreground">{engine.toUpperCase()}</span>
+        <span className="flex min-w-0 items-center gap-2"><span className="min-w-0 truncate font-medium">{name}</span>{loadBadge(engine)}</span></div>;
     const cards = <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         <SummaryCard title="Server" meta="Local AI server" footnote={probe}>
             <Figure className="mt-3" value={<span className={serverStatus === 'degraded' ? 'text-brand-text' : serverStatus === 'error' ? 'text-danger' : undefined}>{statusWord}</span>} caption="Status"/>
@@ -1006,9 +1023,9 @@ const ModelsPage = () => {
         </SummaryCard>
         <SummaryCard title="Loaded models" meta="Ready for calls" footnote="Change the active model on the Runtime tab.">
             <div className="mt-3 space-y-1.5 text-sm">
-                {loadedRow('STT', activeModels?.stt.loaded, sttName)}
-                {loadedRow('LLM', activeModels?.llm.loaded, llmName)}
-                {loadedRow('TTS', activeModels?.tts.loaded, ttsName)}
+                {loadedRow('stt', sttName)}
+                {loadedRow('llm', llmName)}
+                {loadedRow('tts', ttsName)}
             </div>
         </SummaryCard>
         <SummaryCard title="Model storage" meta="On this server" footnote={downloadingModel
@@ -1069,7 +1086,7 @@ const ModelsPage = () => {
                             <div className="space-y-4">
                                 {/* STT Model */}
                                 <section aria-labelledby="runtime-stt" className="rounded-xl border border-border bg-surface-1 p-5">
-                                    <h3 id="runtime-stt" className="mb-3 font-semibold">{`STT · ${activeModels.stt.loaded ? 'Loaded' : 'Not loaded'}`}</h3>
+                                    <h3 id="runtime-stt" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">STT{loadBadge('stt')}</h3>
                                     <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                                     <div className="min-w-0">
                                     <Field label="Model" help={<>
@@ -1387,7 +1404,7 @@ const ModelsPage = () => {
 
                                 {/* LLM Model */}
                                 <section aria-labelledby="runtime-llm" className="rounded-xl border border-border bg-surface-1 p-5">
-                                    <h3 id="runtime-llm" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">{`LLM · ${activeModels.llm.loaded ? 'Loaded' : 'Not loaded'}`}
+                                    <h3 id="runtime-llm" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">LLM{loadBadge('llm')}
                                         {runtimeMode === 'minimal' && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
                                     </h3>
                                     {runtimeMode === 'minimal' && (
@@ -1564,7 +1581,7 @@ const ModelsPage = () => {
 
                                 {/* TTS Model */}
                                 <section aria-labelledby="runtime-tts" className="rounded-xl border border-border bg-surface-1 p-5">
-                                    <h3 id="runtime-tts" className="mb-3 font-semibold">{`TTS · ${activeModels.tts.loaded ? 'Loaded' : 'Not loaded'}`}</h3>
+                                    <h3 id="runtime-tts" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">TTS{loadBadge('tts')}</h3>
                                     <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                                     <div className="min-w-0">
                                     <Field label="Model" help={<>

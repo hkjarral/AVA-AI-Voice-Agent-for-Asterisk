@@ -100,16 +100,44 @@ it('renders header, four cards and the Runtime tab with the moved local LLM form
     expect(within(cards[0]).getByText(/^Checked \d+ s ago$/)).toBeVisible();
     expect(await within(cards[1]).findByText('12%')).toBeVisible();
     expect(within(cards[1]).getByText('LLM not recommended on CPU')).toBeVisible();
-    expect(within(cards[2]).getByText('Not loaded · minimal mode')).toBeVisible();
+    // One rule drives the card rows, the runtime headings and the header facts (D96).
+    const rowBadge = (label: string) => within(within(cards[2]).getByText(label).parentElement as HTMLElement).getByText(/^(Loaded|Not loaded)$/);
+    expect(rowBadge('STT')).toHaveTextContent('Loaded');
+    expect(rowBadge('STT').className).toMatch(/text-success/);
+    expect(rowBadge('LLM')).toHaveTextContent('Not loaded');
+    expect(rowBadge('LLM').className).toMatch(/text-danger/);
     expect(within(cards[2]).getByText('Vosk small')).toBeVisible();
+    expect(within(cards[2]).getByText('phi.gguf')).toBeVisible();
+    expect(within(cards[2]).queryByText(/minimal mode/i)).toBeNull();
     expect(within(cards[1]).getByText('CPU use')).toBeVisible();
     expect(within(cards[2]).getByText('Change the active model on the Runtime tab.')).toBeVisible();
     expect(await within(cards[3]).findByText('40 GB')).toBeVisible();
     for (const caption of ['Installed', 'On disk', 'Free']) expect(within(cards[3]).getByText(caption)).toBeVisible();
     expect(within(cards[3]).getByText(/^\d+ TTS$/)).toBeVisible();
-    for (const block of ['runtime-stt', 'runtime-llm', 'runtime-tts']) expect(document.getElementById(block)?.textContent).toMatch(/^(STT|LLM|TTS) · (Loaded|Not loaded)/);
+    for (const [block, label] of [['runtime-stt', 'STTLoaded'], ['runtime-llm', 'LLMNot loaded'], ['runtime-tts', 'TTSLoaded']]) {
+        expect(document.getElementById(block)?.textContent).toBe(label);
+    }
+    expect(within(document.getElementById('runtime-llm') as HTMLElement).getByText('Not loaded').className).toMatch(/text-danger/);
     expect(screen.getByRole('tab', { name: 'Runtime' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('region', { name: 'Local LLM form' })).toBeVisible();
+});
+
+it('shows a minimal-mode LLM gap in amber on the heading and the Loaded models card', async () => {
+    const withConfig = details as typeof details & { config?: { runtime_mode: string } };
+    withConfig.config = { runtime_mode: 'minimal' };
+    try {
+        mockApi();
+        mount();
+        await screen.findByText('Local AI server reachable');
+        const heading = document.getElementById('runtime-llm') as HTMLElement;
+        expect(within(heading).getByText('Minimal mode')).toBeVisible();
+        expect(within(heading).getByText('Not loaded').className).toMatch(/text-brand-text/);
+        const card = screen.getByRole('region', { name: 'Loaded models' });
+        expect(within(within(card).getByText('LLM').parentElement as HTMLElement).getByText('Not loaded').className).toMatch(/text-brand-text/);
+        expect(screen.getAllByText('LLM not loaded')[0]).toBeVisible();
+    } finally {
+        delete withConfig.config;
+    }
 });
 
 it('keeps the V1 header actions and no help glyphs on cards or runtime headings', async () => {

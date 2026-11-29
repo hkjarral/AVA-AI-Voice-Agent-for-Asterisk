@@ -21,6 +21,7 @@ const failedJob = { ...successJob, job_id: 'bad-job', status: 'failed', exit_cod
 let history: unknown[] = [];
 let rollbackPoint: unknown = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
 let impactCalls: number | null = 0;
+let followedStatus = 'running';
 
 function mockApi() {
     vi.mocked(axios.get).mockImplementation(async (url: string, config?: AxiosRequestConfig) => {
@@ -31,6 +32,9 @@ function mockApi() {
             services_rebuild: ['ai_engine'], services_restart: ['admin_ui'], changed_file_count: 12 } } };
         if (url === '/api/system/updates/updater-image/status') return { data: { status: { status: 'idle' } } };
         if (url === '/api/system/updates/rollback-point') return { data: rollbackPoint };
+        if (url === '/api/system/updates/jobs/bad-job/log') return { data: { log: 'full log of bad-job' } };
+        const followed = url.match(/^\/api\/system\/updates\/jobs\/([^/]+)$/);
+        if (followed) return { data: { job: { job_id: followed[1], status: followedStatus }, log_tail: `tail of ${followed[1]}` } };
         if (url === '/api/system/updates/impact') return { data: { target_version: '8.0.1', target_source: config?.params?.target, target_ref: 'v8.0.1', from_version: '8.0.0',
             from_ref: 'main', from_commit: '05cf7d6', containers_restarting: ['ai_engine', 'admin_ui'], calls_in_progress: impactCalls, calls_in_progress_known: impactCalls !== null,
             rollback_point_taken_first: true, expected_downtime_seconds: 120, preview_available: true } };
@@ -39,12 +43,12 @@ function mockApi() {
     vi.mocked(axios.post).mockResolvedValue({ data: { job_id: 'new-job' } });
 }
 
-const mount = () => render(<MemoryRouter><ConfirmDialogProvider><UpdatesPage/></ConfirmDialogProvider></MemoryRouter>);
+const mount = (route = '/') => render(<MemoryRouter initialEntries={[route]}><ConfirmDialogProvider><UpdatesPage/></ConfirmDialogProvider></MemoryRouter>);
 const card = (label: string) => screen.getByRole('region', { name: label });
 const check = async () => { fireEvent.click(screen.getByRole('button', { name: 'Check updates' })); await screen.findByText('v8.0.1 available'); };
 
 beforeEach(() => {
-    vi.clearAllMocks(); localStorage.clear(); history = []; impactCalls = 0;
+    vi.clearAllMocks(); localStorage.clear(); history = []; impactCalls = 0; followedStatus = 'running';
     rollbackPoint = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
     mockApi();
 });
@@ -95,7 +99,7 @@ it('fills the cards after a check: running, available with notes link, failed la
     expect(within(card('Last job')).getByText('Failed')).toBeVisible();
     expect(within(card('Last job')).getByText('exit 2')).toBeVisible();
     expect(within(card('Last job')).getByText('bad-job')).toBeVisible();
-    expect(within(card('Last job')).getByRole('link', { name: 'Open its log' })).toHaveAttribute('href', '/?tab=jobs');
+    expect(within(card('Last job')).getByRole('link', { name: 'Open its log' })).toHaveAttribute('href', '/?tab=jobs&job=bad-job');
     const point = card('Rollback point');
     expect(within(point).getByText('8.0.0')).toBeVisible();
     expect(within(point).getByText('config + compose')).toBeVisible();
@@ -166,4 +170,45 @@ it('Jobs tab holds the run history controls', async () => {
     expect(within(job).getByRole('button', { name: "Rollback using this job's backup" })).toBeVisible();
     expect(within(job).getByRole('button', { name: 'Copy guarded rollback commands' })).toHaveAttribute('title', 'Copy guarded rollback commands');
     expect(screen.queryByRole('button', { name: 'Proceed' })).toBeNull();
+});
+
+it('puts nothing between the summary cards and the tabs, and shows a finished job only on the Last job card', async () => {
+    localStorage.setItem('aava_update_job_id', 'bad-job');
+    followedStatus = 'failed';
+    history = [failedJob];
+    mount();
+    await check();
+    await screen.findByText('Failed');
+    expect(card('Rollback point').parentElement?.nextElementSibling).toBe(screen.getByRole('tablist'));
+    expect(screen.queryByRole('region', { name: 'Current job' })).toBeNull();
+    expect(screen.queryByText('tail of bad-job')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
+    expect(screen.queryByRole('region', { name: 'Current job' })).toBeNull();
+    expect(screen.queryByText('tail of bad-job')).toBeNull();
+});
+
+it('Open its log opens the Jobs tab with that run expanded and its full log loaded', async () => {
+    history = [failedJob, successJob];
+    mount('/?tab=jobs&job=bad-job');
+    await check();
+    const runs = within(screen.getByRole('list', { name: 'Update jobs' })).getAllByRole('listitem');
+    expect(await within(runs[0]).findByText('full log of bad-job')).toBeVisible();
+    expect(within(runs[0]).getByRole('link', { name: 'Hide log' })).toHaveAttribute('href', '/?tab=jobs');
+    expect(within(runs[1]).queryByText(/full log/)).toBeNull();
+});
+
+it('shows a running job under Proceed on Check & target and pinned on top of Jobs', async () => {
+    localStorage.setItem('aava_update_job_id', 'live-job');
+    mount();
+    await check();
+    const live = await screen.findByRole('region', { name: 'Current job' });
+    expect(within(live).getByText('tail of live-job')).toBeVisible();
+    expect(within(live).getByText('Live output (tail)')).toBeVisible();
+    expect(within(live).getByRole('button', { name: 'Load full log' })).toBeVisible();
+    const target = screen.getByRole('region', { name: 'Target and preview' });
+    expect(target).toContainElement(live);
+    expect(screen.getByRole('button', { name: 'Update running…' }).compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
+    const pinned = screen.getByRole('region', { name: 'Current job' });
+    expect(pinned.compareDocumentPosition(screen.getByRole('region', { name: 'Recent runs' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

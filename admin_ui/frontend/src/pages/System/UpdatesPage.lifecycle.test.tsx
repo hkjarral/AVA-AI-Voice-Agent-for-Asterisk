@@ -69,7 +69,10 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const main = () => onCheck() ?? fireEvent.click(screen.getByRole('radio', { name: /Main \(hotfixes\)/ }));
 const stable = () => onCheck() ?? fireEvent.click(screen.getByRole('radio', { name: /Stable/ }));
 const proceed = () => onCheck() ?? screen.getByRole('button', { name: 'Proceed' });
+// A finished job's log opens from the Last job card: Jobs tab with that run expanded.
+const openRun = (id = 'old-job') => render(<MemoryRouter initialEntries={[`/?tab=jobs&job=${id}`]}><UpdatesPage /></MemoryRouter>);
 const check = async () => {
+  onCheck();
   fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
   await screen.findByText('synthetic-v-fixture', {}, { timeout: 5000 });
 };
@@ -110,8 +113,10 @@ describe('ownership refusal recovery notice', () => {
 
   it.each(['Git metadata', 'updater state'])('recognises the %s refusal when it is present in selected failed-job output', async kind => {
     localStorage.setItem('aava_update_job_id', 'old-job');
-    loadJob = async () => ({data:{job:{...failedJob, failure_reason:kind === 'Git metadata' ? refusal(kind) : 'Runner stopped'}, log_tail:kind === 'Git metadata' ? 'Synthetic runner output' : refusal(kind)}});
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    const output = kind === 'Git metadata' ? 'Synthetic runner output' : refusal(kind);
+    loadJob = async () => ({data:{job:{...failedJob, failure_reason:kind === 'Git metadata' ? refusal(kind) : 'Runner stopped'}, log_tail:output}});
+    loadFullLog = async () => ({data:{log:output}});
+    openRun();
     const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
     expect(within(notice).getByRole('link')).toHaveAttribute('href', guide);
     expect(screen.getAllByRole('note', {name:'Update file ownership recovery'})).toHaveLength(1);
@@ -119,13 +124,14 @@ describe('ownership refusal recovery notice', () => {
     expect(axios.post).not.toHaveBeenCalled();
   });
 
-  it('recognises an ownership refusal revealed only by loading the full job log', async () => {
+  it('recognises an ownership refusal revealed only by the full job log opened from Last job', async () => {
     localStorage.setItem('aava_update_job_id', 'old-job');
-    loadFullLog = async () => ({data:{log:refusal('updater state')}});
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    const full = deferred<Reply>();
+    loadFullLog = async () => full.promise;
+    openRun();
     await screen.findByText('synthetic log old-job');
     expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', {name:'Load full log'}));
+    await flush(() => full.resolve({data:{log:refusal('updater state')}}));
     await screen.findByRole('note', {name:'Update file ownership recovery'});
     expect(axios.post).not.toHaveBeenCalled();
   });
@@ -168,7 +174,8 @@ describe('ownership refusal recovery notice', () => {
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue(null);
     localStorage.setItem('aava_update_job_id', 'old-job');
     loadJob = async () => ({data:{job:failedJob,log_tail:refusal('updater state')}});
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    loadFullLog = async () => ({data:{log:refusal('updater state')}});
+    openRun();
     const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
     fireEvent.click(within(notice).getByRole('button', {name:'Copy recovery command template'}));
     await waitFor(() => expect(prompt).toHaveBeenCalledWith('Copy recovery command template:', expect.stringContaining('REPLACE_WITH_VERIFIED_8_X_RELEASE_OR_RC_TAG')));
@@ -178,7 +185,8 @@ describe('ownership refusal recovery notice', () => {
   it.each(['success', 'running', 'cancelled'])('does not turn a %s job historical refusal into a recovery notice', async status => {
     localStorage.setItem('aava_update_job_id', 'old-job');
     loadJob = async () => ({data:{job:{...failedJob,status},log_tail:refusal('Git metadata')}});
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    loadFullLog = async () => ({data:{log:refusal('Git metadata')}});
+    openRun();
     await screen.findByText(refusal('Git metadata'));
     expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
   });
@@ -200,7 +208,7 @@ describe('ownership refusal recovery notice', () => {
     loadJob = async () => ({data:{job:{...failedJob, failed_stage:'docker_failure', failure_reason:'An image build failed',
       build_failure:{old_services_healthy:true,settings_match:true,target_on_disk:true},
       build_retry:{available:true,binding:{source_job_id:'old-job'}}},log_tail:refusal('Git metadata')}});
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    openRun();
     await screen.findByRole('region', {name:'Update failure'});
     expect((onJobs(), screen.getByRole('button', { name: 'Retry the build' }))).toBeInTheDocument();
     expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
@@ -210,7 +218,7 @@ describe('ownership refusal recovery notice', () => {
   it('ignores an earlier ownership line when a failed job ends with another error', async () => {
     localStorage.setItem('aava_update_job_id', 'old-job');
     loadJob = async () => ({data:{job:{...failedJob,failure_reason:'Another failure'},log_tail:refusal('Git metadata')+'\nERR: another failure'}});
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    openRun();
     await screen.findByRole('region', {name:'Update failure'});
     expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
   });
@@ -230,12 +238,16 @@ describe('ownership refusal recovery notice', () => {
   it('shows one notice when both preview and job report ownership refusals', async () => {
     localStorage.setItem('aava_update_job_id', 'old-job');
     loadJob = async () => ({data:{job:failedJob, log_tail:refusal('updater state')}});
+    loadFullLog = async () => ({data:{log:refusal('updater state')}});
     loadPlan = async () => { throw previewFailure(refusal('Git metadata')); };
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    openRun();
     await screen.findByRole('note', {name:'Update file ownership recovery'});
+    onCheck();
     fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
     await screen.findByText('Technical details');
     expect(screen.getAllByRole('note', {name:'Update file ownership recovery'})).toHaveLength(1);
+    onJobs();
+    expect(screen.queryAllByRole('note', {name:'Update file ownership recovery'})).toHaveLength(0);
     expect(axios.post).not.toHaveBeenCalled();
   });
 });
@@ -398,15 +410,15 @@ describe('updater action and job lifecycle', () => {
     const oldLog = deferred<Reply>();
     loadFullLog = async () => oldLog.promise;
     loadJob = async id => ({ data: { job: id === 'old-job' ? failedJob : { job_id: id, status: 'running' }, log_tail: `synthetic log ${id}` } });
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    openRun();
     await screen.findByText('synthetic log old-job');
     await check();
-    fireEvent.click(screen.getByRole('button', { name: 'Load full log' }));
     fireEvent.click((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" })));
     await screen.findByText('synthetic log new-job');
     await flush(() => oldLog.resolve({ data: { log: 'obsolete full log' } }));
-    expect(screen.queryByText('obsolete full log')).not.toBeInTheDocument();
-    expect(screen.getByText('synthetic log new-job')).toBeInTheDocument();
+    const live = screen.getByRole('region', { name: 'Current job' });
+    expect(within(live).queryByText('obsolete full log')).not.toBeInTheDocument();
+    expect(within(live).getByText('synthetic log new-job')).toBeInTheDocument();
   });
 
   it('blocks a new action until a restored job state is known', async () => {
@@ -418,8 +430,7 @@ describe('updater action and job lifecycle', () => {
     expect((onCheck(), screen.getByRole('button', { name: 'Update running…' }))).toBeDisabled();
     expect((onJobs(), screen.getByRole('button', { name: "Rollback using this job's backup" }))).toBeDisabled();
     await flush(() => pending.resolve({ data: { job: failedJob, log_tail: 'restored terminal job' } }));
-    await screen.findByText('restored terminal job');
-    expect(proceed()).toBeEnabled();
+    await waitFor(() => expect(proceed()).toBeEnabled());
   });
 
   it('does not overlap slow job reads, and stops polling at a terminal result', async () => {
@@ -435,7 +446,9 @@ describe('updater action and job lifecycle', () => {
     const timers = vi.mocked(window.setTimeout).mock.calls.filter(([, delay]) => delay === 2000).length;
     loadJob = async () => ({ data: { job: { ...failedJob, status: 'success' }, log_tail: 'finished' } });
     await tick();
-    await screen.findByText('finished');
+    // The live tail goes away once the job finishes; its log opens from the Last job card.
+    await waitFor(() => expect(screen.queryByText('working')).not.toBeInTheDocument());
+    expect(screen.queryByText('finished')).not.toBeInTheDocument();
     expect(vi.mocked(window.setTimeout).mock.calls.filter(([, delay]) => delay === 2000)).toHaveLength(timers);
   });
 
@@ -448,8 +461,7 @@ describe('updater action and job lifecycle', () => {
     expect((onCheck(), screen.getByRole('button', { name: 'Update running…' }))).toBeDisabled();
     loadJob = async () => ({ data: { job: failedJob, log_tail: 'reconnected' } });
     await tick();
-    await screen.findByText('reconnected');
-    expect(proceed()).toBeEnabled();
+    await waitFor(() => expect(proceed()).toBeEnabled());
     expect(axios.post).not.toHaveBeenCalled();
   });
 
@@ -633,7 +645,7 @@ describe('updater metadata ownership', () => {
     const oldHistory = deferred<Reply>();
     loadHistory = async () => oldHistory.promise;
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
-    await screen.findByText('synthetic log old-job');
+    await waitFor(() => expect(jobReads('old-job')).toHaveLength(1));
     loadHistory = async () => ({ data: { jobs: [{ ...failedJob, ref: 'new-history-ref' }] } });
     await check();
     onJobs();
@@ -981,8 +993,8 @@ describe('explicit failed build retry', () => {
     const source = {...retryJob, failed_stage: 'docker_failure', failure_reason: 'An image build failed.'};
     loadJob = async () => ({data: {job: source, log_tail: 'synthetic'}});
     vi.mocked(axios.post).mockResolvedValueOnce({data: {job_id: 'retry-created'}});
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>); await check();
-    const panel = await screen.findByRole('region', {name: 'Update failure'});
+    openRun(retryJob.job_id); await check();
+    const panel = await (onJobs(), screen.findByRole('region', {name: 'Update failure'}));
     expect((onJobs(), screen.getAllByRole('button', { name: 'Retry the build' }))).toHaveLength(1);
     fireEvent.click(within(panel).getByRole('button', {name: 'Retry the build'}));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({retry: retryBinding})));
@@ -1067,12 +1079,13 @@ describe('confirmed ownership refusal on submission', () => {
   it.each(['Git metadata','updater state'])('shows a confirmed %s refusal in the fresh retry preview without submitting', async kind => {
     localStorage.setItem('aava_update_job_id','old-job');
     loadJob = async () => ({data:{job:failedJob,log_tail:'existing failed job log'}});
+    loadFullLog = async () => ({data:{log:'existing failed job log'}});
     loadHistory = async () => ({data:{jobs:[retryJob]}});
     loadPlan = async config => {
       if (config?.params.retry_job_id) throw rejectWithDetail(409,refusal(kind));
       return plan(config?.params.ref || 'v-fixture');
     };
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>); await check();
+    openRun(); await check();
     fireEvent.click((onJobs(), screen.getByRole('button', { name: 'Retry the build' })));
     await screen.findByRole('note',{name:'Update file ownership recovery'});
     expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
@@ -1094,13 +1107,15 @@ describe('confirmed ownership refusal on submission', () => {
   it('keeps an existing failed job selected and only follows a later explicitly accepted job', async () => {
     localStorage.setItem('aava_update_job_id','old-job');
     loadJob = async id => ({data:{job:{...failedJob,job_id:id},log_tail:`actual ${id} log`}});
+    loadFullLog = async () => ({data:{log:'actual old-job log'}});
     vi.mocked(axios.post).mockRejectedValueOnce(rejectWithDetail(500,refusal('Git metadata')));
-    render(<MemoryRouter><UpdatesPage /></MemoryRouter>); await check();
+    openRun();
     await screen.findByText('actual old-job log');
+    await check();
     fireEvent.click(proceed());
     await screen.findByRole('note',{name:'Update file ownership recovery'});
     expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
-    expect(screen.getByText('actual old-job log')).toBeInTheDocument();
+    expect((onJobs(), screen.getByText('actual old-job log'))).toBeInTheDocument();
     expect(axios.post).toHaveBeenCalledTimes(1);
     vi.mocked(axios.post).mockResolvedValueOnce({data:{job_id:'actual-new-job'}});
     fireEvent.click(proceed());
