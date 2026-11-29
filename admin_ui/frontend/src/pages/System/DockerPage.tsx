@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
-import { AlertCircle, CheckCircle2, Container, RefreshCw, XCircle } from 'lucide-react';
+import { AlertCircle, Container, RefreshCw } from 'lucide-react';
+import { notify } from '../../components/ui/notify';
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useDockerCleanup } from '../../hooks/useDockerCleanup';
@@ -47,8 +48,6 @@ interface Overview {
 
 type UsageEntry = { total: number; active: number; size: string; reclaimable: string };
 interface DiskUsage { images: UsageEntry; containers: UsageEntry; volumes: UsageEntry; build_cache: UsageEntry }
-
-interface Toast { id: number; message: string; type: 'success' | 'error' | 'warning' }
 
 const RESTART_DOWNTIME = 'Usually under a minute';
 // AVA's own services first (mock order), then everything else as Docker lists it.
@@ -96,7 +95,6 @@ const DockerPage = () => {
     const [overview, setOverview] = useState<Overview | null>(null);
     const [overviewError, setOverviewError] = useState<string | null>(null);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
-    const [toasts, setToasts] = useState<Toast[]>([]);
     const [diskUsage, setDiskUsage] = useState<DiskUsage | null>(null);
     const [diskLoading, setDiskLoading] = useState(false);
     const diskRequest = useRef<AbortController | null>(null);
@@ -105,11 +103,8 @@ const DockerPage = () => {
     const { confirm } = useConfirmDialog();
     const pairing = useEnginePairing();
 
-    const showToast = (message: string, type: Toast['type']) => {
-        const id = Date.now();
-        setToasts(prev => [...prev, { id, message, type }]);
-        setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4000);
-    };
+    // Restart results are long-running results: toast plus the bell's recent activity.
+    const showToast = (message: string, type: 'success' | 'error') => notify(type, message, { record: true });
 
     const fetchDiskUsage = async () => {
         diskRequest.current?.abort();
@@ -130,6 +125,20 @@ const DockerPage = () => {
 
     const cleanup = useDockerCleanup(() => { void fetchDiskUsage(); });
     const pruning = cleanup.busy;
+    const cleanupStatus = useRef<string | null>(null);
+    useEffect(() => {
+        if (cleanup.notice) notify('info', cleanup.notice, { record: true });
+    }, [cleanup.notice]);
+    useEffect(() => {
+        const job = cleanup.job;
+        const wasRunning = cleanupStatus.current === 'running';
+        cleanupStatus.current = job?.status ?? null;
+        if (!job || !wasRunning || job.status === 'running') return;
+        const freed = job.steps.map(step => step.reclaimed).filter(Boolean).join(' + ') || 'no space';
+        notify(job.status === 'success' ? 'success' : 'error',
+            job.status === 'success' ? `Cleanup finished · ${freed} reclaimed` : `Cleanup ${job.status.replace('_', ' ')}${job.error ? ` · ${job.error}` : ''}`,
+            { record: true });
+    }, [cleanup.job]);
 
     const fetchOverview = async () => {
         try {
@@ -304,7 +313,6 @@ const DockerPage = () => {
                         </div>}
                         {diskError && <p role="alert" className="text-destructive">Disk usage refresh failed. Displayed values may be outdated.</p>}
                         {job?.error && <p className="text-destructive">{job.error}</p>}
-                        {cleanup.notice && <p role="status">{cleanup.notice}</p>}
                         {cleanup.error && <p role="alert" className="text-destructive">{cleanup.error}</p>}
                     </div>
                     <div className="mt-auto flex flex-wrap gap-2 pt-3">
@@ -421,15 +429,6 @@ const DockerPage = () => {
                     </div>
                 )}
             </section>
-
-            <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">
-                {toasts.map(toast => (
-                    <div key={toast.id} className={`flex items-center gap-2 rounded-lg px-4 py-3 text-sm font-medium shadow-lg ${toast.type === 'success' ? 'bg-success text-white' : 'bg-destructive text-destructive-foreground'}`}>
-                        {toast.type === 'success' ? <CheckCircle2 className="h-4 w-4"/> : <XCircle className="h-4 w-4"/>}
-                        {toast.message}
-                    </div>
-                ))}
-            </div>
         </div>
     );
 };
