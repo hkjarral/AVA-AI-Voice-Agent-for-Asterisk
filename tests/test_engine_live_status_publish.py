@@ -22,7 +22,7 @@ class _SessionStore:
     async def get_all_sessions(self):
         return [SimpleNamespace(call_id="call-1")]
 
-    async def get_session_stats(self):
+    async def get_session_stats(self, pbx_observed_channels=0):
         return {
             "active_calls": 1,
             "active_playbacks": 0,
