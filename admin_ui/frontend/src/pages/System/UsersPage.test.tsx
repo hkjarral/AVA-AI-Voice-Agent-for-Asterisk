@@ -5,9 +5,11 @@ import {MemoryRouter, useLocation} from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import {notify} from '../../components/ui/notify';
 import UsersPage from './UsersPage';
 
 vi.mock('axios', () => ({default:{get:vi.fn(), post:vi.fn(), patch:vi.fn(), delete:vi.fn()}}));
+vi.mock('../../components/ui/notify', () => ({notify:vi.fn()}));
 const capabilities=['calls.read','calls.content','config.read','config.approve','outbound.call'];
 const roles={viewer:['calls.read','config.read'],admin:capabilities.slice(0,-1)};
 const recovery={id:'recovery',username:'Legacy admin',role:'admin',disabled:false,is_recovery:true,
@@ -86,7 +88,8 @@ it.each(['access','disabled'])('retries %s with the original intent and uses the
     }
     const actionButton=()=>action==='access'?screen.getByRole('button',{name:'Save access'}):within(row).getByRole('button',{name:'Enable'});
     await userEvent.click(actionButton());
-    await screen.findByText('The change could not be saved.');
+    await vi.waitFor(()=>expect(notify).toHaveBeenCalledWith('error','The change could not be saved.'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await userEvent.click(actionButton());
     const configs=request.mock.calls.map(call=>call[2]);
     expect(configs).toHaveLength(2);

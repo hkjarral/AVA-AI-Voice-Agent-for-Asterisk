@@ -12,6 +12,7 @@ import {PageHeader} from '../../components/ui/PageHeader';
 import {StatusBadge} from '../../components/ui/StatusBadge';
 import {Figure, SummaryCard} from '../../components/ui/SummaryCard';
 import {TabStrip} from '../../components/shell/TabStrip';
+import {notify} from '../../components/ui/notify';
 
 type Role = 'admin' | 'viewer';
 type Account = {
@@ -117,7 +118,7 @@ export default function UsersPage({named}:{named?:boolean} = {}) {
     },[reload]);
     async function save(request:()=>Promise<{data:Account}>) {
         if (busy) return;
-        setBusy(true); setError('');
+        setBusy(true);
         try {
             const {data:user}=await request();
             setDirectory(current=>!current?current:{...current,users:current.users.some(row=>row.id===user.id)?
@@ -129,8 +130,8 @@ export default function UsersPage({named}:{named?:boolean} = {}) {
                 setDirectory(previous=>previous && {...previous,users:previous.users.map(u=>u.id===current.id?current:u)});
                 pendingDisabled.current.delete(current.id);
                 setEditor(null);
-                setError('This user has changed. Review current access and retry.');
-            } else setError(problem(e));
+                notify('error','This user has changed. Review current access and retry.');
+            } else notify('error',problem(e));
         } finally {setBusy(false);}
     }
     function toggleDisabled(user:Account) {
@@ -147,7 +148,7 @@ export default function UsersPage({named}:{named?:boolean} = {}) {
             return response;
         });
     }
-    function edit(next:Editor){setError('');setEditor(next);}
+    function edit(next:Editor){setEditor(next);}
     const tokens=useApiTokens();
     const [linkedChats,setLinkedChats]=useState<number|null>(null);
     const [params]=useSearchParams();
@@ -164,8 +165,8 @@ export default function UsersPage({named}:{named?:boolean} = {}) {
         <PageHeader title="Users & Roles"
             readiness={directory?{label:count(users.length,'user'),facts}:undefined}
             actions={directory && <button className={primary} disabled={busy} onClick={()=>edit({mode:'create'})}><Plus aria-hidden="true" className="size-4"/>Add user</button>}/>
-        {error && <div role="alert" className="rounded-md border border-destructive/50 p-3 text-sm">{error}
-            {!directory && <button className={button} onClick={()=>setReload(n=>n+1)}>Retry</button>}</div>}
+        {error && !directory && <div role="alert" className="rounded-md border border-destructive/50 p-3 text-sm">{error}
+            <button className={button} onClick={()=>setReload(n=>n+1)}>Retry</button></div>}
         {!directory && !error && <p role="status">Loading users…</p>}
         {directory && <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <SummaryCard title="Users"><div className="mt-3 flex gap-6">
