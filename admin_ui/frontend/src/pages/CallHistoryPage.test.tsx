@@ -1238,6 +1238,20 @@ describe('CallHistoryPage deep links', () => {
         ).not.toBeInTheDocument();
     });
 
+    it('shows the Asterisk call ID in the details header with a copy button', async () => {
+        render(
+            <MemoryRouter>
+                <CallHistoryPage />
+            </MemoryRouter>
+        );
+        fireEvent.click(await screen.findByRole('button', { name: 'Details' }));
+        await screen.findByRole('dialog');
+        const header = document.getElementById('call-details-title')!.parentElement!;
+        expect(within(header).getByText('Call ID')).toBeInTheDocument();
+        expect(within(header).getByText('asterisk-1')).toBeInTheDocument();
+        expect(within(header).getByRole('button', { name: 'Copy call ID' })).toBeInTheDocument();
+    });
+
     it('keeps deletion in the dialog and leaves it open on cancellation', async () => {
         render(
             <MemoryRouter>

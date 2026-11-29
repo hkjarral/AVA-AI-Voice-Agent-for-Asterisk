@@ -16,6 +16,7 @@ import {
     Search,
     ShieldCheck,
     SlidersHorizontal,
+    Copy,
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -31,6 +32,8 @@ import { ShareBar } from '../components/ui/ShareBar';
 import { Figure, SummaryCard } from '../components/ui/SummaryCard';
 import { useUiPreferences } from '../lib/uiPreferences';
 import { TabStrip } from '../components/shell/TabStrip';
+import { notify } from '../components/ui/notify';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { EmptyState } from '../components/ui/EmptyState';
 import { formatAgo, formatClockDuration, formatDateHuman, formatWeekRange } from '../utils/formatDate';
 import { IconButton } from '../components/ui/IconButton';
@@ -1221,6 +1224,25 @@ const CallHistoryPage = () => {
                                     <span aria-hidden="true">·</span><span>{formatClockDuration(modalCall.duration_seconds)}</span>
                                     <span aria-hidden="true">·</span><CallOutcomeBadge outcome={modalCall.outcome} />
                                 </p>
+                                {modalCall.call_id && (
+                                    <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                                        <span>Call ID</span>
+                                        <span className="font-mono text-foreground">{modalCall.call_id}</span>
+                                        <button
+                                            type="button"
+                                            aria-label="Copy call ID"
+                                            title="Copy call ID"
+                                            className="rounded p-0.5 hover:bg-muted"
+                                            onClick={() => {
+                                                void copyTextToClipboard(modalCall.call_id).then(ok =>
+                                                    notify(ok ? 'info' : 'error', ok ? 'Call ID copied' : 'Could not copy the call ID', { record: false }),
+                                                );
+                                            }}
+                                        >
+                                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                        </button>
+                                    </p>
+                                )}
                             </div>
                             <div className="flex items-center gap-2">
                                 <button
