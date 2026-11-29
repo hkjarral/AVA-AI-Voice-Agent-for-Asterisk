@@ -38,6 +38,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest, Histogram, C
 from .ari_client import ARIClient, reacting_to_channel_exit
 from .core.audio_backlog import AudioBacklogQueue
 from .core.input_gain import InputGainState
+from .core.transcript_log import append_history
 from aiohttp import web
 from pydantic import ValidationError
 
@@ -440,6 +441,45 @@ def _ts_msg(role: str, content, **extra) -> dict:
     msg = {"role": role, "content": content, "timestamp": time.time()}
     msg.update(extra)
     return msg
+
+
+TRANSCRIPT_BODY_LIMIT = 65536
+
+
+def _call_history_enabled() -> bool:
+    from src.core import call_history
+    store = call_history._call_history_store
+    if store is not None:
+        return bool(store._enabled)
+    return os.getenv("CALL_HISTORY_ENABLED", "true").lower() in ("true", "1", "yes")
+
+
+def _transcript_body(view: dict, after: int, history_stored: bool) -> str:
+    """Serialize a transcript view, stopping before the body limit; the cursor
+    names the last included entry so the next poll continues from there."""
+    messages = view["messages"]
+    body = {key: view[key] for key in ("reference", "state", "agent_slug", "effective_route", "started_at")}
+    body.update(observed_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                capability=view["capability"], history_stored=history_stored,
+                history_record_id=view["history_record_id"], cursor=0 if view["reset"] else after,
+                reset=view["reset"], truncated=view["truncated"], messages=[])
+    used = len(json.dumps(body))
+    included = []
+    for entry in messages:
+        item = {**entry, "at": datetime.fromtimestamp(entry["at"], timezone.utc).isoformat().replace("+00:00", "Z")}
+        size = len(json.dumps(item)) + 1
+        if used + size > TRANSCRIPT_BODY_LIMIT:
+            if included:
+                break
+            # A single oversized entry is shortened rather than blocking the cursor.
+            item["text"] = item["text"][:max(0, (TRANSCRIPT_BODY_LIMIT - used - 512) // 12)]
+            size = len(json.dumps(item)) + 1
+        included.append(item)
+        used += size
+    if included:
+        body["cursor"] = included[-1]["seq"]
+    body["messages"] = included
+    return json.dumps(body)
 
 
 # Keys that LLM chat-completion APIs accept in message objects.
@@ -11336,6 +11376,9 @@ class Engine:
                 # session marker gives every late output boundary a durable
                 # signal that no new caller-facing work may start.
                 session.cleanup_in_progress = True
+                # The live transcript answers "ended" from here; the final
+                # provider flush during teardown still appends to it.
+                session.transcript.mark_ended()
                 # Set TTL guard IMMEDIATELY to block late events (AAVA-148 fix)
                 import time as _time
                 _cleanup_completed_at[call_id] = _time.time()
@@ -12184,6 +12227,8 @@ class Engine:
                         persisted_record_id = str(getattr(persisted, "id"))
                 except Exception:
                     persisted_record_id = record.id
+
+                session.transcript.history_record_id = str(persisted_record_id)
 
                 # Outbound attempt linkage: store call history record id for UI click-through.
                 try:
@@ -16951,7 +16996,7 @@ class Engine:
                     # Add to conversation history
                     if not hasattr(session, 'conversation_history') or session.conversation_history is None:
                         session.conversation_history = []
-                    session.conversation_history.append(_ts_msg("user", text))
+                    append_history(session, "user", text, final=event.get("is_final", True) is True)
                     await self.session_store.upsert_call(session)
                     logger.debug("Added user transcript to history", call_id=call_id, text_preview=text[:50])
             
@@ -16962,9 +17007,14 @@ class Engine:
                     # Add to conversation history
                     if not hasattr(session, 'conversation_history') or session.conversation_history is None:
                         session.conversation_history = []
-                    session.conversation_history.append(_ts_msg("assistant", text))
+                    append_history(session, "assistant", text)
                     await self.session_store.upsert_call(session)
                     logger.debug("Added agent transcript to history", call_id=call_id, text_preview=text[:50])
+
+            elif etype == "agent_correction":
+                # ElevenLabs reports what was actually heard after an interruption.
+                # The live transcript marks the reply; corrected text is not applied.
+                session.transcript.mark_last_interrupted()
             
             else:
                 # Log control/JSON events at debug for now
@@ -17754,10 +17804,7 @@ class Engine:
                     return False
                 session = await self.session_store.get_by_call_id(call_id)
                 if session:
-                    session.conversation_history.append({
-                        **_ts_msg("assistant", message),
-                        "event": f"no_input_{kind}",
-                    })
+                    append_history(session, "assistant", message, event=f"no_input_{kind}")
                     await self._save_session(session)
                 playback_timeout = max(5.0, min(120.0, (len(audio) / 8000.0) + 5.0))
                 delivery_complete = await self.playback_manager.wait_for_playback_end(
@@ -17788,10 +17835,7 @@ class Engine:
             if isinstance(provider, LocalProvider):
                 current = await self.session_store.get_by_call_id(call_id)
                 if current:
-                    current.conversation_history.append({
-                        **_ts_msg("assistant", message),
-                        "event": f"no_input_{kind}",
-                    })
+                    append_history(current, "assistant", message, event=f"no_input_{kind}")
                     await self._save_session(current)
             delivery_complete = await self._wait_for_no_input_announcement(
                 call_id,
@@ -18445,7 +18489,7 @@ class Engine:
                                 await self._put_pipeline_stream_chunk(call_id, stream_id, q, None)
                                 # AAVA-85: Persist greeting to session history so it appears in email summary
                                 try:
-                                    session.conversation_history.append(_ts_msg("assistant", greeting))
+                                    append_history(session, "assistant", greeting)
                                     await self.session_store.upsert_call(session)
                                     logger.info("Persisted initial greeting to session history", call_id=call_id)
                                 except Exception as e:
@@ -18466,7 +18510,7 @@ class Engine:
                                 
                                 # AAVA-85: Persist greeting to session history so it appears in email summary
                                 try:
-                                    session.conversation_history.append(_ts_msg("assistant", greeting))
+                                    append_history(session, "assistant", greeting)
                                     await self.session_store.upsert_call(session)
                                     logger.info("Persisted initial greeting to session history", call_id=call_id)
                                 except Exception as e:
@@ -19113,8 +19157,8 @@ class Engine:
                         if full_response_text.strip():
                             response_text = full_response_text.strip()
                             _streaming_handled = True
-                            conversation_history.append(_ts_msg("user", transcript_text))
-                            conversation_history.append(_ts_msg("assistant", response_text))
+                            append_history(session, "user", transcript_text, history=conversation_history)
+                            append_history(session, "assistant", response_text, history=conversation_history)
                             session.conversation_history = list(conversation_history)
                             await self.session_store.upsert_call(session)
 
@@ -19354,9 +19398,9 @@ class Engine:
 
                     # Update conversation history (skip if streaming path already did this)
                     if not _streaming_handled:
-                        conversation_history.append(_ts_msg("user", transcript_text))
+                        append_history(session, "user", transcript_text, history=conversation_history)
                         if response_text:
-                            conversation_history.append(_ts_msg("assistant", response_text))
+                            append_history(session, "assistant", response_text, history=conversation_history)
 
                         # AAVA-85: Persist session history so tools (email) can access it
                         session.conversation_history = list(conversation_history)
@@ -19675,7 +19719,7 @@ class Engine:
                                         transfer_message = str(result.get("message") or "").strip()
                                         if transfer_message:
                                             try:
-                                                conversation_history.append(_ts_msg("assistant", transfer_message))
+                                                append_history(session, "assistant", transfer_message, history=conversation_history)
                                                 session.conversation_history = list(conversation_history)
                                                 await self.session_store.upsert_call(session)
                                             except Exception:
@@ -19700,7 +19744,7 @@ class Engine:
                                         farewell = result.get("message")
                                         if farewell:
                                             # Add farewell to conversation history for email
-                                            conversation_history.append(_ts_msg("assistant", farewell))
+                                            append_history(session, "assistant", farewell, history=conversation_history)
                                             session.conversation_history = list(conversation_history)
                                             await self.session_store.upsert_call(session)
                                             logger.info("Farewell added to conversation history", call_id=call_id)
@@ -19763,7 +19807,7 @@ class Engine:
                                                 if getattr(llm_response, 'text', None):
                                                     response_text = llm_response.text.strip()
                                                     if response_text:
-                                                        conversation_history.append(_ts_msg("assistant", response_text))
+                                                        append_history(session, "assistant", response_text, history=conversation_history)
                                                         session.conversation_history = list(conversation_history)
                                                         await self.session_store.upsert_call(session)
                                                         logger.info("LLM continuation response", response_chars=len(response_text), call_id=call_id)
@@ -19975,7 +20019,7 @@ class Engine:
                                                                 transfer_message = str(next_result.get("message") or "").strip()
                                                                 if transfer_message:
                                                                     try:
-                                                                        conversation_history.append(_ts_msg("assistant", transfer_message))
+                                                                        append_history(session, "assistant", transfer_message, history=conversation_history)
                                                                         session.conversation_history = list(conversation_history)
                                                                         await self.session_store.upsert_call(session)
                                                                     except Exception:
@@ -19995,7 +20039,7 @@ class Engine:
                                                                 farewell_drained = False
                                                                 duration_sec = 0.0
                                                                 farewell = next_result.get("message", "Goodbye!")
-                                                                conversation_history.append(_ts_msg("assistant", farewell))
+                                                                append_history(session, "assistant", farewell, history=conversation_history)
                                                                 session.conversation_history = list(conversation_history)
                                                                 await self.session_store.upsert_call(session)
                                                                 farewell_drained = await self._play_pipeline_completion_farewell(call_id, pipeline, farewell)
@@ -22413,6 +22457,7 @@ class Engine:
         )
         updated = session.effective_route != route
         session.effective_route = route
+        session.transcript.capability = "finals"
  
         if session.pipeline_name != resolution.pipeline_name:
             session.pipeline_name = resolution.pipeline_name
@@ -23257,6 +23302,9 @@ class Engine:
             session.effective_route = (EffectiveRoute(
                 kind="provider", provider_instance=provider_name, provider_kind=kind, mode="full_agent",
             ) if kind in FULL_AGENT_KINDS else EffectiveRoute())
+            session.transcript.capability = (
+                getattr(provider, "transcript_capability", "none") if kind in FULL_AGENT_KINDS else "none"
+            )
             await provider.start_session(call_id, context=provider_context if provider_context else None)
             logger.info("Provider session started", call_id=call_id, provider=provider_name)
             # If provider supports an explicit greeting (e.g., LocalProvider), trigger it now
@@ -23596,6 +23644,7 @@ class Engine:
             # (similar to /mcp/status) and should not include secrets or PII.
             app.router.add_get('/tools/definitions', self._tools_definitions_handler)
             app.router.add_get('/sessions/stats', self._sessions_stats_handler)
+            app.router.add_get('/sessions/transcript', self._sessions_transcript_handler)
             app.router.add_get('/config/state', self._config_state_handler)
             app.router.add_get('/export/status', self._export_status_handler)
             app.router.add_post('/export/backfill', self._export_backfill_handler)
@@ -23702,11 +23751,31 @@ class Engine:
                 status=403
             )
         try:
-            stats = await self.session_store.get_session_stats()
+            stats = await self.session_store.get_session_stats(len(self._pre_stasis_channels))
             return web.json_response(stats, status=200)
         except Exception as exc:
             logger.debug("Sessions stats handler failed", error=str(exc), exc_info=True)
             return web.json_response({"active_calls": 0, "error": "internal_error"}, status=500)
+
+    async def _sessions_transcript_handler(self, request):
+        """Live transcript slice for one call, addressed by its topology reference.
+
+        SECURITY: Requires localhost or HEALTH_API_TOKEN. Off the call path: the
+        store lock covers only the lookup and copy; formatting and serialization
+        happen here, after the lock is released.
+        """
+        if not self._is_request_authorized(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        reference = request.query.get("reference", "")
+        raw_after = request.query.get("after", "0") or "0"
+        if not re.fullmatch(r"[a-f0-9]{16}", reference) or not re.fullmatch(r"\d{1,12}", raw_after):
+            return web.json_response({"error": "invalid_request"}, status=400)
+        after = int(raw_after)
+        view = await self.session_store.transcript_view(reference, after)
+        if view is None:
+            return web.json_response({"state": "expired"}, status=404)
+        return web.Response(text=_transcript_body(view, after, _call_history_enabled()),
+                            content_type="application/json", headers={"Cache-Control": "no-store"})
 
     async def _export_status_handler(self, request):
         if not self._is_request_authorized(request):
@@ -26024,7 +26093,7 @@ class Engine:
         transport_ok = self._selected_transport_ready()
 
         active_sessions = await self.session_store.get_all_sessions()
-        session_stats = await self.session_store.get_session_stats()
+        session_stats = await self.session_store.get_session_stats(len(self._pre_stasis_channels))
         pending_timers = self.conversation_coordinator.get_pending_timer_count()
         try:
             conversation_summary = await self.conversation_coordinator.get_summary()
@@ -26107,6 +26176,9 @@ class Engine:
                     "topology_sessions": session_stats.get("topology_sessions", []),
                     "topology_agent_counts": session_stats.get("topology_agent_counts", []),
                     "topology_sessions_truncated": session_stats.get("topology_sessions_truncated", False),
+                    "pbx_observed_channels": session_stats.get("pbx_observed_channels", 0),
+                    "engine_admitted_sessions": session_stats.get("engine_admitted_sessions", 0),
+                    "observed_at": session_stats.get("observed_at"),
                     "reachable": True,
                 },
                 metrics={

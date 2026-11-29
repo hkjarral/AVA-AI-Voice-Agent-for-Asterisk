@@ -395,6 +395,8 @@ include_admin_router(local_ai.router, prefix="/api/local-ai", tags=["local-ai"],
 include_admin_router(mcp.router, dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(ollama.router, tags=["ollama"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(calls.router, prefix="/api", tags=["calls"], dependencies=[Depends(auth.config_actor_dependency)])
+from api import live_transcript
+include_admin_router(live_transcript.router, prefix="/api", tags=["calls"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(outbound.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(vicidial.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(pushover.router, prefix="/api/pushover", tags=["pushover"], dependencies=[Depends(auth.config_actor_dependency)])

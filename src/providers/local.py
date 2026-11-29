@@ -35,6 +35,8 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
     """
     AI Provider that connects to the external Local AI Server via WebSockets.
     """
+    transcript_capability = "finals"
+
     def __init__(self, config: LocalProviderConfig, on_event: Callable[[Dict[str, Any]], None]):
         super().__init__(on_event)
         self.set_provider_identity(provider_key="local", provider_kind="local")

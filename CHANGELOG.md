@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Live transcript for a selected call: operators with call content access can follow what the caller and AVA say while the call is in progress (`GET /api/calls/live/{reference}`, polled with a cursor). The view reports whether the call is waiting, live or ended, stays readable for 30 seconds after hang-up, states each provider's transcript limits, and says when call history is off and nothing is stored. Transcripts are kept in memory only, capped per call, and are never logged, cached or added to live status.
+- Topology activity data: live status now reports channels the phone system holds before they reach AVA, admitted AI sessions, where each call's speech recognition, reasoning and speech run (local, cloud or provider), and each call's latest activity, so fully local routes light up correctly.
+
 - Dashboard and call history now remember each account’s periods, with a populated-period fallback on the Dashboard, aligned summary cards, a shared hang-up quality view, retained custom filters and a compact privacy strip. Provider cards show measured reply latency and explicit rate availability, scheduling clocks keep a stable header, and a notifications bell surfaces notices and updates. Settings saves use dismissible Change History toasts; wider pages and consistent shared typography preserve editing guards and existing controls. Regression checks cover viewer permissions, pending-save receipts, canonical editor readiness and setup-check request ordering. Conversation quality figures now stay aligned in fixed columns at compact card widths.
 - Dashboard overview accepts a history period (24 hours, 7 days, 30 days or all time) and a Calls card window (30 minutes to 24 hours, 60 buckets), and reports call counts per period and who hung up.
 - Overview agent rows (`GET /api/home/overview?section=agents&window=24h|7d|30d|all`) include `calls` per agent for the chosen window, counted like the Overview history (system-phone calls excluded; null without call-history access).
@@ -268,6 +271,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Call history: the call details header shows the Asterisk call ID again, with a copy button, so a call can be matched to logs and troubleshooting.
 - Call history: the call details tabs (Transcript, Details, Timeline) stay visible when the Details tab is open; the tab strip no longer collapses when the tab content is taller than the dialog.
 
+- Agent imports and other agent reads no longer fail with a missing-table error when they run while the agents store is first being created; the new store reads as empty until it is ready.
 - Saving one Dashboard card period no longer drops the account's other remembered card choices on the server.
 
 - Dashboard response latency help and its visible definition now use the API definition, including historical per-call timing samples.

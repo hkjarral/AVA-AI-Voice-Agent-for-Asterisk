@@ -13,6 +13,7 @@ from websockets.asyncio.client import ClientConnection
 
 from structlog import get_logger
 from prometheus_client import Gauge, Info
+from src.core.transcript_log import append_history
 from src.core.route_persona import deepgram_defaults
 from ..utils.provider_catalog import provider_models
 from ..utils.voice_catalog import known_voice_map
@@ -312,6 +313,7 @@ _DEEPGRAM_SETTINGS_ACK_LATENCY_MS = Gauge(
 )
 
 class DeepgramProvider(AIProviderInterface):
+    transcript_capability = "finals"
     # Deepgram owns the initial agent greeting and supplies a safe default even
     # when AVA's provider greeting setting is blank.
     provider_owned_initial_greeting = True
@@ -2036,11 +2038,7 @@ class DeepgramProvider(AIProviderInterface):
                                                 elif role == "assistant" and self._stage_audio.text_purpose(self._in_audio_burst) == "model_reply":
                                                     session.stage_events.mark("model_output_first", source="provider")
                                                 # Add to conversation history
-                                                session.conversation_history.append({
-                                                    "role": role,  # "user" or "assistant"
-                                                    "content": text,
-                                                    "timestamp": time.time()
-                                                })
+                                                append_history(session, role, text)
                                                 # Update session
                                                 await self._session_store.upsert_call(session)
                                                 logger.debug(

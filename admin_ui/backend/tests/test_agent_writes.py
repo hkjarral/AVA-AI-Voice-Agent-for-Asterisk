@@ -532,3 +532,12 @@ def test_plain_import_after_empty_baseline_matches_retained_yaml_and_full_row(tm
             db.execute("UPDATE agents SET prompt='Edited'")
     observe_agents(journal)
     assert journal.last_committed('agent:desk').actor_type == ('external' if operator_edit else 'migration')
+
+
+def test_reader_treats_a_store_created_without_schema_yet_as_empty(tmp_path):
+    import sqlite3
+    from services.agent_writes import _agent_reader
+    path = tmp_path / "agents.db"
+    sqlite3.connect(path).close()  # the file exists before the creator commits its schema
+    with _agent_reader(path) as db:
+        assert db is None

@@ -14,6 +14,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from .stage_events import StageRecorder
+from .transcript_log import TranscriptLog
 
 if TYPE_CHECKING:
     from .transport_orchestrator import TransportProfile as OrchestratorTransportProfile
@@ -168,6 +169,7 @@ class CallSession:
     # Per-call provider config overrides (do NOT mutate global provider templates).
     provider_overrides: Dict[str, Any] = field(default_factory=dict)
     conversation_state: str = "greeting"  # greeting | listening | processing
+    conversation_state_at: float = field(default_factory=time.time)
     status: str = "initializing"
     last_transcript: Optional[str] = None
     last_agent_response: Optional[str] = None
@@ -188,6 +190,8 @@ class CallSession:
     
     # Conversation tracking for email tools
     conversation_history: List[Dict[str, Any]] = field(default_factory=list)
+    # Bounded live transcript (caller/AVA text only), read by the live view.
+    transcript: TranscriptLog = field(default_factory=TranscriptLog, repr=False, compare=False)
     start_time: Optional[datetime] = None
     
     # Audio capture and TTS gating
