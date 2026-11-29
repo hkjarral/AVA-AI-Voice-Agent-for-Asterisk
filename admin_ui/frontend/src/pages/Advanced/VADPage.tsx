@@ -12,13 +12,15 @@ import { AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
 import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { SectionChips } from '../../components/shell/SectionChips';
-import HelpTooltip from '../../components/ui/HelpTooltip';
 import { BargeInFields } from './BargeInFields';
 import { VADResolvedTable, type VADResolvedStatus } from './VADResolved';
 import { FormInput, FormSwitch } from '../../components/ui/FormComponents';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
 
 const VAD_UTTERANCE_EXPERT_STORAGE_KEY = 'aava.ui.vad.utteranceExpert';
+
+// One set of labels for the select and the header line.
+const VAD_MODE_LABELS: Record<string, string> = { auto: 'Auto (per-provider)', local: 'Always local VAD', provider: 'Always provider VAD' };
 
 const VADPage = () => {
     const [resolved, setResolved] = useState<VADResolvedStatus | null>(null);
@@ -187,7 +189,11 @@ const VADPage = () => {
                 </div>
             )}
 
-            <PageHeader title="Voice Activity Detection" description={`Enhanced VAD ${vadConfig.enhanced_enabled ? 'on' : 'off'} · Mode: ${effectiveVadMode} · Inactivity watchdog ${(noInputConfig.enabled ?? true) ? 'on' : 'off'} · Inbound ${(noInputConfig.inbound_enabled ?? true) ? 'on' : 'off'} / Outbound ${noInputConfig.outbound_enabled ? 'on' : 'off'} · Barge-in ${(config.barge_in?.enabled ?? true) ? 'on' : 'off'}`} actions={
+            <PageHeader title="Voice activity detection" readiness={{ label: `Enhanced VAD ${vadConfig.enhanced_enabled ? 'on' : 'off'}`, facts: [
+                `Mode: ${VAD_MODE_LABELS[effectiveVadMode] ?? effectiveVadMode}`,
+                `Inactivity watchdog ${(noInputConfig.enabled ?? true) ? 'on' : 'off'} · ${noInputConfig.initial_timeout_sec ?? 30} s / ${noInputConfig.grace_timeout_sec ?? 15} s · Inbound ${(noInputConfig.inbound_enabled ?? true) ? 'on' : 'off'} / Outbound ${noInputConfig.outbound_enabled ? 'on' : 'off'}`,
+                `Barge-in ${(config.barge_in?.enabled ?? true) ? 'on' : 'off'}`,
+            ] }} actions={
                 <><span className="text-xs text-muted-foreground">Applies to new calls</span><SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
                     onSave={form.save} onReset={form.reset}/></>
             }/>
@@ -198,10 +204,10 @@ const VADPage = () => {
                 {id:'utterance-controls',label:'Utterance controls'}, {id:'upstream-squelch',label:'Upstream squelch'},
             ]}/>
             <div id="primary-detection"/>
-            <ConfigSection title="Primary Detection" description="Main VAD settings for speech detection.">
+            <ConfigSection title="Primary detection" description="Main VAD settings for speech detection.">
                 <div>
                     <div className="space-y-6">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormSwitch
                                 label="Enhanced VAD"
                                 description="Use advanced algorithms for better accuracy."
@@ -216,9 +222,7 @@ const VADPage = () => {
                                         value={effectiveVadMode}
                                         onChange={(e) => selectVadMode(e.target.value)}
                                     >
-                                        <option value="auto">Auto (per-provider)</option>
-                                        <option value="local">Always Local VAD</option>
-                                        <option value="provider">Always Provider VAD</option>
+                                        {Object.entries(VAD_MODE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                                     </Select>
                                 </Field>
                                 <p className="text-xs text-muted-foreground">
@@ -233,7 +237,7 @@ const VADPage = () => {
 
                         <VADResolvedTable status={resolved}/>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Energy Threshold (RMS)"
                                 type="number"
@@ -255,7 +259,7 @@ const VADPage = () => {
                             />
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormSwitch
                                 label="Adaptive Threshold"
                                 description="Adapt energy threshold based on observed noise floor."
@@ -283,9 +287,9 @@ const VADPage = () => {
                 <VADResolvedTable status={resolved} bargeIn/>
             </div>
             <div id="caller-inactivity"/>
-            <ConfigSection title="Caller Inactivity" description="Agents inherit these defaults unless they have their own inactivity settings.">
+            <ConfigSection title="Caller inactivity" description="Agents inherit these defaults unless they have their own inactivity settings.">
                 <div>
-                    <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                    <dl className="grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
                         {Object.entries({
                             'Inactivity watchdog': (noInputConfig.enabled ?? true) ? 'Enabled' : 'Disabled',
                             'Inbound calls': (noInputConfig.inbound_enabled ?? true) ? 'Enabled' : 'Disabled',
@@ -297,7 +301,7 @@ const VADPage = () => {
                             'Final message': noInputConfig.final_message ?? "I still can't hear you, so I'll end the call now. Goodbye.",
                         }).map(([name,value])=><div key={name}><dt className="text-muted-foreground">{name}</dt><dd>{value}</dd></div>)}
                     </dl>
-                    <p className="mt-3 text-sm">These are the defaults. {resolved?.inactivity_overrides ? `${resolved.inactivity_overrides.count} of ${resolved.inactivity_overrides.total_agents} agents override them (${resolved.inactivity_overrides.agents.join(', ') || 'none'}).` : 'Agent overrides unavailable.'} <HelpTooltip content="Agents with their own inactivity settings ignore these defaults."/></p>
+                    <p className="mt-3 text-sm">These are the defaults. {resolved?.inactivity_overrides ? `${resolved.inactivity_overrides.count} of ${resolved.inactivity_overrides.total_agents} agents override them (${resolved.inactivity_overrides.agents.join(', ') || 'none'}).` : 'Agent overrides unavailable.'}</p>
                     <Link className="mt-3 inline-block text-brand-text underline" to="/agents">Manage caller inactivity on Agents</Link>
                 </div>
             </ConfigSection>
@@ -306,7 +310,7 @@ const VADPage = () => {
             <ConfigSection title="Engine VAD (WebRTC)" description="Engine-side fallback heuristics (barge-in + safety), using WebRTC VAD when available.">
                 <div>
                     <div className="space-y-6">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormSwitch
                                 label="Enable Engine Fallback"
                                 description="Allow periodic forwarding / heuristics during extended silence (engine-side)."
@@ -316,7 +320,7 @@ const VADPage = () => {
                             />
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Fallback Interval (ms)"
                                 type="number"
@@ -357,7 +361,7 @@ const VADPage = () => {
 
             <div id="utterance-controls"/>
             <ConfigSection
-                title="Utterance Controls"
+                title="Utterance controls"
                 description="Fine-grained utterance boundary tuning for engine-side heuristics."
             >
                 <div>
@@ -377,7 +381,7 @@ const VADPage = () => {
                                     : 'Expert values are visible and read-only until enabled.'}
                             </p>
                         </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Min Utterance Duration (ms)"
                                 type="number"
@@ -395,7 +399,7 @@ const VADPage = () => {
                                 disabled={!showUtteranceExpert}
                             />
                         </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Utterance Padding (ms)"
                                 type="number"
@@ -419,12 +423,12 @@ const VADPage = () => {
 
             <div id="upstream-squelch"/>
             {(resolved?.transport || config.audio_transport) === 'audiosocket' ? <ConfigSection
-                title="Upstream Squelch"
+                title="Upstream squelch"
                 description="AudioSocket only: optional noise squelch for continuous-audio providers with server-side VAD. Save and restart AI Engine to apply settings."
             >
                 <div>
                     <div className="space-y-6">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormSwitch
                                 label="Enable Upstream Squelch"
                                 description="Replace non-speech frames with silence for server-VAD providers."
@@ -434,7 +438,7 @@ const VADPage = () => {
                             />
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Base RMS Threshold"
                                 type="number"
@@ -454,7 +458,7 @@ const VADPage = () => {
                             />
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="Noise EMA Alpha"
                                 type="number"
@@ -475,7 +479,7 @@ const VADPage = () => {
                             />
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <FormInput
                                 label="End Silence Frames"
                                 type="number"
@@ -487,7 +491,10 @@ const VADPage = () => {
                         </div>
                     </div>
                 </div>
-            </ConfigSection> : <p className="text-sm text-muted-foreground">Not in use: the audio transport is {resolved?.transport || config.audio_transport || 'unknown'}. This section appears when the transport is AudioSocket (Audio transport → Transport method). <HelpTooltip content="This section only affects AudioSocket calls."/></p>}
+            </ConfigSection> : <section aria-labelledby="upstream-squelch-title" className="rounded-xl border border-dashed border-border p-4 text-sm">
+                <h3 id="upstream-squelch-title" className="font-semibold">Upstream squelch</h3>
+                <p className="mt-1 text-muted-foreground">Not in use: the audio transport is {resolved?.transport || config.audio_transport || 'unknown'}. This section appears with its settings when the transport is AudioSocket (Audio transport → Transport method).</p>
+            </section>}
         </div>
     );
 };

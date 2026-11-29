@@ -17,7 +17,7 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
 
     return <>
             <ConfigSection
-                title="Barge-in Control"
+                title="Barge-in"
                 description="Allow callers to interrupt the AI while it's speaking."
             >
                 <div>
@@ -30,7 +30,7 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
                             onChange={(e) => updateBargeInConfig('enabled', e.target.checked)}
                         />
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                             <div><FormInput aria-describedby="barge-energy-hint"
                                 label="Energy Threshold"
                                 type="number"
@@ -82,7 +82,7 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
                         <div className="space-y-8 pt-4">
                             <div className="space-y-4">
                                 <div className="text-sm font-medium">Protection windows</div>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                     <FormInput
                                         label="Initial Protection (ms)"
                                         type="number"
@@ -102,7 +102,7 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
 
                             <div className="space-y-4">
                                 <div className="text-sm font-medium">Provider-owned mode</div>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                     <FormSwitch
                                         label="Provider Fallback Enabled"
                                         description="Use local VAD fallback only for providers that don’t emit explicit interruption events."
@@ -164,7 +164,7 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
 
                             <div className="space-y-4">
                                 <div className="text-sm font-medium">Pipeline / local_hybrid mode</div>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                     <FormSwitch
                                         label="Enable TALK_DETECT"
                                         description="Use Asterisk TALK_DETECT for robust barge-in during local file playback."
