@@ -54,7 +54,8 @@ it('places the period chips in the latency card, not the fixed 24-hour health ca
  expect(within(health).queryByRole('radiogroup')).toBeNull();
  expect(within(health).getByText('Last 24 hours · full agents')).toBeVisible();
  const latency=screen.getByLabelText('Latency by provider');
- expect(within(latency).getAllByText('Median first reply')[0]).toBeVisible();
+ expect(within(latency).getByText('Period')).toBeVisible();
+ expect(within(latency).queryByText('Median first reply')).toBeNull();
  const chips=within(latency).getByRole('radiogroup',{name:'Period'});
  expect(within(chips).getByRole('radio',{name:'30d'})).toHaveAttribute('aria-checked','true');
  fireEvent.click(within(chips).getByRole('radio',{name:'7d'}));

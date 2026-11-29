@@ -63,6 +63,10 @@ it('lists stored-only folders as unavailable and locks rows for stored tool poli
             voicemailMailboxes={[]}
         />
     );
+    const loading = render(picker(parseAgentConfig({})));
+    expect(screen.getByRole('group', { name: 'Knowledge folders' }).textContent).toBe('Loading folders…');
+    await screen.findByRole('checkbox', { name: 'General' });
+    loading.unmount();
     const view = render(
         picker(parseAgentConfig({ tool_configs_json: JSON.stringify({ search_knowledge: { folders: ['Archive'] } }) }))
     );

@@ -95,7 +95,7 @@ export function AgentKnowledgeGrant({
                         ariaLabel="Help for Knowledge folders"
                     />
                 </div>
-                {(folders || rows.length > 0) && (
+                {(!failed || rows.length > 0) && (
                     <div
                         role="group"
                         aria-labelledby={groupId + '-label'}
@@ -103,7 +103,9 @@ export function AgentKnowledgeGrant({
                         className="divide-y divide-border overflow-hidden rounded-lg border border-border"
                     >
                         {rows.length === 0 && (
-                            <p className="px-4 py-3 text-xs text-muted-foreground">No folders yet.</p>
+                            <p className="px-4 py-3 text-xs text-muted-foreground">
+                                {folders ? 'No folders yet.' : 'Loading folders…'}
+                            </p>
                         )}
                         {rows.map(row => {
                             const checked = selected.includes(row.name);

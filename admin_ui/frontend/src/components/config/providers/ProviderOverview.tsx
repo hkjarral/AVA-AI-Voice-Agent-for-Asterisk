@@ -67,12 +67,12 @@ export function ProviderOverview({tab,entries,config,health,healthUnavailable,su
  const latencyBody=summaryUnavailable?<p className="mt-3 text-sm text-muted-foreground">Latency unavailable</p>:!summary?<p className="mt-3 text-sm text-muted-foreground">Loading latency…</p>:null;
  const latency=tab==='full'
   ? <SummaryCard title="Latency by provider" meta={periodCaption} footnote={`Same statistic as the Dashboard · caller stops speaking to first reply audio · ${measured.toLocaleString('en-US')} of ${plural(calls,'call')} measured`}>
-     {periodRow('Median first reply')}
+     {periodRow('Period')}
      {latencyBody??<>{leadingRows.length?<Rows label="Provider first reply latency" columns={['Median first reply','Calls']} rows={leadingRows.map(row=>({key:row.provider,cells:[row.provider,seconds(row.median_first_reply_ms,row.measured_calls),row.calls.toLocaleString('en-US')]}))}/>:<p className="mt-3 text-sm text-muted-foreground">No measured calls</p>}
       <a href="#provider-list" className="mt-2 inline-block text-xs text-brand-text hover:underline">All providers →</a></>}
     </SummaryCard>
   : <SummaryCard title="Stage latency" meta={periodCaption} footnote="Pipeline calls only · the three stages add up to the Dashboard's response latency">
-     {periodRow('Best median')}
+     {periodRow('Period')}
      {latencyBody??<Rows label="Stage latency" columns={['Best median','Provider']} rows={STAGES.map(([kind,,label])=>({key:kind,cells:[label,best[kind]?seconds(best[kind]!.median_stage_ms,best[kind]!.measured_calls,2):'—',best[kind]?.provider||'No measured calls']}))}/>}
     </SummaryCard>;
  const cost=<SummaryCard title="Cost" meta={`Estimate · ${periodCaption}`} footnote="Estimate from published list prices, not an invoice · your own rates arrive in 8.1">
