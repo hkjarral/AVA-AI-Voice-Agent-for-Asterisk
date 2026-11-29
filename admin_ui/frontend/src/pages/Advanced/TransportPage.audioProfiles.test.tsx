@@ -129,6 +129,8 @@ vi.mock('../../utils/configCache', () => ({
     loadConfigYaml: vi.fn().mockResolvedValue({ config: mocks.config, yamlError: null }),
 }));
 
+const figureOf = (container: HTMLElement, caption: string) => within(container).getByText(caption).previousElementSibling?.textContent;
+
 describe('TransportPage audio profile guidance', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -208,7 +210,7 @@ describe('TransportPage audio profile guidance', () => {
         const selector = await screen.findByLabelText('Transport Method');
         fireEvent.change(selector, { target: { value: 'websocket' } });
 
-        expect(screen.getByText('Asterisk Media WebSocket Settings')).toBeInTheDocument();
+        expect(screen.getByText('Asterisk media WebSocket settings')).toBeInTheDocument();
         expect(screen.getByLabelText('Fallback Wire Format')).toBeInTheDocument();
         expect(screen.getByLabelText('Control Format')).toHaveValue('json');
         fireEvent.change(screen.getByLabelText('Control Format'), { target: { value: 'auto' } });
@@ -346,10 +348,11 @@ describe('TransportPage audio profile guidance', () => {
         });
 
         const readiness = screen.getByRole('status', { name: 'WebSocket transport diagnostics' });
-        expect(await screen.findByLabelText('Transport status')).toHaveTextContent('Saved: External Media (RTP)');
+        const cards = await screen.findByLabelText('Transport status');
+        expect(figureOf(within(cards).getByRole('region', { name: 'Transport' }), 'Saved')).toBe('External Media (RTP)');
         expect(readiness).toHaveTextContent('Editor: WebSocket');
-        expect(screen.getByLabelText('Transport status')).toHaveTextContent('Running: External Media (RTP)');
-        expect(screen.getByLabelText('Transport status')).toHaveTextContent('version gate unknown');
+        expect(figureOf(within(cards).getByRole('region', { name: 'Transport' }), 'Running')).toBe('External Media (RTP)');
+        expect(cards).toHaveTextContent('Version gate unknown');
         expect(readiness).not.toHaveTextContent('Unsupported');
     });
 
@@ -360,7 +363,7 @@ describe('TransportPage audio profile guidance', () => {
         fireEvent.change(await screen.findByLabelText('Transport Method'), {
             target: { value: 'websocket' },
         });
-        expect(await screen.findByText('Present in saved .env')).toBeInTheDocument();
+        await waitFor(() => expect(figureOf(screen.getByRole('region', { name: 'Secret & TLS' }), 'Secret in saved .env')).toBe('Present'));
 
         fireEvent.change(screen.getByLabelText('Password Environment Variable'), {
             target: { value: 'NEW_MEDIA_SECRET' },
@@ -420,7 +423,7 @@ describe('TransportPage audio profile guidance', () => {
         render(<TransportPage />);
 
         const restart=await screen.findByRole('button', { name: 'Restart AI Engine' });
-        const header=screen.getByRole('heading',{name:'Audio Transport'});
+        const header=screen.getByRole('heading',{name:'Audio transport'});
         const cards=screen.getByLabelText('Transport status');
         expect(header.compareDocumentPosition(restart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(cards.compareDocumentPosition(restart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -469,8 +472,9 @@ describe('TransportPage audio profile guidance', () => {
             'No running Asterisk timing module was found';
         render(<TransportPage />);
 
-        expect(await screen.findByText('1 of 1 required modules found')).toBeInTheDocument();
-        expect(screen.getByText('PBX modules (saved-selection probe)')).toBeInTheDocument();
+        const modules = await screen.findByRole('region', { name: 'PBX modules' });
+        expect(figureOf(modules, 'Required modules found')).toBe('1 / 1');
+        expect(within(modules).getByText('Saved-selection probe')).toBeInTheDocument();
         expect(screen.getByRole('alert')).toHaveTextContent(
             'Running WebSocket prerequisites failed'
         );
@@ -539,11 +543,13 @@ describe('TransportPage audio profile guidance', () => {
         render(<TransportPage/>);
         const cards = await screen.findByLabelText('Transport status');
         const diagnostics = screen.getByRole('status', {name: 'WebSocket transport diagnostics'});
-        expect(within(cards).getByText(/Saved: WebSocket/)).toBeInTheDocument();
+        expect(figureOf(within(cards).getByRole('region', { name: 'Transport' }), 'Saved')).toBe('WebSocket');
         for (const duplicate of ['Saved:', 'Running:', 'Saved output pacing:', 'Running output pacing:', 'Asterisk version gate', 'Saved-selection PBX probe', 'Saved secret configuration', 'chan_websocket']) {
             expect(diagnostics).not.toHaveTextContent(duplicate);
         }
-        expect(screen.getByText('Qualification boundary')).toBeInTheDocument();
+        expect(screen.getByText('Qualification boundary.')).toBeInTheDocument();
+        expect(screen.getByText('Qualification details')).toBeInTheDocument();
+        expect(screen.getByText(/Profile policy can select/)).toBeInTheDocument();
         expect(diagnostics).toHaveTextContent('The value is never returned or stored in YAML.');
     });
 

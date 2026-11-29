@@ -6,7 +6,7 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import {PageHeader} from '../../components/ui/PageHeader';
 import {SaveBar} from '../../components/ui/SaveBar';
 import {useYamlSettings} from '../../hooks/useYamlSettings';
-import { AlertCircle, RefreshCw, Loader2, Copy } from 'lucide-react';
+import { AlertCircle, Copy } from 'lucide-react';
 import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
@@ -14,7 +14,7 @@ import { FormInput, FormSelect, FormSwitch } from '../../components/ui/FormCompo
 import { useRestartRequired } from '../../hooks/useRestartRequired';
 
 import { SectionChips } from '../../components/shell/SectionChips';
-import HelpTooltip from '../../components/ui/HelpTooltip';
+import { Button } from '../../components/ui/Button';
 import { TransportStatusCards, type TransportStatus } from './TransportStatus';
 
 const normalizeAriPingSeconds = (rawValue: string): number => {
@@ -429,7 +429,7 @@ const TransportPage = () => {
         runningPacing !== undefined &&
         savedPacing !== runningPacing;
 
-    const bannerMessage = `Saved transport settings differ from the running engine (${transportStatus?.differences.map(item => `${item.field} ${item.running ?? 'unknown'} → ${item.saved ?? 'unknown'}`).join('; ')}). The change applies after an AI Engine restart, which also loads the saved .env.`;
+    const bannerDetail = `(${transportStatus?.differences.map(item => `${item.field} ${item.running ?? 'unknown'} → ${item.saved ?? 'unknown'}`).join('; ')}). The change applies after an AI Engine restart, which also loads the saved .env.`;
     const buttonLabel = 'Restart AI Engine';
     const sections = [{ id: 'transport-asterisk', label: 'Asterisk & transport' },
         ...(transportType === 'websocket' ? [
@@ -443,61 +443,54 @@ const TransportPage = () => {
         <div className="space-y-6">
 
 
-            <PageHeader title="Audio Transport" description={`${transportLabel(transportStatus?.saved.transport)} · ${transportStatus?.saved_matches_running === true ? 'Saved = running' : transportStatus?.saved_matches_running === false ? 'Saved ≠ running' : 'Running state unknown'} · listener ${transportStatus?.running?.listener_bound === true ? 'bound' : transportStatus?.running?.listener_bound === false ? 'not bound' : 'unknown'} · Asterisk ${transportStatus?.asterisk.version || 'unknown'} · version gate ${transportStatus?.asterisk.media_ws_gate || 'unknown'} · Changes need an AI Engine restart`} actions={
+            <PageHeader title="Audio transport" readiness={{
+                label: transportStatus ? transportLabel(transportStatus.saved.transport) : 'Transport status unavailable',
+                ready: transportStatus?.saved_matches_running ?? undefined,
+                facts: [
+                    `${transportStatus?.saved_matches_running === true ? 'Saved = running' : transportStatus?.saved_matches_running === false ? 'Saved ≠ running' : 'Running state unknown'} · listener ${transportStatus?.running?.listener_bound === true ? 'bound' : transportStatus?.running?.listener_bound === false ? 'not bound' : 'unknown'}`,
+                    `Asterisk ${transportStatus?.asterisk.version || 'unknown'} · version gate ${transportStatus?.asterisk.media_ws_gate || 'unknown'}`,
+                    'Changes need an AI Engine restart',
+                ] }} actions={
                 <><span className="text-xs text-muted-foreground">Applies to new calls</span><SaveBar dirty={form.dirty} saving={form.saving} disabled={!validateConfig(config)} error={form.error}
                     lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/></>
             }/>
 
             <TransportStatusCards status={transportStatus}/>
+            {transportType === 'websocket' && <details className="rounded-lg border border-dashed border-border px-4 py-2.5 text-sm text-muted-foreground">
+                <summary className="cursor-pointer list-none">
+                    <span className="font-medium text-foreground">Qualification boundary.</span>{' '}
+                    Live evidence covers one development OpenAI Realtime flow with μ-law at 8 kHz only. Other providers and the
+                    A-law, slin and slin16 paths remain unqualified; a version or module check is not call certification.{' '}
+                    <span className="text-brand-text underline">Qualification details</span>
+                </summary>
+                <p className="mt-2">
+                    Profile policy can select <code>ulaw</code>, <code>alaw</code>,{' '}
+                    <code>slin</code> (8 kHz), or <code>slin16</code> (16 kHz).
+                    Built-in telephony μ-law profiles select <code>ulaw</code>;
+                    linear 8 kHz profiles select <code>slin</code>; the wideband PCM
+                    profile selects <code>slin16</code>.
+                </p>
+            </details>}
             {transportStatus?.saved_matches_running === false && (
-                <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-center">
-                        <AlertCircle className="w-5 h-5 mr-2 shrink-0" />
-                        <span>
-                            {bannerMessage}<HelpTooltip content="Saved settings are not in use yet. Restarting the AI Engine applies them."/>
-                            {applyProgress && (
-                                <span className="block text-xs opacity-80 mt-1">
-                                    {applyProgress}
-                                </span>
-                            )}
-                        </span>
-                    </div>
-                    <button
-                        onClick={() => handleApplyAIEngine(false)}
-                        disabled={restartingEngine}
-                        className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-orange-500 text-white hover:bg-orange-600 font-medium disabled:opacity-50"
-                    >
-                        {restartingEngine ? (
-                            <Loader2 className="w-3 h-3 mr-1.5 animate-spin" />
-                        ) : (
-                            <RefreshCw className="w-3 h-3 mr-1.5" />
+                <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-brand-text/60 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between">
+                    <span>
+                        <span className="font-medium text-brand-text">Saved transport settings differ from the running engine</span>{' '}
+                        {bannerDetail}
+                        {applyProgress && (
+                            <span className="block text-xs opacity-80 mt-1">
+                                {applyProgress}
+                            </span>
                         )}
+                    </span>
+                    <Button size="sm" onClick={() => handleApplyAIEngine(false)} loading={restartingEngine} disabled={restartingEngine} className="whitespace-nowrap">
                         {restartingEngine ? 'Applying...' : buttonLabel}
-                    </button>
+                    </Button>
                 </div>
             )}
-            {transportType === 'websocket' && (                            <div className="rounded-lg border border-amber-300/40 bg-amber-500/5 p-4 text-sm">
-                                <p className="font-medium">Qualification boundary</p>
-                                <p className="mt-1 text-muted-foreground">
-                                    Live evidence currently covers one development OpenAI Realtime
-                                    flow with <code>ulaw</code> at 8 kHz only. Other providers and
-                                    the <code>alaw</code>, <code>slin</code>, and{' '}
-                                    <code>slin16</code> paths remain unqualified; a version or
-                                    module check is not call certification.
-                                </p>
-                                <p className="mt-2 text-muted-foreground">
-                                    Profile policy can select <code>ulaw</code>, <code>alaw</code>,{' '}
-                                    <code>slin</code> (8 kHz), or <code>slin16</code> (16 kHz).
-                                    Built-in telephony μ-law profiles select <code>ulaw</code>;
-                                    linear 8 kHz profiles select <code>slin</code>; the wideband PCM
-                                    profile selects <code>slin16</code>.
-                                </p>
-                            </div>
-)}
             <SectionChips sections={sections}/>
             <div id="transport-asterisk"/>
             <ConfigSection
-                title="Asterisk Configuration"
+                title="Asterisk configuration"
                 description="Core Asterisk integration settings."
             >
                 <ConfigCard>
@@ -546,7 +539,7 @@ const TransportPage = () => {
                 </ConfigCard>
             </ConfigSection>
 
-            <ConfigSection title="Transport Type" description="Select the audio transport method.">
+            <ConfigSection title="Transport type" description="Select the audio transport method.">
                 <ConfigCard>
                     <FormSelect
                         label="Transport Method"
@@ -565,7 +558,7 @@ const TransportPage = () => {
 
             {transportType === 'audiosocket' && (
                 <div id="transport-audiosocket"><ConfigSection
-                    title="AudioSocket Settings"
+                    title="AudioSocket settings"
                     description="Configuration for the AudioSocket server."
                 >
                     <ConfigCard>
@@ -573,7 +566,7 @@ const TransportPage = () => {
                             <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
                                 Network Configuration
                             </h4>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="Bind Host"
                                     value={audiosocketConfig.host || '127.0.0.1'}
@@ -627,7 +620,7 @@ const TransportPage = () => {
 
             {transportType === 'externalmedia' && (
                 <div id="transport-externalmedia"><ConfigSection
-                    title="External Media (RTP) Settings"
+                    title="External Media (RTP) settings"
                     description="Configuration for RTP-based audio transport."
                 >
                     <ConfigCard>
@@ -649,7 +642,7 @@ const TransportPage = () => {
                             <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
                                 Network Configuration
                             </h4>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="RTP Bind Host"
                                     value={externalMediaConfig.rtp_host || '127.0.0.1'}
@@ -735,7 +728,7 @@ const TransportPage = () => {
                             <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
                                 Asterisk-side Configuration
                             </h4>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormSelect
                                     label="Codec"
                                     value={externalMediaConfig.codec || 'ulaw'}
@@ -779,7 +772,7 @@ const TransportPage = () => {
                             <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
                                 Engine-side Configuration
                             </h4>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormSelect
                                     label="Internal Format"
                                     value={externalMediaConfig.format || 'slin16'}
@@ -857,7 +850,7 @@ const TransportPage = () => {
 
             {transportType === 'websocket' && (
                 <div id="transport-websocket"><ConfigSection
-                    title="Asterisk Media WebSocket Settings"
+                    title="Asterisk media WebSocket settings"
                     description="Asterisk opens one authenticated outbound media WebSocket to the AI Engine for each call."
                 >
                     <ConfigCard>
@@ -901,7 +894,7 @@ const TransportPage = () => {
                                 )}
 
 
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="Connection Name"
                                     value={websocketMediaConfig.connection_name ?? 'aava_media'}
@@ -999,7 +992,7 @@ const TransportPage = () => {
                                 <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
                                     Protocol and limits
                                 </h4>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                     <FormSelect
                                         label="Fallback Wire Format"
                                         value={websocketMediaConfig.fallback_format || 'ulaw'}
@@ -1167,7 +1160,7 @@ const TransportPage = () => {
                                 <h4 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
                                     Authentication and TLS
                                 </h4>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                     <FormInput
                                         label="WebSocket Username"
                                         value={websocketAuth.username ?? 'aava_media'}
@@ -1229,7 +1222,7 @@ const TransportPage = () => {
                                     tooltip="Encrypt media WebSocket connections using the configured certificate and key."
                                     />
                                     {websocketTLS.enabled && (
-                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-5">
+                                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 mt-5">
                                             <FormInput
                                                 label="TLS Certificate File"
                                                 value={websocketTLS.cert_file || ''}
