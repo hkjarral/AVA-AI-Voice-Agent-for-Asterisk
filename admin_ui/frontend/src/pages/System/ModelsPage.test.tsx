@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import ModelsPage from './ModelsPage';
+import { clearActivity, getActivity } from '../../components/ui/notify';
 import type { LiveStatusSnapshot } from '../../hooks/useLiveStatus';
 
 vi.mock('axios');
@@ -280,6 +281,23 @@ describe('ModelsPage Local AI status', () => {
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/local-ai/switch', expect.objectContaining({ model_path: path })));
         const envWrites = vi.mocked(axios.post).mock.calls.filter(([url]) => url === '/api/config/env');
         expect(envWrites.map(([, body]) => body)).toEqual(protectedFormat ? [] : [{ LOCAL_LLM_CHAT_FORMAT: 'chatml' }]);
+    });
+
+    it('reports a failed apply as a recorded error toast instead of a page-level banner', async () => {
+        clearActivity();
+        const component = { ...localAIComponent, state: 'ready', details: { ...localAIComponent.details, config: { runtime_mode: 'full' } } };
+        liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: component } };
+        const path = '/app/models/llm/apply-failure.gguf';
+        mockModelsPageApis('connected', {}, { ...installedModelsPayload, llm: [...installedModelsPayload.llm, { name: 'Apply failure model', path }] });
+        vi.mocked(axios.post).mockRejectedValue({ message: 'fixture offline' });
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        const option = await screen.findByRole('option', { name: 'Apply failure model' });
+        fireEvent.change(option.closest('select')!, { target: { value: path } });
+        fireEvent.click(screen.getByRole('button', { name: /Apply Changes/i }));
+        const message = await screen.findByText(/^Failed to apply changes/);
+        expect(message.closest('[role="alert"]')).toHaveAttribute('aria-live', 'assertive');
+        expect(getActivity().entries[0]).toMatchObject({ kind: 'error' });
+        expect(getActivity().entries[0].message).toMatch(/^Failed to apply changes/);
     });
 
     it.each(['recovered','failed','unavailable'])('shows safe model-switch recovery guidance for %s without offering the failed forward operation', async recovery_status => {

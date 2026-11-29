@@ -3,7 +3,7 @@ import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { envStrings, isSecretMarker } from '../../utils/envValue';
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useAsyncScope } from '../../hooks/useAsyncScope';
-import { RefreshCw, CheckCircle2, XCircle, AlertTriangle, Play } from 'lucide-react';
+import { RefreshCw, CheckCircle2, AlertTriangle, Play } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -18,12 +18,7 @@ import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStat
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
-
-interface Toast {
-    id: number;
-    message: string;
-    type: 'success' | 'error' | 'warning';
-}
+import { notify } from '../../components/ui/notify';
 
 interface DownloadProgress {
     bytes_downloaded: number;
@@ -146,7 +141,6 @@ const ModelsPage = () => {
     const [downloadingModel, setDownloadingModel] = useState<string | null>(null);
     const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
     const [deletingModel, setDeletingModel] = useState<string | null>(null);
-    const [toasts, setToasts] = useState<Toast[]>([]);
 
     // Active models state (from Local AI Server)
     const [activeModels, setActiveModels] = useState<ActiveModels | null>(null);
@@ -257,14 +251,11 @@ const ModelsPage = () => {
         return true;
     }, [hydrateLocalAIStatus]);
 
-    const showToast = useCallback((message: string, type: 'success' | 'error' | 'warning') => {
+    // Shared toast and bell: errors and long-running results (downloads, rebuilds, model switches) are recorded.
+    const showToast = useCallback((message: string, type: 'success' | 'error' | 'warning', record = type === 'error') => {
         if (!isMounted()) return;
-        const id = Date.now();
-        setToasts(prev => [...prev, { id, message, type }]);
-        later(() => {
-            setToasts(prev => prev.filter(t => t.id !== id));
-        }, 4000);
-    }, [isMounted, later]);
+        notify(type === 'warning' ? 'info' : type, message, { record });
+    }, [isMounted]);
 
     const fetchModels = useCallback(async () => {
         const request = beginRead('catalog');
@@ -457,7 +448,7 @@ const ModelsPage = () => {
                     setDownloadingModel(null);
                     setDownloadProgress(null);
                     if (res.data.error) showToast(`Download failed: ${res.data.error}`, 'error');
-                    else if (res.data.completed) { showToast(`${label} downloaded successfully!`, 'success'); void fetchModels(); }
+                    else if (res.data.completed) { showToast(`${label} downloaded successfully!`, 'success', true); void fetchModels(); }
                 } else downloadTimer.current = later(poll, 1000);
             } catch {
                 if (request.isCurrent() && isCurrent()) downloadTimer.current = later(poll, 2000);
@@ -793,7 +784,7 @@ const ModelsPage = () => {
                     throw new Error(rebuildRes.data?.message || 'Local AI rebuild failed.');
                 }
                 updateApplyProgress('restarting', 72, 'Rebuild complete. Restarting Local AI service...', rebuildRes.data?.message || 'Rebuild completed');
-                showToast(rebuildRes.data?.message || 'Local AI rebuild completed.', 'success');
+                showToast(rebuildRes.data?.message || 'Local AI rebuild completed.', 'success', true);
 
                 if (requiresRebuild.fasterWhisper) delete remainingChanges.stt;
                 if (requiresRebuild.meloTts || requiresRebuild.silero) delete remainingChanges.tts;
@@ -874,7 +865,7 @@ const ModelsPage = () => {
                 await handleModelSwitch(type as 'stt' | 'tts', backend, pathParts.join(':'), forceIncompatibleApply, Object.keys(extra).length > 0 ? extra : undefined);
             }
 
-            showToast(requiresAnyRebuild ? 'Compatibility override applied. Local AI has been rebuilt/restarted.' : 'Model switch requested. Server will restart.', 'success');
+            showToast(requiresAnyRebuild ? 'Compatibility override applied. Local AI has been rebuilt/restarted.' : 'Model switch requested. Server will restart.', 'success', true);
             setPendingChanges({});
             setPendingSttExtra({});
             setPendingLlmConfig({});
@@ -1037,30 +1028,6 @@ const ModelsPage = () => {
     return (
         <>
             <div className="space-y-6">
-                {/* Toast notifications */}
-                <div className="fixed top-4 right-4 z-50 space-y-2">
-                    {toasts.map(toast => (
-                        <div
-                            key={toast.id}
-                            className={`px-4 py-3 rounded-lg shadow-lg flex items-center gap-2 ${toast.type === 'success'
-                                ? 'bg-green-600 text-white'
-                                : toast.type === 'warning'
-                                    ? 'bg-yellow-600 text-white'
-                                    : 'bg-red-600 text-white'
-                                }`}
-                        >
-                            {toast.type === 'success' ? (
-                                <CheckCircle2 className="w-4 h-4" />
-                            ) : toast.type === 'warning' ? (
-                                <AlertTriangle className="w-4 h-4" />
-                            ) : (
-                                <XCircle className="w-4 h-4" />
-                            )}
-                            {toast.message}
-                        </div>
-                    ))}
-                </div>
-
                 <PageHeader
                     title="Models"
                     description="Local AI server"
