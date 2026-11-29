@@ -252,12 +252,17 @@ async def test_acknowledged_linked_reply_updates_only_its_own_operator_once(site
     receipt = reply['receipt']
     ack = {**payload,'kind':'delivered','receipt':receipt}
     assert bot_control.public()['exchange_count'] == 0
+    with site[0].transaction() as db:
+        db.execute("INSERT INTO bot_exchange_daily VALUES(?,?,5)", (source()['installation_binding'], '2000-01-01'))
     assert (await gateway.handle_message({**ack,'conversation_id':'other'})) == {'accepted':False}
     assert (await gateway.handle_message({**ack,'kind':'check_delivery'})) == {'accepted':True}
     assert (await gateway.handle_message(ack)) == {'accepted':True}
     assert (await gateway.handle_message(ack)) == {'accepted':False}
     assert bot_control.public()['exchange_count'] == 1
     assert bot_control.summary()['replies_delivered_today'] == 1
+    with site[0].transaction() as db:
+        # Delivery prunes days before the current UTC day.
+        assert db.execute("SELECT count(*) FROM bot_exchange_daily WHERE day<'2001-01-01'").fetchone()[0] == 0
 
 
 @pytest.mark.asyncio

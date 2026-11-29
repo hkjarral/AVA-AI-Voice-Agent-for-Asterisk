@@ -1647,6 +1647,7 @@ async def reset_pipeline_audio(pipeline_name: str):
     pipelines = merged.get("pipelines")
     if not isinstance(pipelines, dict) or pipeline_name not in pipelines:
         raise HTTPException(status_code=404, detail=f"Pipeline '{pipeline_name}' not found")
+    before_pipelines = deepcopy(pipelines)
     pipeline = pipelines.get(pipeline_name)
     removed: Dict[str, Dict[str, Any]] = {}
     if isinstance(pipeline, dict):
@@ -1682,6 +1683,8 @@ async def reset_pipeline_audio(pipeline_name: str):
         }
 
     result = await _persist_audio_reset(merged)
+    if isinstance(result, dict) and result.get("status") == "success":
+        await asyncio.to_thread(record_pipeline_edits, before_pipelines, merged)
     return {
         **result,
         "pipeline_name": pipeline_name,
@@ -1930,14 +1933,16 @@ def _save_editor_config(content, *, preserve_agent_text=False):
             content = yaml.safe_dump(restored, sort_keys=False, allow_unicode=True)
         result = persist_config_content(content)
         if isinstance(result, dict) and result.get("status") == "success":
-            _record_pipeline_edits(before_pipelines, content)
+            record_pipeline_edits(before_pipelines, content)
         return result
 
 
-def _record_pipeline_edits(before, content):
+def record_pipeline_edits(before, saved):
+    """Stamp pipeline edit times after a successful Admin write; ``saved`` is the saved document or its YAML."""
     from services import pipeline_edits
     try:
-        saved = yaml.safe_load(content)
+        if isinstance(saved, str):
+            saved = yaml.safe_load(saved)
         if isinstance(saved, dict):
             pipeline_edits.record(before, saved.get("pipelines"))
     except Exception:
