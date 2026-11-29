@@ -63,6 +63,26 @@ async def arm(engine, ctx):
     return result
 
 
+async def test_voicemail_rejects_lost_admission(monkeypatch):
+    _engine, session, _registry, ctx = await setup_call(monkeypatch)
+    store = AsyncMock(return_value=("conflict", {"id": "existing-owner"}))
+    monkeypatch.setattr(
+        "src.tools.telephony.voicemail.store_pending_deferred_transfer",
+        store,
+    )
+
+    result = await VoicemailTool().execute({}, ctx)
+
+    assert result == {
+        "status": "failed",
+        "message": "The call is no longer available for voicemail.",
+    }
+    store.assert_awaited_once()
+    assert store.call_args.args[0] is ctx
+    assert store.call_args.kwargs["session"] is session
+    assert session.pending_deferred_transfer is None
+
+
 def completed_state(engine, session, action, reason="reply_completed"):
     state = Announcement(action["id"], action["handoff"])
     state.seal(reason)
