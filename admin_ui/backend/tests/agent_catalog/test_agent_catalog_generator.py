@@ -129,3 +129,14 @@ def test_runtime_index_refuses_a_stale_catalog(monkeypatch, tmp_path):
     finally:
         monkeypatch.undo()
         catalog.index.cache_clear()
+
+
+def test_generation_fails_when_the_brief_page_nears_its_limit(monkeypatch):
+    from assistant.tools import catalog as catalog_tools
+    import dataclasses
+    long = dataclasses.replace(_resource(GOOD), summary="A summary long enough to be cut in the brief page, well "
+                                                        "past seventy-two characters.")
+    assert _errors(monkeypatch, long) == []
+    monkeypatch.setattr(catalog_tools, "_BRIEF_BYTES", 100)
+    errors = _errors(monkeypatch, long)
+    assert any("brief page" in e and "80 %" in e and "fixture.read" in e for e in errors), errors

@@ -7,6 +7,7 @@ import catalog
 from assistant.dispatcher import ToolError, _size, call_tool, call_tool_envelope
 from assistant.registry import AGENT_TOOLS, tool_schemas
 from assistant.testing import FakePrincipal
+from assistant.tools import catalog as catalog_tools
 from conftest import ADMIN, VIEWER
 
 
@@ -26,10 +27,20 @@ async def test_discover_without_arguments_lists_every_resource_in_one_small_page
     first = await call_tool(ADMIN, "discover", {})
     assert first == await call_tool(ADMIN, "discover", {})
     assert len(first["resources"]) == 30 and first["total"] == 30 and first["truncated"] is False
-    assert all(set(row) == {"resource", "topic", "summary"} for row in first["resources"])
+    # The topic is the name's prefix, so a brief row is the name and a summary of at most 72 characters.
+    assert all(set(row) == {"resource", "summary"} for row in first["resources"])
+    assert all(len(row["summary"]) <= 72 for row in first["resources"])
+    assert any(row["summary"].endswith("…") for row in first["resources"])
     names = [row["resource"] for row in first["resources"]]
     assert names == sorted(names)
-    assert _size(first) <= 4096
+    # Its own 6 KB limit, with the generator holding it under 80 %.
+    assert _size(first) <= 0.8 * catalog_tools._BRIEF_BYTES and catalog_tools._BRIEF_BYTES == 6 * 1024
+
+
+def test_brief_summaries_are_cut_only_in_the_brief_page():
+    assert catalog_tools.brief_summary("x" * 72) == "x" * 72
+    assert catalog_tools.brief_summary("word " * 20) == ("word " * 20)[:71].rstrip() + "…"
+    assert len(catalog_tools.brief_summary("y" * 200)) == 72
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,8 @@ from assistant.registry import tool
 
 _MAX_ROWS = 25
 _PAGE_BYTES = 4 * 1024  # One discover page, well under the size at which the agent stores a result away.
+_BRIEF_BYTES = 6 * 1024  # The page without arguments; generate_catalog.py keeps it under 80 % of this.
+BRIEF_SUMMARY_CHARS = 72
 _DATA_BYTES = 60 * 1024  # Headroom under the dispatcher's 64 KiB cap for redaction and the envelope.
 
 
@@ -39,8 +41,7 @@ class Row(BaseModel):
 
 
 class Brief(BaseModel):
-    resource: str
-    topic: str
+    resource: str  # topic.name: the topic is the prefix
     summary: str
 
 
@@ -59,6 +60,21 @@ def _params(schema):
     return schema
 
 
+def brief_summary(text):
+    """A summary cut for the brief page only, with an ellipsis."""
+    if len(text) <= BRIEF_SUMMARY_CHARS:
+        return text
+    return text[:BRIEF_SUMMARY_CHARS - 1].rstrip() + "…"
+
+
+def brief_rows(index):
+    return [{"resource": name, "summary": brief_summary(row["summary"])} for name, row in index.items()]
+
+
+def brief_bytes(rows):
+    return _size({"resources": rows, "total": len(rows), "truncated": False})
+
+
 @tool("discover", capability="calls.read", args=DiscoverArgs, returns=DiscoverResult,
       summary="List reviewed AVA read resources. Call once without arguments to see every resource; then ava_read the "
               "one you need. A topic or words show each matching resource's params and, when unavailable, the access "
@@ -66,8 +82,8 @@ def _params(schema):
 async def discover(principal, args: DiscoverArgs):
     if args.topic is None and args.query is None:
         # Every resource in one page: names and summaries only.
-        rows = [{"resource": name, "topic": row["topic"], "summary": row["summary"]} for name, row in catalog.index().items()]
-        page = _fit_page(rows)
+        rows = brief_rows(catalog.index())
+        page = _fit_page(rows, _BRIEF_BYTES)
         return {"resources": page, "total": len(rows), "truncated": len(page) < len(rows)}
     words = args.query.casefold().split() if args.query else []
     rows = []
@@ -80,10 +96,10 @@ async def discover(principal, args: DiscoverArgs):
     return {"resources": page, "total": len(rows), "truncated": len(page) < len(rows)}
 
 
-def _fit_page(rows):
-    """The longest prefix of rows whose page stays within 4 KiB."""
+def _fit_page(rows, limit=_PAGE_BYTES):
+    """The longest prefix of rows whose page stays within the limit (4 KiB; 6 KiB for the brief page)."""
     page = list(rows)
-    while page and _size({"resources": page, "total": len(rows), "truncated": True}) > _PAGE_BYTES:
+    while page and _size({"resources": page, "total": len(rows), "truncated": True}) > limit:
         page = page[:-1]
     return page
 

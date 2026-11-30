@@ -6,7 +6,8 @@ Run with the Admin backend Python environment:
 
 Generation fails when a route is missing, an adapter policy is weaker than the
 route's effective policy, a response path is unclassified (or a classification is
-stale), or the shared secret or caller-identity classifiers disagree with a class.
+stale), the shared secret or caller-identity classifiers disagree with a class, or the
+discover page without arguments grows past 80 % of its limit.
 """
 import hashlib
 import json
@@ -124,6 +125,7 @@ def build(app):
             "params": adapter.params.model_json_schema(), "fields": dict(sorted(adapter.FIELDS.items())),
         })
         fingerprint.append([name, resource.route, _policy_text(rule), sorted(route_paths)])
+    errors += brief_errors(entries)
     digest = hashlib.sha256()
     digest.update((CATALOG / "manifest.yaml").read_bytes())
     for source in sorted((CATALOG / "adapters").glob("*.py")):
@@ -131,6 +133,19 @@ def build(app):
     digest.update(json.dumps(fingerprint, sort_keys=True).encode())
     document = {"version": digest.hexdigest(), "resources": entries}
     return errors, json.dumps(document, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def brief_errors(entries):
+    """The discover page without arguments must stay under 80 % of its limit; name the longest summaries."""
+    from assistant.tools import catalog as tools
+
+    rows = tools.brief_rows({e["name"]: e for e in entries})
+    size, limit = tools.brief_bytes(rows), tools._BRIEF_BYTES
+    if size <= 0.8 * limit:
+        return []
+    longest = sorted(entries, key=lambda e: -len(tools.brief_summary(e["summary"])))[:3]
+    names = ", ".join(f"{e['name']} ({len(tools.brief_summary(e['summary']))} chars)" for e in longest)
+    return [f"discover brief page is {size} of {limit} bytes, over 80 %; shorten the longest summaries: {names}"]
 
 
 def main(argv):
