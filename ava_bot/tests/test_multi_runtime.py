@@ -363,3 +363,95 @@ async def test_join_reply_is_sent_only_when_core_words_one_and_silence_sends_not
         assert [p["text"] for _, p in core.posts if "text" in p] == ["lunch?"]
     finally:
         await r.close()
+
+
+class Flaky(Core):
+    def __init__(self):
+        super().__init__()
+        self.channels = {"slack": SLACK}
+        self.failure = None
+
+    async def post(self, path, payload):
+        if payload.get("op") in {"group_joined", "group_left", "membership_sync"}:
+            if self.failure is not None:
+                raise self.failure
+            self.posts.append((path, payload))
+            return {"state": "active", "reply": None}
+        return await super().post(path, payload)
+
+
+async def membership_runtime(core):
+    b = Builder()
+    r = Runtime(core, make_channel=b.telegram, make_slack=b.slack, clock=lambda: 100)
+    await r.refresh()
+    await b.adapters["slack"].connect()
+    return r, b.adapters["slack"]
+
+
+def membership_ops(core):
+    return [
+        (p["op"], p.get("group_id"), p.get("groups"))
+        for _, p in core.posts
+        if p.get("op") in {"group_joined", "group_left", "membership_sync"}
+    ]
+
+
+async def test_failed_membership_op_is_retried_on_the_next_cycle_once():
+    from ava_bot.core_client import CoreUnavailable
+
+    core = Flaky()
+    r, s = await membership_runtime(core)
+    try:
+        core.failure = CoreUnavailable()
+        await s.on_group(False, "C1", None, None)
+        await r.refresh()
+        assert membership_ops(core) == [] and r.membership["slack"]
+        core.failure = None
+        await r.refresh()
+        await r.refresh()
+        assert membership_ops(core) == [("group_left", "C1", None)]
+        assert not r.membership["slack"]
+    finally:
+        await r.close()
+
+
+async def test_rejected_membership_op_is_dropped():
+    from ava_bot.core_client import CoreRejected
+
+    core = Flaky()
+    r, s = await membership_runtime(core)
+    try:
+        core.failure = CoreRejected()
+        await s.on_group(True, "C1", "ops", "U222")
+        assert not r.membership["slack"]
+        core.failure = None
+        await r.refresh()
+        assert membership_ops(core) == []
+    finally:
+        await r.close()
+
+
+async def test_queued_membership_keeps_the_latest_op_per_group_and_syncs():
+    from ava_bot.core_client import CoreUnavailable
+
+    core = Flaky()
+    r, s = await membership_runtime(core)
+    try:
+        core.failure = CoreUnavailable()
+        await s.on_group(True, "C1", "ops", "U222")
+        await s.on_group(True, "C2", "front", "U222")
+        await s.on_group(False, "C1", None, None)
+        await s.on_membership_sync(["C2", "G3"])
+        core.failure = None
+        await r.refresh()
+        assert membership_ops(core) == [
+            ("group_joined", "C2", None), ("group_left", "C1", None),
+            ("membership_sync", None, ["C2", "G3"]),
+        ]
+        sync = [p for _, p in core.posts if p.get("op") == "membership_sync"][0]
+        assert sync == {
+            "install_id": "9" * 32, "generation": 7, "channel": "slack", "api_version": 2,
+            "installation_binding": "b" * 32, "op": "membership_sync", "groups": ["C2", "G3"],
+        }
+    finally:
+        await r.close()

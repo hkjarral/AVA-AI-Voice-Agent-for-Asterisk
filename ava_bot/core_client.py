@@ -18,6 +18,10 @@ class StaleConfiguration(CoreUnavailable):
     pass
 
 
+class CoreRejected(CoreUnavailable):
+    """Core answered 4xx: resending the same request cannot succeed."""
+
+
 class CoreClient:
     def __init__(self, pairing, *, host=None, port=None):
         host = ipaddress.IPv4Address(host or os.getenv("AVA_CHAT_CORE_HOST", "172.31.248.1"))
@@ -58,6 +62,8 @@ class CoreClient:
             ) as response:
                 if response.status == 409:
                     raise StaleConfiguration()
+                if 400 <= response.status < 500:
+                    raise CoreRejected()
                 if response.status != 200:
                     raise CoreUnavailable()
                 data = bytearray()

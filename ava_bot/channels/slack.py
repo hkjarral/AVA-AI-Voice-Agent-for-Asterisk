@@ -73,13 +73,16 @@ REQUIRED_SCOPES = {
 
 
 class SlackPeer:
-    def __init__(self, installation, clients, clock, capabilities, on_verified, on_group=None):
+    def __init__(
+        self, installation, clients, clock, capabilities, on_verified, on_group=None, on_sync=None
+    ):
         # A pinned installation is checked as configured; otherwise both tokens must
         # derive one app on every connection before any event is accepted.
         self.pinned = installation
         self.install = installation
         self.on_verified = on_verified
         self.on_group = on_group
+        self.on_sync = on_sync
         self.group_posts = OrderedDict()
         self.clients = clients
         self.clock = clock
@@ -147,6 +150,33 @@ class SlackPeer:
                 await self.on_verified(self.install, self.proactive)
             self.bound = True
             self.capabilities(self.proactive)
+        groups = await self._memberships()
+        if groups is not None and self.on_sync is not None:
+            await self.on_sync(groups)
+
+    async def _memberships(self):
+        groups, cursor = [], None
+        try:
+            async with asyncio.timeout(10):
+                for _ in range(10):
+                    params = {"types": "public_channel,private_channel", "limit": 200}
+                    if cursor:
+                        params["cursor"] = cursor
+                    page = await self.web.users_conversations(**params)
+                    channels = page.get("channels")
+                    if page.get("ok") is not True or not isinstance(channels, list):
+                        return None
+                    groups += [
+                        c["id"] for c in channels if isinstance(c, dict) and _id(c.get("id"), "CG")
+                    ]
+                    meta = page.get("response_metadata")
+                    cursor = meta.get("next_cursor") if isinstance(meta, dict) else None
+                    if not cursor:
+                        return groups
+        except Exception:
+            # Without a complete list Core keeps its rows; join and leave events still apply.
+            return None
+        return None
 
     async def close(self):
         self.bound = False
@@ -504,7 +534,7 @@ class SlackChannel(ManagedChannel):
     name = "slack"
     capabilities = Capabilities(buttons=True, proactive=False, groups=True, edit_message=True)
 
-    on_group = None
+    on_group = on_membership_sync = None
 
     def __init__(
         self,
@@ -526,13 +556,19 @@ class SlackChannel(ManagedChannel):
             ):
                 raise ValueError("invalid_slack_credentials")
             clients = lambda: sdk_clients(app_token, bot_token)
-        peer = SlackPeer(installation, clients, clock, self._set_proactive, on_verified, self._group)
+        peer = SlackPeer(
+            installation, clients, clock, self._set_proactive, on_verified, self._group, self._sync
+        )
         super().__init__(peer, clock=clock, **kwargs)
 
     async def _group(self, joined, group_id, title, added_by):
         # Set by the owner once Core has bound this connection; reported as group_joined/group_left.
         if self.on_group is not None:
             await self.on_group(joined, group_id, title, added_by)
+
+    async def _sync(self, groups):
+        if self.on_membership_sync is not None:
+            await self.on_membership_sync(groups)
 
     def _set_proactive(self, enabled):
         self.capabilities = replace(self.capabilities, proactive=enabled)
