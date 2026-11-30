@@ -305,11 +305,13 @@ app.add_middleware(
 )
 
 from api import agent_audio_test, mcp_server, phone_boundary, phone_pairing
+from services.agent_boundary import AgentBoundary
 from services.chat_boundary import ChatBoundary
 agent_audio_test.register(app)
 app.add_middleware(mcp_server.MCPBoundary)
 app.add_middleware(phone_boundary.PhoneBoundary)
 app.add_middleware(ChatBoundary)
+app.add_middleware(AgentBoundary)
 
 
 def include_admin_router(router, **kwargs):

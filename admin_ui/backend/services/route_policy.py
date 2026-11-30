@@ -16,6 +16,7 @@ class Policy:
 CHAT_DECISION_PATH = "/internal/chat/proposal-decision"
 CHAT_APPROVAL = Policy("chat-approval", ("config.approve",))
 CHAT_SIGNED = Policy("service", ("chat",))
+AGENT_SIGNED = Policy("service", ("agent",))
 PUBLIC = Policy("public")
 AUTHENTICATED = Policy("authenticated")
 ADMIN = Policy("admin")
@@ -71,6 +72,9 @@ def permits(rule, principal, path):
         from services.chat_boundary import PATHS
         scoped = path == CHAT_DECISION_PATH if rule == CHAT_APPROVAL else path in PATHS and path != CHAT_DECISION_PATH
         return scoped and principal.kind == "service" and principal.id == "chat" and principal.on_behalf_of is None
+    if rule == AGENT_SIGNED:
+        from services.agent_boundary import PATHS as AGENT_PATHS
+        return path in AGENT_PATHS and principal.kind == "service" and principal.id == "agent" and principal.on_behalf_of is None
     if rule == MCP_TOKEN:
         return path == MCP_PATH and principal.kind == "token" and principal.has("mcp")
     if principal.kind == "service":

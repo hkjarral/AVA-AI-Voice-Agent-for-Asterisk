@@ -99,9 +99,14 @@ def _service(token, behalf):
 
 
 async def get_principal(request: Request) -> Principal | None:
-    from services.route_policy import CHAT_APPROVAL, CHAT_SIGNED, MCP_TOKEN, PUBLIC, request_policy
+    from services.route_policy import AGENT_SIGNED, CHAT_APPROVAL, CHAT_SIGNED, MCP_TOKEN, PUBLIC, request_policy
 
     rule = request_policy(request)
+    if rule == AGENT_SIGNED:
+        from services.agent_boundary import has_agent_identity
+        if not has_agent_identity(request.scope):
+            raise HTTPException(403, "Signed agent credential required")
+        return Principal("service", "agent", "agent", frozenset(), False)
     if rule in (CHAT_SIGNED, CHAT_APPROVAL):
         from services.chat_boundary import has_chat_identity
         if not has_chat_identity(request.scope):

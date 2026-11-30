@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PUBLIC_KEY = Path("/var/lib/ava-engine-trust/admin.pub")
 CHAT_PUBLIC_KEY = Path("/run/ava-chat-public/bot.pub")
+AGENT_PUBLIC_KEY = Path("/run/ava-agent-public/agent.pub")
 PHONE_PUBLIC_KEY = Path("/var/lib/ava-phone-trust/engine-phone.pub")
 _MOUNTINFO = Path("/proc/self/mountinfo")
 NANOSECOND = 1_000_000_000
@@ -31,7 +32,7 @@ MAX_BODY = 128 * 1024
 
 
 def _packaged(path):
-    return path in (PHONE_PUBLIC_KEY, CHAT_PUBLIC_KEY) or (path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()))
+    return path in (PHONE_PUBLIC_KEY, CHAT_PUBLIC_KEY, AGENT_PUBLIC_KEY) or (path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()))
 
 
 def has_trust_mount(directory, mode, mountinfo):
@@ -69,8 +70,10 @@ class Refused(Exception):
 
 
 class AdminRequestVerifier:
-    def __init__(self, path=PUBLIC_KEY, *, clock=None, capacity=4096):
+    def __init__(self, path=PUBLIC_KEY, *, clock=None, capacity=4096, window=WINDOW, nonce_ttl=WINDOW):
         self.path = path
+        self.window = window
+        self.nonce_ttl = nonce_ttl
         self._now_ns = time.time_ns if clock is None else lambda: round(clock() * NANOSECOND)
         self._started_ns = self._now_ns()
         self.capacity = capacity
@@ -109,7 +112,7 @@ class AdminRequestVerifier:
 
     def _check_fresh(self, timestamp_ns, nonce):
         now = self._now_ns()
-        if timestamp_ns < self._started_ns or abs(now - timestamp_ns) > WINDOW * NANOSECOND:
+        if timestamp_ns < self._started_ns or abs(now - timestamp_ns) > self.window * NANOSECOND:
             raise Refused()
         while self._expiries and self._expiries[0][0] < now:
             _, expired = heapq.heappop(self._expiries)
@@ -140,7 +143,7 @@ class AdminRequestVerifier:
                 raise Refused()
             self._check_fresh(stamp, nonce)
             self._seen.add(nonce)
-            heapq.heappush(self._expiries, (stamp + WINDOW * NANOSECOND, nonce))
+            heapq.heappush(self._expiries, (stamp + max(self.window, self.nonce_ttl) * NANOSECOND, nonce))
 
     async def read(self, request):
         peer = request.transport.get_extra_info("peername") if request.transport else None
