@@ -220,7 +220,7 @@ async def context(request: Request):
     turn, actor = resolved
     from assistant.character import CHARACTER
     from assistant.prompts import RULES, SAFETY
-    from services import agent_brief, business_profile, chat_intro, chat_links
+    from services import agent_brief, business_profile, chat_conversation, chat_intro, chat_links
     authority, offered = await asyncio.to_thread(_authority, actor, turn.room)
     budget = (await asyncio.to_thread(agent_routing.agent_config))["budget"]
     pending = await asyncio.to_thread(agent_store.read, """SELECT ref_id,kind FROM agent_action_refs
@@ -234,8 +234,13 @@ async def context(request: Request):
     await asyncio.to_thread(agent_turns.set_state, turn.turn_id, "running", from_states=("admitted",))
     carryover = await asyncio.to_thread(agent_turns.carryover, turn)
     zone, zone_name, _ = await asyncio.to_thread(business_profile.report_zone)
+    others = await asyncio.to_thread(agent_store.read, """SELECT 1 FROM agent_turns
+        WHERE investigation=? AND turn_id!=? LIMIT 1""", (turn.investigation, turn.turn_id))
+    # Optional (L4): a new investigation starts with the chat's last exchanges, never stored as events.
+    recent = [] if others else await asyncio.to_thread(chat_conversation.recent_exchanges, actor, turn.conversation)
     return {
         **({"carryover": carryover} if carryover else {}),
+        **({"recent": recent} if recent else {}),
         "rules": SAFETY + "\n\n" + RULES,
         "character": CHARACTER,
         "reply_language": await asyncio.to_thread(chat_links.reply_language, actor),

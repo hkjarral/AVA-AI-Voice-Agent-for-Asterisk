@@ -100,7 +100,7 @@ async def run_trial(scenario, model, index=0, *, workdir):
         while turns and number < MAX_TURNS:
             number += 1
             text, turn_id = turns.pop(0), f"t{number}"
-            core.turn_id = turn_id
+            core.turn_id, core.turn_text = turn_id, text
             t0 = time.perf_counter()
             await agent.accept_turn(TurnBody(turn_id=turn_id, investigation=investigation, conversation="eval",
                                              conversation_epoch=1, text=text))

@@ -155,7 +155,8 @@ def _capability_list(principal):
 async def _welcome(principal):
     greeting = await asyncio.to_thread(business_profile.current_greeting, principal.channel)
     capabilities = await asyncio.to_thread(_capability_list, principal)
-    return f"{greeting}\n{capabilities}\n{chat_conversation.MEMORY_NOTICE}"
+    notice = chat_conversation.memory_notice(agent=await asyncio.to_thread(agent_routing.available, principal))
+    return f"{greeting}\n{capabilities}\n{notice}"
 
 
 def _addressed(body):

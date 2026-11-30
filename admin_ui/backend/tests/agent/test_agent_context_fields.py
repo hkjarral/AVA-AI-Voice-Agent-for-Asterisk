@@ -14,3 +14,26 @@ def test_context_states_now_in_the_business_zone(agent, monkeypatch):
     now = datetime.fromisoformat(data["now"])
     assert data["time_zone"] == "America/New_York" and now.utcoffset() in (timedelta(hours=-5), timedelta(hours=-4))
     assert abs(now - datetime.now(timezone.utc)) < timedelta(seconds=30)
+
+
+def _exchange(person, epoch, number):
+    from services import chat_memory
+    assert chat_memory.append(person, "desk", epoch, f"Question {number}?", f"Answer {number}.")
+
+
+def test_recent_exchanges_come_only_on_the_first_turn_of_an_investigation(agent):
+    from services import agent_turns
+    post, turn, person, _ = agent
+    for number in range(1, 9):
+        _exchange(person, turn.conversation, number)
+    recent = post("context", env(turn)).json()["recent"]
+    assert len(recent) == 12 and recent[0] == {"role": "user", "text": "Question 3?"}
+    assert recent[-1] == {"role": "assistant", "text": "Answer 8."}
+    post("reply", env(turn, seq=2, reply_seq=1, kind="final", text="Answer 9."))
+    later = agent_turns.admit_turn(person, turn.conversation, "r2").turn
+    assert later.investigation == turn.investigation and "recent" not in post("context", env(later)).json()
+
+
+def test_no_recent_block_for_a_new_chat(agent):
+    post, turn, _, _ = agent
+    assert "recent" not in post("context", env(turn)).json()

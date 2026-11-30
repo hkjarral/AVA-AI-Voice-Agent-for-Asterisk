@@ -13,14 +13,26 @@ from services.viewer_projection import call_reference
 from src.core.call_history import ordinary_call_predicate
 
 
-MEMORY_NOTICE = (
-    "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
+_CORE_KEEPS = "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
+# When the assistant service answers this chat, its own log is what applies first.
+_AGENT_KEEPS = (
+    "AVA keeps a working log of each topic for 30 days (details of tool results for 7 days) in the assistant service "
+    "on this server; caller details are never kept there. Core keeps the last 10 exchanges for 24 hours for replies it "
+    "answers itself. "
+)
+_NOTES = (
     "Core stores personal notes until you delete them or unlink your last chat. For model-assisted answers, AVA sends relevant history "
     "to the configured model and includes your saved notes in direct chats. "
     "1. Send “list notes” in your direct chat to see saved notes. "
     "2. Send “forget note” and its number to delete one. "
     "3. Send “forget this conversation” to clear recent messages."
 )
+MEMORY_NOTICE = _CORE_KEEPS + _NOTES
+
+
+def memory_notice(agent=False):
+    """What AVA keeps: the assistant service's variant when this chat is answered there."""
+    return (_AGENT_KEEPS if agent else _CORE_KEEPS) + _NOTES
 # Every command that reads or writes this person's saved text bypasses both Activity
 # text capture and short-term history, including refusal and missing-argument cases.
 _LIST = re.compile(r"/?list\s+notes(?:\s+(\d{1,8}))?[.!?]?", re.I)
@@ -102,6 +114,38 @@ def manage(principal, room, message, command):
             lines.append(f"For the next page, send “list notes {value + 1}”.")
         return "\n".join(lines)
     return "Send “list notes” to see your notes or “forget note” followed by its number to delete one."
+
+
+RECENT_EXCHANGES = 6
+RECENT_CHARS = 600
+
+
+def recent_exchanges(actor, epoch, limit=RECENT_EXCHANGES):
+    """This chat's last exchanges for a new agent investigation, oldest first, redacted for the person.
+
+    Read only. Feed cards are left out; a call an exchange referred to is named by its public id.
+    """
+    from assistant.redaction import redact_for
+
+    store = chat_links._store()
+    with store.transaction() as db:
+        if not chat_authority.current_in(db, store, actor):
+            return []
+        rows = db.execute("""SELECT question,reply,refs FROM chat_memory_turns WHERE epoch=? AND from_feed=0
+            ORDER BY id DESC LIMIT ?""", (epoch, limit)).fetchall()
+    rows = [r for r in reversed(rows) if not (chat_memory._private_identifier_or_credential(r["question"])
+                                              or chat_memory._private_identifier_or_credential(r["reply"]))]
+    refs = [json.loads(r["refs"]) for r in rows]
+    ids = call_ids(actor, [ref for group in refs for ref in group]) if any(refs) else {}
+    recent = []
+    for row, group in zip(rows, refs):
+        calls = [ids[ref["kind"], ref["id"]] for ref in group if (ref["kind"], ref["id"]) in ids]
+        reply = row["reply"] + (f" (calls: {', '.join(calls)})" if calls else "")
+        for role, text in (("user", row["question"]), ("assistant", reply)):
+            text = redact_for(actor, text.strip())[:RECENT_CHARS]
+            if text:
+                recent.append({"role": role, "text": text})
+    return recent
 
 
 def call_ids(actor, refs):

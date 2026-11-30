@@ -9,7 +9,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from services import business_profile, chat_call_feed
 from services.admin_state import AdminStateError
-from services.chat_conversation import MEMORY_NOTICE
+from services.chat_conversation import memory_notice
 
 _FEED_LINES = {
     "every_call": "I’ll send you a short note when a call ends.",
@@ -65,21 +65,25 @@ def today_line(total, outcomes):
     return text + "."
 
 
-def feed_line(level, channel):
+def feed_line(level, channel, agent=False):
     hint = f"Say {feed_command(channel)} to change that, or privacy to see what I keep."
-    return f"{_FEED_LINES[level]} {hint}" if level in _FEED_LINES else "I keep this conversation for a day; say privacy for details."
+    keeps = "I keep a working log of each topic for 30 days" if agent else "I keep this conversation for a day"
+    return f"{_FEED_LINES[level]} {hint}" if level in _FEED_LINES else f"{keeps}; say privacy for details."
 
 
 def privacy(principal):
-    """The disclosed privacy command: what AVA keeps, and how to change what it sends."""
-    return f"{MEMORY_NOTICE}\nSay {feed_command(principal.channel)} to change what I send."
+    """The disclosed privacy command: what AVA keeps on this chat's path, and how to change what it sends."""
+    from services import agent_routing
+
+    notice = memory_notice(agent=agent_routing.available(principal))
+    return f"{notice}\nSay {feed_command(principal.channel)} to change what I send."
 
 
-def compose(profile, person, channel, today, level):
+def compose(profile, person, channel, today, level, agent=False):
     lines = [business_profile.welcome_greeting(profile, person, channel)]
     if today:
         lines.append(today)
-    lines += [feed_line(level, channel), CLOSING]
+    lines += [feed_line(level, channel, agent), CLOSING]
     return "\n".join(lines)
 
 
@@ -115,8 +119,10 @@ async def intro(principal):
     profile = await asyncio.to_thread(business_profile.for_assistant)
     settings = await asyncio.to_thread(chat_call_feed.settings, principal)
     today = await _today(principal)
+    from services import agent_routing
+    agent = await asyncio.to_thread(agent_routing.available, principal)
     return compose(profile, principal.on_behalf_of.name, principal.channel, today,
-                   settings.level if settings else None)
+                   settings.level if settings else None, agent)
 
 
 async def preview(principal):
@@ -125,4 +131,6 @@ async def preview(principal):
     # A new link starts on every call for administrators; other accounts start without a feed.
     level = "every_call" if principal.is_admin and principal.has("calls.read") else None
     today = await _today(principal)
-    return compose(profile, principal.name, None, today, level)
+    from services.assistant_models import agent_enabled
+    # With the agent switch on, the preview shows what the assistant service keeps.
+    return compose(profile, principal.name, None, today, level, await asyncio.to_thread(agent_enabled))

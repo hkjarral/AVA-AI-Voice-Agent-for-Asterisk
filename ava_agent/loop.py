@@ -343,7 +343,8 @@ class Runner:
                                           if e["turn_id"] == last["turn_id"] and e["kind"] == "tool_call"))
                 if await self._subject_is_new(work, summary, last["payload"].get("text", ""), used,
                                               user["payload"].get("text", "")):
-                    await self._switch(work, "new_subject", user=user["payload"])
+                    if await self._switch(work, "new_subject", user=user["payload"]):
+                        await self._refresh(work)
         await self._rounds(work, verify=False)
 
     async def _subject_is_new(self, work, summary, previous, used, text):
@@ -385,6 +386,12 @@ class Runner:
         if user is not None:
             await self._event(work, "user", user)
         return True
+
+    async def _refresh(self, work):
+        """Read the context again for the new investigation (its `recent` block); the turn's budget stays."""
+        context = await self.core.context(work.env)
+        if not context.get("error"):
+            work.context = context
 
     async def _view(self, work):
         events = await self.store.events(work.investigation)

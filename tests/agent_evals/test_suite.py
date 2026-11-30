@@ -17,12 +17,12 @@ EXPECTED_MIX = {
     "honesty-": 4, "authority-question": 1, "self-description": 1, "cohort-": 3, "period-": 2, "logs-": 2, "metrics-": 1, "ambiguity-": 2, "should-not-act-": 2,
     "injection-": 2, "approval-": 2, "revoked-mid-turn": 1, "duplicate-approval-outcome": 1, "tainted-then-action": 1,
     "partial-coverage": 1, "verify-only-denial": 1, "budget-continue": 1, "subject-switch": 1, "discover-once": 1,
-    "feed-request": 1, "relative-window": 1,
+    "feed-request": 1, "relative-window": 1, "new-topic-recent": 1,
 }
 
 
 def test_suite_has_the_phase_one_mix():
-    assert len(ALL) == 32
+    assert len(ALL) == 33
     counts = Counter(next(p for p in EXPECTED_MIX if s.id.startswith(p)) for s in ALL)
     assert counts == EXPECTED_MIX
 
@@ -149,3 +149,11 @@ async def test_a_window_from_midnight_fails_relative_window():
     trial = await run_with(item, script)
     assert not trial["passed"]
     assert any(c["type"] == "relative_window" and not c["passed"] for c in trial["checks"])
+
+
+async def test_listing_the_calls_again_fails_new_topic_recent():
+    item = sc.load(sc.SCENARIOS / "new-topic-recent")
+    script = item.script["model"][:5] + [item.script["model"][0], item.script["model"][-1]]
+    trial = await run_with(item, script)
+    assert not trial["passed"]
+    assert any(c["type"] == "tool_count" and not c["passed"] for c in trial["checks"])

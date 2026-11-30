@@ -78,7 +78,10 @@ class ReplayCore:
         self.cards = {}
         self.executed = []
         self.turn_id = None
+        self.turn_text = ""
         self.switches = 0
+        self.exchanges = []  # Core's chat memory: {role, text}, oldest first
+        self.investigation_turns = {}
         init_state(self.state_db)
 
     # -- helpers ---------------------------------------------------------------------
@@ -114,6 +117,11 @@ class ReplayCore:
         for item in self.cards.values():
             if item["turn_id"] == env["turn_id"]:
                 card = {"kind": "action", "ref_id": item["ref_id"], "state": item["state"]}
+        others = self.investigation_turns.setdefault(env["investigation"], set()) - {env["turn_id"]}
+        self.investigation_turns[env["investigation"]].add(env["turn_id"])
+        if not others and self.exchanges:
+            # Like Core: the first turn of an investigation gets the chat's last 6 exchanges.
+            block.setdefault("recent", copy.deepcopy(self.exchanges[-12:]))
         block.setdefault("now", datetime.now(timezone.utc).isoformat(timespec="seconds"))
         block.setdefault("time_zone", "UTC")
         block["turn"] = {"turn_id": env["turn_id"], "investigation": env["investigation"],
@@ -195,6 +203,8 @@ class ReplayCore:
         env = await envelope.next()
         self.log.append({"op": "reply", "turn_id": env["turn_id"], "reply_seq": reply_seq, "kind": kind,
                          "text": text, "evidence_refs": list(evidence_refs)})
+        if kind == "final":
+            self.exchanges += [{"role": "user", "text": self.turn_text}, {"role": "assistant", "text": text}]
         return {"ok": True, "turn_state": "finished" if kind == "final" else "running"}
 
     async def investigation(self, envelope, reason):
