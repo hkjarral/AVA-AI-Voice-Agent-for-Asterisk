@@ -3,15 +3,16 @@ import asyncio
 import sqlite3
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from assistant import evaluation, gate
+from services import assistant_models
 from services.admin_state import AdminStateError
 from assistant.dispatcher import ToolError, call_tool, tool_schemas
 from assistant.runtime import Answer, ask
 from assistant.settings import settings
-from assistant.limits import Limited
+from assistant.limits import AskLimits, Limited
 from assistant.registry import direct_admin
 from services.principal import get_principal
 from services.route_policy import ADMIN, cap, policy, service
@@ -29,11 +30,15 @@ class Question(BaseModel):
 @ask_router.get("/status")
 @policy(cap("calls.read"))
 async def assistant_status(principal=Depends(get_principal)):
-    result = await asyncio.to_thread(settings)
+    admin = direct_admin(principal)
+    result = await (asyncio.to_thread(settings, include_model=True) if admin else asyncio.to_thread(settings))
     from services.pairing_checks import model_loopback_targets
 
-    keys = ("enabled", "provider", "providers") if direct_admin(principal) else ("enabled",)
+    keys = ("enabled", "provider", "providers") if admin else ("enabled",)
     status = {key: result[key] for key in keys}
+    if admin:
+        status["model"] = result.get("model")
+        status["model_override"] = bool(result.get("model_override"))
     if not await asyncio.to_thread(model_loopback_targets, "/assistant/complete"):
         status["model_unavailable"] = "loopback_required"
     return status
@@ -94,6 +99,105 @@ async def check_model(body: ModelCheck, request: Request, principal=Depends(get_
     except (OSError, ValueError, sqlite3.Error, AdminStateError):
         raise HTTPException(503, "The model check could not be completed.") from None
     return await asyncio.to_thread(_gate_status)
+
+
+_PROVIDER = Field(min_length=1, max_length=96, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,95}$")
+_MODEL = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}$")
+
+
+class QuickCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    provider: str = _PROVIDER
+    model: str = _MODEL
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    provider: str = _PROVIDER
+    model: str | None = _MODEL
+
+
+class NewKey(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    vendor: Literal["openai", "groq", "deepseek", "openrouter", "xai", "gemini", "other"]
+    api_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
+    base_url: str | None = Field(default=None, max_length=2048)
+    label: str | None = Field(default=None, max_length=64)
+
+
+def _saved_entry(provider):
+    entry, key = assistant_models.saved_entry(provider)
+    if entry is None:
+        raise HTTPException(404, "Provider not found")
+    return entry, key
+
+
+@ask_router.get("/models")
+@policy(ADMIN)
+async def list_models(provider: str = Query(min_length=1, max_length=96, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,95}$")):
+    entry, key = await asyncio.to_thread(assistant_models.saved_entry, provider)
+    if entry is None:
+        return {"provider": provider, "source": "static", "models": [],
+                "error": {"code": "invalid", "message": "This provider is not configured"}}
+    return await assistant_models.list_models(provider, entry, key)
+
+
+@ask_router.post("/models/check")
+@policy(ADMIN)
+async def quick_check(body: QuickCheck, principal=Depends(get_principal)):
+    entry, key = await asyncio.to_thread(_saved_entry, body.provider)
+    limits = AskLimits()
+    try:
+        slot = await asyncio.to_thread(limits.acquire, principal.id)
+    except Limited:
+        raise HTTPException(429, "Ask AVA is at its request limit. Try again later.") from None
+    try:
+        return await assistant_models.quick_check(body.provider, entry, key, body.model)
+    finally:
+        await asyncio.to_thread(limits.release, slot)
+
+
+@ask_router.put("/selection")
+@policy(ADMIN)
+async def save_selection(body: Selection):
+    from services.config_actor import current_actor
+    entry, key = await asyncio.to_thread(assistant_models.saved_entry, body.provider)
+    if entry is None:
+        raise HTTPException(409, "not_eligible")
+    candidate = {**entry, "tools_enabled": True} if body.provider == "groq_llm" else entry
+    effective = body.model or candidate.get("chat_model") or candidate.get("model")
+    if not isinstance(effective, str) or not await assistant_models.is_listed(body.provider, candidate, key, effective):
+        raise HTTPException(409, "not_eligible")
+    try:
+        _, restart_required = await asyncio.to_thread(
+            assistant_models.save_selection, body.enabled, body.provider, body.model, actor=current_actor())
+    except assistant_models.NotEligible:
+        raise HTTPException(409, "not_eligible") from None
+    except ValueError:
+        raise HTTPException(409, "Configuration changed during the edit. Reload and retry.") from None
+    result = {"enabled": body.enabled, "provider": body.provider, "model": body.model,
+              "apply": {"hot_reload": False, "restart_required": restart_required}}
+    if restart_required:
+        result["restart"] = await assistant_models.start_engine_restart()
+    else:
+        result["apply"]["hot_reload"] = await assistant_models.hot_reload()
+    return result
+
+
+@ask_router.post("/keys")
+@policy(ADMIN)
+async def add_key(body: NewKey):
+    if (body.vendor == "other") != bool(body.base_url):
+        raise HTTPException(422, "base_url is required for other vendors only")
+    try:
+        result = await assistant_models.add_key(body.vendor, body.api_key, body.base_url, body.label)
+    except assistant_models.ModelsError as exc:
+        if exc.code == "rejected":
+            raise HTTPException(409, "key_rejected") from None
+        raise HTTPException(422 if exc.code == "invalid" else 502, exc.message) from None
+    result["restart"] = await assistant_models.start_engine_restart()
+    return result
 
 
 async def _while_connected(request: Request, work):
