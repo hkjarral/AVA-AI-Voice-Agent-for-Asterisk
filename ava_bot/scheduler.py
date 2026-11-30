@@ -9,8 +9,12 @@ from .channels.base import SentRef
 from .channels.action_result import decode as decode_action_result
 from .channels.feed import decode as decode_feed_card
 from .channels.delivery import DeliveryHeld, valid_template
+from .core_client import CoreRejected
 
 PATH = "/internal/chat/deliveries"
+LIVE_PATH = "/internal/chat/live-calls"
+LIVE_ITEM = re.compile(r"[0-9a-f]{32}")
+LIVE_RETRY_SECONDS = 300  # An older Core without live call cards is asked again later.
 HANDLE = re.compile(r"[0-9a-f]{32}")
 RECEIPT = re.compile(r"[A-Za-z0-9_-]{43}")
 BATCH = 32
@@ -49,11 +53,97 @@ def _route(channel, item):
     return target
 
 
+def _replacement(channel, item, target):
+    """A prior message this delivery may edit in place: same conversation, editable channel."""
+    ref = item.get("replace")
+    if (
+        not isinstance(ref, dict)
+        or set(ref) != {"conversation", "id"}
+        or ref["conversation"] != target
+        or not isinstance(ref["id"], str)
+        or not 0 < len(ref["id"]) <= 256
+        or not channel.capabilities.edit_message
+        or not callable(getattr(channel, "edit", None))
+    ):
+        return None
+    return SentRef(target, ref["id"])
+
+
+async def _write(channel, target, value, previous):
+    """Edit the live call card when Core names one; a failed edit falls back to a new message."""
+    if previous is not None:
+        try:
+            return await channel.edit(previous, value)
+        except (asyncio.CancelledError, TimeoutError):
+            raise
+        except Exception:
+            pass
+    if isinstance(value, str):
+        return await channel.send_text(target, value)
+    return await channel.send_card(target, value)
+
+
 class DeliveryScheduler:
     def __init__(self, core, *, clock=time.monotonic):
         self.core = core
         self.clock = clock
         self._active = set()
+        self._live_paused_until = {}
+
+    async def poll_live(self, channel, authority, *, current, licensed):
+        """Live call cards: one short, frequent tick. Core decides who gets which one-liner."""
+        if channel.name not in {"slack", "telegram", "whatsapp"} or not current() or not licensed():
+            return
+        binding, generation = authority.get("installation_binding"), authority.get("generation")
+        if (
+            authority.get("channel") != channel.name
+            or type(generation) is not int
+            or not 0 <= generation <= 2**31 - 1
+            or not _valid(HANDLE, binding)
+        ):
+            return
+        key = (channel.name, generation, binding)
+        if self.clock() < self._live_paused_until.get(key, 0) or ("live",) + key in self._active:
+            return
+        scope = {"channel": channel.name, "generation": generation, "installation_binding": binding}
+        self._active.add(("live",) + key)
+        try:
+            try:
+                listing = await self.core.post(LIVE_PATH, {**scope, "op": "list"})
+            except CoreRejected:
+                self._live_paused_until[key] = self.clock() + LIVE_RETRY_SECONDS
+                return
+            items = listing.get("items")
+            for item in items[:BATCH] if isinstance(items, list) else ():
+                if not current() or not licensed():
+                    return
+                if not isinstance(item, dict) or not _valid(LIVE_ITEM, item.get("item")):
+                    continue
+                text = item.get("text")
+                if (
+                    not isinstance(text, str)
+                    or not 0 < len(text) <= 512
+                    or item.get("destination_kind") != "direct"
+                    or not _eligible(channel, item)
+                ):
+                    continue
+                try:
+                    async with asyncio.timeout(20):
+                        target = _route(channel, item)
+                        if channel.name == "slack":
+                            target = await channel.open_direct(target)
+                            if not isinstance(target, str) or not re.fullmatch(r"D[A-Z0-9]{1,31}", target):
+                                continue
+                        sent = await _write(channel, target, text, _replacement(channel, item, target))
+                except Exception:
+                    continue  # Best effort: the end-of-call card still follows the normal feed.
+                if isinstance(sent, SentRef) and sent.conversation == target and isinstance(sent.id, str):
+                    await self.core.post(LIVE_PATH, {
+                        **scope, "op": "sent", "item": item["item"], "conversation": target, "id": sent.id})
+        except (ConnectionError, TimeoutError):
+            return
+        finally:
+            self._active.discard(("live",) + key)
 
     async def poll(self, channel, authority, *, current, licensed, operator_buttons=()):
         """Run one bounded tick. The runtime supplies live binding and license predicates."""
@@ -189,7 +279,13 @@ class DeliveryScheduler:
                     if not _valid(re.compile(r"[0-9]{1,12}\.[0-9]{6}"), item["thread_ts"]):
                         raise DeliveryHeld()
                     thread["thread_ts"] = item["thread_ts"]
-            if card is not None and (channel.capabilities.buttons or card.buttons):
+            previous = _replacement(channel, item, target) if card is not None and card.kind == "call_feed" else None
+            if previous is not None and not thread:
+                # The end-of-call card takes over this person's live call card.
+                value = card if channel.capabilities.buttons or card.buttons else "\n".join(
+                    f"{label}: {content}" for label, content in card.fields)
+                result = await _write(channel, target, value, previous)
+            elif card is not None and (channel.capabilities.buttons or card.buttons):
                 result = await channel.send_card(target, card, **thread)
             else:
                 if card is not None:

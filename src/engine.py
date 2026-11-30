@@ -955,6 +955,8 @@ class Engine:
         self._ari_listener_task: Optional[asyncio.Task] = None
         # Best-effort Admin UI status publisher. Disabled unless a push token is configured.
         self.live_status_publisher = LiveStatusPublisher.from_env("ai_engine", logger=logger)
+        from .core.call_moments import CallMoments
+        self.call_moments = CallMoments.from_env(logger=logger)
         self._live_status_task: Optional[asyncio.Task] = None
         self._live_status_event_task: Optional[asyncio.Task] = None
         self._live_status_event_dirty = False
@@ -1058,6 +1060,26 @@ class Engine:
                 await self.conversation_coordinator.sync_from_session(session)
         if new:
             self._publish_live_status_soon("call_admitted")
+            if not session.is_outbound and not getattr(session, "oneshot_attempt_id", None):
+                call_id = session.call_id
+                self._note_call_moment(call_id, "answered", resolve=lambda: self._answered_moment_facts(call_id))
+
+    def _note_call_moment(self, call_id: str, phase: str, facts: Optional[Dict[str, Any]] = None, *, resolve=None) -> None:
+        """Live call card moment for Core; never blocks or raises."""
+        moments = getattr(self, "call_moments", None)
+        if moments is not None:
+            moments.note(call_id, phase, facts, resolve=resolve)
+
+    async def _answered_moment_facts(self, call_id: str) -> Optional[Dict[str, Any]]:
+        # Read after the debounce so the agent chosen during admission is known.
+        session = await self.session_store.get_by_call_id(call_id)
+        if session is None:
+            return {}
+        if session.is_outbound or session.routing_method == "system_phone":
+            return None
+        return {"caller_number": session.caller_number, "caller_name": session.caller_name,
+                "called_number": session.called_number, "agent": session.context_name or session.agent_slug,
+                "started_at": session.start_time}
 
     def _publish_live_status_soon(self, reason: str) -> None:
         """Schedule a debounced live-status push; never blocks or raises."""
@@ -10781,6 +10803,7 @@ class Engine:
                 return
             # Remove from pre-stasis tracking if present
             self._pre_stasis_channels.discard(channel_id)
+            self._note_call_moment(channel_id, "ended")
             lifecycle = getattr(self, "call_media_lifecycle", None)
             if lifecycle is not None:
                 known_media_ids = {
@@ -10921,6 +10944,14 @@ class Engine:
                         pre_stasis_count=len(self._pre_stasis_channels),
                     )
                     self._publish_live_status_soon("caller_channel_observed")
+            # An inbound route sets FROM_DID before AVA answers: the live call card's ringing moment.
+            # Internal extension-to-extension calls set no DID and are never announced.
+            if (channel_id in self._pre_stasis_channels and value
+                    and variable in ("__FROM_DID", "FROM_DID")):
+                caller = channel.get("caller") or {}
+                self._note_call_moment(channel_id, "ringing", {
+                    "caller_number": caller.get("number"), "caller_name": caller.get("name"),
+                    "called_number": value})
             
             # Cache called_number variables - these are set early in dialplan
             # but may not be available via GET when StasisStart fires (timing race)

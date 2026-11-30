@@ -36,7 +36,11 @@ export type ChatGroup = {
 export type PickableGroup = { group_id: string; title?: string; members?: number };
 export type LinkCode = { code: string; expires_at: number; expected_link_id?: string; start_url?: string };
 /** The person's own call-card settings for one link; absent on older builds. */
-export type LinkFeed = { level: FeedLevel; quiet_start: string | null; quiet_end: string | null; digest_at: string };
+export type CardField = 'time' | 'caller_number' | 'caller_name' | 'called_number' | 'agent' | 'duration'
+    | 'transfer_destination' | 'outcome' | 'summary' | 'tool_warning' | 'recording_link';
+/** Live call cards and card fields; older Core builds omit them. */
+export type FeedOptions = { announce_answered?: boolean; card_fields?: CardField[]; separate_live_messages?: boolean };
+export type LinkFeed = { level: FeedLevel; quiet_start: string | null; quiet_end: string | null; digest_at: string } & FeedOptions;
 export type ChatLink = { id: string; channel: Channel; account_id?: string; external_id?: string; feed?: LinkFeed | null };
 export type FeedLevel = 'every_call' | 'missed_failed' | 'digest_only';
 export type Summary = {
@@ -129,6 +133,9 @@ export const pauseGroups = async (paused: boolean) =>
 
 export const setFeed = async (channel: Channel, level: FeedLevel) =>
     (await axios.put<{level: FeedLevel}>('/api/chat/me/feed', {channel, level})).data;
+/** Change the caller's own live-card switch or card fields on `channel` without touching the level. */
+export const setFeedOptions = async (channel: Channel, options: FeedOptions) =>
+    (await axios.put<{level: FeedLevel; digest_at: string} & FeedOptions>('/api/chat/me/feed', {channel, ...options})).data;
 /** Set the reply language for the caller's own link on `channel`; null returns to Auto. */
 export const setReplyLanguage = async (channel: Channel, language: string | null) =>
     (await axios.put('/api/chat/me/language', {channel, language})).data;

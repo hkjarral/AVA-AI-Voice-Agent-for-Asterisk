@@ -31,6 +31,12 @@ HELP = (
     "or clear them with /feed quiet hours off. Set your digest time with /feed digest at 18:00."
 )
 _CLOCK = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+# Card fields a person may choose, in card order. Called number is off by default, as before.
+CARD_FIELDS = (
+    "time", "caller_number", "caller_name", "called_number", "agent", "duration",
+    "transfer_destination", "outcome", "summary", "tool_warning", "recording_link",
+)
+DEFAULT_CARD_FIELDS = tuple(field for field in CARD_FIELDS if field != "called_number")
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,33 @@ class FeedSettings:
     quiet_start: str | None
     quiet_end: str | None
     digest_at: str
+    announce_answered: bool = True
+    card_fields: tuple[str, ...] = DEFAULT_CARD_FIELDS
+    separate_live_messages: bool = False
+
+
+def card_fields(value):
+    """Stored JSON list to the ordered tuple the card builder renders; unreadable means the defaults."""
+    import json
+
+    try:
+        chosen = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        chosen = None
+    if not isinstance(chosen, list):
+        return DEFAULT_CARD_FIELDS
+    return tuple(field for field in CARD_FIELDS if field in chosen)
+
+
+def migrate_live_cards(db):
+    columns = {row[1] for row in db.execute("PRAGMA table_info(chat_call_feed)")}
+    for column, definition in (
+        ("announce_answered", "INTEGER NOT NULL DEFAULT 1"),
+        ("card_fields", "TEXT"),
+        ("separate_live_messages", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in columns:
+            db.execute(f"ALTER TABLE chat_call_feed ADD COLUMN {column} {definition}")
 
 
 def migrate(db, applied_at):
@@ -202,35 +235,41 @@ def _record_for_occurrence(actor, occurrence):
             if db is None:
                 return None
             candidates = scan(db, after=occurrence - 1, limit=1)
-        if candidates and candidates[0].sequence == occurrence:
+            if not candidates or candidates[0].sequence != occurrence:
+                return None
             record_id = candidates[0].record_id
-            call = read_call(record_id, actor)
-            if call is not None:
-                return record_id, call
+            # The engine's call reference lets a live call card be edited into this card.
+            row = db.execute("SELECT call_id FROM call_records WHERE id=?", (record_id,)).fetchone()
+        call = read_call(record_id, actor)
+        if call is not None:
+            return record_id, call, row[0] if row else None
     except (OSError, sqlite3.Error, ValueError):
         return None
     return None
 
 
-async def read_event(actor, occurrence, zone, level):
+async def read_event(actor, occurrence, zone, level, fields=None):
     from services.call_cards import build_card, classify, summarize_call
 
     found = await asyncio.to_thread(_record_for_occurrence, actor, occurrence)
     if found is None:
         return None
-    record_id, call = found
+    record_id, call, call_id = found
     if level == "missed_failed" and classify(call) not in {"missed", "failed"}:
         return None
     if not await asyncio.to_thread(chat_authority.current, actor):
         return None
-    summary = await summarize_call(call, actor)
+    chosen = DEFAULT_CARD_FIELDS if fields is None else fields
+    # Fields the person turned off cost nothing: no model summary, no recording lookup.
+    summary = await summarize_call(call, actor) if "summary" in chosen else None
     from services.call_feed_content import has_recording
 
-    recording = await asyncio.to_thread(has_recording, record_id, actor)
+    recording = "recording_link" in chosen and await asyncio.to_thread(has_recording, record_id, actor)
     return {
-        **build_card(call, actor, zone=zone, summary=summary),
+        **build_card(call, actor, zone=zone, summary=summary, fields=chosen),
         "_record_id": record_id,
         "_has_recording": recording,
+        "_call_key": call_id,
     }
 
 
@@ -241,11 +280,18 @@ def _settings_in(db, store, actor):
         or not chat_authority.current_in(db, store, actor)
     ):
         return None
-    row = db.execute("""SELECT level, started_at, quiet_start, quiet_end, digest_at
+    row = db.execute("""SELECT level, started_at, quiet_start, quiet_end, digest_at,
+        announce_answered, card_fields, separate_live_messages
         FROM chat_call_feed WHERE link_id=? AND (? OR viewer_scope=?)""", (
             actor.link_id, actor.on_behalf_of.is_admin, actor.access_version if actor.has("calls.content") else None,
         )).fetchone()
-    return FeedSettings(**dict(row)) if row else None
+    if not row:
+        return None
+    values = dict(row)
+    values["announce_answered"] = bool(values["announce_answered"])
+    values["separate_live_messages"] = bool(values["separate_live_messages"])
+    values["card_fields"] = card_fields(values["card_fields"])
+    return FeedSettings(**values)
 
 
 def _enable_for_viewer(db, actor, level):
@@ -280,20 +326,39 @@ class Unavailable(Exception):
     pass
 
 
-def set_level(actor, level):
-    """The browser's call-card switch: the same rules as the chat's /feed level commands."""
-    if level not in _LABELS:
+def public(prefs):
+    return {"level": prefs.level, "digest_at": prefs.digest_at, "announce_answered": prefs.announce_answered,
+            "card_fields": list(prefs.card_fields), "separate_live_messages": prefs.separate_live_messages}
+
+
+def set_level(actor, level=None, *, announce_answered=None, card_fields=None, separate_live_messages=None):
+    """The browser's call-card settings: the same rules as the chat's /feed level commands."""
+    import json
+
+    if level is not None and level not in _LABELS:
         raise ValueError("invalid level")
+    if card_fields is not None and (
+        not isinstance(card_fields, (list, tuple)) or set(card_fields) - set(CARD_FIELDS)
+    ):
+        raise ValueError("invalid card fields")
     store = chat_links._store()
     with store.transaction() as db:
         current = _settings_in(db, store, actor)
         if current is None:
-            if not actor.has("calls.content") or not chat_authority.current_in(db, store, actor):
+            # A viewer opts in with a level first; options alone never start a feed.
+            if level is None or not actor.has("calls.content") or not chat_authority.current_in(db, store, actor):
                 raise Unavailable()
             _enable_for_viewer(db, actor, level)
-        elif not _change_level(db, actor, current, level):
+        elif level is not None and level != current.level and not _change_level(db, actor, current, level):
             raise Unavailable()
-        return {"level": level, "digest_at": _settings_in(db, store, actor).digest_at}
+        for column, value in (
+            ("announce_answered", None if announce_answered is None else int(bool(announce_answered))),
+            ("separate_live_messages", None if separate_live_messages is None else int(bool(separate_live_messages))),
+            ("card_fields", None if card_fields is None else json.dumps([f for f in CARD_FIELDS if f in card_fields])),
+        ):
+            if value is not None:
+                db.execute(f"UPDATE chat_call_feed SET {column}=? WHERE link_id=?", (value, actor.link_id))
+        return public(_settings_in(db, store, actor))
 
 
 def handle(actor, text):
@@ -344,6 +409,24 @@ def handle(actor, text):
         return f"Your feed level is {_LABELS[current.level]}. {HELP} Send /feed uncertain to review updates whose delivery could not be confirmed."
 
 
+_ROW_HEADINGS = {"handled": "Handled", "missed": "Missed", "failed": "Failed", "unknown": "Unconfirmed"}
+
+
+def _row_fields(record_id, actor, fields):
+    """A list row follows the person's card fields. Caller identity stays off list rows, as before."""
+    from services.call_cards import classify, read_call
+
+    if not {"agent", "outcome"} & set(fields):
+        return []
+    call = read_call(record_id, actor, include_content=False)
+    if call is None:
+        return []
+    parts = [call["agent"]] if "agent" in fields else []
+    if "outcome" in fields:
+        parts.append(_ROW_HEADINGS.get(classify(call), "Unconfirmed"))
+    return parts
+
+
 def list_batch(actor, handle, *, shown=None):
     """Render one bounded page. Bind fresh per-call references, never send raw database keys."""
     from services import call_feed_actions, chat_feed_pacing as pacing
@@ -356,7 +439,8 @@ def list_batch(actor, handle, *, shown=None):
         return unavailable
     store = chat_links._store()
     with store.transaction() as db:
-        if _settings_in(db, store, actor) is None:
+        prefs = _settings_in(db, store, actor)
+        if prefs is None:
             return unavailable
         now = int(_now())
         page = db.execute(
@@ -394,7 +478,9 @@ def list_batch(actor, handle, *, shown=None):
                     token = call_feed_actions.bind_reference(db, actor, entry.record_id, now)
                     if token is None:
                         return unavailable
-                    lines.append(f"{item['position']+1}. {stamp} · {hint} open {token}")
+                    parts = [stamp] if "time" in prefs.card_fields else []
+                    parts += _row_fields(entry.record_id, actor, prefs.card_fields)
+                    lines.append(f"{item['position']+1}. {' · '.join([*parts, f'{hint} open {token}'])}")
                     if shown is not None:
                         shown.append(entry.record_id)
         except (OSError, ValueError, sqlite3.Error):

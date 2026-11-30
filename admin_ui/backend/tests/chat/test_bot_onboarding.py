@@ -258,7 +258,18 @@ def test_my_feed_sets_the_level_for_my_own_link_only(site):
     activate(store)
     assert chat_links.redeem("telegram", "desk", chat_links.issue(admin.id, "telegram")["code"], **source())
     res = client.put("/api/chat/me/feed", json={"channel": "telegram", "level": "missed_failed"})
-    assert res.json() == {"level": "missed_failed", "digest_at": "18:00"}
+    assert res.json() == {"level": "missed_failed", "digest_at": "18:00", "announce_answered": True,
+                          "card_fields": ["time", "caller_number", "caller_name", "agent", "duration",
+                                          "transfer_destination", "outcome", "summary", "tool_warning",
+                                          "recording_link"], "separate_live_messages": False}
+    changed = client.put("/api/chat/me/feed", json={"channel": "telegram", "announce_answered": False,
+                                                    "card_fields": ["outcome", "time"]}).json()
+    assert changed["level"] == "missed_failed" and changed["announce_answered"] is False
+    assert changed["card_fields"] == ["time", "outcome"]
+    for bad in ({"channel": "telegram"}, {"channel": "telegram", "card_fields": ["ssn"]},
+                {"channel": "telegram", "card_fields": ["time", "time"]},
+                {"channel": "telegram", "announce_answered": "yes"}):
+        assert client.put("/api/chat/me/feed", json=bad).status_code == 422
     assert client.put("/api/chat/me/feed", json={"channel": "telegram", "level": "sometimes"}).status_code == 422
     assert client.put("/api/chat/me/feed", json={"channel": "slack", "level": "every_call"}).status_code == 404
 

@@ -602,3 +602,19 @@ async def deliveries(request: Request):
         raise HTTPException(409,"Delivery unavailable.") from None
     except (AdminStateError, sqlite3.Error, OSError):
         raise HTTPException(503,"Delivery storage unavailable.") from None
+
+
+@router.post("/live-calls")
+@policy(CHAT_SIGNED)
+async def live_calls(request: Request):
+    from services import chat_live_calls
+
+    try:
+        data = await asyncio.to_thread(chat_live_calls.exchange, verified_chat_body(request))
+        return JSONResponse(data, headers={"Cache-Control":"no-store"})
+    except ValidationError:
+        raise HTTPException(422,"Invalid live call card operation.") from None
+    except chat_live_calls.Conflict:
+        raise HTTPException(409,"Live call card unavailable.") from None
+    except (AdminStateError, sqlite3.Error, OSError):
+        raise HTTPException(503,"Live call card storage unavailable.") from None

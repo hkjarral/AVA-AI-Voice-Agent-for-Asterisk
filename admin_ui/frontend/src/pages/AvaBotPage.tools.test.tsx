@@ -189,3 +189,33 @@ it('preselects the saved call-card level and shows quiet hours and digest time r
     expect(screen.queryByRole('textbox', {name: /quiet|digest/i})).toBeNull();
     expect(screen.getByText('To change quiet hours or digest time, send /feed in your chat.')).toBeVisible();
 });
+
+it('offers the answered switch and card field chips under Your call cards and saves them for each linked chat', async () => {
+    const fields = ['time', 'caller_number', 'caller_name', 'agent', 'duration', 'transfer_destination', 'outcome', 'summary', 'tool_warning', 'recording_link'];
+    const feed = {level: 'every_call', quiet_start: null, quiet_end: null, digest_at: '18:00', announce_answered: true, card_fields: fields, separate_live_messages: false};
+    const api = page('/ava-bot#alerts', ['config.read'], [{...linkedChat, feed}, {id: 'f'.repeat(32), channel: 'whatsapp', feed}]);
+    const answered = await screen.findByRole('switch', {name: 'Tell me when a call is answered'});
+    expect(answered).toBeChecked();
+    expect(screen.getByRole('switch', {name: 'Separate WhatsApp messages'})).not.toBeChecked();
+    expect(screen.getByRole('button', {name: 'About answered calls'})).toBeInTheDocument();
+    const chips = within(screen.getByRole('group', {name: 'Card fields'}));
+    expect(chips.getAllByRole('button').map(chip => chip.textContent)).toEqual(['Time', 'Caller number', 'Caller name', 'Called number', 'Agent',
+        'Duration', 'Transfer destination', 'Outcome', 'Summary', 'Tool warning', 'Recording link']);
+    expect(chips.getByRole('button', {name: 'Called number'})).toHaveAttribute('aria-pressed', 'false');
+    expect(chips.getByRole('button', {name: 'Summary'})).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(answered);
+    await waitFor(() => expect(api.sent('PUT', '/api/chat/me/feed')).toEqual([
+        {channel: 'telegram', announce_answered: false}, {channel: 'whatsapp', announce_answered: false}]));
+    fireEvent.click(chips.getByRole('button', {name: 'Summary'}));
+    await waitFor(() => expect(api.sent('PUT', '/api/chat/me/feed').slice(2)).toEqual([
+        {channel: 'telegram', card_fields: fields.filter(field => field !== 'summary')},
+        {channel: 'whatsapp', card_fields: fields.filter(field => field !== 'summary')}]));
+    expect(screen.getByLabelText('Call cards in Telegram')).toBeVisible();  // Every existing control stays.
+});
+
+it('hides the new call card options when Core does not report them', async () => {
+    page('/ava-bot#alerts', ['config.read'], [{...linkedChat, feed: {level: 'every_call', quiet_start: null, quiet_end: null, digest_at: '18:00'}}]);
+    await screen.findByLabelText('Call cards in Telegram');
+    expect(screen.queryByRole('switch', {name: 'Tell me when a call is answered'})).toBeNull();
+    expect(screen.queryByRole('group', {name: 'Card fields'})).toBeNull();
+});

@@ -108,6 +108,7 @@
     "POST /internal/call-ava/verify"
   ],
   "credential(engine_push)": [
+    "POST /api/system/live-status/call-moments",
     "POST /api/system/live-status/publish"
   ],
   "credential(speech)": [
@@ -130,6 +131,7 @@
   "service(chat)": [
     "POST /internal/chat/control",
     "POST /internal/chat/deliveries",
+    "POST /internal/chat/live-calls",
     "POST /internal/chat/redeem",
     "POST /internal/chat/message"
   ],
