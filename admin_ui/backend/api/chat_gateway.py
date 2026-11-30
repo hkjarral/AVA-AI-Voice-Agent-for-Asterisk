@@ -1,5 +1,6 @@
 """Signed chat protocol. Core resolves the sender for each delivery."""
 import asyncio
+import inspect
 import re
 import sqlite3
 from typing import Literal
@@ -83,6 +84,8 @@ class Sender(ChatIdentity):
     thread_ts: str | None = Field(None, pattern=r"^[0-9]{1,12}\.[0-9]{6}$")
     reply_to: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     group_id: str | None = Field(default=None, pattern=r"^[!-~]{1,200}$")
+    # The sender's chat app language, sent only to a Core that offers the chat_language feature.
+    language: str | None = Field(None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 
     @model_validator(mode="after")
     def destination(self):
@@ -153,6 +156,8 @@ async def redeem(request: Request):
         raise HTTPException(503, "Chat linking unavailable.") from None
     result = {"linked": ok}
     if ok:
+        await asyncio.to_thread(chat_links.observe_language, body.channel, body.external_id, body.language,
+                                installation_binding=body.installation_binding)
         actor = await asyncio.to_thread(
             chat_authority.resolve, body.channel, body.external_id,
             generation=body.generation, installation_binding=body.installation_binding,
@@ -241,7 +246,7 @@ async def _guest_message(body, principal):
         elif question in _FIXED_QUESTIONS:
             outcome, text = await _fixed_answer(principal, _FIXED_QUESTIONS[question])
         else:
-            answer = await ask(principal, body.text)
+            answer = await _ask(principal, body.text)
             text = redact_for(principal, answer.text)
             outcome = "completed" if answer.model else "unavailable"
             if outcome == "unavailable" and answer.text == ASK_DISABLED:
@@ -253,6 +258,14 @@ async def _guest_message(body, principal):
     if not await asyncio.to_thread(chat_authority.current, principal):
         return SILENT
     return await finish(outcome, text)
+
+
+async def _ask(principal, text):
+    """The assistant call, with the chat's reply language once the assistant accepts it."""
+    language = await asyncio.to_thread(chat_links.reply_language, principal)
+    if "reply_language" in inspect.signature(ask).parameters:
+        return await ask(principal, text, reply_language=language)
+    return await ask(principal, text)
 
 
 def _question(text):
@@ -317,6 +330,9 @@ async def handle_message(payload):
         return SILENT
     if chat_authority.is_guest(principal):
         return await _guest_message(body, principal)
+    if principal is not None and body.language is not None:
+        await asyncio.to_thread(chat_links.observe_language, body.channel, body.external_id, body.language,
+                                installation_binding=body.installation_binding)
     account_id = principal.on_behalf_of.id if principal else None
 
     turn = (
@@ -515,7 +531,7 @@ async def handle_message(payload):
                     outcome, text = "withheld", "That card is for another chat or has expired. Repeat your request to get a new one."
                 else:
                     with chat_conversation.bind(conversation):
-                        answer = await ask(principal, body.text)
+                        answer = await _ask(principal, body.text)
                     card = lookup.card()
                     if conversation.action_offer:
                         if conversation.action_name == "call.place":

@@ -11,6 +11,7 @@
     "POST /api/chat/me/reports/{handle}/send",
     "POST /api/chat/me/codes",
     "PUT /api/chat/me/feed",
+    "PUT /api/chat/me/language",
     "GET /api/chat/me/welcome-preview",
     "DELETE /api/chat/me/links/{link_id}",
     "GET /api/auth/me",

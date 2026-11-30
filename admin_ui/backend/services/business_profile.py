@@ -15,6 +15,20 @@ from services.config_state import file_hash, read_file
 from services.yaml_secrets import credential_literals
 
 
+LANGUAGE_CODE = re.compile(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})*")
+LANGUAGE_NAMES = {name: code for code, names in {
+    "en": ("english",), "es": ("spanish", "español", "espanol", "castellano"), "fr": ("french", "français", "francais"),
+    "de": ("german", "deutsch"), "it": ("italian", "italiano"), "pt": ("portuguese", "português", "portugues"),
+    "nl": ("dutch", "nederlands"), "sv": ("swedish", "svenska"), "da": ("danish", "dansk"), "no": ("norwegian", "norsk"),
+    "fi": ("finnish", "suomi"), "pl": ("polish", "polski"), "cs": ("czech", "čeština"), "ro": ("romanian", "română"),
+    "hu": ("hungarian", "magyar"), "el": ("greek", "ελληνικά"), "tr": ("turkish", "türkçe"), "ru": ("russian", "русский"),
+    "uk": ("ukrainian", "українська"), "ar": ("arabic", "العربية"), "he": ("hebrew", "עברית"), "fa": ("persian", "farsi", "فارسی"),
+    "ur": ("urdu", "اردو"), "hi": ("hindi", "हिन्दी"), "bn": ("bengali", "bangla"), "pa": ("punjabi",),
+    "zh": ("chinese", "mandarin", "中文"), "ja": ("japanese", "日本語"), "ko": ("korean", "한국어"), "vi": ("vietnamese", "tiếng việt"),
+    "th": ("thai",), "id": ("indonesian", "bahasa indonesia"), "ms": ("malay",), "tl": ("tagalog", "filipino"),
+}.items() for name in names}
+
+
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, frozen=True)
     bot_name: str = Field(default="", max_length=60)
@@ -26,6 +40,16 @@ class Profile(BaseModel):
     escalation_method: str = Field(default="", max_length=180)
     tone: Literal["", "friendly", "neutral", "brief"] = ""
     language: str = Field(default="", max_length=60)
+    language_mode: Literal["auto", "fixed"] = "auto"
+
+    @field_validator("language")
+    @classmethod
+    def language_code(cls, value: str) -> str:
+        """A recognised language name or code becomes its code; other text is kept as typed."""
+        key = value.strip().casefold()
+        if LANGUAGE_CODE.fullmatch(key):
+            return key
+        return LANGUAGE_NAMES.get(key, value)
 
     @field_validator("*")
     @classmethod
@@ -85,6 +109,21 @@ def greeting(profile, channel=None):
     if channel is not None:
         name, business = _native_name(name), _native_name(business)
     return template.format(name=name, business=business)
+
+
+def default_language(profile=None):
+    """The business default reply language: its code when recognised, otherwise English."""
+    language = (profile or for_assistant()).language
+    return language if LANGUAGE_CODE.fullmatch(language or "") else "en"
+
+
+def effective_language(profile, *, override=None, detected=None, direct=True):
+    """Direct chats: override, then (auto) the chat app's language, then the business default. Groups: the default."""
+    if direct and override:
+        return override
+    if direct and detected and profile.language_mode == "auto":
+        return detected
+    return default_language(profile)
 
 
 def first_name(username):

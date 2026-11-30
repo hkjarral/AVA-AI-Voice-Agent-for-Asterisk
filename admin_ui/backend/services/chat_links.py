@@ -29,7 +29,7 @@ def _store():
         raise AdminStateError("Chat linking requires private Admin storage.")
     store = AccountStore()
     with closing(store._connect()) as db:
-        ready = "telegram_name_sync_error" in {row[1] for row in db.execute("PRAGMA table_info(bot_setup_state)")}
+        ready = "language_override" in {row[1] for row in db.execute("PRAGMA table_info(chat_links)")}
     if not ready:
         with store.transaction() as db:
             migrate(db)
@@ -51,6 +51,10 @@ def migrate(db):
         if column not in setup_columns:
             db.execute(f"ALTER TABLE bot_setup_state ADD COLUMN {column} TEXT")
     db.execute("INSERT OR IGNORE INTO bot_setup_state(id) VALUES(1)")
+    link_columns = {row[1] for row in db.execute("PRAGMA table_info(chat_links)")}
+    for column in ("detected_language", "language_override"):
+        if column not in link_columns:
+            db.execute(f"ALTER TABLE chat_links ADD COLUMN {column} TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS bot_onboarding_counts(step INTEGER NOT NULL, outcome TEXT NOT NULL,
         channel TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(step,outcome,channel))""")
     db.execute("""CREATE TABLE IF NOT EXISTS chat_slack_identity(id INTEGER PRIMARY KEY CHECK(id=1),
@@ -201,9 +205,10 @@ def _link_readiness(db, owner):
 
 
 def list_links(owner=None, *, include_readiness=False):
+    profile = _profile()
     with closing(_store()._connect()) as db:
         db.execute("BEGIN")
-        sql = "SELECT id,account_id,channel,external_id,linked_at,last_used_at FROM chat_links "
+        sql = "SELECT id,account_id,channel,external_id,linked_at,last_used_at,detected_language,language_override FROM chat_links "
         sql += "WHERE installation_binding IN (SELECT binding FROM active_chat_installations)"
         params = ()
         if owner is not None:
@@ -211,11 +216,62 @@ def list_links(owner=None, *, include_readiness=False):
             params = (owner,)
         from services.chat_subscriptions import report_capabilities
         capabilities = report_capabilities(db)
-        links = [{**dict(row), "report":capabilities[row["channel"]]}
+        links = [{**dict(row), "report":capabilities[row["channel"]], "effective_language": _effective(profile, row)}
                  for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
         if include_readiness:
             return {"links": links, "readiness": _link_readiness(db, owner)}
         return links
+
+
+def _profile():
+    from services import business_profile
+    return business_profile.for_assistant()
+
+
+def _effective(profile, row):
+    from services import business_profile
+    return business_profile.effective_language(profile, override=row["language_override"], detected=row["detected_language"])
+
+
+def observe_language(channel, external_id, language, *, installation_binding):
+    """The chat app's language for a linked sender; the latest value seen wins."""
+    if language is None or not _identity(channel, external_id):
+        return
+    with _store().transaction() as db:
+        db.execute("""UPDATE chat_links SET detected_language=? WHERE channel=? AND external_id=?
+                      AND installation_binding=? AND detected_language IS NOT ?""",
+                   (language.lower(), channel, external_id, installation_binding, language.lower()))
+
+
+def set_language(owner, channel, language):
+    """The caller's own link on a channel; None returns it to Auto."""
+    store = _store()
+    with store.transaction() as db:
+        row = db.execute("""SELECT l.id,l.language_override FROM chat_links l
+            JOIN active_chat_installations i ON i.channel=l.channel AND i.binding=l.installation_binding
+            WHERE l.account_id=? AND l.channel=? ORDER BY l.linked_at LIMIT 1""", (owner, channel)).fetchone()
+        if row is None:
+            return None
+        if row["language_override"] != language:
+            db.execute("UPDATE chat_links SET language_override=? WHERE id=?", (language, row["id"]))
+            enqueue(db, actor=owner, target="ava_bot", summary="Reply language changed",
+                    changes=[{"path": "language_override", "before": row["language_override"] or "auto",
+                              "after": language or "auto"}])
+        link_id = row["id"]
+    deliver_after_write(store)
+    return next(link for link in list_links(owner) if link["id"] == link_id)
+
+
+def reply_language(principal):
+    """The language model-written replies follow for this chat."""
+    from services import business_profile
+    profile = _profile()
+    if principal.group_id is not None or not principal.link_id:
+        return business_profile.default_language(profile)
+    with closing(_store()._connect()) as db:
+        row = db.execute("SELECT detected_language,language_override FROM chat_links WHERE id=?",
+                         (principal.link_id,)).fetchone()
+    return _effective(profile, row) if row else business_profile.default_language(profile)
 
 
 def remove_link(link_id, *, owner=None):

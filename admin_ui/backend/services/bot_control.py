@@ -368,7 +368,7 @@ def _control(cmd):
             compatible = cmd.api_version == API_VERSION
             result = {"compatible":compatible, "api_version":API_VERSION, "core_version":__version__,
                       "install_id":row["install_id"], "generation":row["generation"],"channels":{},
-                      "first_connected_at":row["first_connected_at"], "core_time":core_time, "features":["call_boot_id", "operator_alert_buttons_v1", "operator_alert_buttons_v2"]}
+                      "first_connected_at":row["first_connected_at"], "core_time":core_time, "features":["call_boot_id", "operator_alert_buttons_v1", "operator_alert_buttons_v2", "chat_language"]}
             if not compatible:
                 return result
             supported = cmd.supported_channels or ["telegram"]
