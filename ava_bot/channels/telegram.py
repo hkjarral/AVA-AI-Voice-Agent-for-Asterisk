@@ -106,20 +106,16 @@ class TelegramPeer:
 
     def _membership(self, update):
         # Only the bot's own membership: who added it, or that it left or was removed.
-        change, message = update.get("my_chat_member"), update.get("message")
-        if isinstance(change, dict):
-            old, new = change.get("old_chat_member"), change.get("new_chat_member")
-            if (not isinstance(old, dict) or not isinstance(new, dict) or not isinstance(new.get("user"), dict)
-                    or type(new["user"].get("id")) is not int or new["user"]["id"] != self.bot_id
-                    or _present(old) == _present(new)):
-                return None
-            chat, actor, joined = change.get("chat"), change.get("from"), _present(new)
-        elif (isinstance(message, dict) and isinstance(message.get("new_chat_members"), list)
-                and any(isinstance(m, dict) and type(m.get("id")) is int and m["id"] == self.bot_id
-                        for m in message["new_chat_members"])):
-            chat, actor, joined = message.get("chat"), message.get("from"), True
-        else:
+        # Only my_chat_member: the new_chat_members copy of the same add would repeat it.
+        change = update.get("my_chat_member")
+        if not isinstance(change, dict):
             return None
+        old, new = change.get("old_chat_member"), change.get("new_chat_member")
+        if (not isinstance(old, dict) or not isinstance(new, dict) or not isinstance(new.get("user"), dict)
+                or type(new["user"].get("id")) is not int or new["user"]["id"] != self.bot_id
+                or _present(old) == _present(new)):
+            return None
+        chat, actor, joined = change.get("chat"), change.get("from"), _present(new)
         if (self.bot_id is None or not isinstance(chat, dict) or chat.get("type") not in {"group", "supergroup"}
                 or type(chat.get("id")) is not int):
             return None
