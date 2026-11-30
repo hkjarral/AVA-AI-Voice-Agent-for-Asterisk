@@ -1,5 +1,5 @@
 """Manage chat links from an operator's own session."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import sqlite3
 import yaml
 from typing import Literal
@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import business_profile, bot_control, chat_channels, chat_links, chat_subscriptions, telegram_admin
+from services import business_profile, bot_control, chat_channels, chat_links, chat_subscriptions, telegram_admin, whatsapp_service
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -249,6 +249,10 @@ def slack_manifest(admin: str = Depends(own)):
 def update_channel(channel: chat_channels.Channel, body: dict, admin: str = Depends(own)):
     with storage():
         try:
+            if channel == "whatsapp":
+                # The guided setup sends no address or key; the local service's are filled in here.
+                with closing(chat_links._store()._connect()) as db:
+                    body = whatsapp_service.fill_settings(body, chat_channels.public(db).get("whatsapp"))
             return chat_channels.configure(channel, body, actor=admin)
         except bot_control.Stale:
             raise HTTPException(409, "Channel settings have changed.") from None

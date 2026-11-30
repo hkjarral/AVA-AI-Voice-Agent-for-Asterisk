@@ -63,14 +63,16 @@ def instance_key():
     return value if re.fullmatch(r"[a-f0-9]{64}", value) else None
 
 
-def fill_settings(payload):
+def fill_settings(payload, current=None):
     """Complete a local linked-device setup with the service's address, instance and key.
 
     Only a payload that selects linked-device mode and names none of url, instance or api_key
-    is filled, so an edit of an operator-managed Evolution server is never redirected here.
+    is filled, and only while the saved settings name no server or this local one, so an edit
+    of an operator-managed Evolution server is never redirected here.
     """
+    saved = (current or {}).get("url")
     if (not isinstance(payload, dict) or payload.get("mode") != "WHATSAPP-BAILEYS"
-            or payload.keys() & {"url", "instance", "api_key"}):
+            or payload.keys() & {"url", "instance", "api_key"} or saved not in {None, URL}):
         return payload
     key = instance_key()
     if key is None:

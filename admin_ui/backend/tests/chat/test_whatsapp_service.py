@@ -161,6 +161,8 @@ def test_fill_completes_only_a_local_linked_device_setup(site):
     for kept in ({**ui, "url": "https://evolution.invalid"}, {**ui, "mode": "WHATSAPP-BUSINESS"},
                  {"expected": 3, "enabled": False}):
         assert whatsapp_service.fill_settings(kept) == kept
+    assert whatsapp_service.fill_settings(ui, {"url": "https://evolution.invalid"}) == ui
+    assert whatsapp_service.fill_settings(ui, {"url": "http://evolution-api:8080"})["api_key"] == KEY
     write_key(directory, mode=0o644)
     assert whatsapp_service.instance_key() is None
     os.unlink(directory / "ava.key")
@@ -189,3 +191,55 @@ def test_self_mode_is_a_saved_channel_setting_sent_to_the_bot(tmp_path, monkeypa
     assert config["channels"]["whatsapp"]["self_mode"] is True
     with pytest.raises(ValueError):
         chat_channels.configure("whatsapp", {"expected": 1, "self_mode": "yes"}, actor=owner)
+
+
+def test_guided_put_is_filled_from_the_local_service_and_reaches_the_bot(tmp_path, monkeypatch):
+    import auth
+    from api import chat
+    from services import bot_control
+    from services.accounts import AccountStore
+    from .installations import activate
+
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    state = tmp_path / "project" / "data" / "whatsapp"
+    state.mkdir(parents=True, mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(private))
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path / "project"))
+    monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
+    store = AccountStore()
+    admin = store.create("channel-operator", "fixture-password", "admin", ())
+    activate(store)
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(chat.router, prefix="/api/chat")
+    app.dependency_overrides[get_principal] = lambda: Principal(
+        "user", admin.id, admin.username, frozenset(admin.capabilities), True)
+    client = TestClient(app)
+    view = lambda: client.get("/api/chat/bot").json()["channels"]["whatsapp"]
+    handshake = lambda: bot_control.control(
+        {"op": "handshake", "api_version": 2, "supported_channels": ["whatsapp"]})["channels"]["whatsapp"]
+    ui = {"enabled": True, "mode": "WHATSAPP-BAILEYS", "sending_number": "15550101001",
+          "risk_acknowledged": True, "self_mode": True}
+
+    # Before the service has stored its key there is nothing to fill: enabling is refused.
+    assert client.put(URL, json={"expected": 0, **ui}).status_code == 422
+    write_key(state)
+    response = client.put(URL, json={"expected": 0, **ui})
+    assert response.status_code == 200 and KEY not in response.text
+    shown = view()
+    assert (shown["url"], shown["instance"], shown["api_key_set"], shown["self_mode"]) == (
+        "http://evolution-api:8080", "ava", True, True)
+    assert KEY not in client.get("/api/chat/bot").text
+    sent = handshake()
+    assert (sent["url"], sent["instance"], sent["api_key"], sent["self_mode"]) == (
+        "http://evolution-api:8080", "ava", KEY, True)
+
+    # An operator-managed server is never redirected to the local service by a later edit.
+    remote = "remote-instance-key"
+    assert client.put(URL, json={"expected": view()["generation"], "url": "https://evolution.invalid",
+                                 "instance": "frontdesk", "api_key": remote, **ui}).status_code == 200
+    assert client.put(URL, json={"expected": view()["generation"], **ui,
+                                 "sending_number": "15550101009"}).status_code == 200
+    sent = handshake()
+    assert (sent["url"], sent["instance"], sent["api_key"], sent["sending_number"]) == (
+        "https://evolution.invalid", "frontdesk", remote, "15550101009")
