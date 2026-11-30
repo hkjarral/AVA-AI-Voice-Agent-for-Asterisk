@@ -33,5 +33,7 @@ else
     export AVA_BOT_IMAGE_TAG=source
     "${compose[@]}" build ava_bot
 fi
-"${compose[@]}" up -d --no-deps --no-build --pull never ava_bot
+# A rebuilt image under the same tag does not make Compose recreate a running container, so a
+# refresh after an update would leave the bot on old code; recreate it every time.
+"${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate ava_bot
 echo "AVA Bot started."
