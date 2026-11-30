@@ -116,7 +116,7 @@ async def test_viewer_without_calls_read_on_slack(profile, feed):
     feed(None)
     assert await chat_intro.intro(actor(channel="slack", name="sam", capabilities=())) == (
         "Hi Sam, I’m Max. I look after the phones for Tahoe Tram.\n"
-        "Say privacy to see what I keep.\n" + CLOSING)
+        "I keep this conversation for a day; say privacy for details.\n" + CLOSING)
 
 
 @pytest.mark.asyncio

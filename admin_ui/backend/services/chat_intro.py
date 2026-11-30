@@ -35,7 +35,7 @@ def today_line(total, outcomes):
 
 def feed_line(level, channel):
     hint = f"Say {feed_command(channel)} to change that, or privacy to see what I keep."
-    return f"{_FEED_LINES[level]} {hint}" if level in _FEED_LINES else "Say privacy to see what I keep."
+    return f"{_FEED_LINES[level]} {hint}" if level in _FEED_LINES else "I keep this conversation for a day; say privacy for details."
 
 
 def privacy(principal):
