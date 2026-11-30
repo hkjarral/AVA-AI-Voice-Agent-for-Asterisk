@@ -248,7 +248,9 @@ class Runner:
         rounds = sum(1 for e in mine if e["kind"] in ("assistant", "condensation") or e["payload"].get("round"))
         tool_calls = sum(1 for e in mine if e["kind"] in ("tool_result", "tool_result_ref") and not e["payload"].get("not_run"))
         turn_block = context.get("turn") if isinstance(context.get("turn"), dict) else {}
-        work = Work(turn, env, context, Budget(turn_block.get("budgets_remaining"), rounds_used=rounds, tool_calls_used=tool_calls))
+        work = Work(turn, env, context, Budget(turn_block.get("budgets_remaining"), rounds_used=rounds, tool_calls_used=tool_calls,
+                                               investigation=turn_block.get("investigation_remaining"),
+                                               investigation_ceilings=turn_block.get("investigation_ceilings")))
         for e in mine:
             for ref in e["payload"].get("evidence_refs", []) if isinstance(e["payload"], dict) else []:
                 if ref not in work.refs:
@@ -258,7 +260,7 @@ class Runner:
     async def _event(self, work, kind, payload, **kw):
         return await self.store.append(work.investigation, work.turn_id, kind, payload, **kw)
 
-    async def _final(self, work, text, *, rewrite=True):
+    async def _final(self, work, text, *, rewrite=True, budget_line=True):
         text = render.plain(text) or "I don't have an answer for that yet."
         if rewrite and not await self._executed_since_admission(work):
             text, changed = render.rewrite_unverified(text)
@@ -268,8 +270,8 @@ class Runner:
             text, changed = render.rewrite_false_inability(text, work.context.get("authority"))
             if changed:
                 await self._event(work, "error", {"code": "false_inability"})
-        if work.notes and limits.WARNING in work.notes:
-            text = f"{text}\n\n{limits.WARNING}"
+        if budget_line and work.budget.near_limit():
+            text = f"{text}\n\n{limits.TOPIC_WARNING}"
         await self.outbox.send(work.turn, "final", text, work.refs[: render.MAX_REFS], state="finished")
 
     async def _executed_since_admission(self, work):
@@ -302,11 +304,12 @@ class Runner:
                 await self._event(work, "error", {"code": "investigation_switch_failed", "reason": "budget"})
         if not work.found:
             bare = TIMEOUT if reason == "timeout" else TURN_STEPS if reason in TURN_LIMITS else limits.EXHAUSTED
-            await self._final(work, bare, rewrite=False)
+            await self._final(work, bare, rewrite=False, budget_line=reason in TURN_LIMITS)
             return
         summary = render.plain(summary) or self._found_so_far(work)
         await self._event(work, "carryover", {"from": "budget", "stop": reason, "text": summary})
-        await self._final(work, f"{summary}\n\n{CONTINUE}")
+        line = limits.STOP_LINES.get(reason, limits.TOPIC_WARNING)
+        await self._final(work, f"{summary}\n\n{line}\n{CONTINUE}", budget_line=False)
 
     @staticmethod
     def _found_so_far(work):
@@ -326,7 +329,7 @@ class Runner:
                 work = await self._context(work.turn, work.env)
             if work.budget.investigation_exhausted():
                 await self._event(work, "budget", {"limit": "investigation", **work.budget.snapshot()})
-                await self._final(work, limits.EXHAUSTED, rewrite=False)
+                await self._final(work, limits.EXHAUSTED, rewrite=False, budget_line=False)
                 return
         events = await self.store.events(work.investigation)
         summary = await self.store.latest_summary(work.investigation)
@@ -466,9 +469,6 @@ class Runner:
             found = stuck.detect(await self.store.events(work.investigation))
             if found:
                 return await self._stuck(work, found, verify)
-            if work.budget.warn():
-                await self._event(work, "budget", {"limit": "warning", **work.budget.snapshot()})
-                work.notes.append(limits.WARNING)
             if verify and work.postcondition is not None:
                 return "verified"
 

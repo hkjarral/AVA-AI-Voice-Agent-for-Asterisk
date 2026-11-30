@@ -104,14 +104,35 @@ async def test_prompt_token_budget_pre_check(harness):
     assert final(harness)["text"] == budget.EXHAUSTED
 
 
-async def test_budget_warning_at_eighty_percent(harness):
+async def test_no_budget_line_on_an_ordinary_answer(harness):
     ctx = context_block()
-    ctx["turn"]["budgets_remaining"]["rounds"] = 9
+    ctx["turn"]["budgets_remaining"]["rounds"] = 6
+    ctx["turn"]["investigation_remaining"] = {"rounds": 30, "tool_calls": 100}
+    ctx["turn"]["investigation_ceilings"] = {"rounds": 40, "tool_calls": 120}
     harness.fake.context = ctx
     harness.fake.completions = [answer("", [tool_call("system_health", call_id="c1")]), answer("Here you go.")]
     await harness.turn()
-    assert final(harness)["text"].endswith(budget.WARNING)
-    assert any(e["kind"] == "budget" and e["payload"]["limit"] == "warning" for e in harness.events())
+    assert final(harness)["text"] == "Here you go."
+    assert not any(e["kind"] == "budget" for e in harness.events())
+
+
+async def test_budget_line_when_the_topic_is_nearly_spent(harness):
+    ctx = context_block()
+    ctx["turn"]["investigation_remaining"] = {"rounds": 7, "tool_calls": 100}
+    ctx["turn"]["investigation_ceilings"] = {"rounds": 40, "tool_calls": 120}
+    harness.fake.context = ctx
+    harness.fake.completions = [answer("", [tool_call("system_health", call_id="c1")]), answer("Here you go.")]
+    await harness.turn()
+    assert final(harness)["text"] == "Here you go.\n\n" + budget.TOPIC_WARNING
+    assert not any(e["kind"] == "budget" and e["payload"]["limit"] == "warning" for e in harness.events())
+
+
+async def test_a_stop_on_the_step_limit_names_it(harness):
+    harness.fake.completions = [answer("", [tool_call("system_health", {"n": i}, f"c{i}")]) for i in range(5)] + [
+        answer("The engine is degraded. Next I would read its logs.")]
+    await harness.turn()
+    assert final(harness)["text"] == ("The engine is degraded. Next I would read its logs.\n\n"
+                                      + budget.STOP_LINES["turn_rounds"] + "\n" + loop.CONTINUE)
 
 
 async def test_sensitive_result_used_in_turn_but_never_persisted(harness, tmp_path):

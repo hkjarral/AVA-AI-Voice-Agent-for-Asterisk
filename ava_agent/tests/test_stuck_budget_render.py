@@ -132,11 +132,21 @@ def test_investigation_exhausted():
     assert not Budget().investigation_exhausted()
 
 
-def test_warning_once_at_80_percent():
-    b = Budget({"rounds": 9})
-    assert not b.warn()
+def test_near_limit_uses_the_investigation_budget_only():
+    # The per-turn caps in budgets_remaining never make an investigation look nearly spent.
+    assert not Budget({"rounds": 6, "tool_calls": 12}).near_limit()
+    b = Budget(investigation={"rounds": 7, "tool_calls": 100}, investigation_ceilings={"rounds": 40, "tool_calls": 120})
+    assert not b.near_limit()
     b.take_round()
-    assert b.warn() and not b.warn()
+    b.take_round()
+    assert b.near_limit()  # 5 of 40 rounds left: under 15 %
+
+
+def test_near_limit_on_tool_calls():
+    b = Budget(investigation={"rounds": 40, "tool_calls": 18}, investigation_ceilings={"rounds": 40, "tool_calls": 120})
+    assert not b.near_limit()
+    b.take_tool()
+    assert b.near_limit()
 
 
 def test_restart_counts_carry_over():
