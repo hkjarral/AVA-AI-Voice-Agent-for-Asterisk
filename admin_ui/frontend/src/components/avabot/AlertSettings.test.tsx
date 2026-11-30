@@ -100,11 +100,12 @@ it('opens the section holding an invalid choice so the warning has a visible cau
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,selected_extensions:['PJSIP/200']}});
     show();
     expect(await screen.findByRole('alert')).toHaveTextContent(/clear unavailable extension choices/);
-    expect(screen.getByRole('checkbox',{name:'Remove unavailable extension PJSIP/200'})).toBeVisible();
-    expect(screen.getByRole('button',{name:'Hide Extension offline'})).toHaveAttribute('aria-expanded','true');
+    // The section opens in an effect after the warning renders, so wait for it.
+    expect(await screen.findByRole('checkbox',{name:'Remove unavailable extension PJSIP/200'})).toBeVisible();
+    expect(await screen.findByRole('button',{name:'Hide Extension offline'})).toHaveAttribute('aria-expanded','true');
     cleanup();
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,thresholds:{...snapshot.thresholds,wait_hold:0}}});
     show();
     expect(await screen.findByLabelText('Queue or transfer wait (seconds)')).toHaveValue(0);
-    expect(screen.getByRole('button',{name:'Hide Thresholds'})).toHaveAttribute('aria-expanded','true');
+    expect(await screen.findByRole('button',{name:'Hide Thresholds'})).toHaveAttribute('aria-expanded','true');
 });
