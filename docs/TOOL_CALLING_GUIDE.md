@@ -284,6 +284,7 @@ AI: "Transferring you to Sales team ring group now."
 
 **Technical Implementation**:
 - Transfer tools can defer the ARI action until caller-facing playback completes, so the handoff sentence is not cut off
+- Deferred blind transfers report failure if admission is rejected before predial preparation or when preparation finishes; a competing transfer or completion owner is preserved.
 - Dialplan context precedence is `destinations.<key>.dialplan_context`, then the type default (`extension_context`, `queue_context`, `ringgroup_context`), then built-in FreePBX defaults
 - Queue/Ring Group transfers use `continue` (channel leaves Stasis, `transfer_active` flag prevents premature hangup)
 - All transfer types verified in production

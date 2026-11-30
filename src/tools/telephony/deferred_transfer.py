@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 import uuid
 from typing import Any, Dict, Optional
@@ -55,7 +56,7 @@ async def store_pending_deferred_transfer(
     action: Dict[str, Any],
     *,
     session=None,
-) -> None:
+) -> tuple[str, Optional[Dict[str, Any]]]:
     session = session if session is not None else await context.get_session()
     from src.tools.handoff_config import resolve_handoff, normalize_local_handoff_providers
     from src.config.provider_instances import provider_kind
@@ -82,13 +83,26 @@ async def store_pending_deferred_transfer(
         handoff["owner"] = ("engine" if local and kind in local and not session.pipeline_name
                             and action.get("source_tool") != "leave_voicemail" else "provider")
         action["handoff"] = handoff
+    store = context.session_store
     from src.core.session_store import SessionStore
-    if isinstance(context.session_store, SessionStore):
-        if not await context.session_store.store_deferred_transfer(session, action):
-            raise RuntimeError("Call no longer admits a deferred transfer")
+    if isinstance(store, SessionStore):
+        if not await store.store_deferred_transfer(session, action):
+            pending = session.pending_deferred_transfer
+            if isinstance(pending, dict):
+                same = all(
+                    str(pending.get(key) or "") == str(action.get(key) or "")
+                    for key in ("transfer_type", "target", "dialplan_context")
+                )
+                return ("duplicate" if same else "conflict"), pending
+            return "owned", None
+    elif callable(inspect.getattr_static(store, "arm_deferred_transfer", None)):
+        status, pending = await store.arm_deferred_transfer(session, action)
+        if status != "armed":
+            return status, pending
     else:
         session.pending_deferred_transfer = dict(action)
-        await context.session_store.upsert_call(session)
+        await store.upsert_call(session)
+    pending = session.pending_deferred_transfer
     logger.info(
         "Deferred transfer armed",
         call_id=context.call_id,
@@ -99,6 +113,7 @@ async def store_pending_deferred_transfer(
         target=action.get("target"),
         dialplan_context=action.get("dialplan_context"),
     )
+    return "armed", pending
 
 
 def build_deferred_transfer_result(
