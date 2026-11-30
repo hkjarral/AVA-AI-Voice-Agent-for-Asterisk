@@ -2,11 +2,13 @@ import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, Field, TextInput } from '../../ui';
+import { focusRing } from '../../ui/fieldControl';
 import type { BotStatus } from '../BotSetup';
 import { copyTextToClipboard } from '../../../utils/clipboard';
 import { httpStatus, issueCode, listLinks, welcomePreview, type Channel, type LinkCode } from '../../../api/avaBotOnboarding';
 import type { WhatsAppMode } from './useOnboardingState';
 import { externalLink, Foot, Line, StepTitle } from './parts';
+import QrCode from './QrCode';
 
 type Profile = {profile: Record<string, string>; version: string};
 const APPS: Record<Channel, string> = {telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp'};
@@ -31,30 +33,82 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
     channel: Channel; wamode: WhatsAppMode; status: BotStatus | null; named: boolean; botName: string; bizName: string;
     onNames: (names: {botName?: string; bizName?: string}) => void; onBack: () => void; onNext: () => void;
 }) {
-    const [profile, setProfile] = useState<Profile | null>(null);
     const [code, setCode] = useState<LinkCode | null>(null);
-    const [url, setUrl] = useState<string | null>(null);
-    const [showCode, setShowCode] = useState(false);
     const [copied, setCopied] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    const [nameError, setNameError] = useState('');
     const [expired, setExpired] = useState(false);
     const [linked, setLinked] = useState(false);
     const [preview, setPreview] = useState<string | null>(null);
     const baseline = useRef<Set<string>>(new Set());
+    const profile = useRef<Profile | null>(null);
+    const saving = useRef<Promise<boolean>>(Promise.resolve(true));
+    const names = useRef({botName, bizName});
+    names.current = {botName, bizName};
+    const issued = useRef(false);
     const own = channel === 'whatsapp' && wamode === 'own';
+
+    async function loadProfile() {
+        if (profile.current) return profile.current;
+        try {
+            const {data} = await axios.get<Profile>('/api/chat/business-profile');
+            if (data?.profile && typeof data.version === 'string') profile.current = data;
+        } catch { /* names are saved on the next attempt */ }
+        return profile.current;
+    }
+    /** Save the names before the first message is sent; serialised so edits never race each other. */
+    function saveNames() {
+        saving.current = saving.current.then(async () => {
+            const saved = await loadProfile();
+            if (!saved) return true;
+            const bot = names.current.botName.trim(), biz = names.current.bizName.trim();
+            const nextBot = bot === 'AVA' && !saved.profile.bot_name ? '' : bot;
+            if ((saved.profile.bot_name ?? '') === nextBot && (saved.profile.business_name ?? '') === biz) return true;
+            const next = {...saved.profile, bot_name: nextBot, business_name: biz};
+            try {
+                const {data} = await axios.put<Profile>('/api/chat/business-profile', {expected: saved.version, profile: next});
+                profile.current = data?.profile && typeof data.version === 'string' ? data : {...saved, profile: next};
+                setNameError('');
+                return true;
+            } catch { setNameError('AVA could not save the names.'); return false; }
+        });
+        return saving.current;
+    }
+
+    async function issue() {
+        setBusy(true); setError(''); setExpired(false); setCopied('');
+        try {
+            try { baseline.current = new Set((await listLinks()).map(row => row.id)); } catch { baseline.current = new Set(); }
+            const next = await issueCode(channel);
+            if (!next?.code || next.expires_at * 1000 <= Date.now()) { setCode(null); setExpired(true); return; }
+            setCode(next);
+        } catch (failure) {
+            const statusCode = httpStatus(failure);
+            setError(statusCode === 429 ? 'Too many link codes. Wait ten minutes, then try again.'
+                : statusCode === 403 ? `${APPS[channel]} is not ready yet. Wait a moment, then try again.` : 'AVA could not create a link code.');
+        } finally { setBusy(false); }
+    }
 
     useEffect(() => {
         if (!named) return;
-        axios.get<Profile>('/api/chat/business-profile').then(({data}) => {
-            if (!data?.profile || typeof data.version !== 'string') return;
-            setProfile(data);
-            if (botName === 'AVA' && data.profile.bot_name) onNames({botName: data.profile.bot_name});
-            if (!bizName && data.profile.business_name) onNames({bizName: data.profile.business_name});
-        }).catch(() => undefined);
-        // Prefill once from the saved profile; later edits belong to the operator.
+        loadProfile().then(data => {
+            if (!data) return;
+            if (names.current.botName === 'AVA' && data.profile.bot_name) onNames({botName: data.profile.bot_name});
+            if (!names.current.bizName && data.profile.business_name) onNames({bizName: data.profile.business_name});
+        });
+        if (!issued.current) { issued.current = true; void issue(); }
+        // Runs once per step visit: prefill from the saved profile and issue the link code.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [named]);
+
+    // Save typed names shortly after the operator stops typing, so a scan from the phone greets with them.
+    useEffect(() => {
+        if (!named) return;
+        const timer = window.setTimeout(() => void saveNames(), 800);
+        return () => window.clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [botName, bizName, named]);
 
     useEffect(() => {
         if (!code || linked) return;
@@ -76,37 +130,12 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
         welcomePreview().then(setPreview).catch(() => setPreview(null));
     }, [linked]);
 
-    async function link() {
-        setBusy(true); setError(''); setExpired(false); setShowCode(false);
-        try {
-            // The names typed here must be saved even if the profile had not loaded yet.
-            let current = profile;
-            if (!current) {
-                try { const {data} = await axios.get<Profile>('/api/chat/business-profile'); current = data?.profile && typeof data.version === 'string' ? data : null; }
-                catch { current = null; }
-            }
-            if (current && (current.profile.bot_name !== botName.trim() || current.profile.business_name !== bizName.trim())) {
-                const saved = current;
-                const next = {...saved.profile, bot_name: botName.trim() === 'AVA' && !saved.profile.bot_name ? '' : botName.trim(), business_name: bizName.trim()};
-                try { const {data} = await axios.put<Profile>('/api/chat/business-profile', {expected: saved.version, profile: next}); setProfile(data?.profile ? data : {...saved, profile: next}); }
-                catch { setError('AVA could not save the names.'); return; }
-            }
-            try { baseline.current = new Set((await listLinks()).map(row => row.id)); } catch { baseline.current = new Set(); }
-            const issued = await issueCode(channel);
-            if (!issued?.code || issued.expires_at * 1000 <= Date.now()) { setExpired(true); return; }
-            setCode(issued);
-            const target = openUrl(channel, issued, status);
-            setUrl(target);
-            if (target) window.open(target, '_blank', 'noopener,noreferrer');
-            else setShowCode(true);
-        } catch (failure) {
-            const statusCode = httpStatus(failure);
-            setError(statusCode === 429 ? 'Too many link codes. Wait ten minutes, then try again.'
-                : statusCode === 403 ? `${APPS[channel]} is not ready yet. Wait a moment, then try again.` : 'AVA could not create a link code.');
-        } finally { setBusy(false); }
-    }
-
+    const url = code ? openUrl(channel, code, status) : null;
     const label = channel === 'telegram' ? 'Open in Telegram' : channel === 'slack' ? 'Open AVA in Slack' : own ? 'Open your own chat' : 'Open chat';
+    const digits = (status?.channels?.whatsapp.sending_number ?? '').replace(/\D/g, '');
+    const manual = channel === 'telegram' ? `In Telegram, find ${status?.telegram_username ? '@' + status.telegram_username : 'your bot'}, press Start and send this code:`
+        : channel === 'slack' ? 'In Slack, open AVA’s Messages tab and send this code:'
+        : `Send this code to ${digits ? '+' + digits : 'the number'} from your WhatsApp:`;
     const bubbleName = botName.trim() || 'AVA';
     const fallback = `Hi, I’m ${bubbleName}${bizName.trim() ? `, your assistant for ${bizName.trim()}` : ', your assistant'}. I’ll keep you posted and answer your questions, even when you’re away.`;
     if (!named) return <div>
@@ -115,31 +144,37 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
         <Foot onBack={onBack}><Button disabled>Continue</Button></Foot>
     </div>;
     return <div>
-        <StepTitle title="Link your own chat" lead={linked ? 'Done. Here is the first message.' : 'Name your assistant, then link. One tap.'}/>
+        <StepTitle title="Link your own chat" lead={linked ? 'Done. Here is the first message.' : 'Name your assistant, then link.'}/>
         {!linked && <>
             <div className="mt-4 flex flex-wrap gap-4">
                 <Field label="Assistant’s name" help="The name AVA uses in your chat. Leave it as AVA if you like.">
-                    <TextInput maxLength={60} value={botName} onChange={e => onNames({botName: e.target.value})} className="w-48"/></Field>
+                    <TextInput maxLength={60} value={botName} onChange={e => onNames({botName: e.target.value})} onBlur={() => void saveNames()} className="w-48"/></Field>
                 <Field className="min-w-[14rem] flex-1 space-y-2" label="Your business" help="Used in AVA’s greeting, such as the name callers know you by.">
-                    <TextInput maxLength={100} value={bizName} onChange={e => onNames({bizName: e.target.value})}/></Field>
+                    <TextInput maxLength={100} value={bizName} onChange={e => onNames({bizName: e.target.value})} onBlur={() => void saveNames()}/></Field>
             </div>
-            <div className="mt-4 flex flex-wrap items-center gap-3">
-                <Button loading={busy} disabled={!!code} onClick={() => void link()}>{label}</Button>
-                {code && url && <a className={externalLink} href={url} target="_blank" rel="noreferrer">Open again</a>}
-                {code && !showCode && <button type="button" className="text-sm underline" onClick={() => setShowCode(true)}>Link didn’t open? Copy the code</button>}
-            </div>
-            <p className="mt-2 text-xs text-muted-foreground">{UNLOCK[channel]}</p>
-            {code && showCode && <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                <span>Send this code to AVA in {APPS[channel]}:</span>
-                <code className="select-all rounded border bg-muted px-3 py-1.5">{code.code}</code>
-                <Button size="sm" variant="secondary" onClick={() => void copyTextToClipboard(code.code).then(ok => setCopied(ok ? 'Code copied.' : 'Select the code and copy it.'))}>Copy code</Button>
-                <span className="text-xs text-muted-foreground">Expires at <time dateTime={new Date(code.expires_at * 1000).toISOString()}>
-                    {new Date(code.expires_at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</time></span>
-                {copied && <span role="status" className="text-xs">{copied}</span>}
+            {nameError && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void saveNames()}>Try again</Button>}>{nameError}</Line>}
+            {busy && !code && <Line tone="wait">Preparing your link…</Line>}
+            {code && <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[auto_1fr]">
+                {url?.startsWith('https://') && <figure className="flex flex-col items-center gap-2">
+                    <QrCode value={url} label={`QR code to link ${APPS[channel]}`}/>
+                    <figcaption className="text-xs text-muted-foreground">Or scan with your phone</figcaption>
+                </figure>}
+                <div className="space-y-3">
+                    {url && <a className={'inline-flex items-center justify-center rounded-lg border border-transparent bg-brand px-3 py-2 text-sm font-medium text-brand-foreground hover:brightness-105 ' + focusRing}
+                        href={url} target="_blank" rel="noreferrer" onClick={() => void saveNames()}>{label}</a>}
+                    <p className="text-sm">{manual}</p>
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                        <code className="select-all rounded border bg-muted px-3 py-1.5 font-mono">{code.code}</code>
+                        <Button size="sm" variant="secondary" onClick={() => void copyTextToClipboard(code.code).then(ok => setCopied(ok ? 'Code copied.' : 'Select the code and copy it.'))}>Copy</Button>
+                        <span className="text-xs text-muted-foreground">Expires at <time dateTime={new Date(code.expires_at * 1000).toISOString()}>
+                            {new Date(code.expires_at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</time></span>
+                        {copied && <span role="status" className="text-xs">{copied}</span>}
+                    </div>
+                </div>
             </div>}
-            {code && <Line tone="wait">Waiting for you to send the code in {APPS[channel]}…</Line>}
-            {expired && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void link()}>Get a new code</Button>}>This link code expired.</Line>}
-            {error && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void link()}>Try again</Button>}>{error}</Line>}
+            <p className="mt-3 text-xs text-muted-foreground">{UNLOCK[channel]}</p>
+            {expired && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void issue()}>Get a new code</Button>}>This link code expired.</Line>}
+            {error && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void issue()}>Try again</Button>}>{error}</Line>}
         </>}
         {linked && <>
             <Line tone="ok">Linked · AVA sent you a first message.</Line>
