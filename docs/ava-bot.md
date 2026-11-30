@@ -181,6 +181,32 @@ Checked on November 24, 2026 against Meta's template documentation and AVA's del
 
 [Meta template fundamentals](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview)
 
+## If the chat service can't be installed or stays offline
+
+On some servers, most often FreePBX, the server's own firewall stops AVA's optional services (AVA Bot and the WhatsApp service) from being installed or from reaching AVA. AVA checks for this and names the cause under **The chat service could not be installed**, or on the **Connection** card in **AVA Bot → Overview**.
+
+1. Open **AVA Bot → Overview**, or stay on the guided setup step that shows the problem.
+2. Read the one-line cause. Hover the help icon for more detail.
+3. Select **Fix host network**.
+4. Read the confirmation. It lists everything AVA will change on the server, for example trusting `172.31.248.0/29` in the FreePBX firewall or restarting Docker.
+5. Select **Fix host network** again to confirm. AVA shows each step while it runs. Docker restarts only when live-restore is on and no calls are active, so containers and calls keep running.
+6. When **Host network fixed.** appears, select **Try again** in the guided setup or **Retry optional installation** on Overview.
+
+If the button can't run, for example because the update helper can't start, AVA shows one command with **Copy command**. Run it on the server from the AVA folder:
+
+```bash
+sudo bash scripts/host-network-fix.sh
+```
+
+It runs the same steps and prints what it changed. Add `--check` to see what it would change without changing anything. New installations run this check before the chat service starts and offer the same fix.
+
+**Run the storage preparation again**: after Docker restarts, AVA's update helper can refuse to start until its storage check is repeated. **Fix host network** and the command above do this for you. The install message shows the exact command when only this step is needed.
+
+When AVA can't fix it in one click:
+
+- **Docker live-restore is off**: restarting Docker would stop AVA and drop calls. Restart Docker when no calls are active, then select **Try again**.
+- **The service can't reach AVA on a server without FreePBX**: ask the person who manages the server's firewall to allow AVA's optional-service network (named in the help text) to reach this server on AVA's port, 3003 by default.
+
 ## Link your own chat account
 
 Each operator uses their own named AVA sign-in. Only a verified channel installation can issue a code.

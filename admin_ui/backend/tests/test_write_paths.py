@@ -106,6 +106,8 @@ _DESTINATIONS = {
         '_submission_lock': {"root / 'submission.lock'"},
     },
     'assistant/gate.py': {'record': {'path'}},
+    # Host network fix job state only (status JSON for a job id it generated); never config or credentials.
+    'services/host_network_fix.py': {'_write': {'temporary'}},
     'assistant/limits.py': {'acquire': {'self.path'}},
     'services/revision_privacy.py': {
         'scrub_legacy_receipts': {"str(db_path) + '.engine-migrations.jsonl'"},

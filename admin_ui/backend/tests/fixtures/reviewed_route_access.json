@@ -178,6 +178,7 @@
     "POST /api/pbx/resolve",
     "POST /api/pbx/selftest",
     "POST /api/pbx/undo",
+    "POST /api/system/host-network/fix",
     "POST /api/system/phone-pairing/repair",
     "PUT /api/call-ava",
     "PUT /api/chat/actions/backups",

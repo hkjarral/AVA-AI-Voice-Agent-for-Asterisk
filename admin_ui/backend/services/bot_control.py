@@ -567,13 +567,14 @@ _SECRET_TEXT = re.compile(
 _READINGS = (
     (re.compile(r"iptables|DOCKER-FORWARD|DOCKER-ISOLATION|failed to (?:create|set ?up) (?:the )?(?:endpoint|network)"
                 r"|network [^\n]* not found", re.I),
-     "Docker could not create the bot network on this server. Ask the person who runs this server to restart Docker, "
-     "then try again."),
+     "Docker lost its network rules on this server (usually after a firewall restart), so AVA cannot create the "
+     "network for its optional services. Select Fix host network."),
     (re.compile(r"failed to solve|failed to build|error building|build failed|target [^\n]*: failed", re.I),
      "The bot image could not be built on this server."),
     (re.compile(r"updater|no such image|pull access denied|runner image", re.I), "The update helper could not start."),
 )
 UPDATER_UNAVAILABLE = "The update helper could not start."
+STORAGE_STALE = "storage_marker_stale"
 
 
 def sanitize_output(output):
@@ -587,6 +588,10 @@ def install_reading(failure):
     """One operator line for a stored installer failure."""
     if not failure:
         return None
+    if failure.get("detail") == STORAGE_STALE:
+        from services.host_network_check import SENTENCES, STORAGE_COMMAND
+        command = failure.get("command") or f"(in the AVA folder) {STORAGE_COMMAND}"
+        return f"{SENTENCES[STORAGE_STALE]} On the server, run: {command}"
     if failure.get("code") is None:
         return UPDATER_UNAVAILABLE
     detail = failure.get("detail") or ""
@@ -602,6 +607,8 @@ def start_install():
         result = retry_install()
     except PackageUnavailable as failure:
         record = {"at": _iso(_now()), "code": failure.code, "detail": failure.detail}
+        if command := getattr(failure, "command", None):
+            record["command"] = command
         chat_links.set_setup_state(install_error="failed", install_failure=json.dumps(record))
         failure.reading = install_reading(record)
         logging.getLogger(__name__).warning("AVA Bot install failed: %s", failure.reading)
@@ -637,6 +644,12 @@ def retry_install():
                 host, env=runner_env, command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"',
                 timeout_sec=300)
         except Exception as exc:
+            if "--prepare-external-storage" in str(getattr(exc, "detail", "")):
+                # A Docker restart invalidated the update preflight's storage marker.
+                from services.host_network_check import storage_command
+                failure = PackageUnavailable(None, STORAGE_STALE)
+                failure.command = storage_command(host)
+                raise failure from None
             # Only the class name: helper exception text can carry paths or settings.
             raise PackageUnavailable(None, type(exc).__name__) from None
         if code:

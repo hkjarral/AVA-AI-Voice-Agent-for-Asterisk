@@ -27,6 +27,7 @@ import WhatsAppServiceState from '../components/avabot/WhatsAppServiceState';
 import OnboardingStepper from '../components/avabot/onboarding/OnboardingStepper';
 import { STORAGE_KEY as ONBOARDING_KEY } from '../components/avabot/onboarding/useOnboardingState';
 import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../components/avabot/BotSetup';
+import HostNetworkCause from '../components/avabot/HostNetworkCause';
 import { Button, ChipGroup, PageHeader, StatusBadge, Tabs, type BadgeTone } from '../components/ui';
 import { Figure, SummaryCard } from '../components/ui/SummaryCard';
 import { SecretInput } from '../components/ui/SecretInput';
@@ -314,6 +315,8 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                                 <p>{summary.connection.install_error==='disabled' ? 'The chat service is turned off on this server.' : 'The chat service could not be installed.'}</p>
                                 {summary.connection.install_error_detail && <p>{summary.connection.install_error_detail}</p>}
                             </div>}
+                            {(summary?.connection.install_error === 'failed' || offline) &&
+                                <HostNetworkCause profile="ava-bot" onFixed={()=>void Promise.allSettled([refresh(),refreshSummary()])}/>}
                             {status?.channel_state === 'version_mismatch' && <p className="mt-2 text-xs">Update Core and the bot to compatible versions.</p>}
                         </SummaryCard>
                         <SummaryCard title="Chat today" meta="UTC day" footnote="Each chat service stores the messages you send to it.">

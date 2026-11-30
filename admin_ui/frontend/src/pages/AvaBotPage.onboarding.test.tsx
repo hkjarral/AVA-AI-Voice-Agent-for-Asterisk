@@ -76,11 +76,17 @@ it('shows the install failure and its detail on the Connection card', async () =
     routes({'GET /api/chat/bot': freshStatus({installation_epoch: 1, enabled: true, channel_state: 'offline'}),
         'GET /api/ava-bot/summary': {...summary('offline'), connection: {channel: 'telegram', status: 'offline', last_report_at: null,
             install_error: 'failed', install_error_detail: 'Image download failed: network unreachable'}},
-        'GET /api/chat/approval-settings': {enabled: false, version: 1}});
+        'GET /api/chat/approval-settings': {enabled: false, version: 1},
+        'GET /api/system/host-network?profile=ava-bot': {ok: false, fixable: true, fix_plan: [], fallback_command: 'sudo bash scripts/host-network-fix.sh',
+            findings: [{code: 'docker_chains_missing', fixable: true, command: 'sudo bash scripts/host-network-fix.sh', sentence: 'Docker lost its network rules on this server.'}]}});
     render(<MemoryRouter initialEntries={['/ava-bot']}><AvaBotPage named/></MemoryRouter>);
     const card = (await screen.findByText('Image download failed: network unreachable')).closest('[role="alert"]')!;
     expect(card).toHaveTextContent('The chat service could not be installed.');
     expect(screen.getByLabelText('AVA Bot overview')).toContainElement(card as HTMLElement);
+    // The detected host cause sits in the same Connection card, with its one-click fix.
+    expect(await screen.findByText('Docker lost its network rules on this server.')).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Fix host network'})).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Retry optional installation'})).toBeVisible();
 });
 
 it('keeps the guided setup on screen when the bot comes online mid-flow, until it finishes', async () => {
