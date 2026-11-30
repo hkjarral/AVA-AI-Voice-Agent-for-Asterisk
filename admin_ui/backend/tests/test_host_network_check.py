@@ -167,6 +167,8 @@ def test_docker_unavailable_is_a_check_finding():
 
 def test_profiles_key_on_compose_networks_and_reject_unknown():
     assert hnc.PROFILES["ava-bot"] == ("bot_bridge",)
+    # The agent shares the bot's bridge, so it gets the same causes and the same fix.
+    assert hnc.PROFILES["ava-agent"] == hnc.PROFILES["ava-bot"]
     with pytest.raises(ValueError):
         hnc.check("not-a-profile", client=FakeClient(), host_root="/srv/ava", storage=lambda root: False)
 
