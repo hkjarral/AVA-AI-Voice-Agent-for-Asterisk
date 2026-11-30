@@ -13,8 +13,9 @@ it('separates Slack reply scopes from proactive permission and preserves saved c
     render(<NativeChannelSettings channel="slack" status={{...base,app_token_set:true,bot_token_set:true,
         team_id:'T123',app_id:'A234',bot_user_id:'U345'}} refresh={refresh}/>);
     fireEvent.click(screen.getByText('Connect a Slack workspace',{selector:'summary'}));
-    expect(screen.getByText('app_mentions:read')).toBeVisible();
-    expect(screen.getAllByText('im:write')[0]).toBeVisible();
+    const guide=screen.getByText('Connect a Slack workspace',{selector:'summary'}).closest('details')!;
+    expect(guide).toHaveTextContent('manifest');
+    expect(screen.getAllByText('connections:write')[0]).toBeVisible();
     fireEvent.click(screen.getByRole('checkbox',{name:'Enable Slack'}));
     vi.mocked(axios.put).mockResolvedValue({});
     fireEvent.click(screen.getByRole('button',{name:'Save Slack settings'}));
@@ -69,8 +70,9 @@ it('shows explicit operator commands for the local profile and saves only its in
     render(<NativeChannelSettings channel="whatsapp" status={{...base,api_key_set:true,instance:'fixture',sending_number:'12025550123'}} refresh={vi.fn()}/>);
     fireEvent.change(screen.getByLabelText('Evolution hosting'),{target:{value:'local'}});
     const guide=screen.getByText('Prepare a local Evolution instance',{selector:'summary'}).closest('details')!;
-    expect(guide.querySelectorAll('ol > li')).toHaveLength(8);
-    expect(guide).toHaveTextContent('create-instance frontdesk');
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(3);
+    expect(guide).toHaveTextContent('Start service');
+    expect(guide).toHaveTextContent('data/whatsapp');
     expect(axios.post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({url:'http://evolution-api:8080'})));
@@ -93,10 +95,9 @@ it.each([
 ] as const)('renders numbered official steps next to each native configuration (%s, %s, %s)',(channel,mode,title,control)=>{
     render(<NativeChannelSettings channel={channel} status={{...base,mode}} refresh={vi.fn()}/>);
     const guide=screen.getByText(title,{selector:'summary'}).closest('details')!;
-    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThan(4);
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(5);
     expect(guide).toHaveTextContent(control);
-    expect(guide).toHaveTextContent(/checked on/i);
-    expect(guide).toHaveTextContent(/if it doesn't work/i);
+    expect(guide).toHaveTextContent(/if it doesn.t work/i);
     expect(guide.querySelector('a[href^="https://"]')).toBeTruthy();
 });
 

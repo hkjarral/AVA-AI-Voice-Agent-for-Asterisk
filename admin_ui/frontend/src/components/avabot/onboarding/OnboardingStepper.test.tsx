@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import OnboardingStepper from './OnboardingStepper';
@@ -174,7 +174,8 @@ it.each([['dedicated', false, 'Open chat'], ['own', true, 'Open your own chat']]
         expect(await screen.findByRole('heading', {name: 'Connect WhatsApp'})).toBeVisible();
         const cards = screen.getAllByRole('button', {pressed: false}).concat(screen.getAllByRole('button', {pressed: true})).map(card => card.textContent);
         expect(cards.join('|')).toMatch(/dedicated number.*|.*own number|.*Business Cloud/i);
-        expect(screen.getByText(wamode === 'own' ? /may restrict the account, even at low volume/ : /may restrict the number/)).toBeVisible();
+        const numberStep = screen.getByText(/^1 · The number AVA will/).closest('li')!;
+        expect(within(numberStep).getByText(wamode === 'own' ? /may restrict the account, even at low volume/ : /may restrict the number/)).toBeVisible();
         fireEvent.change(screen.getByLabelText('Phone number'), {target: {value: '+1 555 0100'}});
         const start = screen.getByRole('button', {name: 'Start WhatsApp'});
         expect(start).toBeDisabled();

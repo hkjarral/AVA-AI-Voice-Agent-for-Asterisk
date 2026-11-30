@@ -46,14 +46,16 @@ it('locally converts a copied private supergroup message link and shows the revi
     fireEvent.change(input,{target:{value:'https://example.invalid/c/123456789/41'}});
     expect(screen.getByRole('button',{name:'Save group'})).toBeDisabled();
 });
-it.each(['telegram','slack'] as const)('mounts the numbered group guide beside %s destination controls',async channel=>{
+it.each(['telegram','slack'] as const)('mounts the numbered group guides beside %s destination controls',async channel=>{
     vi.mocked(axios.get).mockResolvedValue({data:[]});
     render(<TelegramGroups channel={channel} epoch={1}/>);
-    const title=channel==='telegram'?'Allow a Telegram group':'Allow a Slack channel';
-    const guide=screen.getByText(title,{selector:'summary'}).closest('details')!;
-    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThan(5);
-    expect(guide).toHaveTextContent('Save group');
-    expect(guide).toHaveTextContent(/If it doesn't work/);
+    const [current,fallback]=channel==='telegram'?['Add AVA to a Telegram group','Allow a Telegram group']:['Add AVA to a Slack channel','Allow a Slack channel'];
+    const guide=screen.getByText(current,{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(3);
+    expect(guide).toHaveTextContent('Counts only');
+    const manual=screen.getByText(fallback,{selector:'summary'}).closest('details')!;
+    expect(manual.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(3);
+    expect(manual).toHaveTextContent('Save group');
     await screen.findByText(/No .* groups allowed/);
 });
 

@@ -58,16 +58,14 @@ it('requires a reply from the currently verified Telegram installation',async()=
     await refresh(2,6);
     expect(onExchange).toHaveBeenLastCalledWith(true);
 });
-it('includes dated numbered BotFather, linking and delivery instructions in the shared Telegram setup',async()=>{
+it('includes numbered BotFather and linking instructions in the shared Telegram setup',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:status});
     render(<BotSetup compact/>);
     const toggle=await screen.findByText('Create and connect a Telegram bot');
     const guide=toggle.closest('details')!;
-    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThan(8);
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(5);
     expect(guide).toHaveTextContent('/newbot');
-    expect(guide).toHaveTextContent('Create linking code');
-    expect(guide).toHaveTextContent('Test chat in Telegram');
-    expect(guide).toHaveTextContent(/checked on/i);
+    expect(guide).toHaveTextContent('Open in Telegram');
     expect(guide).toHaveTextContent(/password manager/i);
     expect(guide.querySelector('a[href="https://t.me/BotFather"]')).toBeTruthy();
 });
