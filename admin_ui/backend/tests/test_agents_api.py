@@ -688,6 +688,54 @@ def test_patch_null_clears_json_columns(client):
     assert row["tools_json"] in (None, "")
     assert row["tool_configs_json"] in (None, "")
 
+def _seed_patch_target(client):
+    """Create the agent the null-handling PATCH tests operate on and return its slug."""
+    r = client.post("/api/agents", json={
+        "display_name": "Null Target", "provider": "openai_realtime", "prompt": "original prompt",
+        "role_label": "Sales", "greeting": "hello", "notes": "n"})
+    assert r.status_code == 201
+    return r.json()["slug"]
+
+@pytest.mark.parametrize("field", ["display_name", "prompt"])
+def test_patch_null_required_field_returns_422_and_leaves_row_unchanged(client, field):
+    """An explicit null for a required text field is a 422 with the field in loc and writes nothing."""
+    slug = _seed_patch_target(client)
+    before = client.get(f"/api/agents/{slug}").json()
+    r = client.patch(f"/api/agents/{slug}", json={field: None, "role_label": "Changed"})
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert detail[0]["loc"] == ["body", field]
+    assert detail[0]["type"] == "value_error"
+    assert client.get(f"/api/agents/{slug}").json() == before
+
+def test_patch_omitted_required_fields_stay_unchanged(client):
+    """A PATCH that omits display_name and prompt leaves both values as stored."""
+    slug = _seed_patch_target(client)
+    r = client.patch(f"/api/agents/{slug}", json={"role_label": "Support"})
+    assert r.status_code == 200
+    row = r.json()
+    assert row["role_label"] == "Support"
+    assert row["display_name"] == "Null Target"
+    assert row["prompt"] == "original prompt"
+
+@pytest.mark.parametrize("field", ["display_name", "prompt"])
+def test_patch_empty_string_required_field_is_still_accepted(client, field):
+    """An empty string for a required text field keeps its existing behavior and is stored as is."""
+    slug = _seed_patch_target(client)
+    r = client.patch(f"/api/agents/{slug}", json={field: ""})
+    assert r.status_code == 200
+    assert r.json()[field] == ""
+
+def test_patch_null_nullable_field_still_clears_it(client):
+    """Explicit nulls on nullable columns clear them and leave the other fields as stored."""
+    slug = _seed_patch_target(client)
+    r = client.patch(f"/api/agents/{slug}", json={"role_label": None, "greeting": None})
+    assert r.status_code == 200
+    row = r.json()
+    assert row["role_label"] is None and row["greeting"] is None
+    assert row["notes"] == "n" and row["prompt"] == "original prompt"
+    assert row["display_name"] == "Null Target" and row["provider"] == "openai_realtime"
+
 def test_reconcile_adds_new_yaml_context(client, tmp_path, monkeypatch):
     import yaml as _yaml
     from api import agents as agents_api
