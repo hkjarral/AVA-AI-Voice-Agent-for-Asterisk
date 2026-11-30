@@ -131,6 +131,9 @@ def test_name_sync_runs_outside_any_transaction_and_failure_does_not_block(site,
     assert asyncio.run(telegram_admin.sync_names()) == "ok"
     assert [name for name, _ in sent] == ["setMyName", "setMyDescription"] and b'"AVA"' in sent[0][1]
     assert client.get("/api/chat/bot").json()["telegram_name_sync"] == "ok"
+    from services import business_profile
+    # An unchanged name is not sent again; a new one is.
+    monkeypatch.setattr(business_profile, "for_assistant", lambda: business_profile.Profile(bot_name="Front Desk"))
     calls = telegram(monkeypatch, lambda r: httpx.Response(500, json={"ok": False}))
     assert asyncio.run(telegram_admin.sync_names()) == "failed" and len(calls) == telegram_admin.RETRIES
     assert client.get("/api/chat/bot").json()["telegram_name_sync"] == "failed"

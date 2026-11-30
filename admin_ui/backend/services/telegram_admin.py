@@ -5,8 +5,10 @@ these calls is logged or returned; callers see only a fixed outcome word.
 """
 import asyncio
 from contextlib import closing
+import hashlib
 import logging
 import re
+import time
 
 import httpx
 
@@ -34,6 +36,7 @@ class _RedactTokens(logging.Filter):
 logging.getLogger("httpx").addFilter(_RedactTokens())
 _tasks = set()
 _sleep = asyncio.sleep
+_now = time.time
 
 
 def _client():
@@ -100,6 +103,22 @@ def _stored_token():
     return row["telegram_token"] if row and row["enabled"] else None
 
 
+def _sync_state():
+    """The last outcome, the name marker it synced and Telegram's retry deadline, from the setup state."""
+    with closing(chat_links._store()._connect()) as db:
+        row = chat_links.setup_state(db)
+    try:
+        not_before = float(row["telegram_name_sync_not_before"] or 0)
+    except ValueError:
+        not_before = 0.0
+    return row["telegram_name_sync"], row["telegram_name_synced"], not_before
+
+
+def _marker(token, name, description):
+    """Which bot was given which name: a digest, so the token is never stored twice."""
+    return hashlib.sha256(f"{token}\n{name}\n{description}".encode()).hexdigest()
+
+
 def _names():
     profile = business_profile.for_assistant()
     name = profile.bot_name or "AVA"
@@ -114,7 +133,15 @@ async def sync_names():
     if not token:
         return None
     name, description = await asyncio.to_thread(_names)
-    outcome, reason = "failed", None
+    last, synced, not_before = await asyncio.to_thread(_sync_state)
+    if not_before > _now():
+        # Telegram asked us to wait (setMyName allows few renames a day); one line, no request.
+        _log.info("Telegram bot rename waits for Telegram's rate limit (%d s left).", int(not_before - _now()))
+        return "deferred"
+    marker = _marker(token, name, description)
+    if last == "ok" and synced == marker:
+        return "ok"
+    outcome, reason, not_before = "failed", None, None
     for attempt in range(RETRIES):
         try:
             async with _client() as client:
@@ -129,6 +156,7 @@ async def sync_names():
                 await _sleep(limited.retry_after)
             elif attempt + 1 < RETRIES:
                 reason += f" (retry after {limited.retry_after} s)"
+                not_before = _now() + limited.retry_after
                 break
         except (PermissionError, ConnectionError) as failure:
             reason = failure.args[0] if failure.args else type(failure).__name__
@@ -138,7 +166,9 @@ async def sync_names():
                 await _sleep(2 ** attempt)
     if outcome == "failed":
         _log.warning("Could not rename the Telegram bot: %s", reason)
-    await asyncio.to_thread(chat_links.set_setup_state, telegram_name_sync=outcome, telegram_name_sync_error=reason)
+    await asyncio.to_thread(chat_links.set_setup_state, telegram_name_sync=outcome, telegram_name_sync_error=reason,
+                            telegram_name_sync_not_before=str(not_before) if not_before else None,
+                            telegram_name_synced=marker if outcome == "ok" else None)
     return outcome
 
 

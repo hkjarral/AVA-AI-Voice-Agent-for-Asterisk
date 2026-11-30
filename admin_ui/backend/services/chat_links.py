@@ -47,7 +47,8 @@ def migrate(db):
         install_error TEXT, last_step INTEGER, completed_at TEXT, telegram_name_sync TEXT,
         groups_paused INTEGER NOT NULL DEFAULT 0)""")
     setup_columns = {row[1] for row in db.execute("PRAGMA table_info(bot_setup_state)")}
-    for column in ("install_failure", "telegram_name_sync_error"):
+    for column in ("install_failure", "telegram_name_sync_error", "telegram_name_sync_not_before",
+                   "telegram_name_synced"):
         if column not in setup_columns:
             db.execute(f"ALTER TABLE bot_setup_state ADD COLUMN {column} TEXT")
     db.execute("INSERT OR IGNORE INTO bot_setup_state(id) VALUES(1)")
