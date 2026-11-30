@@ -207,10 +207,14 @@ def files(tmp_path, monkeypatch):
     from api import system
     restart = AsyncMock(return_value={"status": "success"})
     monkeypatch.setattr(system, "restart_container", restart)
-    monkeypatch.setattr(system, "_check_active_calls", AsyncMock(return_value={"active_calls": 0, "reachable": True}))
+    monkeypatch.setattr(system, "_fetch_ai_engine_sessions_stats", AsyncMock(return_value=IDLE))
+    monkeypatch.setattr(assistant_models, "_restart", {"task": None, "started_at": None, "outcome": None})
     reload = AsyncMock(return_value={"status": "success"})
     monkeypatch.setattr(system, "reload_ai_engine", reload)
     return SimpleNamespace(root=tmp_path, local=local, restart=restart, reload=reload)
+
+
+IDLE = {"active_calls": 0, "active_sessions": 0, "asterisk_channels": 0}
 
 
 def write_local(files, document):
@@ -265,7 +269,7 @@ def test_groq_selection_turns_on_tools_and_restarts(files, monkeypatch):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["apply"]["restart_required"] is True
-    assert body["restart"] == {"required": True, "started": True, "waiting_for_calls": 0}
+    assert body["restart"] == {"required": True, "started": True, "waiting_for_calls": 0, "reason": None}
     saved = yaml.safe_load(files.local.read_text())
     assert saved["providers"]["groq_llm"]["tools_enabled"] is True
     assert saved["operator_assistant"]["provider"] == "groq_llm"
@@ -273,12 +277,92 @@ def test_groq_selection_turns_on_tools_and_restarts(files, monkeypatch):
 
 def test_restart_waits_for_active_calls(files, monkeypatch):
     from api import system
-    monkeypatch.setattr(system, "_check_active_calls", AsyncMock(return_value={"active_calls": 1, "reachable": True}))
+    monkeypatch.setattr(system, "_fetch_ai_engine_sessions_stats", AsyncMock(return_value={**IDLE, "asterisk_channels": 1}))
     write_local(files, {})
     vendor(monkeypatch, listing("deepseek-flash"))
     body = client().post("/api/assistant/keys", json={"vendor": "deepseek", "api_key": KEY}).json()
-    assert body["restart"] == {"required": True, "started": False, "waiting_for_calls": 1}
+    assert body["restart"] == {"required": True, "started": False, "waiting_for_calls": 1, "reason": "active_calls"}
     files.restart.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stats", [None, {}, {"active_calls": "0"}, {"active_calls": True}])
+def test_restart_never_starts_when_engine_activity_is_unknown(files, monkeypatch, stats):
+    from api import system
+    monkeypatch.setattr(system, "_fetch_ai_engine_sessions_stats", AsyncMock(return_value=stats))
+    body = client().post("/api/assistant/restart").json()
+    assert body == {"required": True, "started": False, "waiting_for_calls": None, "reason": "unavailable"}
+    files.restart.assert_not_awaited()
+
+
+def test_restart_retry_starts_once_idle_and_reports_outcome(files, monkeypatch):
+    import time
+    from api import system
+    stats = AsyncMock(return_value={**IDLE, "active_calls": 2, "active_sessions": 2})
+    monkeypatch.setattr(system, "_fetch_ai_engine_sessions_stats", stats)
+    with client() as c:
+        assert c.get("/api/assistant/restart").json() == {"pending": False, "last": {"started_at": None, "outcome": None}}
+        assert c.post("/api/assistant/restart").json()["reason"] == "active_calls"
+        files.restart.assert_not_awaited()
+        stats.return_value = IDLE
+        assert c.post("/api/assistant/restart").json() == {
+            "required": True, "started": True, "waiting_for_calls": 0, "reason": None}
+        for _ in range(50):
+            state = c.get("/api/assistant/restart").json()
+            if not state["pending"]:
+                break
+            time.sleep(0.02)
+        assert state["last"]["outcome"] == "done" and state["last"]["started_at"]
+        files.restart.assert_awaited_once_with("ai_engine")
+        files.restart.side_effect = RuntimeError("engine restart failed")
+        assert c.post("/api/assistant/restart").json()["started"] is True
+        for _ in range(50):
+            state = c.get("/api/assistant/restart").json()
+            if not state["pending"]:
+                break
+            time.sleep(0.02)
+        assert state == {"pending": False, "last": {"started_at": state["last"]["started_at"], "outcome": "failed"}}
+
+
+def test_restart_is_not_started_twice_while_pending(files, monkeypatch):
+    import asyncio
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def slow(name):
+            await gate.wait()
+            return {"status": "success"}
+        files.restart.side_effect = slow
+        first = await assistant_models.start_engine_restart()
+        second = await assistant_models.start_engine_restart()
+        assert first["started"] and second["started"] and assistant_models.restart_pending()
+        gate.set()
+        await assistant_models._restart["task"]
+        assert files.restart.await_count == 1 and assistant_models.restart_status()["last"]["outcome"] == "done"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("body", [
+    {"enabled": False, "provider": "openai_llm", "model": "gpt-6-luna"},
+    {"enabled": False, "provider": None, "model": None},
+])
+def test_disabling_works_while_vendor_is_unreachable(files, monkeypatch, body):
+    write_local(files, {"providers": {"openai_llm": {**OPENAI, "api_key": "${OPENAI_API_KEY}"}},
+                        "operator_assistant": {"enabled": True, "provider": "openai_llm", "model": "gpt-6-luna"}})
+
+    def down(request):
+        raise httpx.ConnectTimeout("offline")
+    seen = vendor(monkeypatch, down)
+    response = client().put("/api/assistant/selection", json=body)
+    assert response.status_code == 200, response.text
+    saved = yaml.safe_load(files.local.read_text())["operator_assistant"]
+    assert saved == {"enabled": False, "provider": "openai_llm", "model": "gpt-6-luna"}
+    assert not seen and "Assistant model changed" in history_summaries()
+
+
+def test_enabling_requires_a_provider(files):
+    response = client().put("/api/assistant/selection", json={"enabled": True, "provider": None, "model": None})
+    assert response.status_code == 422
 
 
 def test_add_key_moves_secret_and_never_echoes_it(files, monkeypatch, caplog):
@@ -291,7 +375,7 @@ def test_add_key_moves_secret_and_never_echoes_it(files, monkeypatch, caplog):
     # The shipped base config already defines deepseek_llm, so the new entry is numbered.
     assert first.json() == {"provider": "deepseek_2_llm", "chat_base_url": "https://api.deepseek.com",
                             "chat_model": "deepseek-flash",
-                            "restart": {"required": True, "started": True, "waiting_for_calls": 0}}
+                            "restart": {"required": True, "started": True, "waiting_for_calls": 0, "reason": None}}
     assert second.json()["provider"] == "deepseek_3_llm"
     assert seen[0].url == "https://api.deepseek.com/models"
     saved = yaml.safe_load(files.local.read_text())["providers"]["deepseek_2_llm"]

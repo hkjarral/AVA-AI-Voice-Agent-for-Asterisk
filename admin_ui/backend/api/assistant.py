@@ -115,7 +115,7 @@ class QuickCheck(BaseModel):
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool
-    provider: str = _PROVIDER
+    provider: str | None = _PROVIDER
     model: str | None = _MODEL
 
 
@@ -163,15 +163,18 @@ async def quick_check(body: QuickCheck, principal=Depends(get_principal)):
 @policy(ADMIN)
 async def save_selection(body: Selection):
     from services.config_actor import current_actor
-    entry, key = await asyncio.to_thread(assistant_models.saved_entry, body.provider)
-    if entry is None:
-        raise HTTPException(409, "not_eligible")
-    candidate = {**entry, "tools_enabled": True} if body.provider == "groq_llm" else entry
-    effective = body.model or candidate.get("chat_model") or candidate.get("model")
-    if not isinstance(effective, str) or not await assistant_models.is_listed(body.provider, candidate, key, effective):
-        raise HTTPException(409, "not_eligible")
+    if body.enabled:
+        if body.provider is None:
+            raise HTTPException(422, "provider is required to turn the assistant on")
+        entry, key = await asyncio.to_thread(assistant_models.saved_entry, body.provider)
+        if entry is None:
+            raise HTTPException(409, "not_eligible")
+        candidate = {**entry, "tools_enabled": True} if body.provider == "groq_llm" else entry
+        effective = body.model or candidate.get("chat_model") or candidate.get("model")
+        if not isinstance(effective, str) or not await assistant_models.is_listed(body.provider, candidate, key, effective):
+            raise HTTPException(409, "not_eligible")
     try:
-        _, restart_required = await asyncio.to_thread(
+        restart_required = await asyncio.to_thread(
             assistant_models.save_selection, body.enabled, body.provider, body.model, actor=current_actor())
     except assistant_models.NotEligible:
         raise HTTPException(409, "not_eligible") from None
@@ -184,6 +187,18 @@ async def save_selection(body: Selection):
     else:
         result["apply"]["hot_reload"] = await assistant_models.hot_reload()
     return result
+
+
+@ask_router.post("/restart")
+@policy(ADMIN)
+async def restart_engine():
+    return await assistant_models.start_engine_restart()
+
+
+@ask_router.get("/restart")
+@policy(ADMIN)
+async def restart_state():
+    return assistant_models.restart_status()
 
 
 @ask_router.post("/keys")

@@ -10,6 +10,7 @@ import asyncio
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -41,7 +42,7 @@ PING = {"type": "function", "function": {
     "name": "ping", "description": "Connection check. Call this tool once.",
     "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}}
 _MAX_MODELS = 2000
-_restarts: set = set()
+_restart = {"task": None, "started_at": None, "outcome": None}
 
 
 class ModelsError(Exception):
@@ -221,17 +222,52 @@ def saved_entry(provider):
     return entry, key
 
 
-async def start_engine_restart():
-    """Existing engine restart, started only when no call is in progress."""
+async def _busy():
+    """Calls, sessions or channels in progress; None when the engine cannot confirm it."""
     from api import system
-    calls = await system._check_active_calls()
-    waiting = int(calls.get("active_calls") or 0)
-    if waiting:
-        return {"required": True, "started": False, "waiting_for_calls": waiting}
-    task = asyncio.create_task(system.restart_container("ai_engine"))
-    _restarts.add(task)
-    task.add_done_callback(_restarts.discard)
-    return {"required": True, "started": True, "waiting_for_calls": 0}
+    try:
+        data = await system._fetch_ai_engine_sessions_stats()
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    counts = [data[k] for k in ("active_calls", "active_sessions", "asterisk_channels") if k in data]
+    if not counts or not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
+        return None
+    return max(counts)
+
+
+async def _run_restart():
+    from api import system
+    try:
+        result = await system.restart_container("ai_engine")
+        _restart["outcome"] = "done" if isinstance(result, dict) and result.get("status") == "success" else "failed"
+    except Exception:
+        logger.warning("Assistant engine restart did not complete")
+        _restart["outcome"] = "failed"
+
+
+def restart_pending():
+    task = _restart["task"]
+    return task is not None and not task.done()
+
+
+async def start_engine_restart():
+    """Start the existing engine restart only on a confirmed idle engine. Repeat calls never start a second one."""
+    if restart_pending():
+        return {"required": True, "started": True, "waiting_for_calls": 0, "reason": None}
+    busy = await _busy()
+    if busy is None:
+        return {"required": True, "started": False, "waiting_for_calls": None, "reason": "unavailable"}
+    if busy:
+        return {"required": True, "started": False, "waiting_for_calls": busy, "reason": "active_calls"}
+    _restart.update(started_at=datetime.now(timezone.utc).isoformat(), outcome=None,
+                    task=asyncio.create_task(_run_restart()))
+    return {"required": True, "started": True, "waiting_for_calls": 0, "reason": None}
+
+
+def restart_status():
+    return {"pending": restart_pending(), "last": {"started_at": _restart["started_at"], "outcome": _restart["outcome"]}}
 
 
 async def hot_reload():
@@ -262,28 +298,32 @@ def save_selection(enabled, provider, model, *, actor):
     base = config._read_base_config_dict()
     old = config._deep_merge_dicts(base, local)
     entry = (old.get("providers") or {}).get(provider)
-    if not isinstance(entry, dict):
+    if enabled and not isinstance(entry, dict):
         raise NotEligible
     if "operator_assistant" in local and local["operator_assistant"] is None:
         section = dict.fromkeys(base.get("operator_assistant") or {})
     else:
         section = dict(local.get("operator_assistant") or {})
-    section.update(enabled=enabled, provider=provider, model=model)
+    if enabled:
+        section.update(enabled=True, provider=provider, model=model)
+    else:
+        # Turning the assistant off never depends on the vendor; keep the saved choice unless one is sent.
+        section.update(enabled=False, **{k: v for k, v in (("provider", provider), ("model", model)) if v is not None})
     local["operator_assistant"] = section
-    flip = provider == "groq_llm" and entry.get("tools_enabled") is False
+    flip = enabled and provider == "groq_llm" and entry.get("tools_enabled") is False
     if flip:
         providers = local.setdefault("providers", {})
         providers[provider] = {**(providers.get(provider) or {}), "tools_enabled": True}
     new = config._deep_merge_dicts(base, local)
     AppConfig.model_fields["operator_assistant"].annotation(**{k: v for k, v in new["operator_assistant"].items() if k in ("enabled", "provider", "model")})
-    if provider not in [c.provider for c in _choices(SimpleNamespace(
+    if enabled and provider not in [c.provider for c in _choices(SimpleNamespace(
             providers=new.get("providers") or {}, operator_assistant=new["operator_assistant"]))]:
         raise NotEligible
     decision = config.classify_config_change(old, new)
     write_yaml(yaml.safe_dump(local, sort_keys=False, allow_unicode=True), actor=actor,
                summary="Assistant model changed", expected_hash=file_hash(original),
                apply_steps=decision.apply_plan())
-    return new["providers"][provider], decision.restart_required
+    return decision.restart_required
 
 
 def _slug(label):
