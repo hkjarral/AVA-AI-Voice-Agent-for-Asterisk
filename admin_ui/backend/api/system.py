@@ -4624,6 +4624,9 @@ def _ensure_updater_image_for_sha(
             except Exception:
                 pass
 
+            from services.update_preflight import check as check_update_preflight
+            check_update_preflight(host_project_root)
+
             build_root = os.getenv("PROJECT_ROOT", "/app/project")
             build_context = build_root
             cleanup_context: Optional[str] = None
@@ -5631,7 +5634,11 @@ async def updates_branches(build_updater: bool = False):
     return UpdateBranchesResponse(branches=branches, error=None)
 
 
+from services.update_preflight import forecast as capacity_forecast
+
+
 @router.get("/updates/plan", response_model=UpdatePlanResponse)
+@capacity_forecast
 async def updates_plan(
     ref: str = "main",
     include_ui: bool = False,
@@ -5645,6 +5652,8 @@ async def updates_plan(
 
     ref = _validate_git_ref(ref)
     local_changes = _validate_update_local_changes(local_changes)
+    from services.update_preflight import preview as preview_update_preflight
+    await asyncio.to_thread(preview_update_preflight, host_root, context=(ref, include_ui, checkout, local_changes))
     env = {
         "PROJECT_ROOT": host_root,
         "BUILDX_BUILDER": os.environ.get("BUILDX_BUILDER") or "default",
@@ -5690,6 +5699,12 @@ async def updates_plan(
         plan["active_calls"] = None
         plan["active_calls_reachable"] = False
     return UpdatePlanResponse(plan=plan)
+
+
+async def _update_submission_preflight():
+    """Measure resources before creating the submission-control lease."""
+    from services.update_preflight import check as check_update_preflight
+    await asyncio.to_thread(check_update_preflight, _project_host_root_from_admin_ui_container())
 
 
 class UpdateRunRequest(BaseModel):
@@ -5833,7 +5848,7 @@ def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed",
 
 
 @router.post("/updates/run", response_model=UpdateRunResponse)
-@update_job_control.serialized_submission
+@update_job_control.serialized_submission(before_lease=_update_submission_preflight)
 async def updates_run(body: UpdateRunRequest):
     host_root = _project_host_root_from_admin_ui_container()
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -5843,10 +5858,12 @@ async def updates_run(body: UpdateRunRequest):
     local_changes = _validate_update_local_changes(body.local_changes)
     cli_path = _validate_cli_install_path(body.cli_install_path)
     await _update_docker_io(_reserve_update_job)
-    await updates_plan(
+    preview = await updates_plan(
         ref=ref, include_ui=body.include_ui, checkout=body.checkout,
         local_changes=local_changes,
     )
+    from services.update_preflight import check as check_update_preflight
+    await asyncio.to_thread(check_update_preflight, host_root, preview.plan.get("services_rebuild", []))
     job_id = uuid.uuid4().hex
 
     try:
@@ -5956,7 +5973,7 @@ class UpdateRollbackResponse(BaseModel):
 
 
 @router.post("/updates/rollback", response_model=UpdateRollbackResponse)
-@update_job_control.serialized_submission
+@update_job_control.serialized_submission(before_lease=_update_submission_preflight)
 async def updates_rollback(body: UpdateRollbackRequest):
     """
     Roll back to the pre-update branch + restore config from the backup captured by a prior update job.
@@ -5998,6 +6015,32 @@ async def updates_rollback(body: UpdateRollbackRequest):
     update_cli_host = bool(src_job.get("update_cli_host", True))
     cli_install_path = _validate_cli_install_path(src_job.get("cli_install_path"))
     force_active_calls = bool(body.force_active_calls)
+    from services.update_preflight import check as check_update_preflight
+    saved_plan = src_job.get("plan") or {}
+    rollback_services = [service for service in saved_plan.get("services_rebuild", ())
+                         if include_ui or service != "admin_ui"]
+    restarts = [service for service in saved_plan.get("services_restart", ())
+                if include_ui or service != "admin_ui"]
+    if not rollback_services and not restarts:
+        rollback_services = ["ai_engine"] + (["admin_ui"] if include_ui else [])
+        try:
+            def local_ai_exists():
+                client = docker.from_env(timeout=2)
+                try:
+                    existing = client.containers.list(all=True,
+                        filters={"label": "com.docker.compose.service=local_ai_server"})
+                    return any(any(mount.get("Source") == host_root for mount in container.attrs.get("Mounts", []))
+                               or container.attrs.get("Config", {}).get("Labels", {}).get("com.docker.compose.project.working_dir") == host_root
+                               for container in existing)
+                finally:
+                    close = getattr(client, "close", None)
+                    if close is not None:
+                        close()
+            if await _update_docker_io(local_ai_exists) or "local_ai_server" in (src_job.get("pre_update_running_services") or []):
+                rollback_services.append("local_ai_server")
+        except Exception as error:
+            raise HTTPException(409, "Cannot verify the rollback image set. Check the Docker connection on Home, then retry.") from error
+    await asyncio.to_thread(check_update_preflight, host_root, rollback_services)
 
     job_id = uuid.uuid4().hex
 

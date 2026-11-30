@@ -61,6 +61,7 @@ COPY src/config_apply.py ./config_apply.py
 
 # The CLI embeds these same bytes; preparation has one set of report rules.
 COPY cli/internal/prepare8/report.py ./upgrade_prep_report.py
+COPY cli/internal/updatepreflight/probe.py /usr/local/lib/aava-update-preflight.py
 
 # Copy built frontend assets to backend's static directory
 COPY --from=frontend-builder /app/frontend/dist ./static

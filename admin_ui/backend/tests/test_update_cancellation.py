@@ -618,7 +618,8 @@ def runner_probe_setup(tmp_path, monkeypatch):
     source = 'e' * 32
     (jobs / (source + '.json')).write_text(json.dumps({
         'job_id':source,'status':'failed','pre_update_branch':'synthetic-old',
-        'backup_dir_rel':'.agent/update-backups/'+source,'include_ui':True,'update_cli_host':False}))
+        'backup_dir_rel':'.agent/update-backups/'+source,'include_ui':True,'update_cli_host':False,
+        'plan':{'services_rebuild':['ai_engine']}}))
     return system, Mock(), source
 
 
@@ -1090,3 +1091,11 @@ def test_starting_job_keeps_reservation_with_unresolved_local_evidence(setup, ki
         with pytest.raises(control.Blocked):
             cancel(setup)
     assert json.loads(path.read_text()) == job
+
+
+@pytest.fixture(autouse=True)
+def isolated_resource_policy(monkeypatch):
+    """Isolate synthetic lifecycle tests from resource probes tested separately."""
+    from services import update_preflight
+    monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
+    monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)

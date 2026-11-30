@@ -27,7 +27,7 @@ def setup_submission(monkeypatch, tmp_path):
     monkeypatch.setattr(system, "_ensure_updater_image_for_ref", image)
     run = Mock()
     monkeypatch.setattr(system.docker, "from_env", lambda **kwargs: SimpleNamespace(
-        info=lambda: {"ID": "synthetic-daemon"}, containers=SimpleNamespace(run=run)))
+        info=lambda: {"ID": "synthetic-daemon"}, containers=SimpleNamespace(run=run, list=lambda **kwargs: [])))
 
     async def idle():
         return {"active_calls": 0, "reachable": True}
@@ -175,7 +175,7 @@ def test_two_api_processes_cannot_duplicate_a_submission_or_lost_launch_intent(m
 
     monkeypatch.setattr(system, '_run_updater_ephemeral', plan)
     monkeypatch.setattr(system.docker, 'from_env', lambda **kwargs: SimpleNamespace(
-        info=lambda: {'ID': 'synthetic-daemon'}, containers=SimpleNamespace(run=runner)))
+        info=lambda: {'ID': 'synthetic-daemon'}, containers=SimpleNamespace(run=runner, list=lambda **kwargs: [])))
 
     def request(action, output):
         try:
@@ -227,3 +227,11 @@ def test_two_api_processes_cannot_duplicate_a_submission_or_lost_launch_intent(m
                     child.join(5)
         first_result.close()
         other_result.close()
+
+
+@pytest.fixture(autouse=True)
+def isolated_resource_policy(monkeypatch):
+    """Isolate synthetic lifecycle tests from resource probes tested separately."""
+    from services import update_preflight
+    monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
+    monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)

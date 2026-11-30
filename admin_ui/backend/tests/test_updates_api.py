@@ -742,3 +742,11 @@ async def test_updater_image_status_reads_persisted_progress(monkeypatch, tmp_pa
     assert response.status["phase"] == "building"
     assert response.status["image"] == "aava-updater:test"
     assert response.status["detail_tail"] == ["#1 loading", "#2 building"]
+
+
+@pytest.fixture(autouse=True)
+def isolated_resource_policy(monkeypatch):
+    """Isolate synthetic lifecycle tests from resource probes tested separately."""
+    from services import update_preflight
+    monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
+    monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)
