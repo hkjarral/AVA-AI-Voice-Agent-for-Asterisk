@@ -247,3 +247,15 @@ def test_caller_details_leave_memory_after_the_call(monkeypatch):
     clock[0] += chat_live_calls.CALL_TTL + 1
     chat_live_calls.record([{"call": "chan-4", "phase": "ringing"}])
     assert set(chat_live_calls._calls) == {"chan-4"}
+
+
+def test_nothing_live_skips_the_recipient_query(site, monkeypatch):
+    _, admin, _ = site
+    link(admin, "telegram", "1234")
+    called = []
+    real = chat_live_calls._recipients
+    monkeypatch.setattr(chat_live_calls, "_recipients", lambda *a: called.append(1) or real(*a))
+    assert _lane("telegram", "list") == {"items": []}
+    assert called == []
+    chat_live_calls.record([_ringing()])
+    assert len(_lane("telegram", "list")["items"]) == 1 and called == [1]

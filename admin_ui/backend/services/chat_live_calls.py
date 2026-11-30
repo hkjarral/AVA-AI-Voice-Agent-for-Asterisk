@@ -231,6 +231,10 @@ def _recipients(db, store, scope, now):
 
 
 def _list(db, store, cmd, now):
+    with _lock:
+        _prune(now)
+        if not _calls:  # The bot asks every few seconds; skip the recipient query when nothing is live.
+            return {"items": []}
     recipients, zone = _recipients(db, store, (cmd.channel, cmd.installation_binding), now)
     items = []
     with _lock:
