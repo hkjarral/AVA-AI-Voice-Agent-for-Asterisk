@@ -7,9 +7,10 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
-from api import agent_gateway
+from api import agent_gateway, mcp_server, phone_boundary
 from services import agent_routing, agent_store, agent_turns
 from services.agent_boundary import AgentBoundary, AgentVerifier
+from services.chat_boundary import ChatBoundary
 from services.route_policy import enforce
 
 from .signing import AgentKey
@@ -24,6 +25,10 @@ def agent(chat_site, tmp_path):
     app = FastAPI(dependencies=[Depends(enforce)])
     app.include_router(agent_gateway.router)
     app.state.agent_verifier = AgentVerifier(path)
+    # The same middleware order as main.py: the inner boundaries must pass agent-signed requests on.
+    app.add_middleware(mcp_server.MCPBoundary)
+    app.add_middleware(phone_boundary.PhoneBoundary)
+    app.add_middleware(ChatBoundary, peer_ip="172.31.248.2")
     app.add_middleware(AgentBoundary, verifier=app.state.agent_verifier, peer_ip=PEER)
 
     async def ingress(scope, receive, send):

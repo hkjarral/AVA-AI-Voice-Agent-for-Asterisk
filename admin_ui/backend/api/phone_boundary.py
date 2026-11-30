@@ -127,8 +127,10 @@ class PhoneBoundary:
         path = scope.get("path", "")
         if scope["type"] != "http" or not path.startswith(PREFIX):
             if scope["type"] in {"http", "websocket"} and "x-ava-signature" in Headers(scope=scope):
+                from services.agent_boundary import has_agent_identity
                 from services.chat_boundary import has_chat_identity
-                if has_chat_identity(scope):
+                # Signed requests from the two bridge services are admitted by their own boundaries.
+                if has_chat_identity(scope) or has_agent_identity(scope):
                     return await self.app(scope, receive, send)
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
