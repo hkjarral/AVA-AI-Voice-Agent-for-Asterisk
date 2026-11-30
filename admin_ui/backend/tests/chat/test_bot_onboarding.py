@@ -390,3 +390,19 @@ def test_names_respect_telegram_limits(monkeypatch):
                         lambda: business_profile.Profile(bot_name="M" * 60, business_name="B" * 100))
     name, description = telegram_admin._names()
     assert len(name) <= 64 and len(description) <= 512
+
+
+def test_stale_update_storage_marker_reads_run_the_storage_preparation_again(site, monkeypatch):
+    from fastapi import HTTPException
+    from api import system
+    client, *_ = site
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/synthetic")
+
+    def refused(*a, **k):
+        raise HTTPException(409, "The update was refused before it started. ... run the versioned preflight script "
+                                 "with --prepare-external-storage (root required), then retry.")
+    monkeypatch.setattr(system, "_run_updater_ephemeral", refused)
+    detail = client.post("/api/chat/bot/retry", json={}).json()["detail"]
+    assert detail.startswith("Run the storage preparation again")
+    assert detail.endswith("cd /synthetic && sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage")
+    assert client.get("/api/ava-bot/summary").json()["connection"]["install_error_detail"] == detail
