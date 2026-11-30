@@ -56,6 +56,7 @@ docker_ready() { docker info >/dev/null 2>&1; }
 docker_ready || refuse "Docker is not running on this server."
 
 # Docker needs its iptables chains to create a bridge; the FreePBX firewall flushes them.
+# Not strictly read-only: it creates and removes one throwaway Docker bridge.
 chains_missing() {
     local name="aava-netcheck-$$" out
     if out=$(docker network create --label aava.netcheck=1 "$name" 2>&1); then
@@ -90,9 +91,12 @@ for item in ((json.loads(sys.argv[1]).get("networks") or {}).get(sys.argv[2]) or
     done | tr ' ' '\n' | grep -E '^[0-9.]+/[0-9]+$' | sort -u
 }
 
+# Prints the active call count; prints nothing when it cannot be confirmed.
 active_calls() {
-    command -v asterisk >/dev/null 2>&1 || { echo 0; return; }
-    asterisk -rx "core show channels count" 2>/dev/null | sed -nE 's/^([0-9]+) active call.*/\1/p' | head -1
+    command -v asterisk >/dev/null 2>&1 || { echo 0; return; }  # no local phone system on this host
+    local out
+    out=$(asterisk -rx "core show channels count" 2>/dev/null) || return 0
+    sed -nE 's/^([0-9]+) active calls?[[:space:]]*$/\1/p' <<<"$out" | head -1
 }
 
 live_restore() { [ "$(docker info --format '{{json .LiveRestoreEnabled}}' 2>/dev/null)" = true ]; }
@@ -152,7 +156,8 @@ if ! chains_missing; then
 else
     live_restore || refuse "Docker live-restore is off, so restarting Docker would stop AVA and drop calls. Restart Docker when no calls are active: sudo systemctl restart docker"
     calls=$(active_calls)
-    [ "${calls:-0}" -eq 0 ] || refuse "$calls calls are in progress. Run this again when no calls are active."
+    [ -n "$calls" ] || refuse "AVA could not confirm the phone system is idle, so Docker was not restarted. Run this again when no calls are active."
+    [ "$calls" -eq 0 ] || refuse "$calls calls are in progress. Run this again when no calls are active."
     log "  missing; restarting Docker (live-restore keeps containers running)."
     systemctl restart docker || { log "  Docker did not restart."; finish 1; }
     for _ in $(seq 1 45); do docker_ready && break; sleep 2; done

@@ -34,7 +34,7 @@ esac
 exit 0
 ''',
     "systemctl": '#!/bin/bash\necho "systemctl $*" >> "$TEST_LOG"\n[ "$*" = "restart docker" ] && rm -f "$TEST_STATE/chains_missing"\nexit 0\n',
-    "asterisk": '#!/bin/bash\necho "${TEST_CALLS:-0} active calls"\n',
+    "asterisk": '#!/bin/bash\n[ -n "${TEST_ASTERISK_OUT+x}" ] && { printf "%b" "$TEST_ASTERISK_OUT"; exit "${TEST_ASTERISK_EXIT:-0}"; }\necho "${TEST_CALLS:-0} active calls"\n',
     "fwconsole": r'''#!/bin/bash
 echo "fwconsole $*" >> "$TEST_LOG"
 touch "$TEST_STATE/trusted"
@@ -198,3 +198,19 @@ def test_trusted_parser_accepts_the_fwconsole_list_shape(tmp_path, listing, subn
     script.write_text(source[start:end] + f'trusted "{subnet}"\n')
     result = subprocess.run(["bash", str(script)], env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"})
     assert (result.returncode == 0) == trusted
+
+
+@pytest.mark.parametrize("output,code", [
+    ("", 0),                                              # empty output
+    ("Unable to connect to remote asterisk\\n", 0),     # non-numeric output
+    ("0 active calls\\n", 1),                           # non-zero exit, even with a count
+])
+def test_unconfirmed_idle_state_refuses_the_docker_restart(host, output, code):
+    result, calls = host(chains_missing=True, TEST_ASTERISK_OUT=output, TEST_ASTERISK_EXIT=str(code))
+    assert result.returncode == 3 and "could not confirm the phone system is idle" in result.stdout
+    assert "systemctl restart docker" not in calls
+
+
+def test_one_active_call_is_counted(host):
+    result, calls = host(chains_missing=True, TEST_ASTERISK_OUT="1 active call\\n2 calls processed\\n")
+    assert result.returncode == 3 and "1 calls are in progress" in result.stdout

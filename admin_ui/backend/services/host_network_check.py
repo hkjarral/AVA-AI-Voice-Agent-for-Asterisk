@@ -84,6 +84,7 @@ def _docker_client():
 
 def chains_state(client):
     """Create and remove a throwaway bridge: Docker needs its iptables chains for both."""
+    # Not strictly read-only: it creates and removes one throwaway Docker bridge.
     name = "aava-netcheck-" + secrets.token_hex(4)
     try:
         network = client.networks.create(name, driver="bridge", labels={"aava.netcheck": "1"})
