@@ -66,7 +66,8 @@ probe=("${compose[@]}" exec -T admin_ui python3 -m services.agent_readiness)
 before=$("${probe[@]}" --generation) || fail "AVA could not read the agent state from the Admin service."
 [[ "$before" =~ ^[0-9]+$ ]] || fail "AVA could not read the agent state from the Admin service."
 
-"${compose[@]}" up -d --no-deps --no-build --pull never ava_agent || fail "The AVA agent could not be started."
+# Recreate rather than restart: a rebuilt image under the same tag does not make Compose replace the container.
+"${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate ava_agent || fail "The AVA agent could not be started."
 
 waited=0
 while :; do

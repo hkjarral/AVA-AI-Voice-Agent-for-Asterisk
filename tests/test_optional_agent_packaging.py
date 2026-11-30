@@ -160,7 +160,7 @@ def test_agent_install_builds_initialises_starts_and_waits(tmp_path):
         "compose stop ava_agent",
         VOLUME_INIT,
         f"{PROBE} --generation",
-        "compose up -d --no-deps --no-build --pull never ava_agent",
+        "compose up -d --no-deps --no-build --pull never --force-recreate ava_agent",
         f"{PROBE} --after 4",
     ]
     assert "AVA agent started." in r.stdout.splitlines()
@@ -193,7 +193,7 @@ def test_failed_build_keeps_the_previous_image(tmp_path):
     previous = "sha256:" + "c" * 64
     r, ops = _run_agent_script(tmp_path, previous=previous, fail="build")
     assert r.returncode == 1
-    assert "compose up -d --no-deps --no-build --pull never ava_agent" not in ops
+    assert "compose up -d --no-deps --no-build --pull never --force-recreate ava_agent" not in ops
     assert ops[-1] == f"docker tag {previous} ghcr.io/x/ava-agent:source"
 
 
