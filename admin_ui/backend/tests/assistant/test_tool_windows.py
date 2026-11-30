@@ -130,6 +130,11 @@ async def test_public_routing_references_with_numeric_suffix_remain_usable(monke
     stable = "desk20261124"
     assert call_reference(stable) == stable
     assert call_reference(PHONE) == "unknown"
+    # The engine's call ids: caller channel uniqueid + ':' + 32-hex conversation id.
+    engine_id = "1796010993.168:dd55444e03014458bc9f191f305e0854"
+    assert call_reference(engine_id) == engine_id
+    assert call_reference("1796010993.168") == "1796010993.168"
+    assert call_reference("1796010993.168:not-a-conversation") == "unknown"
     monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path/"agents.db"))
     with closing(sqlite3.connect(tmp_path/"agents.db")) as db, db:
         db.execute("CREATE TABLE agents(slug TEXT,display_name TEXT,provider TEXT,"
