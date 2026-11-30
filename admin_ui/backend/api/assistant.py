@@ -190,6 +190,31 @@ async def save_selection(body: Selection):
     return result
 
 
+class AgentSwitch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+@ask_router.get("/agent")
+@policy(ADMIN)
+async def agent_switch():
+    """Whether chat answers use the AVA agent when it is installed and healthy."""
+    return {"enabled": await asyncio.to_thread(assistant_models.agent_enabled)}
+
+
+@ask_router.put("/agent")
+@policy(ADMIN)
+async def save_agent_switch(body: AgentSwitch):
+    from services.config_actor import current_actor
+    try:
+        restart_required = await asyncio.to_thread(
+            assistant_models.save_agent_enabled, body.enabled, actor=current_actor())
+    except ValueError:
+        raise HTTPException(409, "Configuration changed during the edit. Reload and retry.") from None
+    hot_reload = False if restart_required else await assistant_models.hot_reload()
+    return {"enabled": body.enabled, "apply": {"hot_reload": hot_reload, "restart_required": restart_required}}
+
+
 @ask_router.post("/restart")
 @policy(ADMIN)
 async def restart_engine():

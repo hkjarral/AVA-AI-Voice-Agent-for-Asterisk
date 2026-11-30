@@ -51,6 +51,8 @@ ENV AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin
 RUN useradd --create-home -u 1000 appuser \
     && install -d -m 0700 -o appuser -g appuser /var/lib/ava-admin \
     && install -d -m 0755 -o appuser -g appuser /run/ava-chat-public \
+    && install -d -m 0755 -o appuser -g appuser /run/ava-agent-public \
+    && install -d -m 0755 -o appuser -g appuser /run/ava-agent-trust \
     && install -d -m 0755 -o appuser -g appuser /var/lib/ava-phone-trust \
     && install -d -m 0755 -o appuser -g appuser /var/lib/ava-engine-trust
 

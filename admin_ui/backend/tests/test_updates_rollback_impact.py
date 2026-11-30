@@ -132,6 +132,8 @@ def test_impact_without_preview_uses_default_downtime(impact_env):
     assert result["target_version"] is None
     assert result["from_version"] == "8.0.0" and result["from_commit"] == "05cf7d6"
     assert result["rollback_point_taken_first"] is True
+    assert result["optional_services"] == system.OPTIONAL_SERVICES_RULE
+    assert "never installs optional services" in result["optional_services"]
     assert impact_env["threads"] and all(t != loop_id for t in impact_env["threads"])
 
 

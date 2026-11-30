@@ -26,6 +26,24 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// optionalServicesRule is printed by the final refresh step and shown by the Web impact text.
+const optionalServicesRule = "An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry."
+
+// refreshInstalledOptionalServices rebuilds and restarts the optional services that are
+// already installed. It never installs one and never fails the update: the helper records
+// each outcome for the AVA Bot page.
+func refreshInstalledOptionalServices(repoRoot string) {
+	helper := filepath.Join(repoRoot, "scripts", "optional-refresh.sh")
+	if _, err := os.Stat(helper); err != nil {
+		return
+	}
+	printUpdateStep("Refreshing installed optional services")
+	printUpdateInfo(optionalServicesRule)
+	if _, err := runCmd("bash", helper); err != nil {
+		printUpdateInfo("An optional service was not refreshed. AVA keeps working; retry it from the AVA Bot page.")
+	}
+}
+
 type rebuildMode string
 
 const (
@@ -510,17 +528,13 @@ func runUpdate() (retErr error) {
 		return err
 	}
 
-	// The optional image can be unavailable while every mandatory service is healthy.
-	if retry == nil && !strings.EqualFold(strings.TrimSpace(updateRebuild), string(rebuildNone)) {
-		helper := filepath.Join(ctx.repoRoot, "scripts", "optional-bot.sh")
-		if _, err := os.Stat(helper); err == nil {
-			if _, err := runCmd("bash", helper); err != nil {
-				printUpdateInfo("AVA Bot unavailable. Retry with ./scripts/optional-bot.sh.")
-			}
-		}
-	}
+	// D133: installed optional services are refreshed last, after the core is healthy.
+	refreshOptional := retry == nil && !strings.EqualFold(strings.TrimSpace(updateRebuild), string(rebuildNone))
 
 	if updateSkipCheck {
+		if refreshOptional {
+			refreshInstalledOptionalServices(ctx.repoRoot)
+		}
 		printUpdateSummary(ctx, "", 0, 0)
 		return nil
 	}
@@ -528,6 +542,9 @@ func runUpdate() (retErr error) {
 	printUpdateStep("Running agent check")
 	report, status, warnCount, failCount, err := runPostUpdateCheckWithRetry(60*time.Second, 5*time.Second)
 	printPostUpdateCheck(report, warnCount, failCount)
+	if err == nil && failCount == 0 && refreshOptional {
+		refreshInstalledOptionalServices(ctx.repoRoot)
+	}
 	printUpdateSummary(ctx, status, warnCount, failCount)
 	if err != nil {
 		return err
@@ -2364,7 +2381,9 @@ func applyDockerActions(ctx *updateContext) error {
 			delete(targets, "admin_ui")
 		}
 
-		delete(targets, "ava_bot") // Reconciled separately after mandatory Docker work.
+		// Optional services are refreshed separately, last, and only when installed.
+		delete(targets, "ava_bot")
+		delete(targets, "ava_agent")
 
 		// Only run compose-up if we have explicit targets; otherwise, don't implicitly start services.
 		if len(targets) > 0 {

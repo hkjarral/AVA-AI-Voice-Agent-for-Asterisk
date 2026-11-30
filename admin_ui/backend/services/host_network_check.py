@@ -1,4 +1,4 @@
-"""Read-only host networking checks for the optional containers (AVA Bot, WhatsApp, later the agent).
+"""Read-only host networking checks for the optional containers (AVA Bot, the AVA agent, WhatsApp).
 
 Each optional container is keyed by its Compose profile and the Compose networks it
 needs to reach Core through. Nothing here changes the host: the fix runs only through
@@ -16,6 +16,7 @@ import time
 # Internal networks have no route to the host and are never listed.
 PROFILES = {
     "ava-bot": ("bot_bridge",),
+    "ava-agent": ("bot_bridge",),  # the agent shares the bot's bridge
     "whatsapp": ("whatsapp_egress",),
 }
 SCRIPT = "scripts/host-network-fix.sh"

@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from typing import Annotated, Literal
 
@@ -260,6 +261,7 @@ def summary():
                        "install_error": setup["install_error"],
                        "install_error_detail": install_reading(json.loads(setup["install_failure"] or "null"))
                        if setup["install_error"] == "failed" else None},
+        "agent": agent_summary(),
         "onboarding": {"last_step": setup["last_step"], "completed_at": setup["completed_at"]},
         # Delivered replies are counted without a timestamp, and inbound requests are pruned after ten minutes.
         "today": {"requests": requests, "replies_delivered": None},
@@ -570,11 +572,13 @@ _READINGS = (
      "Docker lost its network rules on this server (usually after a firewall restart), so AVA cannot create the "
      "network for its optional services. Select Fix host network."),
     (re.compile(r"failed to solve|failed to build|error building|build failed|target [^\n]*: failed", re.I),
-     "The bot image could not be built on this server."),
+     "The {image} could not be built on this server."),
     (re.compile(r"updater|no such image|pull access denied|runner image", re.I), "The update helper could not start."),
 )
 UPDATER_UNAVAILABLE = "The update helper could not start."
 STORAGE_STALE = "storage_marker_stale"
+HOST_NETWORK = "host_network"
+PREFLIGHT = "preflight_refused"
 
 
 def sanitize_output(output):
@@ -584,7 +588,7 @@ def sanitize_output(output):
     return "".join(c for c in text if c.isprintable() or c == "\n")[-1500:]
 
 
-def install_reading(failure):
+def install_reading(failure, image="bot image"):
     """One operator line for a stored installer failure."""
     if not failure:
         return None
@@ -592,29 +596,46 @@ def install_reading(failure):
         from services.host_network_check import SENTENCES, STORAGE_COMMAND
         command = failure.get("command") or f"(in the AVA folder) {STORAGE_COMMAND}"
         return f"{SENTENCES[STORAGE_STALE]} On the server, run: {command}"
+    if failure.get("detail") == HOST_NETWORK:
+        from services.host_network_check import SENTENCES
+        return f"{SENTENCES.get(failure.get('cause'), SENTENCES['check_unavailable'])} Select Fix host network."
+    if failure.get("detail") == PREFLIGHT and failure.get("reading"):
+        return failure["reading"]
     if failure.get("code") is None:
         return UPDATER_UNAVAILABLE
     detail = failure.get("detail") or ""
     for pattern, reading in _READINGS:
         if pattern.search(detail):
-            return reading
+            return reading.format(image=image)
     return next((line.strip()[:200] for line in detail.splitlines() if line.strip()), None)
 
 
+def _failure_record(failure):
+    record = {"at": _iso(_now()), "code": failure.code, "detail": failure.detail}
+    for extra in ("command", "cause", "reading"):
+        if value := getattr(failure, extra, None):
+            record[extra] = value
+    return record
+
+
 def start_install():
-    """The setup flow's install: the fixed retry, with its outcome kept for the summary."""
+    """The setup flow's install: bot first, then the agent in the background.
+
+    Each service keeps its own outcome: a running bot no longer hides a missing agent,
+    and an agent failure never fails the bot install (Core answers meanwhile).
+    """
     try:
         result = retry_install()
     except PackageUnavailable as failure:
-        record = {"at": _iso(_now()), "code": failure.code, "detail": failure.detail}
-        if command := getattr(failure, "command", None):
-            record["command"] = command
+        record = _failure_record(failure)
         chat_links.set_setup_state(install_error="failed", install_failure=json.dumps(record))
         failure.reading = install_reading(record)
         logging.getLogger(__name__).warning("AVA Bot install failed: %s", failure.reading)
         raise
     chat_links.set_setup_state(install_error="disabled" if result["status"] == "disabled" else None,
                                install_failure=None)
+    if result["status"] != "disabled" and agent_supported():
+        result = {**result, "agent": {"status": start_agent_install()}}
     return result
 
 
@@ -657,3 +678,182 @@ def retry_install():
         return {"status":"disabled" if "AVA Bot disabled." in (output or "").splitlines() else "started"}
     finally:
         os.close(fd)
+
+
+# The optional agent -------------------------------------------------------------------
+# Core observes the agent through its own bootstrap (agent_install, schema v44). The
+# install reconciles the agent alone and never touches the bot.
+
+AGENT_API_VERSION = 1
+AGENT_HEALTH_SECONDS = 30  # the routing gate's recency window
+AGENT_INSTALL_SECONDS = 420  # build or pull, start and the script's 90 s readiness wait
+# Detected host causes that make an agent install pointless until fixed.
+AGENT_BLOCKING = ("docker_chains_missing", "docker_restart_needs_downtime", "freepbx_firewall_blocks_bridge",
+                  "bridge_unreachable", "storage_marker_stale")
+_log = logging.getLogger(__name__)
+
+
+def agent_supported():
+    """This deployment wires the agent (Compose gives Admin the agent's bridge address)."""
+    return bool(os.getenv("AVA_AGENT_PEER_IP", "").strip())
+
+
+def _agent_row(db):
+    try:
+        return db.execute("""SELECT first_bootstrapped_at,last_seen_at,health,api_version,install_failure
+            FROM agent_install WHERE id=1""").fetchone()
+    except sqlite3.OperationalError:
+        return None  # Core predates the agent tables.
+
+
+def _agent_online(row, now=None):
+    now = _now() if now is None else now
+    return bool(row and row["health"] == "bootstrapped" and row["api_version"] == AGENT_API_VERSION
+                and row["last_seen_at"] is not None and now - row["last_seen_at"] <= AGENT_HEALTH_SECONDS)
+
+
+def _agent_installing():
+    """True while an agent install holds its lock."""
+    directory = validate_admin_state()
+    if directory is None:
+        return False
+    try:
+        fd = os.open(directory / "optional-agent-retry.lock", os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def _set_agent_failure(record):
+    try:
+        with chat_links._store().transaction() as db:
+            db.execute("UPDATE agent_install SET install_failure=? WHERE id=1",
+                       (json.dumps(record) if record is not None else None,))
+    except sqlite3.OperationalError:
+        _log.warning("AVA agent install state could not be recorded: Core has no agent tables.")
+
+
+def agent_summary():
+    """Agent: online, installing, offline or not installed, with its own install outcome."""
+    if not agent_supported():
+        return {"status": "unavailable", "install_error": None, "install_error_detail": None, "last_report_at": None}
+    with closing(chat_links._store()._connect()) as db:
+        row = _agent_row(db)
+    try:
+        installing = _agent_installing()
+    except AdminStateError:
+        installing = False
+    failure = json.loads(row["install_failure"]) if row and row["install_failure"] else None
+    if installing:
+        status = "installing"
+    elif _agent_online(row):
+        status = "online"
+    elif row and row["first_bootstrapped_at"] is not None:
+        status = "offline"
+    else:
+        status = "not_installed"
+    error = None if status in ("online", "installing") or not failure else (
+        "disabled" if failure.get("disabled") else "failed")
+    return {"status": status, "install_error": error,
+            "install_error_detail": install_reading(failure, "assistant image") if error == "failed" else None,
+            "last_report_at": _iso(row["last_seen_at"]) if row and row["last_seen_at"] else None}
+
+
+def retry_agent_install():
+    """The fixed agent install: host network and capacity checks, then optional-agent.sh."""
+    from fastapi import HTTPException
+    from api import system
+    from services import host_network_check, update_preflight
+    directory = validate_admin_state()
+    if directory is None:
+        raise AdminStateError("Agent setup requires private Admin storage.")
+    fd = os.open(directory / "optional-agent-retry.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stale from None
+        with closing(chat_links._store()._connect()) as db:
+            if _agent_online(_agent_row(db)):
+                return {"status": "running"}
+        host = None
+        try:
+            host = system._project_host_root_from_admin_ui_container()
+            # Same detection and cause codes as the bot: the agent shares the bot's bridge.
+            check = host_network_check.check("ava-agent", host_root=host, use_cache=False)
+            blocking = next((f for f in check["findings"] if f["code"] in AGENT_BLOCKING), None)
+            if blocking and blocking["code"] == STORAGE_STALE:
+                failure = PackageUnavailable(None, STORAGE_STALE)
+                failure.command = host_network_check.storage_command(host)
+                raise failure
+            if blocking:
+                failure = PackageUnavailable(None, HOST_NETWORK)
+                failure.cause = blocking["code"]
+                raise failure
+            try:
+                update_preflight.check(host, ["ava_agent"])
+            except HTTPException as refusal:
+                if "--prepare-external-storage" in str(refusal.detail):
+                    raise
+                failure = PackageUnavailable(None, PREFLIGHT)
+                failure.reading = str(refusal.detail)[-600:]
+                raise failure from None
+            runner_env = {"PROJECT_ROOT": host}
+            if project := os.getenv("COMPOSE_PROJECT_NAME"):
+                runner_env["COMPOSE_PROJECT_NAME"] = project
+            code, output = system._run_updater_ephemeral(
+                host, env=runner_env, command='exec bash "$PROJECT_ROOT/scripts/optional-agent.sh"',
+                timeout_sec=AGENT_INSTALL_SECONDS)
+        except PackageUnavailable:
+            raise
+        except Exception as exc:
+            if host and "--prepare-external-storage" in str(getattr(exc, "detail", "")):
+                failure = PackageUnavailable(None, STORAGE_STALE)
+                failure.command = host_network_check.storage_command(host)
+                raise failure from None
+            raise PackageUnavailable(None, type(exc).__name__) from None
+        if code:
+            raise PackageUnavailable(code, sanitize_output(output))
+        return {"status": "disabled" if "AVA agent disabled." in (output or "").splitlines() else "started"}
+    finally:
+        os.close(fd)
+
+
+def install_agent():
+    """Run the agent install and keep its outcome in agent_install; never raises."""
+    try:
+        result = retry_agent_install()
+    except Stale:
+        return "installing"
+    except PackageUnavailable as failure:
+        record = _failure_record(failure)
+        _set_agent_failure(record)
+        _log.warning("AVA agent install failed: %s", install_reading(record, "assistant image"))
+        return "failed"
+    except Exception as exc:
+        _set_agent_failure({"at": _iso(_now()), "code": None, "detail": type(exc).__name__})
+        _log.warning("AVA agent install failed: %s", type(exc).__name__)
+        return "failed"
+    _set_agent_failure({"at": _iso(_now()), "disabled": True} if result["status"] == "disabled" else None)
+    return result["status"]
+
+
+def _spawn(function):
+    threading.Thread(target=function, name="ava-agent-install", daemon=True).start()
+
+
+def start_agent_install():
+    """Start the agent install in the background unless it already runs or is running."""
+    with closing(chat_links._store()._connect()) as db:
+        if _agent_online(_agent_row(db)):
+            return "running"
+    if _agent_installing():
+        return "installing"
+    _spawn(install_agent)
+    return "installing"

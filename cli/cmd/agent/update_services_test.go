@@ -566,13 +566,14 @@ func TestLegacyPartialUpdateRecoversPairingAtSameCheckout(t *testing.T) {
 }
 
 func TestComposeChangeExcludesBotFromMandatoryRecreation(t *testing.T) {
-	commands := withDockerActionState(t, "ai_engine\nava_bot\n", map[string]bool{"ai_engine": true, "ava_bot": true})
+	commands := withDockerActionState(t, "ai_engine\nava_bot\nava_agent\n", map[string]bool{"ai_engine": true, "ava_bot": true, "ava_agent": true})
 	ctx := updateTestContext()
 	ctx.composeChanged = true
 	if err := applyDockerActions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if commandContainingSeen(*commands, "compose up", "ava_bot") || !commandContainingSeen(*commands, "compose up", "ai_engine") {
+	if commandContainingSeen(*commands, "compose up", "ava_bot") || commandContainingSeen(*commands, "compose up", "ava_agent") ||
+		!commandContainingSeen(*commands, "compose up", "ai_engine") {
 		t.Fatalf("unexpected mandatory targets: %v", *commands)
 	}
 }

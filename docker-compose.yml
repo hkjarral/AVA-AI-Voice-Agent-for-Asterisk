@@ -175,6 +175,34 @@ services:
       whatsapp_client: {}
     restart: unless-stopped
 
+  # Optional assistant behind AVA Bot chats. Installed only from the AVA Bot page
+  # (scripts/optional-agent.sh), never by an upgrade.
+  ava_agent:
+    profiles: ["ava-agent"]
+    image: ghcr.io/hkjarral/asterisk-ai-voice-agent-ava-agent:${AVA_AGENT_IMAGE_TAG:-source}
+    build:
+      context: ./ava_agent
+      dockerfile: Dockerfile
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m"]
+    volumes:
+      - agent_private:/var/lib/ava-agent:rw
+      - agent_public:/run/ava-agent-public:rw
+      - agent_trust:/run/ava-agent-trust:ro
+    environment:
+      AVA_AGENT_ENABLED: "${AVA_AGENT_ENABLED:-true}"
+      AVA_CHAT_CORE_HOST: "${AVA_CHAT_BOT_GATEWAY:-172.31.248.1}"
+      AVA_CHAT_CORE_PORT: "${UVICORN_PORT:-3003}"
+      AVA_AGENT_LISTEN: "${AVA_AGENT_PEER_IP:-172.31.248.3}:3010"
+    networks:
+      bot_bridge:
+        ipv4_address: "${AVA_AGENT_PEER_IP:-172.31.248.3}"
+    mem_limit: 512m
+    restart: unless-stopped
+
   admin_ui:
     image: asterisk-ai-voice-agent-admin-ui:latest
     pull_policy: build
@@ -193,6 +221,8 @@ services:
     volumes:
       - ./:/app/project
       - bot_public:/run/ava-chat-public:ro
+      - agent_public:/run/ava-agent-public:ro
+      - agent_trust:/run/ava-agent-trust:rw
       - admin_state:/var/lib/ava-admin
       - engine_trust:/var/lib/ava-engine-trust:rw
       - phone_trust:/var/lib/ava-phone-trust:ro
@@ -212,6 +242,7 @@ services:
       - COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME}
       - AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin
       - AVA_CHAT_BOT_PEER_IP=${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}
+      - AVA_AGENT_PEER_IP=${AVA_AGENT_PEER_IP:-172.31.248.3}
       # HOST_PROJECT_ROOT is the actual host filesystem path for docker compose operations.
       # This is critical because Docker (via socket) resolves volume mounts on the HOST, not inside this container.
       - HOST_PROJECT_ROOT=${HOST_PROJECT_ROOT:-/root/Asterisk-AI-Voice-Agent}
@@ -232,6 +263,9 @@ networks:
 volumes:
   bot_private:
   bot_public:
+  agent_private:
+  agent_public:
+  agent_trust:
   admin_state:
   engine_trust:
   engine_phone_private:

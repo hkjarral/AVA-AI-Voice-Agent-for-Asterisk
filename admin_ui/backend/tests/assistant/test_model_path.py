@@ -521,3 +521,25 @@ def test_gemini_listing_drops_audio_image_live_and_robotics_models():
     rows, hidden = assistant_models.ordered_rows(ids, "gemini")
     assert [r["id"] for r in rows] == ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-pro-latest", "gemma-4-27b-it"]
     assert rows[0]["note"] == "Verified tool calls. Fast." and hidden == 0
+
+
+def test_agent_switch_defaults_off_and_persists_through_the_config_write_path(files, monkeypatch):
+    write_local(files, {"operator_assistant": {"enabled": True, "provider": "openai_llm", "model": "gpt-6-luna"}})
+    assert client().get("/api/assistant/agent").json() == {"enabled": False}
+    response = client().put("/api/assistant/agent", json={"enabled": True})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"enabled": True, "apply": {"hot_reload": True, "restart_required": False}}
+    saved = yaml.safe_load(files.local.read_text())["operator_assistant"]
+    # The model choice is kept; only the agent switch changes.
+    assert saved == {"enabled": True, "provider": "openai_llm", "model": "gpt-6-luna", "agent": {"enabled": True}}
+    assert "AVA agent turned on for chat answers" in history_summaries()
+    assert client().get("/api/assistant/agent").json() == {"enabled": True}
+    client().put("/api/assistant/agent", json={"enabled": False})
+    assert yaml.safe_load(files.local.read_text())["operator_assistant"]["agent"] == {"enabled": False}
+    assert client().get("/api/assistant/agent").json() == {"enabled": False}
+    files.restart.assert_not_awaited()
+
+
+@pytest.mark.parametrize("body", [{"enabled": "yes"}, {}, {"enabled": True, "budget": {}}])
+def test_agent_switch_shape_is_validated(files, body):
+    assert client().put("/api/assistant/agent", json=body).status_code == 422
