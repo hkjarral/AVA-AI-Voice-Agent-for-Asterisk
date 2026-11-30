@@ -79,6 +79,9 @@ COPY tests/fixtures/call_stage_cases/ ./assistant/call_stage_cases/
 # policy into its import root from the same repository source file.
 COPY src/config_apply.py ./config_apply.py
 COPY src/pbx_contexts.py ./pbx_contexts.py
+# The AVA Bot licence evaluator (Elastic License 2.0, header kept) is the one bot
+# module Core uses: it computes the optional agent's licence state (AG1 §10).
+COPY ava_bot/license.py ./ava_license.py
 
 # Copy built frontend assets to backend's static directory
 COPY --from=frontend-builder /app/admin_ui/frontend/dist ./static

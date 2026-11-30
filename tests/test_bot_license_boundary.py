@@ -38,3 +38,16 @@ def test_bot_source_headers_checked_without_following_symlinks(tmp_path):
     issues = check(tmp_path, [Path("ava_bot/new.py"), Path("ava_bot/link.py")])
     assert any("header" in s and "new.py" in s for s in issues)
     assert any("symlink" in s and "link.py" in s for s in issues)
+
+
+def test_core_may_import_only_the_shared_licence_evaluator(tmp_path):
+    paths = {
+        "admin_ui/backend/services/ok.py": "import ava_bot.license as module\nfrom ava_bot.license import verify_key",
+        "admin_ui/backend/services/bad.py": "from ava_bot import license\nimport ava_bot.runtime\nfrom ava_bot.license_extra import x",
+    }
+    for name, body in paths.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(body)
+    problems = check(tmp_path, list(map(Path, paths)))
+    assert len(problems) == 3 and all("bad.py" in line for line in problems), problems
