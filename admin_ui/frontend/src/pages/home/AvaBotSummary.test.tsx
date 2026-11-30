@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import {render,screen} from '@testing-library/react';
+import {cleanup,render,screen} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {beforeEach,expect,it,vi} from 'vitest';
 import axios from 'axios';
@@ -46,3 +46,10 @@ it('distinguishes a forbidden request from an offline service',async()=>{vi.mock
 it('does not offer the administrator page to a non-admin config approver',()=>{auth.isAdmin=false;page();expect(axios.get).not.toHaveBeenCalled();expect(screen.getByText('Bot setup is available to administrators.')).toBeVisible();expect(screen.queryByRole('link')).toBeNull();expect(screen.queryByText('Approval requests arrive in your linked chat. Answer them there.')).toBeNull();});
 
 it('keeps Bot setup available without approval permission and omits approval guidance',async()=>{auth.capabilities=[];vi.mocked(axios.get).mockResolvedValue({data:status});page();await screen.findByText('Connected');expect(screen.getByRole('link',{name:'Open AVA Bot'})).toHaveAttribute('href','/ava-bot');expect(screen.getAllByRole('link')).toHaveLength(1);expect(screen.queryByText('Approval requests arrive in your linked chat. Answer them there.')).toBeNull();});
+it('offers the guided setup until any channel is installed',async()=>{
+ vi.mocked(axios.get).mockResolvedValue({data:{...status,installation_epoch:null,channels:{slack:{installation_epoch:null},whatsapp:{installation_epoch:null}}}});page();
+ const link=await screen.findByRole('link',{name:'Set up AVA Bot'});expect(link).toHaveAttribute('href','/ava-bot');expect(link).toHaveTextContent('Set up AVA Bot →');
+ cleanup();
+ vi.mocked(axios.get).mockResolvedValue({data:{...status,installation_epoch:null,channel_state:'stopped',channels:{slack:{installation_epoch:4},whatsapp:{installation_epoch:null}}}});page();
+ expect(await screen.findByRole('link',{name:'Open AVA Bot'})).toBeVisible();expect(screen.queryByText('Put AVA in your chat app')).toBeNull();
+});

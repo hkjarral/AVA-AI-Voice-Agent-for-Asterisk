@@ -113,3 +113,19 @@ it('offers keyboard help for channel credentials without changing the enable con
     expect(screen.getByRole('button',{name:'Replace App-level token'})).toBeVisible();
     expect(axios.put).not.toHaveBeenCalled();
 });
+it('saves the own-number choice for a linked-device WhatsApp number',async()=>{
+    vi.mocked(axios.put).mockResolvedValue({});
+    render(<NativeChannelSettings channel="whatsapp" status={{...base,mode:'WHATSAPP-BAILEYS',api_key_set:true,risk_acknowledged:true,self_mode:false,
+        url:'https://evolution.invalid',instance:'fixture',sending_number:'15550100'}} refresh={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('checkbox',{name:'Use your own number'}));
+    fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({self_mode:true,mode:'WHATSAPP-BAILEYS'})));
+});
+it('omits the own-number field for a server that does not report it',async()=>{
+    vi.mocked(axios.put).mockResolvedValue({});
+    render(<NativeChannelSettings channel="whatsapp" status={{...base,mode:'WHATSAPP-BAILEYS',api_key_set:true,risk_acknowledged:true,
+        url:'https://evolution.invalid',instance:'fixture',sending_number:'15550100'}} refresh={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalled());
+    expect(vi.mocked(axios.put).mock.calls[0][1]).not.toHaveProperty('self_mode');
+});

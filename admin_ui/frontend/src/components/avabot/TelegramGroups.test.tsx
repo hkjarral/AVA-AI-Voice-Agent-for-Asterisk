@@ -56,3 +56,41 @@ it.each(['telegram','slack'] as const)('mounts the numbered group guide beside %
     expect(guide).toHaveTextContent(/If it doesn't work/);
     await screen.findByText(/No .* groups allowed/);
 });
+
+it('lists groups waiting for approval with Allow and Remove, and edits audience and reply mode in place',async()=>{
+    let rows=[{channel:'telegram',group_id:'-100555',title:'Night shift',audience:'counts',state:'pending',added_by_name:'Sam'},
+        {channel:'telegram',group_id:'-100777',title:'Ops team',audience:'counts',state:'active',reply_mode:'always'}];
+    vi.mocked(axios.get).mockImplementation(async()=>({data:rows}));
+    vi.mocked(axios.post).mockImplementation(async()=>{rows=rows.map(r=>r.group_id==='-100555'?{...r,state:'active'}:r);return {data:null};});
+    vi.mocked(axios.patch).mockResolvedValue({data:null});
+    vi.mocked(axios.delete).mockResolvedValue({data:null});
+    render(<TelegramGroups epoch={3} username="frontdesk_bot"/>);
+    expect(await screen.findByText('Waiting for your approval')).toBeVisible();
+    expect(screen.getByText('Night shift · added by Sam')).toBeVisible();
+    expect(screen.getByText('Add @frontdesk_bot to the group.')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Replies in Ops team'),{target:{value:'addressed'}});
+    await waitFor(()=>expect(axios.patch).toHaveBeenCalledWith('/api/chat/groups/telegram/-100777',{reply_mode:'addressed'}));
+    fireEvent.change(screen.getByLabelText('Audience for Ops team'),{target:{value:'call_content'}});
+    await waitFor(()=>expect(axios.patch).toHaveBeenCalledWith('/api/chat/groups/telegram/-100777',{audience:'call_content'}));
+    fireEvent.click(screen.getByRole('button',{name:'Allow Night shift'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/chat/groups/telegram/-100555/allow',{audience:'counts'}));
+    await waitFor(()=>expect(screen.queryByText('Waiting for your approval')).toBeNull());
+});
+it('removes a pending group directly',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:[{channel:'slack',group_id:'C123',title:'general',audience:'counts',state:'pending'}]});
+    vi.mocked(axios.delete).mockResolvedValue({data:null});
+    render(<TelegramGroups channel="slack" epoch={4}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Remove general'}));
+    await waitFor(()=>expect(axios.delete).toHaveBeenCalledWith('/api/chat/groups/slack/C123',{params:{expected_epoch:4}}));
+});
+it('picks WhatsApp groups from the number instead of typing an ID',async()=>{
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/groups'?[]:{groups:[{group_id:'120363000000000001@g.us',title:'Front desk',members:12}]}}));
+    vi.mocked(axios.put).mockResolvedValue({data:null});
+    render(<TelegramGroups channel="whatsapp" epoch={5}/>);
+    await screen.findByText('No WhatsApp groups allowed.');
+    expect(screen.queryByLabelText(/group ID/)).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Pick WhatsApp groups'}));
+    fireEvent.click(await screen.findByRole('button',{name:'Add Front desk'}));
+    expect(screen.getByText('Front desk · 12 members')).toBeVisible();
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'whatsapp',group_id:'120363000000000001@g.us',audience:'counts',expected_epoch:5}));
+});

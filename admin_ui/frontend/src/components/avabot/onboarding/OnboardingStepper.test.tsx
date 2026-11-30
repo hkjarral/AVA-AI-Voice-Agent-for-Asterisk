@@ -1,0 +1,318 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import OnboardingStepper from './OnboardingStepper';
+import { STORAGE_KEY } from './useOnboardingState';
+import { fail, freshStatus, nativeStatus, routes, type FakeStatus, type Table } from './testRoutes';
+
+vi.mock('axios');
+const TOKEN = '123456789:synthetic_token_for_testing_only';
+const now = () => Math.floor(Date.now() / 1000);
+const profile = {profile: {bot_name: '', business_name: '', description: '', hours: '', time_zone: '', escalation_contact: '', escalation_method: '', tone: '', language: ''},
+    version: 'a'.repeat(64), templates: {}};
+const alerts = {version: 3, enabled: {line_down: false, calls_failing: false, daily_all_is_well: false}, daily_time: null, registration_reads: false,
+    selected_extensions: [], thresholds: {}, kinds: [{id: 'line_down', available: true}, {id: 'calls_failing', available: true}]};
+const summary = (status = 'not_installed', install_error: string | null = null) =>
+    ({connection: {channel: null, status, install_error, last_report_at: null}, license: {state: 'trial', expires_at: '2026-12-29T00:00:00Z'}});
+
+let bot: FakeStatus;
+let links: {id: string; channel: string}[];
+function base(extra: Table = {}) {
+    bot = freshStatus();
+    links = [];
+    return routes({
+        'GET /api/assistant/status': {enabled: false, provider: 'openai_llm', providers: ['openai_llm'], model: null, model_override: false},
+        'GET /api/assistant/models': {provider: 'openai_llm', source: 'vendor', error: null,
+            models: [{id: 'gpt-6-luna', note: 'Good default. Fast, tools reliable.', tools: true}, {id: 'old-model', note: '', deprecated: true}]},
+        'POST /api/assistant/models/check': {ok: true, listed: true, tool_call: true, latency_ms: 812, error: null},
+        'PUT /api/assistant/selection': {enabled: true, provider: 'openai_llm', model: 'gpt-6-luna', apply: {hot_reload: true, restart_required: false}},
+        'GET /api/ava-bot/summary': summary(),
+        'POST /api/chat/bot/retry': {status: 'started'},
+        'GET /api/chat/bot': () => bot,
+        'POST /api/chat/bot/telegram/check': {ok: true, name: 'Front Desk Assistant', username: 'frontdesk_bot'},
+        'PUT /api/chat/bot': () => { bot = {...bot, enabled: true, generation: 2, telegram_token_set: true, channel_state: 'ready', installation_epoch: 1, telegram_username: 'frontdesk_bot'}; return bot; },
+        'GET /api/chat/business-profile': profile,
+        'PUT /api/chat/business-profile': (body: unknown) => ({...profile, profile: (body as {profile: unknown}).profile}),
+        'POST /api/chat/me/codes': () => ({code: 'AVA-4K7Q', expires_at: now() + 600, expected_link_id: 'link-1', start_url: 'https://t.me/frontdesk_bot?start=avl_fixture'}),
+        'GET /api/chat/links': () => links,
+        'GET /api/chat/me/welcome-preview': {text: 'Hi Sam, I’m Max, your assistant for Tahoe Tram.'},
+        'PUT /api/chat/me/feed': {level: 'every_call', digest_at: '18:00'},
+        'GET /api/chat/alert-settings': alerts,
+        'PUT /api/chat/alert-settings': alerts,
+        'POST /api/ava-bot/onboarding': null,
+        ...extra,
+    });
+}
+const page = (props: Partial<Parameters<typeof OnboardingStepper>[0]> = {}) =>
+    render(<MemoryRouter><OnboardingStepper named {...props}/></MemoryRouter>);
+const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+let open: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+    vi.useFakeTimers({shouldAdvanceTime: true});
+    sessionStorage.clear();
+    open = vi.spyOn(window, 'open').mockReturnValue(null);
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); open.mockRestore(); });
+
+it('walks the Telegram flow from model to Done and never stores the token', async () => {
+    const api = base();
+    const onFinish = vi.fn();
+    page({onFinish});
+    expect(await screen.findByRole('button', {name: /Your OpenAI key/})).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText(/Recommended/)).toBeNull();
+    expect(await screen.findByRole('radio', {name: /old-model.*Retired/})).toBeDisabled();
+    fireEvent.click(screen.getByRole('radio', {name: /gpt-6-luna/}));
+    expect(await screen.findByText(/gpt-6-luna is ready · answered in 0.8 s/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
+    await waitFor(() => expect(api.sent('PUT', '/api/assistant/selection')).toEqual([{enabled: true, provider: 'openai_llm', model: 'gpt-6-luna'}]));
+
+    expect(await screen.findByRole('heading', {name: 'Where should AVA reach you?'})).toBeVisible();
+    expect(screen.getByText(/works while you are away/)).toBeVisible();
+    await waitFor(() => expect(api.sent('POST', '/api/chat/bot/retry')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+    expect(await screen.findByRole('heading', {name: 'Create your Telegram bot'})).toBeVisible();
+    expect(screen.getByRole('link', {name: 'Open BotFather'})).toHaveAttribute('href', 'https://t.me/BotFather');
+    const input = screen.getByLabelText('Bot token');
+    fireEvent.change(input, {target: {value: TOKEN}});
+    fireEvent.blur(input);
+    expect(await screen.findByText('@frontdesk_bot is yours.')).toBeVisible();
+    expect(api.sent('POST', '/api/chat/bot/telegram/check')).toEqual([{token: TOKEN}]);
+    fireEvent.click(screen.getByRole('button', {name: 'Connect'}));
+    expect(await screen.findByText('@frontdesk_bot is connected and ready.')).toBeVisible();
+    expect(api.sent('PUT', '/api/chat/bot')).toEqual([{expected: 1, enabled: true, telegram_token: TOKEN}]);
+    expect(sessionStorage.getItem(STORAGE_KEY)).not.toContain(TOKEN);
+    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+    fireEvent.change(await screen.findByLabelText('Assistant’s name'), {target: {value: 'Max'}});
+    fireEvent.change(screen.getByLabelText('Your business'), {target: {value: 'Tahoe Tram'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Open in Telegram'}));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('https://t.me/frontdesk_bot?start=avl_fixture', '_blank', 'noopener,noreferrer'));
+    expect(api.sent('PUT', '/api/chat/business-profile')[0]).toMatchObject({expected: 'a'.repeat(64), profile: {bot_name: 'Max', business_name: 'Tahoe Tram'}});
+    expect(screen.getByText(/Waiting for you to send the code in Telegram/)).toBeVisible();
+    links = [{id: 'link-1', channel: 'telegram'}];
+    await tick(2100);
+    expect(await screen.findByText('Hi Sam, I’m Max, your assistant for Tahoe Tram.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+    expect(await screen.findByRole('heading', {name: 'Max is live'})).toBeVisible();
+    expect(screen.getByText(/Trial running · ends/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Go to AVA Bot'}));
+    await waitFor(() => expect(onFinish).toHaveBeenCalled());
+    expect(api.sent('PUT', '/api/chat/me/feed')).toEqual([{channel: 'telegram', level: 'every_call'}]);
+    expect(api.sent('PUT', '/api/chat/alert-settings')[0]).toMatchObject({expected: 3, daily_time: '09:00',
+        enabled: {line_down: true, calls_failing: true, daily_all_is_well: true}});
+    expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+    const outcomes = api.sent('POST', '/api/ava-bot/onboarding');
+    expect(outcomes).toContainEqual({step: 1, outcome: 'entered', channel: null});
+    expect(outcomes).toContainEqual({step: 5, outcome: 'completed', channel: 'telegram'});
+}, 15_000);
+
+it('restores step and choices after a reload and ignores anything else in storage', async () => {
+    base({'GET /api/chat/bot/channels/slack/manifest': {manifest: {display_information: {name: 'Max'}}, display_name: 'Max'}});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe', app_token: 'xapp-leak'}));
+    page();
+    expect(await screen.findByRole('heading', {name: 'Add AVA to your Slack workspace'})).toBeVisible();
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({step: 3, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe'}));
+});
+
+it('connects Slack with two tokens and opens the app from the derived IDs', async () => {
+    const api = base({
+        'GET /api/chat/bot/channels/slack/manifest': {manifest: {display_information: {name: 'AVA'}}, display_name: 'AVA'},
+        'PUT /api/chat/bot/channels/slack': () => {
+            bot = {...bot, channels: {...bot.channels, slack: {...nativeStatus, enabled: true, generation: 5, channel_state: 'ready', installation_epoch: 2,
+                derived: {team_id: 'T01', app_id: 'A01'}, identity: 'derived'}}};
+            return null;
+        },
+    });
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'slack'}));
+    page();
+    await screen.findByRole('heading', {name: 'Add AVA to your Slack workspace'});
+    await waitFor(() => expect(screen.getByRole('button', {name: 'Copy manifest'})).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('App-level token'), {target: {value: 'xoxb-wrong-place'}});
+    expect(screen.getByText(/starts with xapp-/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('App-level token'), {target: {value: 'xapp-1-fixture'}});
+    fireEvent.change(screen.getByLabelText('Bot token'), {target: {value: 'xoxb-fixture'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Connect'}));
+    expect(await screen.findByText('Slack is connected and ready.')).toBeVisible();
+    expect(api.sent('PUT', '/api/chat/bot/channels/slack')).toEqual([{expected: 4, enabled: true, app_token: 'xapp-1-fixture', bot_token: 'xoxb-fixture'}]);
+    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'Open AVA in Slack'}));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('slack://app?team=T01&id=A01', '_blank', 'noopener,noreferrer'));
+    expect(await screen.findByText(/Paste the code in AVA’s Messages tab/)).toBeVisible();
+});
+
+it.each([
+    [{identity: 'mismatch'}, /belong to different apps/, 'Try again'],
+    [{last_error: 'slack_required_scopes_unavailable'}, /missing permissions.*Reinstall the app from the manifest/, 'Copy manifest'],
+])('explains a Slack problem in one line with a recovery action %#', async (problem, line, action) => {
+    base({'GET /api/chat/bot/channels/slack/manifest': {manifest: {}}});
+    bot = freshStatus({channels: {slack: {...nativeStatus, enabled: true, channel_state: 'degraded', ...problem}, whatsapp: nativeStatus}});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'slack'}));
+    page();
+    const alert = await screen.findByText(line);
+    expect(alert.closest('[role="alert"]')).toContainElement(screen.getAllByRole('button', {name: action}).slice(-1)[0]);
+});
+
+it.each([['dedicated', false, 'Open chat'], ['own', true, 'Open your own chat']] as const)(
+    'starts the WhatsApp service, pairs the %s number and links through wa.me', async (wamode, self_mode, button) => {
+        let service = {state: 'absent'};
+        const api = base({
+            'GET /api/chat/bot/channels/whatsapp/service': () => service,
+            'POST /api/chat/bot/channels/whatsapp/service': () => { service = {state: 'starting'}; return service; },
+            'PUT /api/chat/bot/channels/whatsapp': () => {
+                bot = {...bot, channels: {...bot.channels, whatsapp: {...nativeStatus, enabled: true, mode: 'WHATSAPP-BAILEYS', risk_acknowledged: true,
+                    self_mode, sending_number: '15550100', channel_state: 'awaiting_connection'}}};
+                return null;
+            },
+            'GET /api/chat/bot/channels/whatsapp/qr': null,
+        });
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'whatsapp', wamode, botName: 'Max'}));
+        page();
+        expect(await screen.findByRole('heading', {name: 'Connect WhatsApp'})).toBeVisible();
+        const cards = screen.getAllByRole('button', {pressed: false}).concat(screen.getAllByRole('button', {pressed: true})).map(card => card.textContent);
+        expect(cards.join('|')).toMatch(/dedicated number.*|.*own number|.*Business Cloud/i);
+        expect(screen.getByText(wamode === 'own' ? /may restrict the account, even at low volume/ : /may restrict the number/)).toBeVisible();
+        fireEvent.change(screen.getByLabelText('Phone number'), {target: {value: '+1 555 0100'}});
+        const start = screen.getByRole('button', {name: 'Start WhatsApp'});
+        expect(start).toBeDisabled();
+        fireEvent.click(screen.getByRole('checkbox', {name: 'I understand the WhatsApp risk'}));
+        fireEvent.click(start);
+        expect(await screen.findByText(/Starting the WhatsApp service/)).toBeVisible();
+        service = {state: 'running'};
+        await tick(3100);
+        await waitFor(() => expect(api.sent('PUT', '/api/chat/bot/channels/whatsapp')).toEqual([{expected: 4, enabled: true, mode: 'WHATSAPP-BAILEYS',
+            sending_number: '15550100', risk_acknowledged: true, self_mode}]));
+        expect(await screen.findByRole('button', {name: 'Show pairing image'})).toBeVisible();
+        bot = {...bot, channels: {...bot.channels, whatsapp: {...bot.channels.whatsapp, channel_state: 'ready', installation_epoch: 3}}};
+        await tick(3100);
+        expect(await screen.findByText(wamode === 'own' ? 'Connected. Replies will start with Max:' : 'Connected.')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
+        fireEvent.click(await screen.findByRole('button', {name: button}));
+        await waitFor(() => expect(open).toHaveBeenCalledWith('https://wa.me/15550100?text=AVA-4K7Q', '_blank', 'noopener,noreferrer'));
+    }, 15_000);
+
+it('sends Business Cloud to the Channels tab instead of the guided steps', async () => {
+    base({'GET /api/chat/bot/channels/whatsapp/service': {state: 'absent'}});
+    const onOpenChannels = vi.fn();
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'whatsapp', wamode: 'cloud'}));
+    page({onOpenChannels});
+    fireEvent.click(await screen.findByRole('button', {name: 'Open the Channels tab'}));
+    expect(onOpenChannels).toHaveBeenCalled();
+    expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+});
+
+it('tells the operator to start Docker when the WhatsApp service cannot run', async () => {
+    const api = base({'GET /api/chat/bot/channels/whatsapp/service': {state: 'failed', error: 'docker_unavailable'},
+        'POST /api/chat/bot/channels/whatsapp/service': {state: 'starting'}});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'whatsapp'}));
+    page();
+    expect(await screen.findByText('Ask the person who runs this server to start Docker.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+    await waitFor(() => expect(api.sent('POST', '/api/chat/bot/channels/whatsapp/service')).toEqual([{action: 'start'}]));
+});
+
+it('rejects a bad Telegram token in one line and clears it for another try', async () => {
+    base({'POST /api/chat/bot/telegram/check': {ok: false, error: 'rejected'}});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'telegram'}));
+    page();
+    const input = await screen.findByLabelText('Bot token');
+    fireEvent.change(input, {target: {value: TOKEN}});
+    fireEvent.blur(input);
+    expect(await screen.findByText(/Telegram did not accept this token/)).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Connect'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+    expect(screen.getByLabelText('Bot token')).toHaveValue('');
+});
+
+it('offers Retry and the optional installation when Telegram is still connecting after 90 s', async () => {
+    const api = base({'PUT /api/chat/bot': (body: unknown) => {
+        bot = {...bot, enabled: true, generation: 2, channel_state: (body as {reconnect?: boolean}).reconnect ? 'connecting' : 'offline'};
+        return bot;
+    }});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'telegram'}));
+    page();
+    fireEvent.change(await screen.findByLabelText('Bot token'), {target: {value: TOKEN}});
+    fireEvent.click(screen.getByRole('button', {name: 'Connect'}));
+    expect(await screen.findByText('Connecting…')).toBeVisible();
+    await tick(91_000);
+    expect(await screen.findByText('Still connecting.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Retry optional installation'}));
+    await waitFor(() => expect(api.sent('POST', '/api/chat/bot/retry').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', {name: 'Retry'}));
+    await waitFor(() => expect(api.sent('PUT', '/api/chat/bot')).toContainEqual({expected: 2, reconnect: true}));
+});
+
+it.each([
+    ['disabled', /turned off on this server \(AVA_BOT_ENABLED\)/, 'Check again', 'GET /api/ava-bot/summary'],
+    ['failed', /could not be installed/, 'Try again', 'POST /api/chat/bot/retry'],
+] as const)('explains an install that is %s and offers recovery', async (install_error, line, action, call) => {
+    const api = base({'GET /api/ava-bot/summary': summary('not_installed', install_error)});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 2}));
+    page();
+    expect(await screen.findByText(line)).toBeVisible();
+    expect(api.sent('POST', '/api/chat/bot/retry')).toHaveLength(0);
+    const [method, url] = call.split(' ');
+    const before = api.sent(method, url).length;
+    fireEvent.click(screen.getByRole('button', {name: action}));
+    await waitFor(() => expect(api.sent(method, url).length).toBeGreaterThan(before));
+    if (install_error === 'disabled') expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+});
+
+it('shows the preparing line on step 3 while the chat service installs, polling the summary every 5 s', async () => {
+    const api = base({'GET /api/ava-bot/summary': summary('installing')});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'telegram'}));
+    page();
+    expect(await screen.findByText('Preparing the chat service…')).toBeVisible();
+    const before = api.sent('GET', '/api/ava-bot/summary').length;
+    await tick(5100);
+    expect(api.sent('GET', '/api/ava-bot/summary').length).toBeGreaterThan(before);
+});
+
+it('asks a recovery sign-in to use a named account before issuing any code', async () => {
+    const api = base();
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel: 'telegram'}));
+    page({named: false});
+    expect(await screen.findByText(/Linking needs your named AVA account/)).toBeVisible();
+    expect(screen.getByRole('link', {name: 'Open Users'})).toHaveAttribute('href', '/users');
+    expect(api.sent('POST', '/api/chat/me/codes')).toHaveLength(0);
+});
+
+it('lets the operator get a new code when the link code expires', async () => {
+    const api = base({'POST /api/chat/me/codes': () => ({code: 'AVA-4K7Q', expires_at: now() + 5, expected_link_id: 'link-1'})});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel: 'telegram'}));
+    page();
+    fireEvent.click(await screen.findByRole('button', {name: 'Open in Telegram'}));
+    expect(await screen.findByText('AVA-4K7Q')).toBeVisible();
+    await tick(6000);
+    expect(await screen.findByText('This link code expired.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Get a new code'}));
+    await waitFor(() => expect(api.sent('POST', '/api/chat/me/codes')).toHaveLength(2));
+});
+
+it('keeps the Done choices when saving fails and lets the operator try again', async () => {
+    let attempts = 0;
+    const api = base({'PUT /api/chat/me/feed': () => (++attempts === 1 ? fail(503) : {level: 'digest_only'})});
+    const onFinish = vi.fn();
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'slack', botName: 'Max'}));
+    page({onFinish});
+    fireEvent.click(await screen.findByRole('switch', {name: 'Call cards'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Go to AVA Bot'}));
+    expect(await screen.findByText('AVA could not save these choices.')).toBeVisible();
+    expect(onFinish).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+    await waitFor(() => expect(onFinish).toHaveBeenCalled());
+    expect(api.sent('PUT', '/api/chat/me/feed').slice(-1)[0]).toEqual({channel: 'slack', level: 'digest_only'});
+});
+
+it('polls the bot every 3 s during the flow', async () => {
+    const api = base();
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'telegram'}));
+    page();
+    await screen.findByLabelText('Bot token');
+    const before = api.sent('GET', '/api/chat/bot').length;
+    await tick(3100);
+    expect(api.sent('GET', '/api/chat/bot').length).toBe(before + 1);
+});
