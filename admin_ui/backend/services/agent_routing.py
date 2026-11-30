@@ -1,0 +1,396 @@
+"""Gateway routing to the assistant container and delivery of its replies (AG1 §2.4, §8).
+
+The agent answers a chat message only when it is enabled, bootstrapped, seen within the
+last 30 seconds, on agent API version 1, and the engine's assistant allowlist is version
+2 or later. Otherwise Core answers with its own runtime.
+
+Once the agent accepts a turn (202) there is no fallback for that message. The bot's
+message request waits for the reply for at most ``SYNC_WINDOW`` seconds (the bot gives up
+on a request after 60 s), so a quick reply or approval card returns through the normal
+receipt path. After that the bot receives a fixed "still working" notice, and later
+replies are delivered through the signed delivery poll. At 220 s Core finalises the turn
+as failed with a fixed message and sends ``/cancel``.
+"""
+import asyncio
+from contextlib import asynccontextmanager, closing
+from dataclasses import dataclass
+import json
+import logging
+import secrets
+import time
+
+from services import agent_store, agent_turns
+
+AGENT_API_VERSION = 1
+ENGINE_TOOLS_VERSION = 2
+HEALTH_SECONDS = 30
+SYNC_WINDOW = 45
+TURN_SECONDS = 220
+STILL_WORKING = "I'm still working on this. I'll send the answer here when it's ready."
+TIMED_OUT = "I couldn't finish this request in time. Nothing was changed. Please try again."
+QUEUED = "I'm finishing your previous request first. I'll answer this one next."
+QUEUE_FULL = "I'm still working on earlier requests. Please send this again in a few minutes."
+DROPPED = "I couldn't get to a queued request in time. Please send it again."
+CARD_LATE = "A confirmation card is ready for this request. Send the request again to see the card here."
+_now = time.time
+_waiters = {}
+_engine = {"version": None, "at": 0.0}
+
+
+@dataclass(frozen=True)
+class Item:
+    kind: str  # text | card
+    text: str = ""
+    offer: tuple | None = None
+
+
+def agent_config():
+    """operator_assistant.agent from the merged configuration, validated by the engine's model."""
+    from api.config import _read_merged_config_dict
+    from src.config import AppConfig
+    model = AppConfig.model_fields["operator_assistant"].annotation
+    try:
+        section = (_read_merged_config_dict().get("operator_assistant") or {})
+        return model.model_validate(section).agent.model_dump()
+    except (OSError, TypeError, ValueError, AttributeError):
+        return model().agent.model_dump()
+
+
+def engine_version():
+    return _engine["version"] if _now() - _engine["at"] < 60 else None
+
+
+async def refresh_engine_version():
+    """Read assistant_tools_version from the engine's /health (version 1 when absent)."""
+    import httpx
+    from api.system import _ai_engine_health_urls, _get_health_api_token
+    urls = await asyncio.to_thread(_ai_engine_health_urls, "/health")
+    token = await asyncio.to_thread(_get_health_api_token)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(2, connect=1), trust_env=False, follow_redirects=False) as client:
+        for url in urls:
+            try:
+                response = await client.get(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+            except httpx.HTTPError:
+                continue
+            if response.status_code == 200:
+                try:
+                    version = response.json().get("assistant_tools_version", 1)
+                except ValueError:
+                    continue
+                _engine.update(version=version if type(version) is int else 1, at=_now())
+                return _engine["version"]
+    return None
+
+
+def available(principal=None):
+    """The version triple and recency gate; never raises."""
+    from services import agent_client
+    try:
+        if not agent_client.configured() or not agent_config()["enabled"]:
+            return False
+        version = engine_version()
+        if version is None or version < ENGINE_TOOLS_VERSION:
+            return False
+        rows = agent_store.read("SELECT health,last_seen_at,api_version FROM agent_install WHERE id=1")
+        if not rows:
+            return False
+        row = rows[0]
+        return (row["health"] == "bootstrapped" and row["api_version"] == AGENT_API_VERSION
+                and row["last_seen_at"] is not None and _now() - row["last_seen_at"] <= HEALTH_SECONDS)
+    except Exception:
+        return False
+
+
+# Replies -----------------------------------------------------------------------------
+
+def _enqueue(turn_id, kind, text, *, reply_seq=None, evidence=()):
+    """Persist one outbox reply for the delivery poll; idempotent on (turn_id, reply_seq)."""
+    with agent_store.store().transaction() as db:
+        if reply_seq is None:
+            reply_seq = 1_000_000 + db.execute("SELECT count(*) FROM agent_replies WHERE turn_id=? AND reply_seq>=1000000",
+                                               (turn_id,)).fetchone()[0]
+        db.execute("""INSERT OR IGNORE INTO agent_replies(turn_id,reply_seq,kind,text,evidence_json,created,delivery,handle)
+            VALUES(?,?,?,?,?,?,'due',?)""", (turn_id, reply_seq, kind, text[:4000], json.dumps(list(evidence)), _now(),
+                                              secrets.token_hex(16)))
+
+
+def store_reply(turn_id, reply_seq, kind, text, evidence):
+    """Record an agent reply; returns False for a duplicate (turn_id, reply_seq)."""
+    with agent_store.store().transaction() as db:
+        cursor = db.execute("""INSERT OR IGNORE INTO agent_replies(turn_id,reply_seq,kind,text,evidence_json,created)
+            VALUES(?,?,?,?,?,?)""", (turn_id, reply_seq, kind, text[:4000], json.dumps(list(evidence)), _now()))
+        return cursor.rowcount == 1
+
+
+def deliver(turn_id, reply_seq, item):
+    """Hand a reply to the waiting message request, or queue it for the delivery poll."""
+    waiter = _waiters.get(turn_id)
+    if waiter is not None and not waiter.done():
+        waiter.set_result(item)
+        mode = "sync"
+    else:
+        mode = "due"
+    with agent_store.store().transaction() as db:
+        if reply_seq is None:
+            db.execute("""INSERT INTO agent_replies(turn_id,reply_seq,kind,text,created,delivery,handle)
+                VALUES(?,(SELECT coalesce(max(reply_seq),0)+1000000 FROM agent_replies WHERE turn_id=?),'notice',?,?,?,?)""",
+                       (turn_id, turn_id, item.text or CARD_LATE, _now(), mode, secrets.token_hex(16)))
+        else:
+            db.execute("UPDATE agent_replies SET delivery=?,handle=? WHERE turn_id=? AND reply_seq=? AND delivery IS NULL",
+                       (mode, secrets.token_hex(16), turn_id, reply_seq))
+    return mode
+
+
+async def route(principal, conversation, request_id, text, language):
+    """Admit and hand off a message. Returns an Item, or None when Core should answer itself."""
+    from services import agent_client
+    try:
+        admitted = await asyncio.to_thread(agent_turns.admit_turn, principal, conversation, request_id,
+                                           {"text": text, "language": language, "link": principal.link_id})
+    except agent_turns.Stale:
+        return None
+    if isinstance(admitted, agent_turns.Queued):
+        return Item("text", QUEUED)
+    if isinstance(admitted, agent_turns.Full):
+        return Item("text", QUEUE_FULL)
+    turn = admitted.turn
+    waiter = asyncio.get_running_loop().create_future()
+    _waiters[turn.turn_id] = waiter
+    try:
+        accepted = await _post_turn(turn, text, language)
+        if not accepted:
+            await asyncio.to_thread(agent_turns.set_state, turn.turn_id, "failed")
+            return None
+        try:
+            return await asyncio.wait_for(asyncio.shield(waiter), timeout=SYNC_WINDOW)
+        except asyncio.TimeoutError:
+            return Item("text", STILL_WORKING)
+    finally:
+        _waiters.pop(turn.turn_id, None)
+
+
+async def _post_turn(turn, text, language):
+    """POST /turn, retrying the same turn id once on a lost response; False if never accepted."""
+    from services import agent_client
+    payload = {"turn_id": turn.turn_id, "investigation": turn.investigation, "conversation": turn.conversation,
+               "conversation_epoch": turn.conversation_epoch, "text": text, "attachments": [], "reply_language": language}
+    for _ in range(2):
+        try:
+            status, data = await agent_client.post("/turn", payload)
+        except agent_client.AgentUnavailable:
+            continue
+        if status == 202 and isinstance(data, dict) and data.get("accepted") is True:
+            await asyncio.to_thread(agent_turns.set_state, turn.turn_id, "running", from_states=("admitted",))
+            return True
+        return False
+    return False
+
+
+# Delivery poll (signed bot deliveries) -------------------------------------------------
+
+def _destination(db, turn_id):
+    row = db.execute("""SELECT t.sender_link_id,r.group_id,r.channel,r.binding,r.room,l.external_id
+        FROM agent_turns t JOIN chat_memory_rooms r ON r.epoch=t.conversation
+        JOIN chat_links l ON l.id=t.sender_link_id WHERE t.turn_id=?""", (turn_id,)).fetchone()
+    return row
+
+
+def notice_items(db, cmd):
+    now = int(_now())
+    db.execute("""UPDATE agent_replies SET delivery=CASE WHEN delivery='attempted' THEN 'uncertain' ELSE 'due' END,
+        receipt=NULL,lease=NULL WHERE delivery IN ('attempted','claimed') AND lease<=?""", (now,))
+    rows = db.execute("""SELECT a.handle FROM agent_replies a JOIN agent_turns t ON t.turn_id=a.turn_id
+        JOIN chat_memory_rooms r ON r.epoch=t.conversation
+        WHERE a.delivery='due' AND r.channel=? AND r.binding=? ORDER BY a.created LIMIT 8""",
+                      (cmd.channel, cmd.installation_binding)).fetchall()
+    return [{"handle": r["handle"], "state": "due"} for r in rows]
+
+
+def notice_exchange(db, store, cmd):
+    """One native attempt per agent reply, scoped to the current installation."""
+    from services import chat_subscriptions
+    now = int(_now())
+    if cmd.op == "claim":
+        row = db.execute("SELECT * FROM agent_replies WHERE handle=?", (cmd.handle,)).fetchone()
+    else:
+        row = db.execute("SELECT * FROM agent_replies WHERE receipt=?", (chat_subscriptions._digest(cmd.receipt),)).fetchone()
+    if row is None:
+        return None
+    target = _destination(db, row["turn_id"])
+    if target is None or target["channel"] != cmd.channel or target["binding"] != cmd.installation_binding:
+        return None
+    if cmd.op == "finish":
+        if row["delivery"] == cmd.outcome:
+            return {"state": cmd.outcome}
+        if row["delivery"] != "attempted" and not (row["delivery"] == "claimed" and cmd.outcome == "held"):
+            raise chat_subscriptions.Conflict()
+        db.execute("UPDATE agent_replies SET delivery=?,lease=? WHERE turn_id=? AND reply_seq=?",
+                   ("due" if cmd.outcome == "held" else cmd.outcome, now + 60, row["turn_id"], row["reply_seq"]))
+        return {"state": cmd.outcome}
+    if cmd.op == "claim":
+        if row["delivery"] != "due" or (row["lease"] or 0) > now:
+            raise chat_subscriptions.Conflict()
+    elif row["delivery"] != "claimed" or row["lease"] <= now:
+        raise chat_subscriptions.Conflict()
+    # The sender must still hold the authority the turn was admitted with.
+    turn = db.execute("SELECT * FROM agent_turns WHERE turn_id=?", (row["turn_id"],)).fetchone()
+    room = db.execute("SELECT * FROM chat_memory_rooms WHERE epoch=?", (turn["conversation"],)).fetchone()
+    actor = agent_turns._actor_in(db, store, turn, room) if room is not None else None
+    if actor is None or agent_turns.authority_hash(actor) != turn["capabilities_hash"]:
+        db.execute("UPDATE agent_replies SET delivery='withheld',receipt=NULL WHERE turn_id=? AND reply_seq=?",
+                   (row["turn_id"], row["reply_seq"]))
+        return {"state": "held"}
+    if chat_subscriptions._delivery_mode(db, actor, now) != {"mode": "text"}:
+        db.execute("UPDATE agent_replies SET delivery='due',lease=?,receipt=NULL WHERE turn_id=? AND reply_seq=?",
+                   (now + 60, row["turn_id"], row["reply_seq"]))
+        return {"state": "held"}
+    if cmd.op == "claim":
+        receipt = secrets.token_urlsafe(32)
+        db.execute("UPDATE agent_replies SET delivery='claimed',receipt=?,lease=? WHERE turn_id=? AND reply_seq=?",
+                   (chat_subscriptions._digest(receipt), now + 60, row["turn_id"], row["reply_seq"]))
+    else:
+        receipt = cmd.receipt
+        db.execute("UPDATE agent_replies SET delivery='attempted',lease=? WHERE turn_id=? AND reply_seq=?",
+                   (now + 60, row["turn_id"], row["reply_seq"]))
+    group = target["group_id"] or None
+    result = {"receipt": receipt, "destination": group or target["external_id"],
+              "destination_kind": "group" if group else "direct", "mode": "text"}
+    if cmd.op == "attempt":
+        from assistant.redaction import redact_for
+        result["text"] = redact_for(actor, row["text"])[:4096]
+    return result
+
+
+# Maintenance ---------------------------------------------------------------------------
+
+async def _timeouts():
+    """Finalise turns past 220 s (and approval waits past the card lifetime) and cancel them."""
+    from services import agent_client, chat_approval
+    now = _now()
+    rows = await asyncio.to_thread(agent_store.read, """SELECT turn_id,state FROM agent_turns
+        WHERE (state IN ('admitted','running') AND admitted_at<=?) OR (state='awaiting' AND admitted_at<=?)""",
+                                   (now - TURN_SECONDS, now - TURN_SECONDS - chat_approval.TTL))
+    for row in rows:
+        if await asyncio.to_thread(agent_turns.set_state, row["turn_id"], "failed", from_states=(row["state"],)):
+            await asyncio.to_thread(_enqueue, row["turn_id"], "notice", TIMED_OUT)
+            try:
+                await agent_client.cancel(row["turn_id"], "timeout")
+            except agent_client.AgentUnavailable:
+                pass
+
+
+async def _resumes():
+    from services import agent_client
+    rows = await asyncio.to_thread(agent_store.read, """SELECT r.*, t.investigation, a.name, a.inputs_json
+        FROM agent_resumes r JOIN agent_turns t ON t.turn_id=r.turn_id
+        LEFT JOIN agent_action_refs a ON a.ref_id=r.ref_id WHERE r.delivered_at IS NULL ORDER BY r.outcome_seq LIMIT 16""")
+    for row in rows:
+        await asyncio.to_thread(_settle_outcome, row)
+        payload = {"resume_id": row["resume_id"], "turn_id": row["turn_id"], "investigation": row["investigation"],
+                   "kind": row["kind"], "ref_id": row["ref_id"], "outcome": row["outcome"], "outcome_seq": row["outcome_seq"],
+                   "observe": _observation(row["ref_id"]), "postcondition": _postcondition(row["name"])}
+        try:
+            status, _ = await agent_client.resume(payload)
+        except agent_client.AgentUnavailable:
+            return
+        if status == 202:
+            with agent_store.store().transaction() as db:
+                db.execute("UPDATE agent_resumes SET delivered_at=? WHERE resume_id=?", (_now(), row["resume_id"]))
+
+
+def _settle_outcome(row):
+    """executed → verification only; deferred → awaiting dispatch; anything else → active."""
+    if row["outcome"] == "executed":
+        agent_turns.set_investigation(row["investigation"], state="active", verify_only=1)
+    elif row["outcome"] == "deferred":
+        agent_turns.set_investigation(row["investigation"], state="awaiting_dispatch")
+    else:
+        agent_turns.set_investigation(row["investigation"], state="active")
+
+
+def _observation(ref_id):
+    rows = agent_store.read("SELECT state,result FROM chat_action_intents WHERE id=?", (ref_id,))
+    return {"state": rows[0]["state"], "result": rows[0]["result"]} if rows else None
+
+
+def _postcondition(name):
+    from services import chat_actions
+    action = chat_actions.ACTIONS.get(name or "")
+    condition = getattr(action, "postcondition", None)
+    if condition is None:
+        return None
+    return {"reads": list(condition.reads), "within_s": condition.within_s, "summary": condition.summary}
+
+
+def _queued_actor(conversation, link_id):
+    store = agent_store.store()
+    with closing(store._connect()) as db:
+        room = db.execute("SELECT * FROM chat_memory_rooms WHERE epoch=?", (conversation,)).fetchone()
+        return None if room is None else agent_turns._actor_in(db, store, {"sender_link_id": link_id}, room)
+
+
+async def _queue():
+    """Admit the next queued message of each idle conversation; its replies use the delivery poll."""
+    rows = await asyncio.to_thread(agent_store.read, "SELECT DISTINCT conversation FROM agent_queue")
+    for row in rows:
+        request, dropped = await asyncio.to_thread(agent_turns.next_queued, row["conversation"])
+        if dropped:
+            logging.getLogger(__name__).info("Dropped %d queued assistant requests", len(dropped))
+        if not request:
+            continue
+        actor = await asyncio.to_thread(_queued_actor, row["conversation"], request.get("link"))
+        if actor is None:
+            continue
+        try:
+            admitted = await asyncio.to_thread(agent_turns.admit_turn, actor, row["conversation"], None, request)
+        except agent_turns.Stale:
+            continue
+        if isinstance(admitted, agent_turns.Admitted) and not await _post_turn(admitted.turn, request.get("text", ""),
+                                                                               request.get("language")):
+            await asyncio.to_thread(agent_turns.set_state, admitted.turn.turn_id, "failed")
+            await asyncio.to_thread(_enqueue, admitted.turn.turn_id, "notice", DROPPED)
+
+
+async def tick():
+    from services import agent_revocation
+    for step in (_timeouts, _resumes, agent_revocation.send, _queue):
+        try:
+            await step()
+        except Exception:
+            logging.getLogger(__name__).warning("Assistant maintenance step will retry.")
+
+
+@asynccontextmanager
+async def maintenance():
+    """Run turn timeouts, resumes, revocations, the queue and the metrics sampler."""
+    from services import agent_audit, metrics_sampler
+    stop = asyncio.Event()
+
+    def enabled():
+        from services import agent_client
+        return agent_client.configured() and agent_config()["enabled"]
+
+    async def run():
+        retained = 0.0
+        while not stop.is_set():
+            try:
+                if await asyncio.to_thread(enabled):
+                    await refresh_engine_version()
+                    await tick()
+                if _now() - retained > 3600:
+                    retained = _now()
+                    await asyncio.to_thread(agent_audit.retain)
+            except Exception:
+                logging.getLogger(__name__).warning("Assistant maintenance will retry.")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+
+    tasks = [asyncio.create_task(run(), name="agent-maintenance"),
+             asyncio.create_task(metrics_sampler.run(stop, enabled), name="agent-metrics")]
+    try:
+        yield
+    finally:
+        stop.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
