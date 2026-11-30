@@ -328,6 +328,9 @@ def _group_event(cmd):
 
 
 def _control(cmd):
+    if isinstance(cmd, Handshake):
+        from services import business_profile
+        bot_name = business_profile.for_assistant().bot_name or "AVA"
     if isinstance(cmd, Handshake) and cmd.api_version == API_VERSION:
         from services.chat_approval import recover
 
@@ -351,6 +354,8 @@ def _control(cmd):
             if cmd.supported_channels:
                 from services import chat_channels
                 result["channels"].update(chat_channels.private(db, supported))
+            for settings in result["channels"].values():
+                settings["bot_name"] = bot_name
             if result["channels"] and row["license_key"]:
                 result["license_key"] = row["license_key"]
             return result

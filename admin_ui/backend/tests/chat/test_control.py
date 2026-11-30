@@ -27,7 +27,7 @@ def test_handshake_alone_exposes_only_enabled_adapter_secrets(site):
     assert tok not in repr(settings) and key not in repr(settings)
     assert settings['telegram_token_set'] and settings['license_key_set']
     private = bot_control.control(handshake)
-    assert private['channels'] == {'telegram':{'token':tok}} and private['license_key'] == key
+    assert private['channels'] == {'telegram':{'token':tok,'bot_name':'AVA'}} and private['license_key'] == key
     assert tok not in repr(bot_control.public())
     mismatch = bot_control.control({'op':'handshake','api_version':1})
     assert mismatch['compatible'] is False and tok not in repr(mismatch) and key not in repr(mismatch)
