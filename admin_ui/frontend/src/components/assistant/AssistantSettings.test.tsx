@@ -192,5 +192,6 @@ it('says when the saved model needs an engine restart that waits for calls', asy
     fireEvent.change(screen.getByRole('combobox', {name: /^model/i}), {target: {value: 'llama-4'}});
     fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
     fireEvent.click(await screen.findByRole('button', {name: 'Allow provider'}));
-    expect(await screen.findByText('AVA restarts its engine · waiting for 1 call to finish.')).toBeVisible();
+    expect(await screen.findByText('Waiting for 1 call to finish')).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Retry'})).toBeVisible();
 });

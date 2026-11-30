@@ -7,7 +7,8 @@ import { Button, Field, Select, Toggle } from '../ui';
 import { Modal } from '../ui/Modal';
 import { SaveBar } from '../ui/SaveBar';
 import { useEffect, useState } from 'react';
-import { httpStatus, listModels, saveSelection, selectionRestart, type ModelRow } from '../../api/avaBotOnboarding';
+import { httpStatus, listModels, restartLine, restartOf, saveSelection, type ModelRow, type Restart } from '../../api/avaBotOnboarding';
+import EngineRestart from './EngineRestart';
 import { notify } from '../ui/notify';
 
 export type AssistantSelection = { enabled: boolean; provider: string | null };
@@ -19,7 +20,7 @@ export default function AssistantSettings({ onClose, onSave }: {
     onSave: (selection: AssistantSelection) => Promise<SaveResult>;
 }) {
     const { confirm } = useConfirmDialog();
-    const [restartNote, setRestartNote] = useState('');
+    const [restart, setRestart] = useState<Restart | null>(null);
     const form = useSettingsForm<Settings>({
         load: async () => {
             const { data } = await axios.get<AssistantSelection & {providers: string[]; model?: string | null; model_override?: boolean}>('/api/assistant/status');
@@ -38,10 +39,10 @@ export default function AssistantSettings({ onClose, onSave }: {
         }),
         save: async ({enabled, provider, model, supportsModel}) => {
             if (!supportsModel) return onSave({enabled, provider});
-            setRestartNote('');
+            setRestart(null);
             try {
-                const line = selectionRestart(await saveSelection(enabled, provider, model));
-                if (line) { setRestartNote(line); notify('info', line); }
+                const queued = restartOf(await saveSelection(enabled, provider, model));
+                if (queued?.required) { setRestart(queued); notify('info', restartLine(queued)); }
                 return {};
             }
             catch (error) {
@@ -90,7 +91,7 @@ export default function AssistantSettings({ onClose, onSave }: {
                             {row.id}{row.note ? ' · ' + row.note : row.deprecated ? ' · retired' : row.tools === false ? ' · cannot use tools' : ''}</option>)}
                     </Select></Field>}
                 {value.enabled && value.provider && !form.dirty && <ModelCheck provider={value.provider}/>}
-                {restartNote && <p role="status" className="text-sm">{restartNote}</p>}
+                {restart && <EngineRestart restart={restart}/>}
                 {!value.providers.length && <p className="text-sm">Configure a tool-capable text provider to enable Ask AVA.</p>}
                 <p className="text-sm text-muted-foreground">Apply the saved configuration to the AI Engine to use a newly selected provider.</p>
             </fieldset>}

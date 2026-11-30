@@ -4,10 +4,11 @@ import { Button, Field, Select, TextInput } from '../../ui';
 import { SecretInput } from '../../ui/SecretInput';
 import { focusRing } from '../../ui/fieldControl';
 import {
-    addKey, checkModel, defaultAgentTextProvider, detail, getAssistantStatus, httpStatus, listModels, restartLine, saveSelection,
-    selectionRestart, type Ineligible, type ModelCheckResult, type ModelList,
+    addKey, checkModel, defaultAgentTextProvider, detail, getAssistantStatus, httpStatus, listModels, restartOf, saveSelection,
+    type Ineligible, type ModelCheckResult, type ModelList, type Restart,
 } from '../../../api/avaBotOnboarding';
 import { Choice, Foot, Line, StepTitle } from './parts';
+import EngineRestart from '../../assistant/EngineRestart';
 
 const VENDORS: [string, string, boolean][] = [
     ['openai', 'OpenAI', true], ['groq', 'Groq', true], ['deepseek', 'DeepSeek', true], ['openrouter', 'OpenRouter', true],
@@ -39,7 +40,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
     const [check, setCheck] = useState<Check>({state: 'idle'});
     const [saving, setSaving] = useState(false);
     const [saveError, setSaveError] = useState('');
-    const [restart, setRestart] = useState('');
+    const [restart, setRestart] = useState<Restart | null>(null);
     const [vendor, setVendor] = useState('openai');
     const [apiKey, setApiKey] = useState('');
     const [baseUrl, setBaseUrl] = useState('');
@@ -92,8 +93,8 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
         setSaving(true); setSaveError('');
         try {
             const result = await saveSelection(true, provider, model);
-            const line = selectionRestart(result);
-            if (line && (result?.restart?.waiting_for_calls ?? 0) > 0) setRestart(line);
+            const queued = restartOf(result);
+            if (queued?.required && queued.started === false) setRestart(queued);
             else onDone(false);
         } catch (error) {
             setSaveError(httpStatus(error) === 409 ? 'This model is not offered to this key.' : 'AVA could not save the model.');
@@ -106,7 +107,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
             const added = await addKey(vendor, apiKey, vendor === 'other' ? baseUrl.trim() : null);
             setApiKey('');
             setProviders(old => old?.includes(added.provider) ? old : [...(old ?? []), added.provider]);
-            setAdding(false); setProvider(added.provider); setRestart(restartLine(added.restart));
+            setAdding(false); setProvider(added.provider); setRestart(added.restart?.required ? added.restart : null);
         } catch (error) {
             const label = VENDORS.find(row => row[0] === vendor)?.[1] ?? 'the vendor';
             setKeyError(detail(error) === 'key_rejected' ? `Key rejected by ${label}.` : 'AVA could not save this key.');
@@ -114,15 +115,17 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
     }
 
     const vendorName = provider ? vendorOf(provider) : '';
+    // A Groq key without tool calls can still be picked: saving it turns tool calls on (see the note under its models).
+    const toolless = ineligible.filter(row => row.reason === 'no_tools' && row.provider === 'groq_llm').map(row => row.provider);
     const ready = !!provider && !adding && check.state === 'ok' && !!model;
     const message = check.result?.error?.message;
     return <div>
         <StepTitle title="What should AVA think with?" lead="Pick a key you already saved, then the model."/>
         {loadFailed && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void load()}>Try again</Button>}>AVA could not read its saved keys.</Line>}
         {providers && <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {providers.map(key => <Choice key={key} selected={provider === key && !adding && !skipped} title={cardTitle(key)}
+            {[...providers, ...toolless].map(key => <Choice key={key} selected={provider === key && !adding && !skipped} title={cardTitle(key)}
                 onSelect={() => { setAdding(false); setSkipped(false); setProvider(key); }}>Saved under Providers · {key}</Choice>)}
-            {ineligible.map(row => <Choice key={row.provider} disabled selected={false} onSelect={() => undefined} title={cardTitle(row.provider)}
+            {ineligible.filter(row => !toolless.includes(row.provider)).map(row => <Choice key={row.provider} disabled selected={false} onSelect={() => undefined} title={cardTitle(row.provider)}
                 note={REASONS[row.reason] ?? 'Not available for the assistant'}>Saved under Providers · {row.provider}</Choice>)}
             <Choice selected={adding} title="+ Add a key" onSelect={() => { setAdding(true); setSkipped(false); }}>
                 OpenAI · Groq · DeepSeek · OpenRouter · xAI · any OpenAI-compatible endpoint</Choice>
@@ -180,7 +183,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
             {saveError && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={saveError.startsWith('This') ? another : () => void save()}>
                 {saveError.startsWith('This') ? 'Try another model' : 'Try again'}</Button>}>{saveError}</Line>}
         </div>}
-        {restart && <Line tone="wait" action={ready && <Button size="sm" variant="secondary" onClick={() => onDone(false)}>Continue anyway</Button>}>{restart}</Line>}
+        {restart && <EngineRestart restart={restart} action={ready && <Button size="sm" variant="secondary" onClick={() => onDone(false)}>Continue anyway</Button>}/>}
         <p className="mt-4 text-xs text-muted-foreground">
             <button type="button" className={'underline ' + focusRing} onClick={() => { setSkipped(true); setAdding(false); }}>Skip for now</button>
             {skipped ? ' · AVA answers with built-in call findings only until you pick a model.' : ' · change it later under '}
