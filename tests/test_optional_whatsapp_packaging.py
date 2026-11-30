@@ -169,6 +169,8 @@ with open(os.environ['FIXTURE_COMPOSE_ACTIONS'],'a') as out:out.write(json.dumps
     )
     assert receipts[1]["events"] == [
         "CONNECTION_UPDATE",
+        "GROUPS_UPSERT",
+        "GROUP_PARTICIPANTS_UPDATE",
         "MESSAGES_UPSERT",
         "QRCODE_UPDATED",
     ]
@@ -199,6 +201,12 @@ global.fetch = async (address, options) => {
         }
         return {ok:false,status:401};
     }
+    if (url.pathname === '/websocket/set/frontdesk') {
+        assert.equal(options.method, 'POST');
+        assert.equal(options.headers.apikey, 'fixture-instance');
+        assert.deepEqual(JSON.parse(options.body), {websocket:{enabled:true,events:['GROUPS_UPSERT']}});
+        return {ok:true};
+    }
     assert.equal(url.pathname, '/instance/create');
     assert.equal(options.method, 'POST');
     assert.equal(options.headers.apikey, 'fixture-global');
@@ -214,6 +222,7 @@ global.fetch = async (address, options) => {
                 "instanceName": "frontdesk",
                 "token": "fixture-instance",
                 "integration": "WHATSAPP-BAILEYS",
+                "websocket": {"enabled": True, "events": ["GROUPS_UPSERT"]},
             }
         ),
         env={
@@ -226,7 +235,59 @@ global.fetch = async (address, options) => {
         text=True,
     )
     assert calls.read_text().splitlines() == ["/instance/fetchInstances"] + (
-        [] if scenario == "repeated" else ["/instance/create"]
+        ["/websocket/set/frontdesk"] if scenario == "repeated" else ["/instance/create"]
     )
     assert result.returncode == (1 if scenario == "claimed" else 0)
     assert result.stdout == result.stderr == ""
+
+
+def _project_copy(tmp_path):
+    project = tmp_path / "project"
+    (project / "scripts").mkdir(parents=True)
+    (project / "data").mkdir()
+    shutil.copyfile(ROOT / "scripts" / "optional-whatsapp.py", project / "scripts" / "optional-whatsapp.py")
+    return project
+
+
+def _init(project, state):
+    return subprocess.run(
+        [sys.executable, str(project / "scripts" / "optional-whatsapp.py"), "--state-dir", str(state), "init"],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_only_the_project_data_whatsapp_directory_is_allowed_inside_the_project(tmp_path):
+    project = _project_copy(tmp_path)
+    state = project / "data" / "whatsapp"
+    assert _init(project, state).returncode == 0
+    assert state.stat().st_mode & 0o777 == 0o700
+    assert {f.name for f in state.iterdir()} == {"evolution.env", "postgres.env"}
+    assert all(f.stat().st_mode & 0o077 == 0 for f in state.iterdir())
+    for refused in (project / "data" / "other", project / "data", project / "whatsapp"):
+        result = _init(project, refused)
+        assert result.returncode and "outside the project" in result.stderr
+        assert not refused.exists() or refused == project / "data"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    linked = _project_copy(tmp_path / "linked")
+    (linked / "data" / "whatsapp").symlink_to(elsewhere)
+    assert "symbolic links" in _init(linked, linked / "data" / "whatsapp").stderr
+    moved = _project_copy(tmp_path / "moved")
+    (moved / "data").rmdir()
+    (moved / "data").symlink_to(tmp_path / "elsewhere")
+    assert "symbolic links" in _init(moved, moved / "data" / "whatsapp").stderr
+    assert not any(elsewhere.iterdir())
+
+
+def test_root_hands_the_project_state_and_instance_key_to_the_admin_user(tmp_path):
+    from unittest import mock
+
+    project = _project_copy(tmp_path)
+    tool = runpy.run_path(str(project / "scripts" / "optional-whatsapp.py"))
+    state = project / "data" / "whatsapp"
+    with mock.patch.object(os, "getuid", return_value=0), mock.patch.object(os, "chown") as chown:
+        tool["give_to_admin"](state, state / "ava.key")
+        tool["give_to_admin"](tmp_path / "private", tmp_path / "private" / "ava.key")
+        assert tool["owners"](state) == {0, 1000} and tool["owners"](tmp_path / "private") == {0}
+    chown.assert_called_once_with(state / "ava.key", 1000, 1000, follow_symlinks=False)

@@ -26,7 +26,7 @@ Outside the customer’s 24-hour window, the scheduler sends only the configured
 
 Select **Local Compose profile** on the WhatsApp card when the deployment operator will host Evolution alongside AVA. The profile supplies Evolution API 2.3.8, PostgreSQL 15.20 and Redis 7.4.12. It uses the deployment’s existing Compose project name. PostgreSQL and Redis share a private data network. The bot reaches Evolution through an internal network separate from its signed connection to Core. Evolution reaches WhatsApp using its own egress network. These services have no published host ports. Use an existing HTTPS Evolution server for official Cloud mode, including the operator’s Meta webhook.
 
-From the deployment checkout, choose a dedicated private state directory outside all project and bind-mounted paths. Use a separate directory for each installation. For example:
+AVA can start this profile itself from the WhatsApp setup in AVA Bot. It then uses the project's `data/whatsapp` directory, created with mode 0700 and owned by the Admin user so Admin can read the instance key. That is the only directory inside the project the script accepts; it refuses symbolic links. To run the steps by hand, use that directory or a dedicated private state directory outside all project and bind-mounted paths. Use a separate directory for each installation. For example:
 
 ```sh
 state_dir="$HOME/.ava-whatsapp"
@@ -35,7 +35,7 @@ python3 scripts/optional-whatsapp.py --state-dir "$state_dir" start
 python3 scripts/optional-whatsapp.py --state-dir "$state_dir" create-instance frontdesk
 ```
 
-The first command creates mode-0600 database and Evolution credentials in the mode-0700 directory. Repeating it preserves the credentials. The second starts the three optional services. The third creates or verifies the dedicated linked-device instance and stores its scoped key in `frontdesk.key`. Select the local profile in **AVA Bot → Channels → WhatsApp**, enter the instance name and dedicated number, and paste the contents of that instance key into **Evolution API key**. Acknowledge the linked-device risk, enable WhatsApp, and open the current pairing image. Back up the private directory and Docker volumes together. Recreate or update the optional bot with the shipped bot installer if upgrading an older installation, so the bot joins the private client network.
+The first command creates mode-0600 database and Evolution credentials in the mode-0700 directory. Repeating it preserves the credentials. The second starts the three optional services. The third creates or verifies the dedicated linked-device instance and stores its scoped key in `frontdesk.key`. Select the local profile in **AVA Bot → Channels → WhatsApp**, enter the instance name and dedicated number, and paste the contents of that instance key into **Evolution API key**. Acknowledge the linked-device risk, enable WhatsApp, and open the current pairing image. Back up the private directory and Docker volumes together. A restore needs the directory's `*.env` and `*.key` files; they are confidential. Recreate or update the optional bot with the shipped bot installer if upgrading an older installation, so the bot joins the private client network.
 
 To stop local WhatsApp hosting while preserving the instance and database:
 
