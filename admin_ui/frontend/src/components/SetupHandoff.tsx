@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import axios from 'axios';
 import { copyTextToClipboard } from '../utils/clipboard';
 
-const BotSetup = lazy(() => import('./avabot/BotSetup'));
+const OnboardingStepper = lazy(() => import('./avabot/onboarding/OnboardingStepper'));
 
 export interface SetupReadiness {
     stage: string;
@@ -124,10 +124,11 @@ export default function SetupHandoff() {
         {result?.stage === 'verified' && chatStep !== 'skipped' && (
             <section aria-label="Optional chat setup" className="space-y-3 rounded-lg border p-4">
                 <h3 className="font-semibold">Put AVA in your chat app</h3>
-                {chatStep === 'offered' && <Button onClick={() => setChatStep('open')}>Set up Telegram</Button>}
-                {chatStep === 'open' && <Suspense fallback={<p role="status">Loading chat setup…</p>}>
-                    <BotSetup compact onExchange={setExchanged} />
+                {chatStep === 'offered' && <Button onClick={() => setChatStep('open')}>Set up AVA Bot</Button>}
+                {chatStep === 'open' && !exchanged && <Suspense fallback={<p role="status">Loading chat setup…</p>}>
+                    <OnboardingStepper onFinish={() => setExchanged(true)} />
                 </Suspense>}
+                {exchanged && <p role="status">AVA Bot is set up. Open <Link to="/ava-bot" className="underline">AVA Bot</Link> to add teammates and groups.</p>}
                 {!exchanged && <Button variant="ghost" onClick={() => setChatStep('skipped')}>Skip chat setup</Button>}
             </section>
         )}

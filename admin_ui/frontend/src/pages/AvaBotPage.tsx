@@ -18,6 +18,9 @@ import ReportsPanel from '../components/avabot/ReportsPanel';
 import NativeChannelSettings from '../components/avabot/NativeChannelSettings';
 import TelegramGroups from '../components/avabot/TelegramGroups';
 import BotPeople from '../components/avabot/BotPeople';
+import MakeItYours from '../components/avabot/MakeItYours';
+import WhatsAppServiceState from '../components/avabot/WhatsAppServiceState';
+import OnboardingStepper from '../components/avabot/onboarding/OnboardingStepper';
 import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../components/avabot/BotSetup';
 import { Button, PageHeader, StatusBadge, Tabs } from '../components/ui';
 import { Figure, SummaryCard } from '../components/ui/SummaryCard';
@@ -34,6 +37,8 @@ type BotSummary = {
     replies_delivered_today?:number|null;
     lifetime:{requests:number|null;replies_delivered:number|null};
     approvals:{enabled:boolean|null;used_today:number|null;limit:number;undo_available:boolean|null;undo_expires_at:string|null};
+    /** Guided setup progress; absent on older Admin builds. */
+    onboarding?:{last_step:number|null;completed_at:string|null};
     license:{state:string|null;expires_at:string|null};
 };
 
@@ -42,7 +47,11 @@ const clock = (iso:string) => { const at=new Date(iso); return Number.isFinite(a
 const human = (iso:string) => formatDateHuman(iso) || iso;
 
 const linkedTab = (search:string,hash:string) => new URLSearchParams(search).has('draft') || hash.toLowerCase()==='#calling'
-    ? 'Calling' : ['#operations','#frogman'].includes(hash.toLowerCase()) ? 'Operations' : ['#alerts','#phone-lines'].includes(hash.toLowerCase()) ? 'Alerts' : undefined;
+    ? 'Calling' : hash.toLowerCase()==='#channels' ? 'Channels' : ['#operations','#frogman'].includes(hash.toLowerCase()) ? 'Operations' : ['#alerts','#phone-lines'].includes(hash.toLowerCase()) ? 'Alerts' : undefined;
+
+/** Never connected: the status reports no installation on any channel (absent fields mean an older build, so not "never"). */
+const neverConnected = (status:BotStatus|null) => status?.installation_epoch === null
+    && (['slack','whatsapp'] as const).every(channel=>status.channels?.[channel]?.installation_epoch == null);
 
 const tabs = ['Overview','Channels','Alerts','Operations','Profile','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
 
@@ -138,6 +147,8 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const offline=summary ? summary.connection.status==='offline' : status?.channel_state==='offline';
     const lastReport=summary?.connection.last_report_at || (status?.last_seen_at != null ? new Date(status.last_seen_at*1000).toISOString() : null);
     const lifetimeReplies=summary?.lifetime.replies_delivered ?? status?.exchange_count;
+    const [setupStep,setSetupStep]=useState<1|2|null>(null);
+    const showSetup=setupStep!==null || (!!summary && summary.connection.status!=='online' && neverConnected(status));
     const allTime=[...(summary?.lifetime.requests != null ? [`${summary.lifetime.requests} requests`] : []), ...(lifetimeReplies != null ? [`${lifetimeReplies} replies delivered`] : [])];
     return <div className="space-y-5">
         <PageHeader title="AVA Bot" readiness={{label:`${channel} · ${connectionState}`, ready:online ? true : offline ? false : undefined,
@@ -149,6 +160,9 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
             <div className="space-y-4 pt-4">
                 {error && <p role="alert">{error}</p>}
                 {tab === 'Overview' && <ChatApprovalSettings onPolicyChange={setApprovalEnabled} renderOverview={(_enabled,approvalControls,explanation)=><>
+                    {showSetup ? <OnboardingStepper key={setupStep ?? 'first'} named={named} initialStep={setupStep ?? undefined}
+                        onOpenChannels={()=>void selectTab('Channels')}
+                        onFinish={()=>{setSetupStep(null);void Promise.allSettled([refresh(),refreshSummary()]);}}/> : <>
                     <div aria-label="AVA Bot overview" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
                         <SummaryCard title="Connection" meta={summary ? channelLabel(summary.connection.channel) : 'Telegram'}
                             footnote={status?.channel_state === 'offline' ? <a className="text-brand-text hover:underline" href="#retry-bot-install">Retry optional installation →</a> : undefined}>
@@ -193,17 +207,22 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                             </div>}
                         </SummaryCard>
                     </div>
+                    <MakeItYours onTab={next=>void selectTab(next)} onSetup={step=>setSetupStep(step)} groupsPaused={status?.groups_paused}/>
+                    </>}
                     <div className="space-y-3 rounded-lg border bg-card p-4 text-sm">
                         {explanation}
                         <div className="flex flex-wrap items-center gap-3">{approvalControls}</div>
                     </div>
                     {status && <License key={status.generation} status={status} saved={next=>{saved(next);void refreshSummary();}}/>}
                 </>}/>}
-                {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/>{status.installation_epoch != null ? <TelegramGroups key={status.installation_epoch} epoch={status.installation_epoch}/> : <p>Connect Telegram to approve groups for this bot.</p>}
+                {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/>{status.installation_epoch != null ? <TelegramGroups key={status.installation_epoch} epoch={status.installation_epoch} username={status.telegram_username}/> : <p>Connect Telegram to approve groups for this bot.</p>}
                     {status.channels && (['slack','whatsapp'] as const).map(channel=><div key={channel} className="space-y-3">
+                        {channel==='whatsapp' && <WhatsAppServiceState/>}
                         <NativeChannelSettings key={status.channels![channel].generation} channel={channel} status={status.channels![channel]} refresh={refresh}/>
                         {channel==='slack' && status.channels!.slack.installation_epoch!=null &&
                             <TelegramGroups key={status.channels!.slack.installation_epoch} channel="slack" epoch={status.channels!.slack.installation_epoch}/>}
+                        {channel==='whatsapp' && status.channels!.whatsapp.installation_epoch!=null &&
+                            <TelegramGroups key={status.channels!.whatsapp.installation_epoch} channel="whatsapp" epoch={status.channels!.whatsapp.installation_epoch}/>}
                     </div>)}</>}
                 {tab === 'Operations' && <><ChatOperations/>{capabilities.includes('config.read') && <>
                     <FrogmanConnection canManage={named && capabilities.includes('config.approve')} onConnectionChange={connectionChanged}

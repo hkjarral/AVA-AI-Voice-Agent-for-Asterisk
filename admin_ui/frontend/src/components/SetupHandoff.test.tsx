@@ -7,9 +7,8 @@ import axios from 'axios';
 import SetupHandoff from './SetupHandoff';
 
 vi.mock('axios');
-vi.mock('./avabot/BotSetup', () => ({
-    default: ({compact,onExchange}:{compact?:boolean;onExchange:(ready:boolean)=>void}) =>
-        <button onClick={() => onExchange(true)}>{compact ? 'Receive test reply' : 'Full bot settings'}</button>,
+vi.mock('./avabot/onboarding/OnboardingStepper', () => ({
+    default: ({onFinish}:{onFinish:()=>void}) => <button onClick={onFinish}>Finish guided setup</button>,
 }));
 const response = (ready: boolean) => ({ data: {
     stage: 'configuration_saved', agent_slug: 'receptionist', app_name: 'custom-app',
@@ -31,13 +30,14 @@ describe('First call handoff', () => {
         expect(screen.getByText('asterisk -rx "dialplan reload"')).toBeTruthy();
         expect(screen.getByText('Goto(from-ai-agent,s,1)')).toBeTruthy();
     });
-    it('opens compact chat setup after verification and only confirms a delivered reply', async () => {
+    it('opens the guided chat setup after verification and keeps skip until it finishes', async () => {
         vi.mocked(axios.get).mockResolvedValue({data:{...response(true).data,stage:'verified'}});
         render(<MemoryRouter><SetupHandoff /></MemoryRouter>);
-        fireEvent.click(await screen.findByRole('button',{name:'Set up Telegram'}));
+        fireEvent.click(await screen.findByRole('button',{name:'Set up AVA Bot'}));
         expect(screen.getByRole('button',{name:'Skip chat setup'})).toBeVisible();
-        fireEvent.click(await screen.findByRole('button',{name:'Receive test reply'}));
+        fireEvent.click(await screen.findByRole('button',{name:'Finish guided setup'}));
         expect(screen.queryByRole('button',{name:'Skip chat setup'})).toBeNull();
+        expect(screen.getByText(/AVA Bot is set up/)).toBeVisible();
         expect(screen.getByRole('link',{name:'Go to Dashboard'})).toBeVisible();
     });
     it('requires all call observations and records explicit acceptance', async () => {

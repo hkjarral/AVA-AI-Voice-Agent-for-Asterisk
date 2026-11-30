@@ -14,9 +14,12 @@ const states: Record<string, {title:string; guidance:string}> = {
     offline:{title:'Offline',guidance:'The service has not checked in recently. Open AVA Bot to check its connection.'},
     version_mismatch:{title:'Update needed',guidance:'Update Core and AVA Bot to compatible versions.'},
 };
+/** No installation on any channel yet. */
+const notConnected = (status:BotStatus) => status.installation_epoch === null
+    && (['slack','whatsapp'] as const).every(channel=>status.channels?.[channel]?.installation_epoch == null);
 const licenses: Record<string,string> = {idle:'Not activated',trial:'Trial active',licensed:'Active',grace:'Extension needed',lapsed:'Expired'};
 function connection(status:BotStatus) {
-    if(status.installation_epoch === null) return {title:'Put AVA in your chat app',guidance:'Link your account to ask about calls in your chat app.'};
+    if(notConnected(status)) return {title:'Put AVA in your chat app',guidance:'Link your account to ask about calls in your chat app.'};
     if(!status.enabled) return {title:'Turned off',guidance:'Open AVA Bot to enable a chat channel.'};
     return states[status.channel_state] ?? {title:'Status unknown',guidance:'Open AVA Bot to check its current status.'};
 }
@@ -44,6 +47,6 @@ export function AvaBotSummary() {
             {status.license_state === 'grace' && <p className="mt-2 text-sm">Request a license extension in AVA Bot to keep chat available.</p>}
         </>}
         {allowed && capabilities.includes('config.approve') && <p className="mt-2 text-sm">Approval requests arrive in your linked chat. Answer them there.</p>}
-        {allowed && <Link to="/ava-bot" className="mt-auto inline-flex min-h-11 items-center text-sm text-brand-text underline">{status?.installation_epoch === null ? 'Set up AVA Bot' : 'Open AVA Bot'}</Link>}
+        {allowed && <Link to="/ava-bot" className="mt-auto inline-flex min-h-11 items-center text-sm text-brand-text underline">{status && notConnected(status) ? <>Set up AVA Bot<span aria-hidden="true">&nbsp;→</span></> : 'Open AVA Bot'}</Link>}
     </DashboardCard>;
 }
