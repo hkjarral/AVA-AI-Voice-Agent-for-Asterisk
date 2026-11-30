@@ -43,6 +43,10 @@ it('starts off, explains separate setup, and never checks automatically', async 
         await screen.findByRole('switch', { name: 'Enable Frogman connection checks' })
     ).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    expect(screen.getByText('Optional. Your PBX administrator installs Frogman 2.9.2; AVA connects with a dedicated read-level token.')).toBeVisible();
+    // The setup detail sits in a collapsed disclosure instead of above the form.
+    expect(screen.getByText(/AVA never installs Frogman/)).not.toBeVisible();
+    fireEvent.click(screen.getByText('How to get the address and token', { selector: 'summary' }));
     expect(screen.getByText(/AVA never installs Frogman/)).toBeVisible();
     expect(screen.getByText(/Other Frogman tools stay unavailable/)).toBeVisible();
     expect(axios.post).not.toHaveBeenCalled();
