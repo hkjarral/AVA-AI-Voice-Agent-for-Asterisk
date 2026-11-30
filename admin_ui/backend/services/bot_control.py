@@ -212,7 +212,8 @@ def public(account_id=None):
         channels = chat_channels.public(db)
         setup = chat_links.setup_state(db)
     return {**_public(row, total, mine, tests, today, install), "channels":channels,
-            "telegram_name_sync": setup["telegram_name_sync"], "groups_paused": bool(setup["groups_paused"])}
+            "telegram_name_sync": setup["telegram_name_sync"],
+            "telegram_name_sync_error": setup["telegram_name_sync_error"], "groups_paused": bool(setup["groups_paused"])}
 
 
 _LICENSE = {"idle": "awaiting", "trial": "trial", "licensed": "licensed", "grace": "grace", "lapsed": "expired"}

@@ -346,3 +346,47 @@ def test_a_reporting_service_without_chat_apps_is_installed_and_retry_does_not_r
     now = bot_control._now()
     monkeypatch.setattr(bot_control, "_now", lambda: now + 120)
     assert connection()["status"] == "not_installed" and connection()["bot_reporting"] is False
+
+
+def test_name_sync_failure_reports_telegrams_reason_without_the_token(site, monkeypatch, caplog):
+    client, *_ = site
+    waits = []
+
+    async def wait(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(telegram_admin, "_sleep", wait)
+    bot_control.configure({"expected": 0, "enabled": True, "telegram_token": TOKEN}, actor="fixture")
+    sent = []
+
+    def bad_request(request):
+        sent.append(request)
+        return httpx.Response(400, json={"ok": False, "error_code": 400,
+                                         "description": f"Bad Request: name is too long for bot{TOKEN}"})
+
+    telegram(monkeypatch, bad_request)
+    assert asyncio.run(telegram_admin.sync_names()) == "failed"
+    view = client.get("/api/chat/bot").json()
+    assert view["telegram_name_sync"] == "failed"
+    assert view["telegram_name_sync_error"].startswith("setMyName: 400 Bad Request: name is too long")
+    assert "Could not rename the Telegram bot: setMyName: 400 Bad Request" in caplog.text
+    for text in (caplog.text, str(view)):
+        assert TOKEN not in text and TOKEN.split(":")[1] not in text
+    # The name and description go in the JSON body, never in the path or query.
+    assert all(not r.url.query and r.url.path.endswith("/setMyName") for r in sent)
+    assert __import__("json").loads(sent[0].content) == {"name": "AVA"}
+
+    replies = iter([httpx.Response(429, json={"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 7",
+                                              "parameters": {"retry_after": 7}})])
+    telegram(monkeypatch, lambda r: next(replies, httpx.Response(200, json={"ok": True, "result": True})))
+    assert asyncio.run(telegram_admin.sync_names()) == "ok" and 7 in waits
+    view = client.get("/api/chat/bot").json()
+    assert view["telegram_name_sync"] == "ok" and view["telegram_name_sync_error"] is None
+
+
+def test_names_respect_telegram_limits(monkeypatch):
+    from services import business_profile
+    monkeypatch.setattr(business_profile, "for_assistant",
+                        lambda: business_profile.Profile(bot_name="M" * 60, business_name="B" * 100))
+    name, description = telegram_admin._names()
+    assert len(name) <= 64 and len(description) <= 512

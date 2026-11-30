@@ -29,7 +29,7 @@ def _store():
         raise AdminStateError("Chat linking requires private Admin storage.")
     store = AccountStore()
     with closing(store._connect()) as db:
-        ready = "install_failure" in {row[1] for row in db.execute("PRAGMA table_info(bot_setup_state)")}
+        ready = "telegram_name_sync_error" in {row[1] for row in db.execute("PRAGMA table_info(bot_setup_state)")}
     if not ready:
         with store.transaction() as db:
             migrate(db)
@@ -46,8 +46,10 @@ def migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS bot_setup_state(id INTEGER PRIMARY KEY CHECK(id=1),
         install_error TEXT, last_step INTEGER, completed_at TEXT, telegram_name_sync TEXT,
         groups_paused INTEGER NOT NULL DEFAULT 0)""")
-    if "install_failure" not in {row[1] for row in db.execute("PRAGMA table_info(bot_setup_state)")}:
-        db.execute("ALTER TABLE bot_setup_state ADD COLUMN install_failure TEXT")
+    setup_columns = {row[1] for row in db.execute("PRAGMA table_info(bot_setup_state)")}
+    for column in ("install_failure", "telegram_name_sync_error"):
+        if column not in setup_columns:
+            db.execute(f"ALTER TABLE bot_setup_state ADD COLUMN {column} TEXT")
     db.execute("INSERT OR IGNORE INTO bot_setup_state(id) VALUES(1)")
     db.execute("""CREATE TABLE IF NOT EXISTS bot_onboarding_counts(step INTEGER NOT NULL, outcome TEXT NOT NULL,
         channel TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(step,outcome,channel))""")

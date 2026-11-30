@@ -15,6 +15,8 @@ from services import business_profile, chat_links
 API = "https://api.telegram.org"
 TIMEOUT = 10
 RETRIES = 3
+NAME_LIMIT, DESCRIPTION_LIMIT = 64, 512
+RATE_WAIT_LIMIT = 60
 _log = logging.getLogger(__name__)
 _TOKEN_PATH = re.compile(r"/bot[0-9]{5,16}:[A-Za-z0-9_-]+")
 
@@ -38,21 +40,42 @@ def _client():
     return httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, trust_env=False)
 
 
+class RateLimited(ConnectionError):
+    def __init__(self, reason, retry_after):
+        super().__init__(reason)
+        self.retry_after = retry_after
+
+
+def _reason(method, data, status):
+    """Telegram's own error code and description, never the URL or token."""
+    data = data if isinstance(data, dict) else {}
+    code = data.get("error_code") if type(data.get("error_code")) is int else status
+    description = data.get("description") if isinstance(data.get("description"), str) else "no description"
+    description = _TOKEN_PATH.sub("/bot[redacted]", re.sub(r"[0-9]{5,16}:[A-Za-z0-9_-]{20,}", "[redacted]", description))
+    return "".join(c for c in f"{method}: {code} {description}" if c.isprintable())[:300]
+
+
 async def _call(client, token, method, body=None):
-    """Returns the decoded result or raises PermissionError (rejected) or ConnectionError (unreachable)."""
+    """Returns the decoded result or raises PermissionError (rejected) or ConnectionError (unreachable).
+
+    The body is JSON (name=, description=); only the token and method are in the path.
+    """
     try:
         response = await client.post(f"{API}/bot{token}/{method}", json=body or {})
-    except httpx.HTTPError:
+    except httpx.HTTPError as exc:
         # The exception text contains the URL, which contains the token.
-        raise ConnectionError("unreachable") from None
-    if response.status_code in (401, 403, 404):
-        raise PermissionError("rejected")
+        raise ConnectionError(f"{method}: {type(exc).__name__}") from None
     try:
         data = response.json()
     except ValueError:
-        raise ConnectionError("unreachable") from None
+        data = None
+    if response.status_code in (401, 403, 404):
+        raise PermissionError(_reason(method, data, response.status_code))
+    if response.status_code == 429 or (isinstance(data, dict) and data.get("error_code") == 429):
+        after = (data or {}).get("parameters", {}).get("retry_after") if isinstance(data, dict) else None
+        raise RateLimited(_reason(method, data, 429), after if type(after) is int and after > 0 else 1)
     if response.status_code != 200 or not isinstance(data, dict) or data.get("ok") is not True:
-        raise ConnectionError("unreachable")
+        raise ConnectionError(_reason(method, data, response.status_code))
     return data.get("result")
 
 
@@ -81,7 +104,8 @@ def _names():
     profile = business_profile.for_assistant()
     name = profile.bot_name or "AVA"
     business = profile.business_name or name
-    return name, f"{business} assistant. Ask about calls, lines and agents."
+    # Telegram refuses a name over 64 characters and a description over 512.
+    return name[:NAME_LIMIT], f"{business} assistant. Ask about calls, lines and agents."[:DESCRIPTION_LIMIT]
 
 
 async def sync_names():
@@ -90,20 +114,31 @@ async def sync_names():
     if not token:
         return None
     name, description = await asyncio.to_thread(_names)
-    outcome = "failed"
+    outcome, reason = "failed", None
     for attempt in range(RETRIES):
         try:
             async with _client() as client:
                 await _call(client, token, "setMyName", {"name": name})
                 await _call(client, token, "setMyDescription", {"description": description})
-            outcome = "ok"
+            outcome, reason = "ok", None
             break
-        except (PermissionError, ConnectionError):
+        except RateLimited as limited:
+            # setMyName is rate limited: wait as Telegram asks, up to a minute, then try again.
+            reason = limited.args[0]
+            if attempt + 1 < RETRIES and limited.retry_after <= RATE_WAIT_LIMIT:
+                await _sleep(limited.retry_after)
+            elif attempt + 1 < RETRIES:
+                reason += f" (retry after {limited.retry_after} s)"
+                break
+        except (PermissionError, ConnectionError) as failure:
+            reason = failure.args[0] if failure.args else type(failure).__name__
+            if isinstance(failure, PermissionError):
+                break
             if attempt + 1 < RETRIES:
                 await _sleep(2 ** attempt)
     if outcome == "failed":
-        _log.warning("Could not rename the Telegram bot.")
-    await asyncio.to_thread(chat_links.set_setup_state, telegram_name_sync=outcome)
+        _log.warning("Could not rename the Telegram bot: %s", reason)
+    await asyncio.to_thread(chat_links.set_setup_state, telegram_name_sync=outcome, telegram_name_sync_error=reason)
     return outcome
 
 
