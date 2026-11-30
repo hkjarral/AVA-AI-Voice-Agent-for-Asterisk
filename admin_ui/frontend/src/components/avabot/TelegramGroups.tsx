@@ -25,6 +25,8 @@ export default function TelegramGroups({epoch,channel="telegram",username}: {epo
     const [id,setId]=useState('');
     const [audience,setAudience]=useState<Group['audience']>('counts');
     const [removal,setRemoval]=useState<string | null>(null);
+    // The manual ID form is a fallback for groups joined before automatic approval.
+    const [manual,setManual]=useState(false);
     const [busy,setBusy]=useState(false);
     const [error,setError]=useState('');
     const request=useRef(0);
@@ -59,8 +61,7 @@ export default function TelegramGroups({epoch,channel="telegram",username}: {epo
     const pending=groups?.filter(g=>g.state==='pending') ?? [];
     const active=groups?.filter(g=>g.state!=='pending') ?? null;
     return <section aria-label={'Allowed '+name+' groups'} className="space-y-3 rounded-lg border bg-card p-4">
-        <h2 className="text-lg font-semibold">Allowed {name} groups</h2>
-        <p className="text-sm text-muted-foreground">Group members can see replies sent there. Counts-only groups receive aggregate call and health information.</p>
+        <h2 className="flex items-center gap-1 text-base font-semibold">Allowed {name} groups<HelpTooltip ariaLabel={'About '+name+' groups'} content="Group members can see replies sent there. Counts-only groups receive aggregate call and health information."/></h2>
         {channel==='telegram' && username && <ol aria-label="Add AVA to a Telegram group" className="list-decimal space-y-1 pl-5 text-sm">
             <li>Add @{username} to the group.</li>
             <li>In <a className="text-brand-text underline" href="https://t.me/BotFather" target="_blank" rel="noreferrer">BotFather</a> send /setprivacy → Disable for @{username}, or make AVA a group admin.</li>
@@ -87,7 +88,7 @@ export default function TelegramGroups({epoch,channel="telegram",username}: {epo
                     <option value="always">Answers every message</option><option value="addressed">Only when mentioned</option></Select>
                 <HelpTooltip ariaLabel={'Help for '+(g.title||g.group_id)+' settings'} content="Audience sets what AVA may share with everyone in the group. Only when mentioned keeps AVA quiet unless someone addresses it."/>
             </>}
-            {channel!=='whatsapp' && <Button variant="ghost" onClick={()=>{setId(g.group_id);setAudience(g.audience);}}>Edit {g.group_id}</Button>}
+            {channel!=='whatsapp' && <Button variant="ghost" onClick={()=>{setId(g.group_id);setAudience(g.audience);setManual(true);}}>Edit {g.group_id}</Button>}
             {removal===g.group_id ? <><Button variant="secondary" disabled={busy} onClick={()=>void change(g.group_id)}>Confirm removal</Button>
                 <Button variant="ghost" disabled={busy} onClick={()=>setRemoval(null)}>Cancel</Button></> :
                 <Button variant="secondary" onClick={()=>setRemoval(g.group_id)}>Remove {g.group_id}</Button>}
@@ -99,7 +100,8 @@ export default function TelegramGroups({epoch,channel="telegram",username}: {epo
                 <span>{p.title || p.group_id}{p.members != null ? ' · '+p.members+' members' : ''}</span>
                 <Button size="sm" disabled={busy} onClick={()=>void change(undefined,p.group_id)}>Add {p.title || p.group_id}</Button>
             </li>)}</ul>
-        </div> : <>
+        </div> : !manual ? <p className="text-xs text-muted-foreground">Joined a group before this update?{' '}
+            <button type="button" className="text-brand-text underline" onClick={()=>setManual(true)}>Add it by ID</button></p> : <>
         <Field label={name+' group ID'} help={channel==='telegram'?'Paste a private supergroup message link or the numeric chat ID, including its initial minus sign.':'Enter the Slack channel ID.'}>
             <TextInput value={id} onChange={e=>setId(channel==='telegram'?telegramGroupInput(e.target.value.trim()):e.target.value.trim())}/></Field>
         <Field label="Group audience" help="Call content can be shared with everyone in this group, subject to the linked account's permissions.">

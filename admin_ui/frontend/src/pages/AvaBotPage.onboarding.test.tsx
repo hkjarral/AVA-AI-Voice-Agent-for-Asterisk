@@ -39,10 +39,10 @@ it('shows the guided setup in place of the summary cards until a channel is inst
     expect(await screen.findByText('Guided setup from step saved')).toBeVisible();
     expect(screen.queryByLabelText('AVA Bot overview')).toBeNull();
     expect(screen.getByRole('heading', {name: 'Trial and license'})).toBeVisible();
-    for (const tab of ['Channels', 'Alerts', 'Operations', 'Profile', 'People', 'Activity', 'Reports', 'Calling'])
+    for (const tab of ['Channels', 'Tools', 'Profile', 'People', 'Activity', 'Reports'])
         expect(screen.getByRole('tab', {name: tab})).toBeEnabled();
     fireEvent.click(screen.getByRole('button', {name: 'Open the Channels tab'}));
-    expect(screen.getByRole('tab', {name: 'Channels'})).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('tab', {name: 'Channels', selected: true})).toBeVisible();
 });
 
 it('keeps the connected overview once any channel has an installation', async () => {
@@ -67,6 +67,8 @@ it('does not guess at setup when the bot status comes from an older build', asyn
 it('opens the Channels tab from a #channels link', async () => {
     page(freshStatus({installation_epoch: 1, enabled: true, channel_state: 'ready'}), 'online', '/ava-bot#channels');
     expect(screen.getByRole('tab', {name: 'Channels'})).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('region', {name: 'Telegram connection'})).toBeVisible();
+    fireEvent.click(screen.getByRole('radio', {name: 'WhatsApp'}));
     expect(await screen.findByRole('group', {name: 'WhatsApp service'})).toBeVisible();
 });
 

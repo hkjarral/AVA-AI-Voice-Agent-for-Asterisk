@@ -53,7 +53,7 @@ export default function StepDone({channel, botName, bizName, language, summary, 
             </div>
             <div className="flex items-start gap-3 rounded-lg border bg-surface-1 p-3">
                 <Toggle aria-label="Alerts" checked={alerts} onChange={e => setAlerts(e.target.checked)}/>
-                <div><p className="flex items-center gap-1 text-sm font-medium">Alerts<HelpTooltip ariaLabel="Help for Alerts" content="Turns on every available alert with a daily summary at 09:00. Fine-tune them under the Alerts tab."/></p><p className="text-xs text-muted-foreground">Line down, calls failing, unanswered transfer, extension offline, call-back requests.</p></div>
+                <div><p className="flex items-center gap-1 text-sm font-medium">Alerts<HelpTooltip ariaLabel="Help for Alerts" content="Turns on every available alert with a daily summary at 09:00. Fine-tune them under Tools → Alerts."/></p><p className="text-xs text-muted-foreground">Trunk down, calls failing, unanswered transfer, extension offline, call-back requests.</p></div>
             </div>
         </div>
         <p className="mt-3 text-xs text-muted-foreground">Assistant {name}{bizName.trim() ? ` · business ${bizName.trim()}` : ''} · change under Profile.</p>

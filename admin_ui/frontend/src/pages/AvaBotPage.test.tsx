@@ -17,19 +17,19 @@ const figure=(region:HTMLElement,caption:string)=>within(region).getByText(capti
 const confirmLeave=vi.hoisted(()=>vi.fn(async()=>false));
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirmLeave})}));
 vi.mock('axios');
-vi.mock('../components/avabot/ChatOperations',()=>({default:()=> <p>Existing Asterisk operations</p>}));
 vi.mock('../components/avabot/BotPeople', () => ({default:()=> <p>Linked operator accounts</p>}));
 vi.mock('../components/avabot/ReportsPanel', () => ({default:()=> <p>My report schedules</p>}));
 vi.mock('../components/avabot/CallingControls', () => ({default:()=> <p>Calling controls</p>}));
 vi.mock('../components/chat/AssistantActivity', () => ({default:()=> <p>Signed chat activity</p>}));
-afterEach(cleanup);
+afterEach(()=>{cleanup();window.history.replaceState(null,'','/');});
 
 it('opens Calling directly for an account-bound draft link',async()=>{
     window.history.replaceState(null,'','/ava-bot?draft='+ 'a'.repeat(32)+'#calling');
     vi.mocked(axios.get).mockResolvedValue({data:{generation:1,channel_state:'disabled'}});
     render(<AvaBotPage named/>);
-    expect(screen.getByRole('tab',{name:'Calling'})).toHaveAttribute('aria-selected','true');
-    expect(screen.getByText('Calling controls')).toBeVisible();
+    expect(screen.getByRole('tab',{name:'Tools'})).toHaveAttribute('aria-selected','true');
+    expect(screen.getByRole('radio',{name:'Actions'})).toHaveAttribute('aria-checked','true');
+    expect(within(screen.getByRole('dialog',{name:'Make calls'})).getByText('Calling controls')).toBeVisible();
     window.history.replaceState(null,'','/');
 });
 
@@ -49,10 +49,14 @@ it('offers status, Telegram setup, people, activity, reports and calling control
     expect(Array.from(draft.searchParams.keys()).sort()).toEqual(['body','subject']);
     expect(draft.searchParams.get('body')).toBe('Installation ID: install-123\nCore version: fixture');
     for (const [tab,label] of [['Channels','Telegram'],['People','Linked operator accounts'],['Activity','Signed chat activity'],
-                              ['Calling','Calling controls'],['Reports','My report schedules']]) {
+                              ['Reports','My report schedules']]) {
         fireEvent.click(screen.getByRole('tab',{name:tab}));
         expect(tab==='Channels'?screen.getByRole('heading',{name:'Telegram'}):screen.getByText(label)).toBeVisible();
     }
+    fireEvent.click(screen.getByRole('tab',{name:'Tools'}));
+    expect(screen.getByRole('heading',{name:'What AVA may do from chat'})).toBeVisible();
+    fireEvent.click(await screen.findByRole('button',{name:'Configure Make calls'}));
+    expect(within(screen.getByRole('dialog',{name:'Make calls'})).getByText('Calling controls')).toBeVisible();
 });
 
 it('opens both configured channel cards from the normal Channels tab',async()=>{
@@ -62,7 +66,12 @@ it('opens both configured channel cards from the normal Channels tab',async()=>{
     render(<AvaBotPage named/>);
     await screen.findByText('Telegram · offline');
     fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
+    expect(screen.getByRole('region',{name:'Telegram connection'})).toBeVisible();
+    expect(screen.queryByRole('region',{name:'Slack connection'})).toBeNull();
+    fireEvent.click(screen.getByRole('radio',{name:'Slack'}));
     expect(screen.getByRole('region',{name:'Slack connection'})).toBeVisible();
+    expect(screen.queryByRole('region',{name:'Telegram connection'})).toBeNull();
+    fireEvent.click(screen.getByRole('radio',{name:'WhatsApp'}));
     expect(screen.getByRole('region',{name:'WhatsApp connection'})).toBeVisible();
     expect(screen.getByText(/The number can be banned/i)).toBeVisible();
 });
@@ -94,8 +103,10 @@ it('opens Alerts from its deep link and keeps unsaved rule edits on a tab change
         thresholds:{line_hold:60,offline_hold:60,recovery_hold:60,failure_count:3,failure_window:300,wait_hold:60,volume_min:10,volume_ratio:3,baseline_samples:7,repeat_count:5,repeat_window:600}};
     vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/alert-settings'?alert:{generation:1,channel_state:'ready'}}));
     render(<AvaBotPage named/>);
-    expect(screen.getByRole('tab',{name:'Alerts'})).toHaveAttribute('aria-selected','true');
-    fireEvent.change(await screen.findByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
+    expect(screen.getByRole('tab',{name:'Tools'})).toHaveAttribute('aria-selected','true');
+    expect(screen.getByRole('radio',{name:'Alerts'})).toHaveAttribute('aria-checked','true');
+    fireEvent.click(await screen.findByRole('button',{name:'Configure Thresholds'}));
+    fireEvent.change(screen.getByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
     fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
     expect(confirmLeave).toHaveBeenCalledWith(expect.objectContaining({description:'Your alert rules have unsaved edits.'}));
     expect(screen.getByLabelText('Queue or transfer wait (seconds)')).toHaveValue(90);
@@ -108,22 +119,26 @@ it('opens and focuses verified phone lines from the Home link',async()=>{
         ? {version:1,coverage:'known',lines:[],reason:null}
         : {generation:1,channel_state:'disabled'}}));
     render(<AvaBotPage named capabilities={['config.read','config.approve']}/>);
-    expect(await screen.findByText('No outgoing phone lines were found.')).toBeVisible();
-    expect(screen.getByRole('heading',{name:'Phone lines'})).toHaveFocus();
+    expect(await screen.findByText('No outgoing trunks were found.')).toBeVisible();
+    expect(screen.getByRole('heading',{name:'Trunks'})).toHaveFocus();
     window.history.replaceState(null,'','/');
 });
 
 
-it('places the optional connector under Operations for a configuration reader without enabling changes',async()=>{
+it('opens the optional connector drawer from #frogman for a configuration reader without enabling changes',async()=>{
     window.history.replaceState(null,'','/ava-bot#frogman');
     vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/frogman/settings'
         ? {version:1,enabled:false,origin:'',token_set:false}
         : {generation:1,channel_state:'disabled'}}));
     render(<AvaBotPage named capabilities={['config.read']}/>);
-    expect(screen.getByRole('tab',{name:'Operations'})).toHaveAttribute('aria-selected','true');
-    expect(await screen.findByText('No token saved')).toBeVisible();
-    expect(screen.queryByRole('switch')).toBeNull();
-    expect(screen.queryByRole('button',{name:'Test connection'})).toBeNull();
+    expect(screen.getByRole('tab',{name:'Tools'})).toHaveAttribute('aria-selected','true');
+    const drawer=screen.getByRole('dialog',{name:'Full FreePBX control'});
+    expect(await within(drawer).findByText('No token saved')).toBeVisible();
+    expect(within(drawer).queryByRole('switch')).toBeNull();
+    expect(within(drawer).queryByRole('button',{name:'Test connection'})).toBeNull();
+    expect(within(drawer).getByRole('heading',{name:'1 · Connect'})).toBeVisible();
+    expect(within(drawer).getByRole('heading',{name:'2 · What AVA may read'})).toBeVisible();
+    expect(within(drawer).queryByRole('heading',{name:'3 · Changes AVA may propose'})).toBeNull();
     window.history.replaceState(null,'','/');
 });
 
@@ -132,7 +147,8 @@ it('does not fetch connector configuration without configuration-read permission
     window.history.replaceState(null,'','/ava-bot#operations');
     vi.mocked(axios.get).mockResolvedValue({data:{generation:1,channel_state:'disabled'}});
     render(<AvaBotPage named capabilities={[]}/>);
-    expect(screen.queryByRole('heading',{name:/Optional FreePBX connector/})).toBeNull();
+    expect(screen.queryByRole('heading',{name:/FreePBX/})).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(axios.get).not.toHaveBeenCalledWith('/api/frogman/settings');
     window.history.replaceState(null,'','/');
 });
@@ -157,7 +173,7 @@ it('reads only current membership and clears it when the selected connection cha
     window.history.replaceState(null,'','/');
 });
 
-it('shows four Overview cards before the approval explanation and license form and retains all nine tabs',async()=>{
+it('shows four Overview cards before the license form, links chat approval to Tools and keeps seven tabs',async()=>{
     window.history.replaceState(null,'','/ava-bot');
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?{connection:{channel:'telegram',status:'online',last_report_at:'2026-11-28T10:00:00Z'},today:{requests:7,replies_delivered:6},lifetime:{requests:20,replies_delivered:18},approvals:{enabled:false,used_today:3,limit:5,undo_available:true,undo_expires_at:'2026-11-28T10:10:00Z'},license:{state:'trial',expires_at:null}}:path.endsWith('approval-settings')?{enabled:false,version:7}:{generation:1,channel_state:'ready',last_seen_at:1764000000,exchange_count:8,activity_today:99,license_state:'trial',days_remaining:12,install_id:'fixture',core_version:'fixture'}}));
     render(<AvaBotPage named/>);
@@ -168,17 +184,19 @@ it('shows four Overview cards before the approval explanation and license form a
     expect(card('Chat approval')).toHaveTextContent(/Undo open until \d{1,2}:\d{2}/);
     expect(card('Chat approval')).not.toHaveTextContent('2026-11-28T');
     expect(within(overview()).queryAllByRole('button',{name:/help|about/i})).toEqual([]);
-    expect(screen.getAllByRole('tab')).toHaveLength(9);
+    expect(screen.getAllByRole('tab').map(tab=>tab.textContent)).toEqual(['Overview','Channels','Tools','Profile','People','Activity','Reports']);
     const cards=screen.getByLabelText('AVA Bot overview');
-    const explanation=screen.getByText(/Linked administrators can apply any proposed change/);
     const license=screen.getByLabelText('License key');
-    expect(cards.compareDocumentPosition(explanation)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(cards.compareDocumentPosition(license)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole('button',{name:'Turn on chat approval'})).toBeVisible();
+    expect(screen.queryByText(/Linked administrators can apply any proposed change/)).toBeNull();
+    expect(screen.queryByRole('button',{name:'Turn on chat approval'})).toBeNull();
     expect(screen.getByRole('link',{name:'Enter a license key'})).toHaveAttribute('href','#ava-license');
     expect(card('Connection')).toHaveTextContent(/Last report \d+ (s|min|h|d) ago/);
     expect(figure(card('Connection'),'Status')).toBe('Online');
     expect(cards).not.toHaveTextContent('99');
+    fireEvent.click(within(card('Chat approval')).getByRole('button',{name:'Change under Tools →'}));
+    await waitFor(()=>expect(screen.getByRole('tab',{name:'Tools'})).toHaveAttribute('aria-selected','true'));
+    expect(screen.getByRole('radio',{name:'Actions'})).toHaveAttribute('aria-checked','true');
 });
 
 
@@ -278,9 +296,10 @@ it.each([{named:true,capabilities:['config.read'],visible:true},{named:false,cap
     renderView(<RouterProvider router={router}/>);
     expect(screen.getByRole('tab',{name:'Overview'})).toHaveAttribute('aria-selected','true');
     fireEvent.click(screen.getByRole('link',{name:'Phone-lines link'}));
-    await waitFor(()=>expect(screen.getByRole('tab',{name:'Alerts'})).toHaveAttribute('aria-selected','true'));
-    if(access.visible){expect(await screen.findByRole('heading',{name:'Phone lines'})).toHaveFocus();}
-    else{expect(screen.queryByRole('heading',{name:'Phone lines'})).toBeNull();expect(vi.mocked(axios.get).mock.calls.some(([path])=>path==='/api/chat/phone-lines')).toBe(false);}
+    await waitFor(()=>expect(screen.getByRole('tab',{name:'Tools'})).toHaveAttribute('aria-selected','true'));
+    expect(screen.getByRole('radio',{name:'Alerts'})).toHaveAttribute('aria-checked','true');
+    if(access.visible){expect(await screen.findByRole('heading',{name:'Trunks'})).toHaveFocus();}
+    else{expect(screen.queryByRole('table')).toBeNull();expect(vi.mocked(axios.get).mock.calls.some(([path])=>path==='/api/chat/phone-lines')).toBe(false);}
     fireEvent.click(screen.getByRole('tab',{name:'Overview'}));
     await waitFor(()=>expect(screen.getByRole('tab',{name:'Overview'})).toHaveAttribute('aria-selected','true'));
     fireEvent.click(screen.getByRole('button',{name:'Refresh bot status'}));
@@ -310,7 +329,9 @@ it('refuses a hash-driven tab change while a settings save is active',async()=>{
     try{
         fireEvent.click(screen.getByRole('link',{name:'Phone-lines link'}));
         await waitFor(()=>expect(router.state.location.hash).toBe('#phone-lines'));
-        expect(screen.getByRole('tab',{name:'Calling'})).toHaveAttribute('aria-selected','true');
+        expect(screen.getByRole('tab',{name:'Tools'})).toHaveAttribute('aria-selected','true');
+        expect(screen.getByRole('radio',{name:'Actions'})).toHaveAttribute('aria-checked','true');
+        expect(screen.getByRole('dialog',{name:'Make calls'})).toBeVisible();
         expect(confirmLeave).not.toHaveBeenCalled();
     }finally{unregister();}
 });

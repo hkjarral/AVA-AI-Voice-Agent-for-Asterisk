@@ -17,6 +17,9 @@ export type BotStatus = {
     license_state: string | null; days_remaining: number | null; warn: boolean;
     /** Group replies paused for all groups (guided-setup build); absent on older builds. */
     groups_paused?: boolean;
+    /** Telegram name and description sync from Profile; absent on older builds. */
+    telegram_name_sync?: 'ok' | 'failed' | string | null;
+    telegram_name_sync_error?: string | null;
 };
 
 /** Polls `/api/chat/bot`; the guided setup polls faster (3 s) than the pages (15 s). */

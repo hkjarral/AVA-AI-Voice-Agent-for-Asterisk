@@ -9,7 +9,7 @@ const api = '/api/frogman';
 const labels = {
     inventory_counts: 'Configuration counts',
     extension_directory: 'Extension directory',
-    trunk_directory: 'Phone-line directory',
+    trunk_directory: 'Trunk directory',
     ring_groups: 'Ring groups',
     modules: 'FreePBX modules',
 };

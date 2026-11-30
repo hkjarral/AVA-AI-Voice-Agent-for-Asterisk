@@ -9,21 +9,24 @@ vi.mock('axios');
 afterEach(()=>{cleanup();vi.resetAllMocks();});
 const snapshot={version:1,registration_reads:false,enabled:{agent_failing:true,caller_waiting:true,extension_offline:true,callback_requested:true,phone_line_down:false,unanswered_transfer:false,unusual_activity:false,daily_all_is_well:false},
     selected_extensions:[],thresholds:{line_hold:60,offline_hold:60,recovery_hold:60,failure_count:3,failure_window:300,wait_hold:60,volume_min:10,volume_ratio:3,baseline_samples:7,repeat_count:5,repeat_window:600},
-    kinds:[{id:'agent_failing',label:'Calls failing',available:true,guidance:'Three distinct calls at one stage.'},{id:'caller_waiting',label:'Caller waiting',available:true,guidance:'Known queue entry only.'},{id:'extension_offline',label:'Extension offline',available:true,guidance:'Selected transfer extensions only.'},{id:'phone_line_down',label:'Phone line down',available:false,guidance:'No verified trunk monitoring source is connected yet.'}],
+    kinds:[{id:'agent_failing',label:'Calls failing',available:true,guidance:'Three distinct calls at one stage.'},{id:'caller_waiting',label:'Caller waiting',available:true,guidance:'Known queue entry only.'},{id:'extension_offline',label:'Extension offline',available:true,guidance:'Selected transfer extensions only.'},{id:'phone_line_down',label:'Trunk down',available:false,guidance:'No verified trunk monitoring source is connected yet.'}],
     eligible_extensions:[{id:'PJSIP/100',label:'PJSIP 100'}],extensions_available:true};
 function show(){render(<MemoryRouter><AlertSettings/></MemoryRouter>);}
 it('explains defaults, unavailable evidence and saves versioned rules with selected extensions',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:snapshot});
     vi.mocked(axios.put).mockResolvedValue({data:{...snapshot,version:2,selected_extensions:['PJSIP/100'],thresholds:{...snapshot.thresholds,wait_hold:90}}});
-    show();await screen.findByRole("switch",{name:"Phone line down"});
-    expect(screen.getByRole('switch',{name:'Phone line down'})).toBeDisabled();
-    fireEvent.click(screen.getByRole('button',{name:'About Phone line down'}));
+    show();await screen.findByRole("switch",{name:"Trunk down"});
+    expect(screen.getByRole('switch',{name:'Trunk down'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('button',{name:'About Trunk down'}));
     expect(screen.getByRole('tooltip')).toHaveTextContent(/No verified trunk monitoring/);
-    fireEvent.keyDown(screen.getByRole('button',{name:'About Phone line down'}),{key:'Escape'});
+    fireEvent.keyDown(screen.getByRole('button',{name:'About Trunk down'}),{key:'Escape'});
+    fireEvent.click(screen.getByRole('button',{name:'Configure Thresholds'}));
     fireEvent.click(screen.getByRole('button',{name:'About Queue or transfer wait (seconds)'}));
     expect(screen.getByRole('tooltip')).toHaveTextContent(/Default 60 seconds/);
     expect(screen.getByLabelText('Queue or transfer wait (seconds)')).toHaveAttribute('max','3600');
     fireEvent.change(screen.getByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
+    fireEvent.click(screen.getByRole('button',{name:'Configure Extension offline'}));
+    expect(screen.queryByLabelText('Queue or transfer wait (seconds)')).toBeNull();
     fireEvent.click(screen.getByRole('checkbox',{name:'Monitor PJSIP 100'}));
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     expect(await screen.findByText(/^Saved( ·|$)/)).toBeVisible();
@@ -32,7 +35,8 @@ it('explains defaults, unavailable evidence and saves versioned rules with selec
 it('blocks invalid ranges and requires refresh after a stale or uncertain save',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:snapshot});
     vi.mocked(axios.put).mockRejectedValue({response:{status:409}});
-    show();const input=await screen.findByLabelText('Queue or transfer wait (seconds)');
+    show();fireEvent.click(await screen.findByRole('button',{name:'Configure Thresholds'}));
+    const input=screen.getByLabelText('Queue or transfer wait (seconds)');
     fireEvent.change(input,{target:{value:'0'}});
     expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
     fireEvent.change(input,{target:{value:'90'}});
@@ -44,16 +48,17 @@ it('blocks invalid ranges and requires refresh after a stale or uncertain save',
 });
 it('shows setup guidance when eligible extensions cannot be read',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,extensions_available:false,eligible_extensions:[]}});
-    show();expect(await screen.findByText(/Check Agents and refresh alerts/)).toBeVisible();
+    show();fireEvent.click(await screen.findByRole('button',{name:'Configure Extension offline'}));
+    expect(screen.getByText(/Check Agents and refresh alerts/)).toBeVisible();
     expect(screen.getByText(/automatically watches/)).toBeVisible();
 });
 
 it('keeps the alert preference independent of local phone-system access', async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,
-        kinds:[{id:'phone_line_down',label:'Phone line down',available:true,guidance:'Checks the local Asterisk registration.'}]}});
+        kinds:[{id:'phone_line_down',label:'Trunk down',available:true,guidance:'Checks the local Asterisk registration.'}]}});
     show();
-    const read=await screen.findByRole('switch',{name:'Check outgoing phone lines'});
-    const alert=screen.getByRole('switch',{name:'Phone line down'});
+    const read=await screen.findByRole('switch',{name:'Check outgoing trunks'});
+    const alert=screen.getByRole('switch',{name:'Trunk down'});
     expect(alert).toBeEnabled();
     fireEvent.click(read);
     expect(alert).toBeEnabled();
@@ -86,7 +91,20 @@ it('shows the truthful withheld startup reason and a plain phone-line check cont
         daily_status:{state:'withheld',reason:'line_not_seen_working',message:'The main phone line has not been seen working since AVA started. Daily checks are withheld.'}}});
     show();
     expect(await screen.findByText(/main phone line has not been seen working since AVA started/)).toBeVisible();
-    expect(screen.getByRole('switch',{name:'Check outgoing phone lines'})).toBeVisible();
-    fireEvent.click(screen.getByRole('button',{name:'About outgoing phone line checks'}));
+    expect(screen.getByRole('switch',{name:'Check outgoing trunks'})).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'About outgoing trunk checks'}));
     expect(screen.getByRole('tooltip')).toHaveTextContent(/does not test incoming calls/i);
+});
+
+it('opens the section holding an invalid choice so the warning has a visible cause',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,selected_extensions:['PJSIP/200']}});
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/clear unavailable extension choices/);
+    expect(screen.getByRole('checkbox',{name:'Remove unavailable extension PJSIP/200'})).toBeVisible();
+    expect(screen.getByRole('button',{name:'Hide Extension offline'})).toHaveAttribute('aria-expanded','true');
+    cleanup();
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,thresholds:{...snapshot.thresholds,wait_hold:0}}});
+    show();
+    expect(await screen.findByLabelText('Queue or transfer wait (seconds)')).toHaveValue(0);
+    expect(screen.getByRole('button',{name:'Hide Thresholds'})).toHaveAttribute('aria-expanded','true');
 });

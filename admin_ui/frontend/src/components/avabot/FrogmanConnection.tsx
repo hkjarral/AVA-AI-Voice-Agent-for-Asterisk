@@ -11,7 +11,7 @@ type Settings = { version: number; enabled: boolean; origin: string; token_set: 
 const groupLabels = {
     inventory_counts: 'Configuration counts',
     extension_directory: 'Extension directory',
-    trunk_directory: 'Phone-line directory',
+    trunk_directory: 'Trunk directory',
     ring_groups: 'Ring groups',
     modules: 'FreePBX modules',
 };
@@ -346,29 +346,35 @@ export default function FrogmanConnection({
                     content="Connect AVA to the optional Frogman module on FreePBX. Choose which information AVA may read. This connection does not change your PBX; AVA works without it."
                 />
             </div>
-            <p>
-                AVA never installs Frogman. Your PBX administrator installs it separately on FreePBX
-                17. This optional connection starts off; existing Asterisk checks and chat features
-                work without it.
-            </p>
-            <p>
-                Use a dedicated read-level token. After a successful test, choose the read groups
-                below and save. Other Frogman tools stay unavailable; PBX changes remain manual.
-            </p>
-            <ol className="list-decimal space-y-1 pl-5 text-sm">
-                <li>
-                    Ask your PBX administrator to install Frogman 2.9.2, the release tested with AVA.
-                </li>
-                <li>
-                    Obtain the direct PBX HTTPS address and a dedicated read-level remote token.
-                    If the PBX uses a private or self-signed certificate, obtain and verify its
-                    public certificate using the steps below. Never share the token in chat.
-                </li>
-                <li>
-                    Save the address and token below, enable connection checks, save, then select
-                    Test connection. No check runs automatically.
-                </li>
-            </ol>
+            <p className="text-sm">Optional. Your PBX administrator installs Frogman 2.9.2; AVA connects with a dedicated read-level token.</p>
+            <details className="text-sm">
+                <summary className="cursor-pointer font-medium">How to get the address and token</summary>
+                <div className="mt-2 space-y-2">
+                    <p>
+                        AVA never installs Frogman. Your PBX administrator installs it separately on FreePBX
+                        17. This optional connection starts off; existing Asterisk checks and chat features
+                        work without it.
+                    </p>
+                    <p>
+                        Use a dedicated read-level token. After a successful test, choose the read groups
+                        below and save. Other Frogman tools stay unavailable; PBX changes remain manual.
+                    </p>
+                    <ol className="list-decimal space-y-1 pl-5">
+                        <li>
+                            Ask your PBX administrator to install Frogman 2.9.2, the release tested with AVA.
+                        </li>
+                        <li>
+                            Obtain the direct PBX HTTPS address and a dedicated read-level remote token.
+                            If the PBX uses a private or self-signed certificate, obtain and verify its
+                            public certificate using the steps below. Never share the token in chat.
+                        </li>
+                        <li>
+                            Save the address and token below, enable connection checks, save, then select
+                            Test connection. No check runs automatically.
+                        </li>
+                    </ol>
+                </div>
+            </details>
             {canManage && value?.ca_supported && <details className="text-sm">
                 <summary className="cursor-pointer font-medium">Using a private or self-signed PBX certificate</summary>
                 <ol className="mt-2 list-decimal space-y-1 pl-5">

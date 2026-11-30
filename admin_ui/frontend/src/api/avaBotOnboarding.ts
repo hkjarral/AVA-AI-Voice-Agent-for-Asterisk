@@ -35,7 +35,9 @@ export type ChatGroup = {
 };
 export type PickableGroup = { group_id: string; title?: string; members?: number };
 export type LinkCode = { code: string; expires_at: number; expected_link_id?: string; start_url?: string };
-export type ChatLink = { id: string; channel: Channel; account_id?: string; external_id?: string };
+/** The person's own call-card settings for one link; absent on older builds. */
+export type LinkFeed = { level: FeedLevel; quiet_start: string | null; quiet_end: string | null; digest_at: string };
+export type ChatLink = { id: string; channel: Channel; account_id?: string; external_id?: string; feed?: LinkFeed | null };
 export type FeedLevel = 'every_call' | 'missed_failed' | 'digest_only';
 export type Summary = {
     connection?: { channel: string | null; status: string; bot_reporting?: boolean; install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null };

@@ -16,10 +16,10 @@ it('saves a name against the exact registration and resets it to the default',as
     vi.mocked(axios.put).mockResolvedValueOnce({data:{...snapshot,version:3,lines:[{...row,name:'Front desk',custom_name:true}]}})
         .mockResolvedValueOnce({data:{...snapshot,version:4}});
     show();
-    const input=await screen.findByRole('textbox',{name:'Name this line — Customer line'});
+    const input=await screen.findByRole('textbox',{name:'Name this trunk — Customer line'});
     fireEvent.change(input,{target:{value:'Front desk'}});
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    expect(await screen.findByRole('textbox',{name:'Name this line — Front desk'})).toBeVisible();
+    expect(await screen.findByRole('textbox',{name:'Name this trunk — Front desk'})).toBeVisible();
     expect(axios.put).toHaveBeenCalledWith('/api/chat/phone-lines/'+id+'/name',{expected:2,name:'Front desk'});
     fireEvent.click(screen.getByRole('button',{name:/Use default name/}));
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
@@ -31,8 +31,8 @@ it('withholds editing on unknown coverage or when the operator has read access a
     show(false);
     expect(await screen.findByText('Check local line access.')).toBeVisible();
     expect(screen.queryByRole('textbox')).toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'Refresh phone lines'}));
-    expect(await screen.findByText('Customer line')).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Refresh trunks'}));
+    expect((await screen.findAllByText('Customer line')).length).toBe(2);
     expect(screen.queryByRole('textbox')).toBeNull();
 });
 it('requires a fresh inventory after an uncertain save',async()=>{
@@ -41,7 +41,7 @@ it('requires a fresh inventory after an uncertain save',async()=>{
     show();
     fireEvent.change(await screen.findByRole('textbox'),{target:{value:'Dispatch'}});
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/refresh phone lines/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/refresh trunks/i);
     expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
 });
 it('describes registration separately from incoming call reachability',async()=>{
@@ -49,4 +49,15 @@ it('describes registration separately from incoming call reachability',async()=>
     show(false);
     expect(await screen.findByText(/registered with the provider/i)).toBeVisible();
     expect(screen.getByText(/make a test call to check incoming calls/i)).toBeVisible();
+});
+
+it('lists trunks in a Trunk · Name · State table with the trunk-check switch under the heading',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,lines:[row,{...row,id:'b'.repeat(24),name:'Backup',default_name:'trunk-backup',status:'unregistered'}]}});
+    render(<MemoryRouter><PhoneLines canName={false} toggle={<p>Trunk check switch</p>}/></MemoryRouter>);
+    expect(await screen.findByRole('heading',{name:'Trunks'})).toBeVisible();
+    expect(screen.getByText('Trunk check switch')).toBeVisible();
+    expect(screen.getAllByRole('columnheader').map(cell=>cell.textContent)).toEqual(['Trunk','Name','State']);
+    expect(screen.getAllByRole('row')).toHaveLength(3);
+    expect(screen.getByText('trunk-backup')).toBeVisible();
+    expect(screen.queryByText(/phone line/i)).toBeNull();
 });
