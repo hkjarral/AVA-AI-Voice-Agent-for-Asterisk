@@ -14,7 +14,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
-from services import business_profile, call_cards, call_feed_actions, chat_call_feed, chat_conversation, chat_memory, chat_report_commands, chat_operator_notices
+from services import business_profile, call_feed_actions, chat_call_feed, chat_conversation, chat_intro, chat_memory, chat_report_commands, chat_operator_notices
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.chat_operator_cards import Supported as OperatorButtons
 from services.admin_state import AdminStateError
@@ -194,11 +194,6 @@ async def _welcome(principal):
     greeting = await asyncio.to_thread(business_profile.current_greeting, principal.channel)
     capabilities = await asyncio.to_thread(_capability_list, principal)
     return f"{greeting}\n{capabilities}\n{chat_conversation.MEMORY_NOTICE}"
-
-
-def welcome_greeting(principal):
-    """The linked person's first line, shared with the browser preview."""
-    return business_profile.welcome_greeting(business_profile.for_assistant(), principal.on_behalf_of.name, principal.channel)
 
 
 def _addressed(body):
@@ -485,23 +480,12 @@ async def handle_message(payload):
             text, outcome = notice_reply, "completed"
         elif feed_reply is not None:
             text, outcome = feed_reply, "completed"
-            if question in {"feed", "/feed", "/feed welcome"}:
-                configured = await asyncio.to_thread(chat_call_feed.settings, principal)
-                if configured is not None:
-                    if question == "/feed welcome":
-                        feed_welcome = True
-                        intro = "Your AVA account is linked. This chat will receive a card when each new call finishes."
-                        if configured.level != "every_call":
-                            intro = "Your AVA account is linked. Choose what this chat should receive."
-                        greeting = await asyncio.to_thread(welcome_greeting, principal)
-                        capabilities = await asyncio.to_thread(_capability_list, principal)
-                        text = (f"{greeting} {intro} {call_cards.CARD_EXPLANATION}\n{capabilities}\n"
-                                "Alerts follow your notification settings. Choose a feed level below or set quiet hours.")
+            if question == "/feed welcome":
+                feed_welcome = await asyncio.to_thread(chat_call_feed.settings, principal) is not None
+                text = await chat_intro.intro(principal)
+            elif question in {"feed", "/feed"}:
+                if await asyncio.to_thread(chat_call_feed.settings, principal) is not None:
                     card = call_feed_actions.menu(text.replace("/feed", "feed") if principal.channel == "slack" else text)
-                    if question == "/feed welcome":
-                        card["card"]["fields"].append(["Conversation memory", chat_conversation.MEMORY_NOTICE])
-                elif question == "/feed welcome":
-                    text = f"Your AVA account is linked. {await _welcome(principal)}"
         elif report_reply is not None:
             text, outcome = report_reply, "completed"
         elif review:
@@ -514,7 +498,11 @@ async def handle_message(payload):
             text, outcome = "", "completed"
         elif question in _HELP_QUESTIONS and question != "/help":
             text, outcome = await asyncio.to_thread(_capability_list, principal), "completed"
-        elif question in {"hello", "hi", "hey", "/help"}:
+        elif question in {"privacy", "/privacy"}:
+            text, outcome = await asyncio.to_thread(chat_intro.privacy, principal), "completed"
+        elif question in {"hello", "hi", "hey"}:
+            text, outcome = await chat_intro.intro(principal), "completed"
+        elif question == "/help":
             text, outcome = await _welcome(principal), "completed"
         elif _yesterday_followup(question, state.turns):
             outcome, text = await _fixed_answer(principal, "call_stats", "yesterday")

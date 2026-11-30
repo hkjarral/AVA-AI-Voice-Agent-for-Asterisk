@@ -182,10 +182,10 @@ async def test_greeting_and_link_welcome_use_channel_safe_profile_names(site, ch
     payload = {"channel": channel, "external_id": peer, "conversation_id": room, "is_group": False,
                "want_receipt": True, **source(channel)}
     assert "<!here> @channel" in business_profile.current_greeting()
-    for command in ("Hello", "/feed welcome"):
+    for command in ("Hello", "/feed welcome", "/help"):
         response = await chat_gateway.handle_message({**payload, "text": command})
-        assert "receipt" in response
-        text = response["text"] if "text" in response else response["card"]["fields"][0][1]
+        assert "receipt" in response and "card" not in response
+        text = response["text"]
         assert "Desk ‹!here› ＠channel" in text
         assert "<!here>" not in text and "@channel" not in text
-        assert "receives the Asterisk measurements" in text
+        assert ("receives the Asterisk measurements" in text) is (command == "/help")

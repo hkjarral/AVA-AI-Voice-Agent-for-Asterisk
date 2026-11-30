@@ -569,49 +569,19 @@ async def test_unconfirmed_native_audio_gets_an_actionable_fallback():
         await runtime.close()
 
 
-def _feed_welcome_card():
+def _feed_welcome():
     """The exact /feed welcome response Core's gateway returns for a newly linked admin."""
-    import hashlib
-
-    def button(action, label):
-        digest = hashlib.sha256(f"{action}:{'0' * 32}".encode()).hexdigest()
-        return {"action": action, "label": label, "item_id": "0" * 32, "version": 1, "hash": digest}
-
     intro = (
-        "Hi Frontdesk, I’m AVA, your assistant. Your AVA account is linked. This chat will receive "
-        "a card when each new call finishes. AVA records the call outcome, and AI writes the summary "
-        "from the conversation.\n1. Show call counts. Try Calls today or Live calls.\n2. Check the phone "
-        "system. Ask for System status. Your chat provider receives the Asterisk measurements you "
-        "request here.\n3. Save a personal note when you say “remember that …” or review a "
-        "pending change on its approval card.\nAlerts follow your notification settings. Choose a feed "
-        "level below or set quiet hours."
+        "Hi Frontdesk, I’m AVA. I look after your phones.\n"
+        "No calls yet today, I’m listening.\n"
+        "I’ll send you a short note when a call ends. Say /feed to change that, or privacy to see what I keep.\n"
+        "What would you like to know first? Calls, trunks, settings, anything in your own words."
     )
-    memory = (
-        "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
-        "Core stores personal notes until you delete them or unlink your last chat. For model-assisted "
-        "answers, AVA sends relevant history to the configured model and includes your saved notes in "
-        "direct chats. 1. Send “list notes” in your direct chat to see saved notes. 2. Send "
-        "“forget note” and its number to delete one. 3. Send “forget this conversation” "
-        "to clear recent messages."
-    )
-    return {
-        "kind": "card",
-        "card": {
-            "kind": "feed_settings",
-            "fields": [["Call feed", intro], ["Conversation memory", memory]],
-            "buttons": [
-                button("feed_every", "Every call"),
-                button("feed_missed", "Only missed and failed"),
-                button("feed_digest", "Digest only"),
-                button("feed_quiet", "Quiet hours"),
-            ],
-        },
-        "receipt": "byEZFy3AUwd2FNQHIZeUe3RSsTpcV7TC",
-    }
+    return {"kind": "text", "text": intro, "receipt": "byEZFy3AUwd2FNQHIZeUe3RSsTpcV7TC"}
 
 
 @pytest.mark.asyncio
-async def test_telegram_start_link_redeems_then_delivers_the_feed_welcome_card():
+async def test_telegram_start_link_redeems_then_delivers_the_plain_welcome():
     from ava_bot.channels.telegram import TelegramChannel
     from ava_bot.tests.telegram_contract import NativeAPI
 
@@ -626,7 +596,7 @@ async def test_telegram_start_link_redeems_then_delivers_the_feed_welcome_card()
         if path.endswith("/redeem"):
             return {"linked": True, "memory_welcome": True, "feed_welcome": True}
         if path.endswith("/message") and body.get("text") == "/feed welcome":
-            return _feed_welcome_card()
+            return _feed_welcome()
         return result
 
     core.post = gateway
@@ -645,11 +615,8 @@ async def test_telegram_start_link_redeems_then_delivers_the_feed_welcome_card()
             while not peer.sent and runtime.channel.health().state != "degraded":
                 await asyncio.sleep(0.002)
         assert runtime.channel.health().state == "ready", runtime.channel.health()
-        assert peer.sent and peer.sent[0][1].startswith("Call feed: Hi Frontdesk")
-        keyboard = peer.messages[0]["reply_markup"]["inline_keyboard"]
-        assert [row[0]["text"] for row in keyboard] == [
-            "Every call", "Only missed and failed", "Digest only", "Quiet hours"
-        ]
+        assert peer.sent and peer.sent[0][1] == _feed_welcome()["text"]
+        assert "reply_markup" not in peer.messages[0]
         assert [body["kind"] for _, body in core.calls if body.get("kind")] == [
             "check_delivery", "delivered"
         ]

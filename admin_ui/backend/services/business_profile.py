@@ -138,8 +138,8 @@ def welcome_greeting(profile, person, channel=None):
     person = first_name(person)
     if channel is not None:
         name, business, person = _native_name(name), _native_name(business), _native_name(person)
-    text = f"Hi {person}, I’m {name}, your assistant" if person else f"Hi, I’m {name}, your assistant"
-    return text + (f" for {business}." if business else ".")
+    text = f"Hi {person}, I’m {name}." if person else f"Hi, I’m {name}."
+    return text + (f" I look after the phones for {business}." if business else " I look after your phones.")
 
 
 def _section(document):

@@ -56,7 +56,7 @@ it('shows the shared numbered direct-link check next to the named account contro
     render(<MyChatPanel named/>);
     const steps=(await screen.findByText('Link your own chat account',{selector:'summary'})).closest('details')!;
     expect(steps.querySelectorAll('ol > li')).toHaveLength(7);
-    expect(steps).toHaveTextContent('Your AVA account is linked.');
+    expect(steps).toHaveTextContent('Look for AVA’s first message.');
 });
 
 it.each([
