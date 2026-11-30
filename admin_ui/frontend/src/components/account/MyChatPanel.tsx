@@ -1,4 +1,5 @@
 import SavedChatNotes from './SavedChatNotes';
+import { languageName } from '../../utils/languages';
 import ExternalSetupGuide from '../avabot/ExternalSetupGuide';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -7,7 +8,7 @@ import { Button, Field, Select } from '../ui';
 
 const apps = { telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp' };
 type Channel = keyof typeof apps;
-type Link = { id: string; channel: Channel; external_id: string };
+type Link = { id: string; channel: Channel; external_id: string; effective_language?: string | null };
 type Readiness = Partial<Record<Channel,'ready'|'waiting'|'not_ready'|'limited'|'paused'>>;
 type LinkSnapshot = {links: Link[]; readiness: Readiness};
 type Code = { code: string; expires_at: number; expected_link_id?: string; start_url?: string };
@@ -291,7 +292,7 @@ export default function MyChatPanel({ named, telegramOnly = false, capabilities,
                                     className="flex flex-wrap items-center gap-3 py-2"
                                 >
                                     <span>
-                                        {apps[link.channel]} · {link.external_id}
+                                        {apps[link.channel]} · {link.external_id}{link.effective_language ? ' · replies in ' + languageName(link.effective_language) : ''}
                                     </span>
                                     {removing === link.id ? (
                                         <>

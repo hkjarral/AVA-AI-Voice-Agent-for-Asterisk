@@ -1,5 +1,6 @@
 import axios from 'axios';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { languageName } from '../../../utils/languages';
 import { Button, Toggle } from '../../ui';
 import HelpTooltip from '../../ui/HelpTooltip';
 import { formatDateHuman } from '../../../utils/formatDate';
@@ -19,9 +20,15 @@ async function applyAlerts(on: boolean) {
         registration_reads: data.registration_reads, selected_extensions: data.selected_extensions, thresholds: data.thresholds, expected: data.version});
 }
 
-export default function StepDone({channel, botName, bizName, summary, onFinish}: {
-    channel: Channel; botName: string; bizName: string; summary: Summary | null; onFinish: () => void;
+export default function StepDone({channel, botName, bizName, language, summary, onFinish}: {
+    channel: Channel; botName: string; bizName: string; language: string; summary: Summary | null; onFinish: () => void;
 }) {
+    const [businessDefault, setBusinessDefault] = useState('');
+    useEffect(() => {
+        if (language) return;
+        axios.get<{profile?: {language?: string}}>('/api/chat/business-profile')
+            .then(({data}) => setBusinessDefault(languageName(data?.profile?.language))).catch(() => undefined);
+    }, [language]);
     const [cards, setCards] = useState(true);
     const [alerts, setAlerts] = useState(true);
     const [busy, setBusy] = useState(false);
@@ -50,6 +57,7 @@ export default function StepDone({channel, botName, bizName, summary, onFinish}:
             </div>
         </div>
         <p className="mt-3 text-xs text-muted-foreground">Assistant {name}{bizName.trim() ? ` · business ${bizName.trim()}` : ''} · change under Profile.</p>
+        <p className="text-xs text-muted-foreground">Language: {language ? languageName(language) : `Auto · business default ${businessDefault || 'English'}`}</p>
         {license?.state === 'trial' && <p className="text-xs text-muted-foreground">Trial running{ends ? ` · ends ${ends}` : ''} · no card needed now.</p>}
         {error && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void finish()}>Try again</Button>}>{error}</Line>}
         <Foot status="Teammates, groups and alerts are on the next screen.">

@@ -123,7 +123,7 @@ it('restores step and choices after a reload and ignores anything else in storag
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe', app_token: 'xapp-leak'}));
     page();
     expect(await screen.findByRole('heading', {name: 'Add AVA to your Slack workspace'})).toBeVisible();
-    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({step: 3, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe'}));
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({step: 3, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe', language: ''}));
 });
 
 it('connects Slack with two tokens and opens the app from the derived IDs', async () => {
@@ -405,12 +405,13 @@ it.each([
 
 it('falls back to step 2 when a stored Done no longer has an installed channel, keeping the stored choices', async () => {
     base();
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe'}));
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe', language: 'de'}));
     page();
     expect(await screen.findByRole('heading', {name: 'Where should AVA reach you?'})).toBeVisible();
     expect(screen.queryByRole('heading', {name: 'Max is live'})).toBeNull();
     expect(screen.getByRole('button', {name: /Slack/})).toHaveAttribute('aria-pressed', 'true');
-    expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({step: 2, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe'});
+    // Storage is written in an effect after the render that shows step 2.
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({step: 2, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe', language: 'de'}));
 });
 
 it('falls back to linking when a stored Done has no link for this account on that channel', async () => {
@@ -468,4 +469,46 @@ it('shows the Slack code path without a QR code', async () => {
     expect(await screen.findByText('In Slack, open AVA’s Messages tab and send this code:')).toBeVisible();
     expect(screen.getByText('AVA-4K7Q')).toBeVisible();
     expect(screen.queryByRole('img', {name: /QR code/})).toBeNull();
+});
+
+it('offers Auto as the reply language and saves a chosen language once the link appears', async () => {
+    const api = base({'PUT /api/chat/me/language': {effective_language: 'pt'}});
+    bot = installed('telegram');
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel: 'telegram'}));
+    page();
+    const select = await screen.findByLabelText('Reply language');
+    expect(select).toHaveValue('');
+    expect(screen.getByRole('option', {name: 'Auto · follows your chat app'})).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Help for Reply language'})).toBeVisible();
+    fireEvent.change(select, {target: {value: 'pt'}});
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!).language).toBe('pt'));
+    expect(api.sent('PUT', '/api/chat/me/language')).toHaveLength(0);
+    links = [{id: 'link-1', channel: 'telegram'}];
+    await tick(2100);
+    await waitFor(() => expect(api.sent('PUT', '/api/chat/me/language')).toEqual([{channel: 'telegram', language: 'pt'}]));
+});
+
+it('saves nothing for Auto after linking', async () => {
+    const api = base();
+    bot = installed('telegram');
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel: 'telegram'}));
+    page();
+    await screen.findByLabelText('Reply language');
+    links = [{id: 'link-1', channel: 'telegram'}];
+    await tick(2100);
+    await screen.findByText('Linked · AVA sent you a first message.');
+    expect(api.sent('PUT', '/api/chat/me/language')).toHaveLength(0);
+});
+
+it.each([
+    [{language: 'pt'}, null, 'Language: Português'],
+    [{}, 'es', 'Language: Auto · business default Español'],
+    [{}, '', 'Language: Auto · business default English'],
+])('states the reply language on Done %#', async (stored, businessDefault, line) => {
+    base({'GET /api/chat/business-profile': {...profile, profile: {...profile.profile, language: businessDefault ?? ''}}, 'GET /api/ava-bot/summary': summary('online')});
+    bot = installed('telegram');
+    links = [{id: 'link-1', channel: 'telegram'}];
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'telegram', botName: 'Max', ...stored}));
+    page();
+    expect(await screen.findByText(line)).toBeVisible();
 });

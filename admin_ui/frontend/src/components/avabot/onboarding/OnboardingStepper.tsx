@@ -116,8 +116,8 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props 
         {step === 3 && channel === 'slack' && <StepCreateSlack status={status} refresh={refresh} onBack={back} onNext={next} onRetryInstall={() => void install()}>{preparing}</StepCreateSlack>}
         {step === 3 && channel === 'whatsapp' && <StepCreateWhatsApp status={status} refresh={refresh} wamode={state.wamode} onMode={wamode => update({wamode})}
             botName={state.botName} onBack={back} onNext={next} onOpenChannels={openChannels}>{preparing}</StepCreateWhatsApp>}
-        {step === 4 && <StepLink channel={channel} wamode={state.wamode} status={status} named={named} botName={state.botName} bizName={state.bizName}
+        {step === 4 && <StepLink channel={channel} wamode={state.wamode} status={status} named={named} botName={state.botName} bizName={state.bizName} language={state.language}
             onNames={update} onBack={back} onNext={next}/>}
-        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} summary={summary} onFinish={finish}/>}
+        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} language={state.language} summary={summary} onFinish={finish}/>}
     </section>;
 }

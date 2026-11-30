@@ -1,11 +1,12 @@
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Button, Field, TextInput } from '../../ui';
+import { Button, Field, Select, TextInput } from '../../ui';
+import { LANGUAGES } from '../../../utils/languages';
 import { focusRing } from '../../ui/fieldControl';
 import type { BotStatus } from '../BotSetup';
 import { copyTextToClipboard } from '../../../utils/clipboard';
-import { httpStatus, issueCode, listLinks, welcomePreview, type Channel, type LinkCode } from '../../../api/avaBotOnboarding';
+import { httpStatus, issueCode, listLinks, setReplyLanguage, welcomePreview, type Channel, type LinkCode } from '../../../api/avaBotOnboarding';
 import type { WhatsAppMode } from './useOnboardingState';
 import { externalLink, Foot, Line, StepTitle } from './parts';
 import QrCode from './QrCode';
@@ -29,9 +30,9 @@ function openUrl(channel: Channel, code: LinkCode, status: BotStatus | null) {
     return digits ? `https://wa.me/${digits}?text=${encodeURIComponent(code.code)}` : null;
 }
 
-export default function StepLink({channel, wamode, status, named, botName, bizName, onNames, onBack, onNext}: {
-    channel: Channel; wamode: WhatsAppMode; status: BotStatus | null; named: boolean; botName: string; bizName: string;
-    onNames: (names: {botName?: string; bizName?: string}) => void; onBack: () => void; onNext: () => void;
+export default function StepLink({channel, wamode, status, named, botName, bizName, language, onNames, onBack, onNext}: {
+    channel: Channel; wamode: WhatsAppMode; status: BotStatus | null; named: boolean; botName: string; bizName: string; language: string;
+    onNames: (names: {botName?: string; bizName?: string; language?: string}) => void; onBack: () => void; onNext: () => void;
 }) {
     const [code, setCode] = useState<LinkCode | null>(null);
     const [copied, setCopied] = useState('');
@@ -41,6 +42,7 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
     const [expired, setExpired] = useState(false);
     const [linked, setLinked] = useState(false);
     const [preview, setPreview] = useState<string | null>(null);
+    const [languageError, setLanguageError] = useState('');
     const baseline = useRef<Set<string>>(new Set());
     const profile = useRef<Profile | null>(null);
     const saving = useRef<Promise<boolean>>(Promise.resolve(true));
@@ -130,6 +132,18 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
         welcomePreview().then(setPreview).catch(() => setPreview(null));
     }, [linked]);
 
+    // The link exists now, so a chosen language can be stored on it (Auto needs nothing).
+    async function saveLanguage() {
+        if (!language) return;
+        setLanguageError('');
+        try { await setReplyLanguage(channel, language); }
+        catch { setLanguageError('AVA could not save the reply language.'); }
+    }
+    useEffect(() => {
+        if (linked) void saveLanguage();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [linked]);
+
     const url = code ? openUrl(channel, code, status) : null;
     const label = channel === 'telegram' ? 'Open in Telegram' : channel === 'slack' ? 'Open AVA in Slack' : own ? 'Open your own chat' : 'Open chat';
     const digits = (status?.channels?.whatsapp.sending_number ?? '').replace(/\D/g, '');
@@ -151,6 +165,11 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
                     <TextInput maxLength={60} value={botName} onChange={e => onNames({botName: e.target.value})} onBlur={() => void saveNames()} className="w-48"/></Field>
                 <Field className="min-w-[14rem] flex-1 space-y-2" label="Your business" help="Used in AVA’s greeting, such as the name callers know you by.">
                     <TextInput maxLength={100} value={bizName} onChange={e => onNames({bizName: e.target.value})} onBlur={() => void saveNames()}/></Field>
+                <Field label="Reply language" help="Auto answers in the language your chat app uses. Pick one to always get replies in it.">
+                    <Select value={language} onChange={e => onNames({language: e.target.value})}>
+                        <option value="">Auto · follows your chat app</option>
+                        {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+                    </Select></Field>
             </div>
             {nameError && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void saveNames()}>Try again</Button>}>{nameError}</Line>}
             {busy && !code && <Line tone="wait">Preparing your link…</Line>}
@@ -178,6 +197,7 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
         </>}
         {linked && <>
             <Line tone="ok">Linked · AVA sent you a first message.</Line>
+            {languageError && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void saveLanguage()}>Try again</Button>}>{languageError}</Line>}
             <div className="mt-3 max-w-md rounded-xl border bg-surface-1 p-4 text-sm">
                 <p className="text-xs font-semibold">{bubbleName}{bizName.trim() ? ' · ' + bizName.trim() : ''}</p>
                 <p className="mt-1 whitespace-pre-line">{own && <b className="text-brand-text">{bubbleName}: </b>}{preview ?? fallback}</p>

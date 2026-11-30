@@ -127,6 +127,9 @@ export const pauseGroups = async (paused: boolean) =>
 
 export const setFeed = async (channel: Channel, level: FeedLevel) =>
     (await axios.put<{level: FeedLevel}>('/api/chat/me/feed', {channel, level})).data;
+/** Set the reply language for the caller's own link on `channel`; null returns to Auto. */
+export const setReplyLanguage = async (channel: Channel, language: string | null) =>
+    (await axios.put('/api/chat/me/language', {channel, language})).data;
 export async function welcomePreview(): Promise<string | null> {
     const {data} = await axios.get<{text?: string}>('/api/chat/me/welcome-preview');
     return typeof data?.text === 'string' && data.text.trim() ? data.text : null;
