@@ -1,11 +1,12 @@
 """Agents store — source of truth for agent (context) configuration.
 Write path lives here (admin_ui). The engine reads this DB via src/core/agent_store.py.
 Spec: archived/AVAOperatorVersion.md §3 + 2026-05-23-v1-implementation-spec.md §5."""
-import json, os, re, sqlite3, uuid
+import json, os, re, sqlite3, stat, uuid
 from datetime import datetime, timezone
 
 DB_DEFAULT = "/app/data/operator/agents.db"
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
+_PRIVATE_MODE = stat.S_IRUSR | stat.S_IWUSR
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
@@ -54,6 +55,33 @@ def slugify(name: str) -> str:
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+def _drop_extra_mode_bits(path: str) -> None:
+    """Keep only owner read and write on ``path`` when it is an existing regular file.
+
+    Every other bit is removed, including owner execute, setuid, setgid and sticky.
+    Bits are only removed, never added, so a file that is already stricter stays as it is.
+    A path that is missing, is a symlink or is otherwise not a regular file, and a refused
+    chmod, leave the mode unchanged.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+        if stat.S_ISREG(mode):
+            os.chmod(path, stat.S_IMODE(mode) & _PRIVATE_MODE)
+    except OSError:
+        pass
+
+def _make_private(path: str) -> None:
+    """Set ``path`` to 0600 when it is an existing regular file.
+
+    A path that is missing, is a symlink or is otherwise not a regular file, and a refused
+    chmod, leave the mode unchanged.
+    """
+    try:
+        if stat.S_ISREG(os.lstat(path).st_mode):
+            os.chmod(path, _PRIVATE_MODE)
+    except OSError:
+        pass
+
 class AgentsStore:
     COLUMNS = ["id","slug","display_name","extension","role_label","provider","voice",
                "greeting","prompt","tools_json","tool_configs_json","hangup_policy_json","mcp_json","audio_profile","extra_json",
@@ -62,12 +90,24 @@ class AgentsStore:
                "email_recipient","email_from","email_enabled","avatar_preset","avatar_image"]
 
     def __init__(self, db_path: str = None):
+        """Open or create the store, apply the schema, and set its files to 0600 where chmod is permitted."""
         # Honor AGENTS_DB_PATH so a relocated DB is written/read consistently with
         # the engine reader; falls back to the historical default when unset.
         db_path = db_path or os.getenv("AGENTS_DB_PATH", DB_DEFAULT)
         parent = os.path.dirname(db_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
+        # SQLite places the -wal and -shm files next to the resolved file, so work on
+        # that path. The in-memory and empty names have no file at a path the store can
+        # chmod (the empty name opens a temporary database that SQLite manages itself),
+        # and the empty name must not resolve to the working directory.
+        name = os.fsdecode(db_path)
+        real_path = None if name in ("", ":memory:") else os.path.realpath(name)
+        if real_path:
+            # SQLite gives the sidecars it creates the main file's mode, so keep only
+            # owner read and write on an existing file before it connects. A file that
+            # does not exist yet cannot be tightened first.
+            _drop_extra_mode_bits(real_path)
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
@@ -75,8 +115,11 @@ class AgentsStore:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA)
         self._ensure_schema_sync()
-        try: os.chmod(db_path, 0o600)
-        except OSError: pass
+        if real_path:
+            # Set 0600 on the main file and on each sidecar that exists, including
+            # sidecars that SQLite created during open or an earlier version left behind.
+            for path in (real_path, real_path + "-wal", real_path + "-shm"):
+                _make_private(path)
 
     def _ensure_schema_sync(self):
         """Apply additive migrations for existing installs and verify them.
