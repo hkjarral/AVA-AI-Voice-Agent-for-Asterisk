@@ -1651,6 +1651,39 @@ class GrokProvider(AIProviderInterface):
             )
             return False
 
+    async def should_preserve_transfer_playback(self, session=None) -> bool:
+        """Keep completed blind-transfer speech until its pending action retires.
+
+        Provider generation can finish seconds before caller-facing playback.
+        This protects that buffered tail only; an in-progress response retains
+        xAI's normal server-VAD interruption semantics. Read the current session
+        rather than latching a flag so cancellation and failure recovery release
+        protection immediately, including when an action is replaced.
+        """
+        if self._current_response_id or not self._call_id:
+            return False
+        if session is None:
+            if self._session_store is None:
+                return False
+            try:
+                session = await self._session_store.get_by_call_id(self._call_id)
+            except Exception:
+                logger.debug("Failed reading Grok transfer playback owner", call_id=self._call_id, exc_info=True)
+                return False
+        action = getattr(session, "pending_deferred_transfer", None)
+        return bool(
+            not self._current_response_id
+            and session is not None
+            and session.call_id == self._call_id
+            and not session.cleanup_in_progress
+            and not session.cleanup_completed
+            and isinstance(action, dict)
+            and action.get("id")
+            and action.get("kind") == "transfer"
+            and action.get("source_tool") == "blind_transfer"
+            and not action.get("_preparing")
+        )
+
     async def handle_local_barge_in(self) -> int:
         """Flush provider-side egress after AVA's local VAD interrupts playback."""
         dropped = 0
@@ -2412,8 +2445,13 @@ class GrokProvider(AIProviderInterface):
                 # speakerphone — caller couldn't get a word in. The full flush is the right
                 # interaction model for telephony.
                 if event_type == "input_audio_buffer.speech_started":
+                    if await self.should_preserve_transfer_playback():
+                        logger.info(
+                            "Preserving buffered Grok transfer handoff during caller speech",
+                            call_id=self._call_id,
+                        )
                     # Never interrupt the greeting turn via platform flush.
-                    if self._greeting_response_id and not self._greeting_completed:
+                    elif self._greeting_response_id and not self._greeting_completed:
                         logger.info(
                             "🛡️  Barge-in blocked - protecting greeting response",
                             call_id=self._call_id,

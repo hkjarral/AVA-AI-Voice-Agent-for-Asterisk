@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Grok caller speech preserves a completed response's buffered blind-transfer handoff until playback drains; cancellation and transfer failure still release the pending action and restore normal interruption (#909).
 - Deferred blind transfers fail closed when initial or final admission is rejected, including ownership changes during predial preparation (#908).
 - Google Live sends raw MCP tool schemas through `parametersJsonSchema`, preserving `$schema`, nested `additionalProperties`, and the original execution schema while allowing session setup to succeed (#906).
 
