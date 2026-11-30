@@ -30,6 +30,15 @@ NO_ACCESS = "This chat has no access. Link your account in AVA or ask your admin
 LINK = re.compile(r"avl_[a-zA-Z0-9_-]{22}")
 CALL_CONTROLS={"call_edit","call_cancel","call_refresh","call_page_next","call_page_retry"}
 HANDLE = re.compile(r"cc_[a-z]{24}")
+LANGUAGE = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8})*")
+
+
+def _language(value):
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    head, dash, rest = value.partition("-")
+    value = head.lower() + dash + rest
+    return value if LANGUAGE.fullmatch(value) else None
 
 
 def _channel(token, on_connected):
@@ -405,6 +414,12 @@ class ChannelSession:
         }
         if event.group is not None:
             sender["group_id"] = event.group
+        if self.runtime.language_supported:
+            # Telegram carries the language on the event; Slack looks up the user locale.
+            language = event.language
+            if language is None and hasattr(channel, "language"):
+                language = await channel.language(event.user)
+            sender["language"] = _language(language)
         cache_key = (event.user, event.conversation)
         card_key = (*cache_key, event.thread_ts)
         recent = self.next_cards.pop(card_key, None)
@@ -635,6 +650,7 @@ class Runtime:
         self.core = core
         self.boot_id=secrets.token_hex(16)
         self.boot_supported=False
+        self.language_supported = False
         self.operator_buttons_supported=False
         self.operator_buttons_version=1
         self.make_channel, self.make_slack, self.make_evolution = (
@@ -686,6 +702,7 @@ class Runtime:
                 await self.close()
                 return
             self.boot_supported=(isinstance(data.get("features"),list) and "call_boot_id" in data["features"])
+            self.language_supported = isinstance(data.get("features"), list) and "chat_language" in data["features"]
             features=data.get("features") if isinstance(data.get("features"),list) else []
             self.operator_buttons_version=2 if "operator_alert_buttons_v2" in features else 1
             self.operator_buttons_supported = any(f in features for f in ("operator_alert_buttons_v1","operator_alert_buttons_v2"))

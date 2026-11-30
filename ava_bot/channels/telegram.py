@@ -160,6 +160,7 @@ class TelegramPeer:
                 group,
                 button.action,
                 reply_to=ref.id if button.action in {"apply", "undo", "confirm", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"} else None,
+                language=sender.get("language_code"),
             )
             # Telegram dates the original card. The authenticated callback has no
             # timestamp of its own; a valid binding was created in this activation.
@@ -170,7 +171,8 @@ class TelegramPeer:
                 return None
             reply = message.get("reply_to_message")
             reply_id = reply.get("message_id") if isinstance(reply, dict) else None
-            event = Message(user, room, group, text, str(reply_id) if type(reply_id) is int else None)
+            event = Message(user, room, group, text, str(reply_id) if type(reply_id) is int else None,
+                            language=sender.get("language_code"))
         return occurred, sender["is_bot"], event
 
     async def receive(self):

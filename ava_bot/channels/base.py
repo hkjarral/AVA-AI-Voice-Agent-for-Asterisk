@@ -23,6 +23,7 @@ class Message:
     reply_to: str | None = None
     thread_ts: str | None = None
     occurred_at: int | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class ButtonPress:
     action: str | None = None
     reply_to: str | None = None
     thread_ts: str | None = None
+    language: str | None = None
 
 
 Event = Message | ButtonPress
