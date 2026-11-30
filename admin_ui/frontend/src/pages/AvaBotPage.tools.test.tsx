@@ -41,10 +41,11 @@ const connected = freshStatus({installation_epoch: 1, enabled: true, channel_sta
     telegram_name_sync: 'failed', telegram_name_sync_error: 'setMyName: 400 Bad Request: name is too long',
     channels: {slack: {...nativeStatus, enabled: true, channel_state: 'connecting'}, whatsapp: nativeStatus}});
 
-function page(path: string, capabilities: string[] = ['config.read', 'config.approve']) {
+const linkedChat = {id: 'e'.repeat(32), channel: 'telegram'};
+function page(path: string, capabilities: string[] = ['config.read', 'config.approve'], links: unknown[] = [linkedChat]) {
     const api = routes({'GET /api/chat/bot': connected, 'GET /api/chat/approval-settings': {enabled: true, version: 4}, 'GET /api/chat/actions': actions,
         'GET /api/chat/alert-settings': alerts, 'GET /api/chat/phone-lines': trunks, 'GET /api/chat/calling': calling, 'GET /api/chat/calling/attempts': {attempts: []},
-        ['GET /api/chat/calling/drafts/' + draftId]: draft, 'GET /api/chat/groups': [], 'GET /api/chat/me/links': [{id: 'e'.repeat(32), channel: 'telegram'}],
+        ['GET /api/chat/calling/drafts/' + draftId]: draft, 'GET /api/chat/groups': [], 'GET /api/chat/me/links': links,
         'PUT /api/chat/me/feed': {level: 'missed_failed', digest_at: '18:00'},
         'GET /api/frogman/settings': {version: 1, enabled: true, origin: 'https://pbx.example.invalid', token_set: true, trusted_ca_set: false},
         'GET /api/chat/actions/backups': {default: null, overrides: {}, version: 1, engines: ['backup'], agents: ['desk'], switch_revisions: []}});
@@ -114,13 +115,15 @@ it('lists Your call cards, each alert kind and the Trunks table under Tools → 
     const order = Array.from(document.querySelectorAll('[data-tool-row], [role="switch"]')).map(node => node.getAttribute('data-tool-row') ?? node.getAttribute('aria-label'));
     expect(order.slice(0, 4)).toEqual(['Your call cards', 'Trunk down', 'Calls failing', 'Daily checks passed']);
     expect(screen.getByLabelText('Daily check time')).toHaveValue('09:00');
-    fireEvent.change(await screen.findByLabelText('Call cards in Telegram'), {target: {value: 'missed_failed'}});
+    const level = await screen.findByLabelText('Call cards in Telegram');
+    expect(level).toHaveValue('');
+    expect(within(level).getByRole('option', {name: 'Keep the current level'})).toBeInTheDocument();
+    fireEvent.change(level, {target: {value: 'missed_failed'}});
     await waitFor(() => expect(api.sent('PUT', '/api/chat/me/feed')).toEqual([{channel: 'telegram', level: 'missed_failed'}]));
-    expect(await screen.findByText('Digest at 18:00')).toBeVisible();
+    expect(await screen.findByText('Digest 18:00')).toBeVisible();
     const table = await screen.findByRole('table');
-    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Trunk', 'Name', 'State', 'Alerts']);
+    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Trunk', 'Name', 'State']);
     expect(within(table).getByText('trunk-main')).toBeVisible();
-    expect(within(table).getByText('Trunk down on')).toBeVisible();
     expect(screen.getByRole('switch', {name: 'Check outgoing trunks'})).toBeChecked();
     expect(screen.getByRole('heading', {name: 'Trunks'})).toBeVisible();
     expect(document.body).not.toHaveTextContent(/phone line/i);
@@ -174,4 +177,14 @@ it('keeps every control from the old Overview, Alerts, Operations and Calling ta
     expect(screen.getByRole('button', {name: 'Save license key'})).toBeVisible();
     expect(screen.getByRole('link', {name: 'Enter a license key'})).toBeVisible();
     expect(screen.getByRole('button', {name: 'Change under Tools →'})).toBeVisible();
+});
+
+it('preselects the saved call-card level and shows quiet hours and digest time read-only when links report them', async () => {
+    page('/ava-bot#alerts', ['config.read'], [{...linkedChat, feed: {level: 'digest_only', quiet_start: '22:00', quiet_end: '06:00', digest_at: '18:00'}}]);
+    const level = await screen.findByLabelText('Call cards in Telegram');
+    await waitFor(() => expect(level).toHaveValue('digest_only'));
+    expect(within(level).queryByRole('option', {name: 'Keep the current level'})).toBeNull();
+    expect(screen.getByText('Quiet 22:00–06:00 · Digest 18:00')).toBeVisible();
+    expect(screen.queryByRole('textbox', {name: /quiet|digest/i})).toBeNull();
+    expect(screen.getByText('To change quiet hours or digest time, send /feed in your chat.')).toBeVisible();
 });
