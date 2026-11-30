@@ -48,7 +48,7 @@ def detect(events):
             order.append(payload)
         elif event["kind"] in ("tool_result", "tool_result_ref"):
             call = calls.get(payload.get("tool_call_id"))
-            if call is not None:
+            if call is not None and not payload.get("not_run"):
                 outcomes.append((call, payload))
 
     # A/B alternation for at least three cycles.
