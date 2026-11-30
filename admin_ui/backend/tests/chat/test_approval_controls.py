@@ -1,6 +1,6 @@
 import pytest
 from services.principal import Principal
-from .test_apply import draft, people, signed
+from .test_apply import draft, people, proposal_model, signed  # noqa: F401
 from .test_approval_settings import site
 
 

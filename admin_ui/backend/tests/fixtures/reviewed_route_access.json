@@ -197,5 +197,16 @@
   ],
   "token(mcp)": [
     "POST /api/v1/mcp"
+  ],
+  "service(agent)": [
+    "POST /internal/agent/ack",
+    "POST /internal/agent/action",
+    "POST /internal/agent/bootstrap",
+    "POST /internal/agent/complete",
+    "POST /internal/agent/context",
+    "POST /internal/agent/health",
+    "POST /internal/agent/investigation",
+    "POST /internal/agent/reply",
+    "POST /internal/agent/tool"
   ]
 }

@@ -33,10 +33,19 @@ async def _fixture_complete(body):
     return {"provider": "fixture", "model": "local", "model_binding": "f" * 64, "message": message}
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
 def _proposal_model():
     # Phrase commands are gone: the card for a named proposal comes through Ask AVA.
     from assistant import runtime
+    saved = runtime.settings, runtime._complete
     runtime.settings, runtime._complete = _fixture_settings, _fixture_complete
+    try:
+        yield
+    finally:
+        runtime.settings, runtime._complete = saved
 
 
 @pytest.fixture(autouse=True)
@@ -204,13 +213,13 @@ def acknowledge(signed, identity, notice):
 
 
 def review(signed, identity, bound):
-    _proposal_model()
     ask = {**identity, "text": "show proposal " + bound["id"], "want_receipt": True}
-    reply = signed("/internal/chat/message", ask).json()
-    if reply["kind"] == "text" and "stored" in reply["text"]:
-        assert "card" not in reply
-        acknowledge(signed, identity, reply)
+    with _proposal_model():
         reply = signed("/internal/chat/message", ask).json()
+        if reply["kind"] == "text" and "stored" in reply["text"]:
+            assert "card" not in reply
+            acknowledge(signed, identity, reply)
+            reply = signed("/internal/chat/message", ask).json()
     return reply
 
 

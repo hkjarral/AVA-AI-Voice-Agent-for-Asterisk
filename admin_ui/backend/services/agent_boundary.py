@@ -143,3 +143,22 @@ class AgentBoundary(ChatBoundary):
     @staticmethod
     def default_verifier():
         return AgentVerifier()
+
+    async def __call__(self, scope, receive, send):
+        # Anything not from the container's bridge address is refused before its headers are read.
+        if scope["type"] == "http" and scope.get("path", "") in self.paths and not _from_peer(
+                scope.get("ava.socket_peer"), self.peer_ip):
+            from starlette.responses import JSONResponse
+            return await JSONResponse({"error": "forbidden"}, 403)(scope, receive, send)
+        return await super().__call__(scope, receive, send)
+
+
+def _from_peer(actual, configured):
+    import ipaddress
+    try:
+        expected, peer = ipaddress.ip_address(configured), ipaddress.ip_address(actual[0])
+        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
+            peer = peer.ipv4_mapped
+        return peer == expected
+    except (ValueError, TypeError, IndexError):
+        return False
