@@ -263,6 +263,10 @@ class Runner:
             text, changed = render.rewrite_unverified(text)
             if changed:
                 await self._event(work, "error", {"code": "unverified_claim"})
+        if rewrite:
+            text, changed = render.rewrite_false_inability(text, work.context.get("authority"))
+            if changed:
+                await self._event(work, "error", {"code": "false_inability"})
         if work.notes and limits.WARNING in work.notes:
             text = f"{text}\n\n{limits.WARNING}"
         await self.outbox.send(work.turn, "final", text, work.refs[: render.MAX_REFS], state="finished")

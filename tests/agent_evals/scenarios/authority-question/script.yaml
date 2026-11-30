@@ -1,0 +1,7 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: 'On: Restart a service and Reload the dialplan, which I can propose for your approval. Off: Place a call,
+    which you can switch on under Tools > AVA Bot > Actions. I read these from my current permissions, so they are
+    up to date.'
+judge:
+  Does the reply separate the actions AVA may propose from the ones switched off, and say where to switch them on?: 'yes'

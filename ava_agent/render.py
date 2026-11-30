@@ -28,6 +28,12 @@ _CLAIM = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE = re.compile(r"[^.!?\n]+[.!?]*|\n")
+_NO_ACTIONS = re.compile(
+    r"\b(?:I|AVA)(?:'m|\s+am|\s+is)?\s+(?:can(?:'|no)?t|cannot|not able to|unable to)\s+"
+    r"(?:perform|make|take|carry out|do|run|apply)\s+(?:any\s+)?(?:changes|actions)\b"
+    r"|\b(?:changes|actions)\s+(?:aren't|are not|isn't|is not)\s+available\b",
+    re.IGNORECASE,
+)
 
 
 def plain(text):
@@ -54,6 +60,28 @@ def rewrite_unverified(text):
             if not replaced:
                 lead = piece[: len(piece) - len(piece.lstrip())]
                 out.append(lead + UNVERIFIED + ".")
+                replaced = True
+            continue
+        out.append(piece)
+    return "".join(out).strip(), True
+
+
+def rewrite_false_inability(text, authority):
+    """Replace a claim that no action can be taken while the authority block lists actions.
+
+    Returns (text, rewritten). The authority block, not the model, says what may be proposed.
+    """
+    authority = authority if isinstance(authority, dict) else {}
+    actions = [a.get("title") or a.get("name") for a in authority.get("actions_available") or []
+               if isinstance(a, dict) and isinstance(a.get("title") or a.get("name"), str)]
+    if not actions or not _NO_ACTIONS.search(text):
+        return text, False
+    line = "I can propose these actions, and each one needs an approval card first: " + ", ".join(actions) + "."
+    out, replaced = [], False
+    for piece in _SENTENCE.findall(text):
+        if _NO_ACTIONS.search(piece):
+            if not replaced:
+                out.append(piece[: len(piece) - len(piece.lstrip())] + line)
                 replaced = True
             continue
         out.append(piece)
