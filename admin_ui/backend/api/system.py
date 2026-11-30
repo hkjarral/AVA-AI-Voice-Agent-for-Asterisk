@@ -585,7 +585,7 @@ def _compose_inspection_advice(
     binding = binding if isinstance(binding, dict) else {}
     builder = _host_command_builder()
     selected = service or binding.get("service")
-    if selected not in (None, "ai_engine", "admin_ui", "local_ai_server", "ava_bot"):
+    if selected not in (None, "ai_engine", "admin_ui", "local_ai_server", "ava_bot", "ava_agent"):
         selected = None
     project = project or binding.get("project")
     if not isinstance(project, str) or not re.fullmatch(

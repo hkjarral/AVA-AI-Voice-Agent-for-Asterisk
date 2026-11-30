@@ -16,6 +16,8 @@ ROLLBACK_FROM_JOB="${AAVA_UPDATE_ROLLBACK_FROM_JOB:-}"
 FORCE_ACTIVE_CALLS="${AAVA_UPDATE_FORCE_ACTIVE_CALLS:-false}" # true|false
 UPDATE_CLI_HOST="${AAVA_UPDATE_UPDATE_CLI_HOST:-true}" # true|false
 CLI_INSTALL_PATH="${AAVA_UPDATE_CLI_INSTALL_PATH:-}" # optional absolute host path
+# D128: rollback and recovery never install or rebuild ava_bot or ava_agent.
+OPTIONAL_SERVICES_RULE="Optional services are not installed or rebuilt by an upgrade; rebuild them from the AVA Bot page."
 BUILD_CLI_FROM_SOURCE="${AAVA_UPDATE_BUILD_CLI_FROM_SOURCE:-false}" # true|false
 KEEP_JOB_LOGS="${AAVA_UPDATE_KEEP_JOB_LOGS:-10}" # keep last N job logs
 COMPOSE_BUILD_HELPER="${AAVA_COMPOSE_BUILD_HELPER:-/usr/local/bin/aava-compose-build}"
@@ -1013,7 +1015,7 @@ run_rollback() {
     fi
     if [ "${include_ui_effective}" != "true" ]; then
       mapfile -t recovery_running_svcs < <(printf '%s\n' "${recovery_running_svcs[@]}" \
-        | awk 'NF && $0 != "ava_bot" && $0 != "admin_ui" && !seen[$0]++')
+        | awk 'NF && $0 != "ava_bot" && $0 != "ava_agent" && $0 != "admin_ui" && !seen[$0]++')
     else
       mapfile -t recovery_running_svcs < <(printf '%s\n' "${recovery_running_svcs[@]}" \
         | awk 'NF && !seen[$0]++')
@@ -1118,11 +1120,12 @@ run_rollback() {
         done
       done
       if [ "${include_ui_effective}" != "true" ]; then
-        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && $0 != "admin_ui" && !seen[$0]++')
+        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && $0 != "ava_agent" && $0 != "admin_ui" && !seen[$0]++')
       else
-        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && !seen[$0]++')
+        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && $0 != "ava_agent" && !seen[$0]++')
       fi
       echo "==> Compose changed; will reconcile after image builds: ${targets[*]:-none}" >&2
+      echo "==> ${OPTIONAL_SERVICES_RULE}" >&2
     fi
 
     # Preserve pre-update runtime state: running services may be recreated, while any

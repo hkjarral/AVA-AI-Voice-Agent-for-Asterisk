@@ -26,6 +26,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// optionalServicesRule is printed after an update and shown by the Web impact text.
+const optionalServicesRule = "Optional services are not installed or rebuilt by an upgrade; rebuild them from the AVA Bot page."
+
 type rebuildMode string
 
 const (
@@ -510,15 +513,8 @@ func runUpdate() (retErr error) {
 		return err
 	}
 
-	// The optional image can be unavailable while every mandatory service is healthy.
-	if retry == nil && !strings.EqualFold(strings.TrimSpace(updateRebuild), string(rebuildNone)) {
-		helper := filepath.Join(ctx.repoRoot, "scripts", "optional-bot.sh")
-		if _, err := os.Stat(helper); err == nil {
-			if _, err := runCmd("bash", helper); err != nil {
-				printUpdateInfo("AVA Bot unavailable. Retry with ./scripts/optional-bot.sh.")
-			}
-		}
-	}
+	// D128: an upgrade never installs or rebuilds the optional AVA Bot and agent services.
+	printUpdateInfo(optionalServicesRule)
 
 	if updateSkipCheck {
 		printUpdateSummary(ctx, "", 0, 0)
@@ -2364,7 +2360,9 @@ func applyDockerActions(ctx *updateContext) error {
 			delete(targets, "admin_ui")
 		}
 
-		delete(targets, "ava_bot") // Reconciled separately after mandatory Docker work.
+		// Optional services are installed and rebuilt only from the AVA Bot page.
+		delete(targets, "ava_bot")
+		delete(targets, "ava_agent")
 
 		// Only run compose-up if we have explicit targets; otherwise, don't implicitly start services.
 		if len(targets) > 0 {

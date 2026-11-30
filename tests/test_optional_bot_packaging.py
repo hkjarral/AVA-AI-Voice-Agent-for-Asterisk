@@ -123,9 +123,8 @@ def test_both_install_paths_and_updater_separate_optional_work():
         )[0]
     )
     updater = (ROOT / "cli/cmd/agent/update.go").read_text()
-    assert updater.index("optional-bot.sh") > updater.index(
-        "if err := clearPendingDockerActions(ctx.repoRoot)"
-    )
+    # D128: an upgrade never installs or rebuilds the optional bot.
+    assert "optional-bot.sh" not in updater
     assert 'delete(targets, "ava_bot")' in updater
     workflow = (ROOT / ".github/workflows/release-images.yml").read_text()
     assert "ava_bot_tags" in workflow and "context: ./ava_bot" in workflow
@@ -211,5 +210,5 @@ def test_optional_release_failure_cannot_skip_mandatory_image_publication():
 
 def test_rollback_excludes_optional_bot_from_core_targets():
     runner = (ROOT / "updater/run.sh").read_text()
-    assert 'NF && $0 != "ava_bot" && !seen' in runner
-    assert 'NF && $0 != "ava_bot" && $0 != "admin_ui"' in runner
+    assert 'NF && $0 != "ava_bot" && $0 != "ava_agent" && !seen' in runner
+    assert 'NF && $0 != "ava_bot" && $0 != "ava_agent" && $0 != "admin_ui"' in runner
