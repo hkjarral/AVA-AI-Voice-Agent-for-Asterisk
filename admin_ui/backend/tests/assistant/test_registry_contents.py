@@ -15,6 +15,7 @@ def test_registry_contains_exactly_the_reviewed_read_and_propose_tools():
         "pbx_curated_read", "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",
         "provider_health", "list_agents", "get_agent", "effective_settings",
         "list_changes", "get_change", "search_knowledge", "propose_agent_create", "propose_agent_update", "propose_setting_change",
+        "discover", "ava_read", "query_calls", "search_logs", "query_metrics",
     }
 
 

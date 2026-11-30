@@ -34,7 +34,11 @@ _BUILTINS = (
     "assistant.tools.calls", "assistant.tools.system", "assistant.tools.agents",
     "assistant.tools.changes", "assistant.tools.propose", "assistant.tools.knowledge",
     "assistant.tools.pbx", "assistant.tools.pbx_catalog", "assistant.tools.frogman_reads",
+    "assistant.tools.catalog", "assistant.tools.primitives",
 )
+# Agent-phase tools. The engine accepts them only from assistant_tools_version 2, so the
+# Ask schema list omits them unless a caller that checked the engine asks for them.
+AGENT_TOOLS = frozenset({"discover", "ava_read", "query_calls", "search_logs", "query_metrics"})
 
 
 PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "propose_setting_change"})
@@ -89,7 +93,7 @@ def tool(name: str, *, capability: str, args: type[BaseModel], returns: type[Bas
     return register
 
 
-def tool_schemas(principal: Principal, *, frogman_available=None) -> list[dict]:
+def tool_schemas(principal: Principal, *, frogman_available=None, agent_tools=False) -> list[dict]:
     load_tools()
     if getattr(principal, "kind", None) == "phone":
         return phone_tool_schemas()
@@ -98,6 +102,8 @@ def tool_schemas(principal: Principal, *, frogman_available=None) -> list[dict]:
         frogman_available = frogman_reads.available_names(principal)
     schemas = []
     for name, spec in sorted(REGISTRY.items()):
+        if name in AGENT_TOOLS and not agent_tools:
+            continue
         permitted = (
             name in frogman_available
             if name in frogman_reads.ASSISTANT_NAMES

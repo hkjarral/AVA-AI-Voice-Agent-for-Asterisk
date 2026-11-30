@@ -210,7 +210,9 @@ def test_combined_registry_and_wire_have_no_retired_preview(site):
     assert (
         len(READ_TOOLS) == 30 and len(ASSISTANT_TOOLS) == 33 and len(_MODEL_TOOLS) == 35
     )
-    assert set(REGISTRY) == set(ASSISTANT_TOOLS)
+    from assistant.registry import AGENT_TOOLS
+    # Agent-phase tools wait for the engine's tools version 2 and are not offered to Ask.
+    assert set(REGISTRY) - AGENT_TOOLS == set(ASSISTANT_TOOLS)
     assert {"search_knowledge", *ASSISTANT_NAMES} <= READ_TOOLS
     assert _MODEL_TOOLS == ASSISTANT_TOOLS | {
         "request_action",
