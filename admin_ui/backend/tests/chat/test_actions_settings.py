@@ -81,6 +81,7 @@ def test_settings_usage_and_corrupt_master_fail_closed(site):
     assert rows["proposal.apply"]["daily_ceiling"] == 5
     assert rows["proposal.undo"]["editable"] is False
     assert rows["fixture.action"]["approve_capability"] == "config.approve"
+    assert rows["proposal.apply"]["family"] == rows["proposal.undo"]["family"] == "proposal"
     with store.transaction() as db:
         db.execute("DELETE FROM chat_action_master")
         assert not settings.master_enabled(db)
@@ -203,3 +204,13 @@ def test_upgrade_preserves_preexisting_disabled_proposal_switch_and_usage(site):
     assert view["master"]["enabled"] is True
     apply = next(row for row in view["actions"] if row["name"] == "proposal.apply")
     assert (apply["enabled"], apply["version"], apply["used_today"]) == (False, 7, 4)
+
+
+def test_every_registered_action_belongs_to_one_page_family():
+    from services.chat_action_settings import _family
+    from services.chat_actions import ACTIONS
+    families = {name: _family(action) for name, action in ACTIONS.items()}
+    assert families["service.restart"] == "service" and families["engine.switch"] == "engine"
+    assert families["agent.set_enabled"] == "agent" and families["call.place"] == "call"
+    assert families["pbx.reload_dialplan"] == "pbx" and families["pbx.channel_hangup"] == "pbx_member"
+    assert set(families.values()) <= {"proposal", "service", "engine", "agent", "call", "pbx", "pbx_member"}
