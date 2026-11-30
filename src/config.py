@@ -1468,10 +1468,28 @@ def _normalize_pipelines(config_data: Dict[str, Any]) -> None:
     config_data.setdefault("active_pipeline", next(iter(normalized.keys())))
 
 
+class OperatorAssistantAgentBudget(BaseModel):
+    """Per-investigation ceilings across turns; per-turn limits stay fixed in Core."""
+    model_config = ConfigDict(extra="forbid")
+    rounds: int = Field(default=40, ge=1, le=1000)
+    tool_calls: int = Field(default=120, ge=1, le=10000)
+    prompt_tokens: int = Field(default=400000, ge=1000, le=100_000_000)
+    model_wall_s: int = Field(default=1800, ge=30, le=86400)
+    cost_cap: Optional[float] = Field(default=None, ge=0)
+
+
+class OperatorAssistantAgentConfig(BaseModel):
+    """The optional assistant container; off until installed and enabled."""
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = Field(default=False, strict=True)
+    budget: OperatorAssistantAgentBudget = Field(default_factory=OperatorAssistantAgentBudget)
+
+
 class OperatorAssistantConfig(BaseModel):
     enabled: bool = Field(default=False, strict=True)
     provider: Optional[str] = Field(default=None, max_length=96)
     model: Optional[str] = Field(default=None, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}$")
+    agent: OperatorAssistantAgentConfig = Field(default_factory=OperatorAssistantAgentConfig)
 
 
 class AppConfig(BaseModel):

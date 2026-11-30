@@ -344,6 +344,12 @@ def _resolve_config_env_vars(config_dict: Dict[str, Any]) -> Dict[str, Any]:
             resolved[key] = value
     return resolved
 
+def _assistant_tools_version():
+    """Lets Core confirm this engine's assistant allowlist before advertising newer tools."""
+    from .core.assistant_model import ASSISTANT_TOOLS_VERSION
+    return ASSISTANT_TOOLS_VERSION
+
+
 # -----------------------------------------------------------------------------
 # Prometheus latency histograms (module scope, registered once)
 # -----------------------------------------------------------------------------
@@ -26407,6 +26413,7 @@ class Engine:
                 },
                 "streaming": {},
                 "streaming_details": [],
+                "assistant_tools_version": _assistant_tools_version(),
             }
             # Refresh after startup so Admin-first and engine-first installations converge.
             payload["knowledge_mount"] = await self._knowledge_observation()
