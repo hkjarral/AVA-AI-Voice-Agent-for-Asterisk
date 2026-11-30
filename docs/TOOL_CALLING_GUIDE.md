@@ -284,6 +284,7 @@ AI: "Transferring you to Sales team ring group now."
 
 **Technical Implementation**:
 - Transfer tools can defer the ARI action until caller-facing playback completes, so the handoff sentence is not cut off
+- Deferred blind transfers report failure if admission is rejected before predial preparation or when preparation finishes; a competing transfer or completion owner is preserved.
 - Dialplan context precedence is `destinations.<key>.dialplan_context`, then the type default (`extension_context`, `queue_context`, `ringgroup_context`), then built-in FreePBX defaults
 - Queue/Ring Group transfers use `continue` (channel leaves Stasis, `transfer_active` flag prevents premature hangup)
 - All transfer types verified in production
@@ -1476,6 +1477,15 @@ phrase can still match ordinary speech, so choose custom markers carefully.
 
 
 ### Optional transfer announcement waiting (#743)
+
+With Grok, caller speech does not flush a completed response's buffered handoff
+while its blind transfer remains pending (#909). This applies with announcement
+waiting enabled or disabled and includes platform VAD/TalkDetect interruptions.
+Audio still drains under the existing bounded transfer deadline. Explicit
+`cancel_transfer`, transfer failure, and call cleanup release this protection;
+normal barge-in resumes when the pending action is cleared. Speech still being
+generated retains xAI server-VAD interruption behavior. This protection does not
+prove that the caller heard the announcement.
 
 Under **Tools → Transfer**, enable **Wait for transfer announcement** and enter
 an announcement. Destinations and Live Agents can inherit that sentence, disable

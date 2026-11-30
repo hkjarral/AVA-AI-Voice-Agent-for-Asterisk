@@ -4,6 +4,7 @@ Google Gemini Live API adapter for tool calling.
 Handles translation between unified tool format and Google's function calling format.
 """
 
+from copy import deepcopy
 from typing import Dict, Any, List
 from src.tools.registry import ToolRegistry
 from src.tools.context import ToolExecutionContext
@@ -68,12 +69,15 @@ class GoogleToolAdapter:
                 
                 # Use input_schema if available (e.g., MCP tools), otherwise build from parameters
                 if isinstance(definition.input_schema, dict) and definition.input_schema:
-                    # MCP tools and others with raw JSON schema
-                    schema = definition.input_schema.copy()
+                    # Raw JSON Schema belongs in parametersJsonSchema. The typed
+                    # parameters field rejects keywords such as $schema and additionalProperties.
+                    schema = deepcopy(definition.input_schema)
                     if schema.get("type") is None:
                         schema["type"] = "object"
                     parameters = schema
+                    parameters_field = "parametersJsonSchema"
                 else:
+                    parameters_field = "parameters"
                     # Built-in tools with ToolParameter list
                     required_params = [p.name for p in definition.parameters if p.required]
                     parameters = {
@@ -91,7 +95,7 @@ class GoogleToolAdapter:
                 declaration = {
                     "name": tool_name,
                     "description": definition.description,
-                    "parameters": parameters
+                    parameters_field: parameters
                 }
                 function_declarations.append(declaration)
             except Exception as e:
@@ -108,8 +112,7 @@ class GoogleToolAdapter:
         """
         Format SPECIFIC tools for Google Gemini Live API.
         
-        DEPRECATED: Use get_tools_config() instead for consistency with other providers.
-        This method is kept for backwards compatibility.
+        Used by Google Live session setup to enforce the per-call tool allowlist.
         
         Args:
             tool_names: List of tool names to include
@@ -132,11 +135,13 @@ class GoogleToolAdapter:
             # Use input_schema if available (e.g., MCP tools), otherwise build from parameters
             if isinstance(definition.input_schema, dict) and definition.input_schema:
                 # MCP tools and others with raw JSON schema
-                schema = definition.input_schema.copy()
+                schema = deepcopy(definition.input_schema)
                 if schema.get("type") is None:
                     schema["type"] = "object"
                 parameters = schema
+                parameters_field = "parametersJsonSchema"
             else:
+                parameters_field = "parameters"
                 # Built-in tools with ToolParameter list
                 required_params = [p.name for p in definition.parameters if p.required]
                 parameters = {
@@ -154,7 +159,7 @@ class GoogleToolAdapter:
             declaration = {
                 "name": tool_name,
                 "description": definition.description,
-                "parameters": parameters
+                parameters_field: parameters
             }
             function_declarations.append(declaration)
         
@@ -166,7 +171,10 @@ class GoogleToolAdapter:
             logger.info(
                 "Google Live tool schema sample (format_tools)",
                 first_tool_name=function_declarations[0].get("name"),
-                first_tool_params=json.dumps(function_declarations[0].get("parameters", {}), default=str)[:300]
+                first_tool_params=json.dumps(
+                    function_declarations[0].get("parametersJsonSchema", function_declarations[0].get("parameters", {})),
+                    default=str,
+                )[:300]
             )
         
         return [{

@@ -5,6 +5,7 @@ Unit tests for UnifiedTransferTool destination resolution.
 import pytest
 from unittest.mock import AsyncMock, Mock
 
+from src.core.session_store import SessionStore
 from src.tools.telephony import deferred_transfer as deferred_transfer_mod
 from src.tools.telephony.deferred_transfer import DEFERRED_TRANSFER_RESULT_KEY
 from src.tools.telephony.unified_transfer import UnifiedTransferTool
@@ -160,6 +161,62 @@ class TestUnifiedTransferTool:
         assert call_args["data"]["variables"]["AGENT_ACTION"] == "predial_transfer"
         assert call_args["data"]["variables"]["AGENT_CALL_ID"] == "test_call_123"
         engine.register_predial_transfer_channel.assert_called_once_with("test_call_123", "SIP/6000-00000001")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("admission", ["initial", "final"])
+    @pytest.mark.parametrize("ownership", [
+        {"transfer_active": True},
+        {"handoff_action_id": "other-handoff"},
+        {"completion_action": {"id": "other-completion"}},
+    ])
+    async def test_rejected_admission_never_reports_transfer_success(
+        self, tool, tool_context, mock_ari_client, sample_call_session,
+        monkeypatch, admission, ownership,
+    ):
+        store = SessionStore()
+        await store.upsert_call(sample_call_session)
+        tool_context.session_store = store
+        tool_context.config["tools"]["transfer"] = {
+            "defer_until_playback_complete": True,
+            "deferred_strategy": "predial_then_bridge",
+            "destinations": {
+                "support_agent": {
+                    "type": "extension", "target": "6000",
+                    "description": "Support Agent",
+                },
+            },
+        }
+
+        async def lose_admission_during_predial(context, action):
+            if admission == "final":
+                assert sample_call_session.pending_deferred_transfer["id"] == action["id"]
+                await context.update_session(**ownership)
+
+        predial = AsyncMock(side_effect=lose_admission_during_predial)
+        monkeypatch.setattr(tool, "_maybe_start_predial_transfer", predial)
+        if admission == "initial":
+            await tool_context.update_session(**ownership)
+
+        result = await tool.execute({"destination": "support_agent"}, tool_context)
+
+        assert result == {
+            "status": "failed",
+            "message": (
+                "Call no longer admits a transfer." if admission == "initial"
+                else "Transfer was cancelled or call ownership changed."
+            ),
+        }
+        assert DEFERRED_TRANSFER_RESULT_KEY not in result
+        if admission == "initial":
+            predial.assert_not_awaited()
+            assert sample_call_session.pending_deferred_transfer is None
+        else:
+            predial.assert_awaited_once()
+            assert sample_call_session.pending_deferred_transfer["_preparing"] is True
+        for key, value in ownership.items():
+            assert getattr(sample_call_session, key) == value
+        mock_ari_client.send_command.assert_not_awaited()
+        mock_ari_client.continue_in_dialplan.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_duplicate_deferred_transfer_reuses_pending_action(self, tool, tool_context, mock_ari_client):
