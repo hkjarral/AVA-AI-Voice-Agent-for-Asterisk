@@ -193,7 +193,13 @@ Each operator uses their own named AVA sign-in. Only a verified channel installa
 6. Return to **My Chat**. When your new chat account appears in the list, its code box closes automatically. You can also select **Done** below the code to close it and refresh the list.
 7. Ask **How many calls today?** in the same direct conversation. AVA replies with the count if your account can read call history.
 
-### What the first message says
+**If it doesn't work**
+
+- If you are signed in as the recovery administrator, sign in as a named operator before creating a code.
+- If the code timed out, select **Create linking code** again. Send the new one directly to the selected bot.
+- If the chat says it has no access, ask an AVA administrator to check that the channel is connected and your account is enabled.
+
+## Your first message and chat commands
 
 The first message is a short plain-text note with no buttons:
 
@@ -204,8 +210,6 @@ The first message is a short plain-text note with no buttons:
 
 The last step of the guided setup shows the same message.
 
-### Chat commands
-
 Send these in your linked direct chat:
 
 - `hello` (or `hi`, `hey`) repeats the first message.
@@ -213,12 +217,6 @@ Send these in your linked direct chat:
 - `feed` (`/feed` on Telegram and WhatsApp) changes what AVA sends you about calls.
 - `/help` lists what AVA can do with your access.
 - `list notes`, `forget note 3` and `forget this conversation` manage your notes and recent messages.
-
-**If it doesn't work**
-
-- If you are signed in as the recovery administrator, sign in as a named operator before creating a code.
-- If the code timed out, select **Create linking code** again. Send the new one directly to the selected bot.
-- If the chat says it has no access, ask an AVA administrator to check that the channel is connected and your account is enabled.
 
 ## Enter an AVA Bot license
 
