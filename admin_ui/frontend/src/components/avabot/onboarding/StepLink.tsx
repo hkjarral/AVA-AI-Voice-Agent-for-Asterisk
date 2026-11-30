@@ -162,7 +162,7 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
     const bubbleName = botName.trim() || 'AVA';
     // The link (open button, QR and code) waits for a business name so the first message greets with it.
     const ready = !!bizName.trim();
-    const fallback = `Hi, I’m ${bubbleName}${bizName.trim() ? `, your assistant for ${bizName.trim()}` : ', your assistant'}. I’ll keep you posted and answer your questions, even when you’re away.`;
+    const fallback = `Hi, I’m ${bubbleName}. ${bizName.trim() ? `I look after the phones for ${bizName.trim()}.` : 'I look after your phones.'}\nWhat would you like to know first? Calls, trunks, settings, anything in your own words.`;
     if (!named) return <div>
         <StepTitle title="Link your own chat" lead="AVA sends your first message there."/>
         <Line tone="err" action={<Link className={externalLink} to="/users">Open Users</Link>}>Linking needs your named AVA account. Sign in with it instead of the recovery sign-in.</Line>

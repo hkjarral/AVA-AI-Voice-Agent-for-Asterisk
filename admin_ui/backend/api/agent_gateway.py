@@ -194,7 +194,7 @@ def _tools(actor, offered):
     from assistant.registry import tool_schemas
     from assistant.tools import actions as action_cards
     from services import frogman_reads
-    schemas = tool_schemas(actor, frogman_available=frogman_reads.available_names(actor))
+    schemas = tool_schemas(actor, frogman_available=frogman_reads.available_names(actor), agent_tools=True)
     if offered:
         schemas.append(action_cards.schema(offered))
     return sorted(schemas, key=lambda s: s["function"]["name"])
@@ -324,7 +324,7 @@ def _postcondition_result(turn, name, result):
 @policy(AGENT_SIGNED)
 @_wrap
 async def tool(request: Request):
-    from assistant.dispatcher import Denied, ToolError, call_tool
+    from assistant.dispatcher import Denied, ToolError
     body = await _body(request, Tool)
     if body is None:
         return _invalid()
@@ -340,15 +340,11 @@ async def tool(request: Request):
     except agent_turns.Stale:
         return _stale()
     started = time.monotonic()
-    from assistant import dispatcher
-    envelope = getattr(dispatcher, "call_tool_envelope", None)
+    from assistant.dispatcher import call_tool_envelope
     try:
-        if envelope is not None:
-            # The catalog slice's envelope: agent tools offered, and Core-detected taint reported.
-            wrapped = await envelope(actor, body.name, body.arguments, turn=turn, agent_tools=True)
-            result, detected = wrapped["result"], bool(wrapped.get("taint_added"))
-        else:
-            result, detected = await call_tool(actor, body.name, body.arguments, turn=turn), False
+        # Agent tools are offered on this path, and Core detects taint from the result.
+        wrapped = await call_tool_envelope(actor, body.name, body.arguments, turn=turn, agent_tools=True)
+        result, detected = wrapped["result"], bool(wrapped.get("taint_added"))
     except Denied as exc:
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"deny:{exc.reason}", turn=turn)
         return _stale() if exc.reason == "stale_turn" else {"error": f"denied({exc.reason})"}

@@ -111,6 +111,8 @@ _DESTINATIONS = {
         '_submission_lock': {"root / 'submission.lock'"},
     },
     'assistant/gate.py': {'record': {'path'}},
+    # Host network fix job state only (status JSON for a job id it generated); never config or credentials.
+    'services/host_network_fix.py': {'_write': {'temporary'}},
     'assistant/limits.py': {'acquire': {'self.path'}},
     'services/revision_privacy.py': {
         'scrub_legacy_receipts': {"str(db_path) + '.engine-migrations.jsonl'"},
@@ -558,6 +560,19 @@ class WriteVisitor(ast.NodeVisitor):
                     )
                 ):
                     problem = "unreviewed optional bot state operation"
+            elif destinations and self.file == "services/whatsapp_service.py":
+                directory = self.bindings.get("directory")
+                if not (
+                    scope == "act"
+                    and isinstance(directory, ast.Call)
+                    and self.name(directory.func) == "services.admin_state.validate_admin_state"
+                    and not directory.args and not directory.keywords
+                    and ast.unparse(node) == (
+                        "os.open(directory / 'optional-whatsapp.lock', "
+                        "os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 384)"
+                    )
+                ):
+                    problem = "unreviewed optional WhatsApp state operation"
             elif destinations and self.file == "services/engine_pairing.py":
                 if ast.unparse(node) not in _PAIRING_WRITES.get(scope, ()):
                     problem = "unreviewed pairing operation"
@@ -764,6 +779,28 @@ def test_bot_retry_lock_only_opens_the_reviewed_private_state_file(tmp_path, bef
         "def retry_install():\n"
         "    directory = validate_admin_state()\n"
         "    os.open(directory / 'optional-bot-retry.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)\n"
+    )
+    path.write_text(source)
+    assert inspect_writes(path, tmp_path) == []
+    path.write_text(source.replace(before, after))
+    assert len(inspect_writes(path, tmp_path)) == 1
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("def act", "def other_owner"),
+    ("validate_admin_state()", "configured_state_dir()"),
+    ("optional-whatsapp.lock", "another.lock"),
+    ("os.O_NOFOLLOW | ", ""),
+    ("0o600", "0o644"),
+])
+def test_whatsapp_service_lock_only_opens_the_reviewed_private_state_file(tmp_path, before, after):
+    path = tmp_path / "services" / "whatsapp_service.py"
+    path.parent.mkdir()
+    source = (
+        "import os\nfrom services.admin_state import validate_admin_state\n"
+        "def act(action):\n"
+        "    directory = validate_admin_state()\n"
+        "    os.open(directory / 'optional-whatsapp.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)\n"
     )
     path.write_text(source)
     assert inspect_writes(path, tmp_path) == []

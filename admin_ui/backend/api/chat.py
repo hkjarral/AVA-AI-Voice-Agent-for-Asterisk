@@ -1,13 +1,13 @@
 """Manage chat links from an operator's own session."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import sqlite3
 import yaml
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from services import business_profile, bot_control, chat_channels, chat_links, chat_subscriptions, telegram_admin
+from services import business_profile, bot_control, chat_channels, chat_intro, chat_links, chat_subscriptions, telegram_admin, whatsapp_service
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -45,8 +45,23 @@ class GroupPause(BaseModel):
     paused: bool
 
 
+CardField = Literal["time", "caller_number", "caller_name", "called_number", "agent", "duration",
+                    "transfer_destination", "outcome", "summary", "tool_warning", "recording_link"]
+
+
 class FeedLevel(CodeInput):
-    level: Literal["every_call", "missed_failed", "digest_only"]
+    level: Literal["every_call", "missed_failed", "digest_only"] | None = None
+    announce_answered: bool | None = None
+    card_fields: list[CardField] | None = Field(default=None, max_length=11)
+    separate_live_messages: bool | None = None
+
+    @model_validator(mode="after")
+    def check_change(self):
+        if self.model_fields_set <= {"channel"}:
+            raise ValueError("Choose a level or a call-card option.")
+        if self.card_fields is not None and len(set(self.card_fields)) != len(self.card_fields):
+            raise ValueError("Repeated card field")
+        return self
 
 
 class LanguageChoice(CodeInput):
@@ -249,6 +264,10 @@ def slack_manifest(admin: str = Depends(own)):
 def update_channel(channel: chat_channels.Channel, body: dict, admin: str = Depends(own)):
     with storage():
         try:
+            if channel == "whatsapp":
+                # The guided setup sends no address or key; the local service's are filled in here.
+                with closing(chat_links._store()._connect()) as db:
+                    body = whatsapp_service.fill_settings(body, chat_channels.public(db).get("whatsapp"))
             return chat_channels.configure(channel, body, actor=admin)
         except bot_control.Stale:
             raise HTTPException(409, "Channel settings have changed.") from None
@@ -304,7 +323,10 @@ def set_my_feed(body: FeedLevel, owner: str = Depends(own)):
     with storage():
         actor = _own_principal(owner, body.channel)
         try:
-            return chat_call_feed.set_level(actor, body.level)
+            return chat_call_feed.set_level(
+                actor, body.level, announce_answered=body.announce_answered,
+                card_fields=body.card_fields, separate_live_messages=body.separate_live_messages,
+            )
         except chat_call_feed.Unavailable:
             raise HTTPException(409, "This chat cannot receive call cards now.") from None
 
@@ -321,9 +343,9 @@ def set_my_language(body: LanguageChoice, owner: str = Depends(own)):
 
 @router.get("/me/welcome-preview")
 @policy(AUTHENTICATED)
-def welcome_preview(principal: Principal = Depends(get_principal)):
+async def welcome_preview(principal: Principal = Depends(get_principal)):
     own(principal)
-    return {"text": business_profile.welcome_greeting(business_profile.for_assistant(), principal.name)}
+    return {"text": await chat_intro.preview(principal)}
 
 
 @router.get("/me/reports")

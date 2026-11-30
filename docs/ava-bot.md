@@ -77,7 +77,7 @@ Evolution is the service between AVA and WhatsApp. In guided setup, **Start What
 3. Select **Start WhatsApp**. The first start can take a minute or two.
 4. Wait for the service to be running before continuing with the matching pairing guide below.
 
-The service’s private configuration lives in `data/whatsapp` in the installation directory. Include its private keys and environment files in confidential backups; a restore needs them. Keep these files out of chat and public support packages.
+The service’s private configuration lives in `data/whatsapp` in the installation directory. Include its private keys and environment files in confidential backups; a restore needs them. A configuration export with secrets included carries them in its `whatsapp/` folder. The paired WhatsApp session is kept in the service's Docker volumes, so a restore without those volumes needs the number paired again. Keep these files out of chat and public support packages.
 
 **If it doesn’t work**
 
@@ -181,6 +181,32 @@ Checked on November 24, 2026 against Meta's template documentation and AVA's del
 
 [Meta template fundamentals](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview)
 
+## If the chat service can't be installed or stays offline
+
+On some servers, most often FreePBX, the server's own firewall stops AVA's optional services (AVA Bot and the WhatsApp service) from being installed or from reaching AVA. AVA checks for this and names the cause under **The chat service could not be installed**, or on the **Connection** card in **AVA Bot → Overview**.
+
+1. Open **AVA Bot → Overview**, or stay on the guided setup step that shows the problem.
+2. Read the one-line cause. Hover the help icon for more detail.
+3. Select **Fix host network**.
+4. Read the confirmation. It lists everything AVA will change on the server, for example trusting `172.31.248.0/29` in the FreePBX firewall or restarting Docker.
+5. Select **Fix host network** again to confirm. AVA shows each step while it runs. Docker restarts only when live-restore is on and no calls are active, so containers and calls keep running.
+6. When **Host network fixed.** appears, select **Try again** in the guided setup or **Retry optional installation** on Overview.
+
+If the button can't run, for example because the update helper can't start, AVA shows one command with **Copy command**. Run it on the server from the AVA folder:
+
+```bash
+sudo bash scripts/host-network-fix.sh
+```
+
+It runs the same steps and prints what it changed. Add `--check` to see what it would change without changing anything. New installations run this check before the chat service starts and offer the same fix.
+
+**Run the storage preparation again**: after Docker restarts, AVA's update helper can refuse to start until its storage check is repeated. **Fix host network** and the command above do this for you. The install message shows the exact command when only this step is needed.
+
+When AVA can't fix it in one click:
+
+- **Docker live-restore is off**: restarting Docker would stop AVA and drop calls. Restart Docker when no calls are active, then select **Try again**.
+- **The service can't reach AVA on a server without FreePBX**: ask the person who manages the server's firewall to allow AVA's optional-service network (named in the help text) to reach this server on AVA's port, 3003 by default.
+
 ## Link your own chat account
 
 Each operator uses their own named AVA sign-in. Only a verified channel installation can issue a code.
@@ -189,7 +215,7 @@ Each operator uses their own named AVA sign-in. Only a verified channel installa
 2. Choose the service you use under **Chat app**.
 3. Wait for **Create linking code** to become available, then select it. My Chat checks the selected connection again automatically. Use **Check again** to refresh immediately. The displayed code is private, works once and expires in ten minutes.
 4. For Telegram, select **Link in Telegram** and press **Start** in the bot's direct conversation. You can also select **Copy code** and paste it into that chat. For Slack, open the installed app's **Messages** tab. For WhatsApp with a dedicated number, open its direct chat; with your existing number, open your chat with yourself. Use **Copy code** and send the code in that conversation before the displayed expiry time.
-5. Look for **Your AVA account is linked.**
+5. Look for AVA’s first message. It starts with “Hi” and your first name, then says who it looks after the phones for.
 6. Return to **My Chat**. When your new chat account appears in the list, its code box closes automatically. You can also select **Done** below the code to close it and refresh the list.
 7. Ask **How many calls today?** in the same direct conversation. AVA replies with the count if your account can read call history.
 
@@ -198,6 +224,25 @@ Each operator uses their own named AVA sign-in. Only a verified channel installa
 - If you are signed in as the recovery administrator, sign in as a named operator before creating a code.
 - If the code timed out, select **Create linking code** again. Send the new one directly to the selected bot.
 - If the chat says it has no access, ask an AVA administrator to check that the channel is connected and your account is enabled.
+
+## Your first message and chat commands
+
+The first message is a short plain-text note with no buttons:
+
+1. A greeting with your first name, the assistant’s name and your business name from the profile.
+2. Today’s calls so far, with how many were answered, missed and failed. This line appears only if your account can read call history. On a quiet day it says no calls have arrived yet.
+3. What AVA will send you: a note when each call ends, notes about missed and failed calls, or a daily digest, depending on your feed level.
+4. An invitation to ask about calls, trunks, settings or anything else in your own words.
+
+The last step of the guided setup shows the same message.
+
+Send these in your linked direct chat:
+
+- `hello` (or `hi`, `hey`) repeats the first message.
+- `privacy` shows what AVA keeps from your conversation and how to delete it. Telegram and WhatsApp also accept `/privacy`.
+- `feed` (`/feed` on Telegram and WhatsApp) changes what AVA sends you about calls.
+- `/help` lists what AVA can do with your access.
+- `list notes`, `forget note 3` and `forget this conversation` manage your notes and recent messages.
 
 ## Enter an AVA Bot license
 
@@ -364,6 +409,27 @@ Choose **Full summary and transcript** to view what was recorded. AVA explains w
 
 Enable **record_callback_request** in an Agent’s tools to capture a request during a call. The Agent can record the caller’s reason, a confirmed callback number and a requested time. It holds the request in memory until the call ends and Call History saves its shared note. An engine restart before that save can lose the request. The operator can edit or complete the note in Call History. Completing the Agent’s request resolves its alert. Calling the person back is a separate operator action.
 
+
+### Live call cards
+
+With **Every call**, AVA can follow each call in one message. It shows **📞 Ringing** when an inbound call reaches your phone system, then **AVA answering** when AVA picks up, and becomes the call card when the call ends. Telegram and Slack update that one message. WhatsApp cannot update a sent message, so it gets the call card only unless you turn on separate messages. A call that ends before AVA answers changes to **Ended before AVA answered**. Calls between your own extensions are never announced.
+
+To change it:
+
+1. Open **AVA Bot → Tools → Alerts**.
+2. Under **Your call cards**, set **Call cards in** your chat to **Every call**. Live cards need this level.
+3. Turn **Tell me when a call is answered** on or off. It is on by default.
+4. If WhatsApp is linked, turn on **Separate WhatsApp messages** to get ringing and answered as their own messages before the card.
+
+AVA sends at most three live messages to one chat at a time; the call cards still follow in your feed. Live cards stop during your quiet hours. The message arrives within a few seconds; a very short ring may show only as answered. If Admin restarts during a call, that call's card arrives as a new message.
+
+### Choose your card fields
+
+1. Open **AVA Bot → Tools → Alerts**.
+2. Under **Your call cards**, select the **Card fields** chips to show or hide time, caller number, caller name, called number, agent, duration, transfer destination, outcome, summary, tool warning and recording link. Called number is off by default.
+3. Your choice applies to every chat you have linked, to live call cards and to the rows of a **List calls** page.
+
+Caller details appear only with call content access, and call list rows never show caller details. The outcome keeps its usual wording. Turning off the summary or the recording link also skips the summary request and the recording lookup for your cards.
 
 ### Listening to a call recording
 

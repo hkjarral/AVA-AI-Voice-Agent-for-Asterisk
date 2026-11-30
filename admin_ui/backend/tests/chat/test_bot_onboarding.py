@@ -258,18 +258,36 @@ def test_my_feed_sets_the_level_for_my_own_link_only(site):
     activate(store)
     assert chat_links.redeem("telegram", "desk", chat_links.issue(admin.id, "telegram")["code"], **source())
     res = client.put("/api/chat/me/feed", json={"channel": "telegram", "level": "missed_failed"})
-    assert res.json() == {"level": "missed_failed", "digest_at": "18:00"}
+    assert res.json() == {"level": "missed_failed", "digest_at": "18:00", "announce_answered": True,
+                          "card_fields": ["time", "caller_number", "caller_name", "agent", "duration",
+                                          "transfer_destination", "outcome", "summary", "tool_warning",
+                                          "recording_link"], "separate_live_messages": False}
+    changed = client.put("/api/chat/me/feed", json={"channel": "telegram", "announce_answered": False,
+                                                    "card_fields": ["outcome", "time"]}).json()
+    assert changed["level"] == "missed_failed" and changed["announce_answered"] is False
+    assert changed["card_fields"] == ["time", "outcome"]
+    for bad in ({"channel": "telegram"}, {"channel": "telegram", "card_fields": ["ssn"]},
+                {"channel": "telegram", "card_fields": ["time", "time"]},
+                {"channel": "telegram", "announce_answered": "yes"}):
+        assert client.put("/api/chat/me/feed", json=bad).status_code == 422
     assert client.put("/api/chat/me/feed", json={"channel": "telegram", "level": "sometimes"}).status_code == 422
     assert client.put("/api/chat/me/feed", json={"channel": "slack", "level": "every_call"}).status_code == 404
 
 
 def test_welcome_preview_is_the_greeting_a_new_link_receives(site, monkeypatch):
     client, *_ = site
-    from services import business_profile
+    from collections import Counter
+    from unittest.mock import AsyncMock
+    from services import business_profile, chat_intro
     monkeypatch.setattr(business_profile, "for_assistant",
                         lambda: business_profile.Profile(bot_name="Max", business_name="Tahoe Tram"))
-    assert client.get("/api/chat/me/welcome-preview").json() == {
-        "text": "Hi Jane, I’m Max, your assistant for Tahoe Tram."}
+    monkeypatch.setattr(chat_intro.dispatcher, "call_tool", AsyncMock(return_value={"total": 3}))
+    monkeypatch.setattr(chat_intro, "_outcomes", lambda start: Counter(handled=2, missed=1))
+    assert client.get("/api/chat/me/welcome-preview").json() == {"text": (
+        "Hi Jane, I’m Max. I look after the phones for Tahoe Tram.\n"
+        "Today so far: 3 calls, 2 answered, 1 missed.\n"
+        "I’ll send you a short note when a call ends. Say /feed to change that, or privacy to see what I keep.\n"
+        "What would you like to know first? Calls, trunks, settings, anything in your own words.")}
 
 
 def test_groups_routes_allow_patch_and_pause(site):
@@ -390,3 +408,19 @@ def test_names_respect_telegram_limits(monkeypatch):
                         lambda: business_profile.Profile(bot_name="M" * 60, business_name="B" * 100))
     name, description = telegram_admin._names()
     assert len(name) <= 64 and len(description) <= 512
+
+
+def test_stale_update_storage_marker_reads_run_the_storage_preparation_again(site, monkeypatch):
+    from fastapi import HTTPException
+    from api import system
+    client, *_ = site
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/synthetic")
+
+    def refused(*a, **k):
+        raise HTTPException(409, "The update was refused before it started. ... run the versioned preflight script "
+                                 "with --prepare-external-storage (root required), then retry.")
+    monkeypatch.setattr(system, "_run_updater_ephemeral", refused)
+    detail = client.post("/api/chat/bot/retry", json={}).json()["detail"]
+    assert detail.startswith("Run the storage preparation again")
+    assert detail.endswith("cd /synthetic && sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage")
+    assert client.get("/api/ava-bot/summary").json()["connection"]["install_error_detail"] == detail

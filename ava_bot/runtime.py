@@ -25,6 +25,7 @@ MESSAGE = "/internal/chat/message"
 DECIDE = "/internal/chat/proposal-decision"
 UNAVAILABLE_CHANGE = "This change is unavailable. Open AVA to review it."
 POLL_SECONDS = 15
+LIVE_POLL_SECONDS = 3  # Live call cards: ringing and answered one-liners arrive within seconds.
 LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
 NO_ACCESS = "This chat has no access. Link your account in AVA or ask your administrator."
 LINK = re.compile(r"avl_[a-zA-Z0-9_-]{22}")
@@ -178,13 +179,15 @@ class ChannelSession:
                     key: config[key]
                     for key in ("url", "mode", "instance", "sending_number", "api_key")
                 },
+                self_mode=config.get("self_mode", False),
+                bot_name=config.get("bot_name"),
+                groups=config.get("groups", ()),
                 on_verified=self.evolution_connected,
                 on_qr=self.qr,
             )
         channel = self.channel
-        if self.name in {"telegram", "slack"}:
-            channel.on_group = lambda *change: self.group_changed(channel, *change)
-        if self.name == "slack":
+        channel.on_group = lambda *change: self.group_changed(channel, *change)
+        if self.name in {"slack", "whatsapp"}:
             channel.on_membership_sync = lambda groups: self.membership_sync(channel, groups)
         await channel.start(lambda event: self._handle(channel, event))
 
@@ -336,13 +339,29 @@ class ChannelSession:
                     if self.runtime.operator_buttons_supported:
                         from .channels.feed import operator_buttons
                         presentation["operator_buttons"] = operator_buttons(getattr(self.runtime,"operator_buttons_version",1))
+                    # Live one-liners first, so a call's final card can edit its live card.
+                    await self._poll_live(channel, authority, current, licensed)
                     await self.runtime.scheduler.poll(
                         channel, authority, current=current, licensed=licensed, **presentation
                     )
                 self.delivery_failed = False
             except Exception:
                 self.delivery_failed = True
-            await asyncio.sleep(POLL_SECONDS)
+            ticks = max(1, int(POLL_SECONDS // LIVE_POLL_SECONDS))
+            for _ in range(ticks):
+                await asyncio.sleep(POLL_SECONDS / ticks)
+                if not self.current(authority):
+                    return
+                await self._poll_live(channel, authority, current, licensed)
+
+    async def _poll_live(self, channel, authority, current, licensed):
+        poll_live = getattr(self.runtime.scheduler, "poll_live", None)
+        if poll_live is None or not current():
+            return
+        try:
+            await poll_live(channel, authority, current=current, licensed=licensed)
+        except Exception:
+            pass  # Best effort; the normal feed still delivers the end-of-call card.
 
     async def health(self, **extra):
         if self.channel is None:
@@ -757,6 +776,9 @@ class Runtime:
             if session is None:
                 session = self.sessions[name] = ChannelSession(self, name, install, generation)
                 await session.start(config)
+            elif name == "whatsapp" and session.channel is not None:
+                # Picking a group or renaming the assistant does not start a new generation.
+                session.channel.update(groups=config.get("groups", ()), bot_name=config.get("bot_name"))
             await session.health()
             await session.flush_membership()
             session.ensure_worker()

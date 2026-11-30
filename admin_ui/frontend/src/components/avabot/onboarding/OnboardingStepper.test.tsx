@@ -10,6 +10,9 @@ import { fail, freshStatus, nativeStatus, routes, type FakeStatus, type Table } 
 vi.mock('axios');
 const TOKEN = '123456789:synthetic_token_for_testing_only';
 const now = () => Math.floor(Date.now() / 1000);
+const WELCOME = 'Hi Sam, I’m Max. I look after the phones for Tahoe Tram.\nNo calls yet today, I’m listening.\n'
+    + 'I’ll send you a short note when a call ends. Say /feed to change that, or privacy to see what I keep.\n'
+    + 'What would you like to know first? Calls, trunks, settings, anything in your own words.';
 const profile = {profile: {bot_name: '', business_name: '', description: '', hours: '', time_zone: '', escalation_contact: '', escalation_method: '', tone: '', language: ''},
     version: 'a'.repeat(64), templates: {}};
 const alerts = {version: 3, enabled: {line_down: false, calls_failing: false, daily_all_is_well: false}, daily_time: null, registration_reads: false,
@@ -38,7 +41,7 @@ function base(extra: Table = {}) {
         'POST /api/chat/me/codes': () => ({code: 'AVA-4K7Q', expires_at: now() + 600, expected_link_id: 'link-1', start_url: 'https://t.me/frontdesk_bot?start=avl_fixture'}),
         'GET /api/chat/links': () => links,
         'GET /api/chat/me/links': () => links,
-        'GET /api/chat/me/welcome-preview': {text: 'Hi Sam, I’m Max, your assistant for Tahoe Tram.'},
+        'GET /api/chat/me/welcome-preview': {text: WELCOME},
         'PUT /api/chat/me/feed': {level: 'every_call', digest_at: '18:00'},
         'GET /api/chat/alert-settings': alerts,
         'PUT /api/chat/alert-settings': alerts,
@@ -102,7 +105,11 @@ it('walks the Telegram flow from model to Done and never stores the token', asyn
     expect(screen.getByText('Continue unlocks after you press Start in Telegram.')).toBeVisible();
     links = [{id: 'link-1', channel: 'telegram'}];
     await tick(2100);
-    expect(await screen.findByText('Hi Sam, I’m Max, your assistant for Tahoe Tram.')).toBeVisible();
+    const welcome = await screen.findByText(/^Hi Sam, I’m Max\. I look after the phones for Tahoe Tram\./);
+    expect(welcome).toBeVisible();
+    // The intro's lines stay lines: the preview keeps the newlines and renders them.
+    expect(welcome.textContent).toBe(WELCOME);
+    expect(welcome).toHaveClass('whitespace-pre-line');
     fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
 
     expect(await screen.findByRole('heading', {name: 'Max is live'})).toBeVisible();

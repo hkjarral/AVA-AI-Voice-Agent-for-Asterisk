@@ -21,6 +21,9 @@ READ_TOOLS = frozenset({
     "list_calls", "get_call", "call_stats", "list_active_calls", "get_call_stages",
     "compare_calls", "get_call_logs", "latency_by_stack", "system_health", "provider_health",
     "effective_settings", "list_agents", "get_agent", "list_changes", "get_change",
+    # Aggregates only; caller filters and fields need calls.content. The catalog tools stay
+    # off MCP: their routes refuse tokens outside /api/v1, and log search is session-only.
+    "query_calls",
 })
 
 
@@ -46,7 +49,7 @@ class MCPBoundary:
 
 def visible_tools(principal):
     result = []
-    for schema in tool_schemas(principal):
+    for schema in tool_schemas(principal, agent_tools=True):
         function = schema["function"]
         name = function["name"]
         if name in READ_TOOLS:

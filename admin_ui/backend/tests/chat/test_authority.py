@@ -314,11 +314,10 @@ async def test_hello_lists_available_fixed_questions_without_model(site, monkeyp
     payload = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk",
                "is_group": False, "text": "Hello", "want_receipt": True}
     response = await gateway.handle_message(payload)
-    assert "I’m AVA" in response["text"]
-    assert "forget this conversation" in response["text"]
-    assert "Calls today" in response["text"]
-    assert "Live calls" in response["text"]
-    assert "System status" in response["text"]
+    assert response["text"].startswith("Hi ") and "I’m AVA" in response["text"]
+    assert "privacy to see what I keep" in response["text"]
+    assert response["text"].endswith("What would you like to know first? Calls, trunks, settings, anything in your own words.")
+    assert "1. " not in response["text"]
     assert "receipt" in response
 
 

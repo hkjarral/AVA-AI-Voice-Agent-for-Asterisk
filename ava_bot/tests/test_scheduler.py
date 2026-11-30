@@ -263,6 +263,7 @@ def test_pairing_signs_only_the_reviewed_paths_and_refuses_subpaths(tmp_path):
         "/internal/chat/message",
         "/internal/chat/deliveries",
         "/internal/chat/proposal-decision",
+        "/internal/chat/live-calls",
     }
     (tmp_path / "state").mkdir(mode=0o700)
     (tmp_path / "public").mkdir(mode=0o755)

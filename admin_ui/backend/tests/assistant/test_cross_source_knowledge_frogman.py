@@ -212,7 +212,9 @@ def test_combined_registry_and_wire_have_no_retired_preview(site):
     assert (
         len(READ_TOOLS) == 35 and len(ASSISTANT_TOOLS) == 38 and len(_MODEL_TOOLS) == 40
     )
-    assert set(REGISTRY) <= set(ASSISTANT_TOOLS) and set(ASSISTANT_TOOLS) - set(REGISTRY) <= agent_reads
+    from assistant.registry import AGENT_TOOLS
+    # Agent-phase tools are registered and allowlisted, but Ask does not offer them before the version gate.
+    assert set(REGISTRY) == set(ASSISTANT_TOOLS) and AGENT_TOOLS == agent_reads
     assert {"search_knowledge", *ASSISTANT_NAMES} <= READ_TOOLS
     assert _MODEL_TOOLS == ASSISTANT_TOOLS | {
         "request_action",

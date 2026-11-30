@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Elastic-2.0
+aiohttp==3.14.5
+cryptography==50.0.2
+pydantic==2.14.3

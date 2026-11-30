@@ -133,7 +133,11 @@ async def test_redeem_stores_the_language_and_invalid_codes_are_refused(site, mo
 def test_my_links_show_the_feed_settings_or_null(site):
     client, store, admin, _ = site
     [row] = client.get("/api/chat/me/links").json()
-    assert row["feed"] == {"level": "every_call", "quiet_start": None, "quiet_end": None, "digest_at": "18:00"}
+    from services.chat_call_feed import DEFAULT_CARD_FIELDS
+
+    assert row["feed"] == {"level": "every_call", "quiet_start": None, "quiet_end": None, "digest_at": "18:00",
+                           "announce_answered": True, "card_fields": list(DEFAULT_CARD_FIELDS),
+                           "separate_live_messages": False}
     viewer = store.create("observer", "fixture-password", "viewer", ())
     assert chat_links.redeem("telegram", "observer", chat_links.issue(viewer.id, "telegram")["code"], **source())
     [other] = chat_links.list_links(viewer.id)

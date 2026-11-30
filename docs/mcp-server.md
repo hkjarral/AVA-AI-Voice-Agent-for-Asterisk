@@ -19,7 +19,7 @@ AVA supports MCP protocol **2025-11-25** using stateless JSON responses. Session
 | Scope | Tools |
 | --- | --- |
 | `calls.content` | `get_call_logs` |
-| `calls.read` | `call_stats`, `compare_calls`, `get_call`, `get_call_stages`, `latency_by_stack`, `list_active_calls`, `list_calls` |
+| `calls.read` | `call_stats`, `compare_calls`, `get_call`, `get_call_stages`, `latency_by_stack`, `list_active_calls`, `list_calls`, `query_calls` |
 | `config.read` | `effective_settings`, `get_agent`, `get_change`, `list_agents`, `list_changes`, `provider_health`, `system_health` |
 
 Call detail includes a transcript only when the token also has `calls.content`. Caller-number filtering requires that grant. Proposals and mutations are unavailable.

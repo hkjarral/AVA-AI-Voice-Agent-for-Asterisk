@@ -586,6 +586,8 @@ async def _report_text(principal, occurrence):
 
 def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None, batch_handle=None, source_available=True, wait_text=None):
     # Projection can perform I/O. Check the same lease, identity and current grants afterwards.
+    call_key = card.pop("_call_key", None) if isinstance(card, dict) else None
+    replace = None
     store = chat_links._store()
     with store.transaction() as db:
         now = int(_now())
@@ -676,6 +678,10 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
                         db, row, actor, feed_settings, [(occurrence, card["_record_id"])], now, _zone(), grouped=False
                     )
                     card = call_feed_actions.for_delivery(db, actor, card, occurrence, now)
+                    from services import chat_live_calls
+
+                    # The final card replaces this person's live call card where the channel can edit.
+                    replace = chat_live_calls.final_ref(actor, call_key)
                 if batch_handle is not None and mode["mode"] == "text":
                     db.execute(
                         "UPDATE chat_feed_batches SET visible=1,receipt=?,expires=? WHERE batch=?",
@@ -696,7 +702,8 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
         confirm_room = cmd.op == "attempt" and kind == chat_call_feed.EVENT_KIND and actor.channel == "slack" and mode["mode"] == "text"
         return {**({"confirm_room": True} if confirm_room else {}),
                 "receipt":receipt,"destination":actor.group_id or actor.external_id,
-                "destination_kind":"group" if actor.group_id else "direct",**mode,**({"text":text} if text is not None else {}),**({"card":card} if card is not None else {})}
+                "destination_kind":"group" if actor.group_id else "direct",**mode,**({"text":text} if text is not None else {}),**({"card":card} if card is not None else {}),
+                **({"replace":replace} if replace is not None and card is not None else {})}
 
 
 async def exchange(payload):
@@ -722,7 +729,8 @@ async def exchange(payload):
                 if "batch" in spec:
                     source_available = await asyncio.to_thread(chat_call_feed.history_available)
                 else:
-                    card = await chat_call_feed.read_event(actor, occurrence, _zone(), spec["feed_settings"].level)
+                    prefs = spec["feed_settings"]
+                    card = await chat_call_feed.read_event(actor, occurrence, _zone(), prefs.level, prefs.card_fields)
         elif kind == chat_call_feed.DIGEST_KIND:
             if cmd.op == "attempt":
                 from services.chat_call_digest import render

@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Field, Select } from '../ui';
+import { Button, Field, Select, Toggle } from '../ui';
 import HelpTooltip from '../ui/HelpTooltip';
 import { notify } from '../ui/notify';
-import { ownLinks, setFeed, type Channel, type ChatLink, type FeedLevel, type LinkFeed } from '../../api/avaBotOnboarding';
+import { ownLinks, setFeed, setFeedOptions, type CardField, type Channel, type ChatLink, type FeedLevel, type FeedOptions, type LinkFeed } from '../../api/avaBotOnboarding';
 
 const LEVELS: [FeedLevel, string][] = [['every_call', 'Every call'], ['missed_failed', 'Only missed and failed'], ['digest_only', 'Digest only']];
 const NAMES: Record<string, string> = {telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp'};
+const FIELDS: [CardField, string][] = [['time', 'Time'], ['caller_number', 'Caller number'], ['caller_name', 'Caller name'],
+    ['called_number', 'Called number'], ['agent', 'Agent'], ['duration', 'Duration'], ['transfer_destination', 'Transfer destination'],
+    ['outcome', 'Outcome'], ['summary', 'Summary'], ['tool_warning', 'Tool warning'], ['recording_link', 'Recording link']];
 
 /** Read-only quiet hours and digest time, for example "Quiet 22:00–06:00 · Digest 18:00". */
 function summary(feed: LinkFeed | undefined, digestAt: string | undefined) {
@@ -23,6 +26,7 @@ export default function CallCardsRow() {
     const [levels, setLevels] = useState<Partial<Record<Channel, FeedLevel>>>({});
     const [digest, setDigest] = useState<Partial<Record<Channel, string>>>({});
     const [quiet, setQuiet] = useState<Partial<Record<Channel, LinkFeed>>>({});
+    const [options, setOptions] = useState<FeedOptions | null>(null);
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         let live = true;
@@ -35,6 +39,9 @@ export default function CallCardsRow() {
             setLevels(Object.fromEntries(known.map(channel => [channel, saved(channel)!.level])));
             setDigest(Object.fromEntries(known.map(channel => [channel, saved(channel)!.digest_at])));
             setQuiet(Object.fromEntries(known.map(channel => [channel, saved(channel)!])));
+            // One switch and one field choice apply to all of the person's chats; older builds report none.
+            const first = known.map(saved).find(feed => feed?.card_fields);
+            setOptions(first ? {announce_answered: first.announce_answered, card_fields: first.card_fields, separate_live_messages: first.separate_live_messages} : null);
         }).catch(() => { if (live) setFailed(true); });
         return () => { live = false; };
     }, []);
@@ -48,7 +55,27 @@ export default function CallCardsRow() {
             notify('error', 'AVA could not change your call cards. This chat cannot receive call cards now; try again.');
         } finally { setBusy(false); }
     }
+    async function changeOptions(change: FeedOptions) {
+        const targets = Object.keys(levels) as Channel[];
+        setBusy(true);
+        try {
+            let data: FeedOptions = change;
+            for (const channel of targets) data = {...change, ...await setFeedOptions(channel, change)};
+            setOptions(old => ({...old,
+                ...(data.announce_answered !== undefined && {announce_answered: data.announce_answered}),
+                ...(data.card_fields && {card_fields: data.card_fields}),
+                ...(data.separate_live_messages !== undefined && {separate_live_messages: data.separate_live_messages})}));
+        } catch {
+            notify('error', 'AVA could not change your call cards. This chat cannot receive call cards now; try again.');
+        } finally { setBusy(false); }
+    }
+    function toggleField(field: CardField) {
+        const chosen = options?.card_fields ?? [];
+        const next = chosen.includes(field) ? chosen.filter(item => item !== field) : [...chosen, field];
+        void changeOptions({card_fields: FIELDS.map(([value]) => value).filter(value => next.includes(value))});
+    }
     const channels = [...new Set((links ?? []).map(link => link.channel))];
+    const everyCall = Object.values(levels).includes('every_call');
     return <div className="flex items-start gap-3 py-3" data-tool-row="Your call cards">
         <div className="w-9 flex-none"/>
         <div className="min-w-0 flex-1 space-y-2">
@@ -68,6 +95,29 @@ export default function CallCardsRow() {
                     </Select>
                 </Field>)}
             </div>
+            {options && <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm">
+                    <Toggle aria-label="Tell me when a call is answered" checked={options.announce_answered !== false}
+                        disabled={busy || !everyCall} onChange={event => void changeOptions({announce_answered: event.target.checked})}/>
+                    <span>Tell me when a call is answered</span>
+                    <HelpTooltip ariaLabel="About answered calls" content="With Every call, one message per call shows it ringing, then AVA answering, then becomes the call card. Telegram and Slack update that message; WhatsApp gets only the card."/>
+                </div>
+                {channels.includes('whatsapp') && <div className="flex items-center gap-2 text-sm">
+                    <Toggle aria-label="Separate WhatsApp messages" checked={options.separate_live_messages === true}
+                        disabled={busy || !everyCall || options.announce_answered === false} onChange={event => void changeOptions({separate_live_messages: event.target.checked})}/>
+                    <span>Separate WhatsApp messages</span>
+                    <HelpTooltip ariaLabel="About separate WhatsApp messages" content="WhatsApp cannot update a sent message. On: ringing and answered arrive as their own messages before the card."/>
+                </div>}
+                <div className="flex items-center gap-1 text-sm">Card fields<HelpTooltip ariaLabel="About card fields"
+                    content="Choose what your call cards and call lists show. Caller details need call content access. The outcome wording stays the same."/></div>
+                <div role="group" aria-label="Card fields" className="flex flex-wrap gap-1">
+                    {FIELDS.map(([value, label]) => {
+                        const on = options.card_fields?.includes(value) ?? false;
+                        return <Button key={value} size="sm" variant={on ? 'secondary' : 'ghost'} aria-pressed={on} disabled={busy}
+                            className={on ? 'font-medium' : 'text-muted-foreground'} onClick={() => toggleField(value)}>{label}</Button>;
+                    })}
+                </div>
+            </div>}
         </div>
     </div>;
 }

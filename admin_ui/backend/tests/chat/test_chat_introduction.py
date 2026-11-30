@@ -22,8 +22,9 @@ async def test_help_and_first_feed_card_describe_only_available_operations(site,
     assert "approval card" in help_text
     assert "restart" not in help_text and "outbound" not in help_text
     first = await send("/feed welcome")
-    assert "1. " in first["card"]["fields"][0][1]
-    assert "approval card" in first["card"]["fields"][0][1]
+    assert first["kind"] == "text" and "card" not in first
+    assert "1. " not in first["text"] and "approval card" not in first["text"]
+    assert "approval card" in (await send("/help"))["text"]
     actor = chat_authority.resolve("telegram", "desk", **source()).on_behalf_of
     chat_approval_settings.configure(False, expected=1, actor=actor)
     assert "approval card" not in (await send("/help"))["text"]

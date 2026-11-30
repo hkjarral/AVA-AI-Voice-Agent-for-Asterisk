@@ -395,7 +395,9 @@ class AccountStore:
             db.execute("""CREATE TABLE IF NOT EXISTS bot_exchange_daily(installation_binding TEXT NOT NULL,
                 day TEXT NOT NULL, delivered INTEGER NOT NULL, PRIMARY KEY(installation_binding,day))""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(42,?)", (self._now(),))
-            # Version 43 belongs to the live call card feed columns.
+            # Live call cards: per-link answered switch, card fields and WhatsApp separate messages.
+            chat_call_feed.migrate_live_cards(db)
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(43,?)", (self._now(),))
             # Core-owned turns, investigations, audit and outboxes for the optional assistant container.
             from services import agent_store
             agent_store.migrate(db)
