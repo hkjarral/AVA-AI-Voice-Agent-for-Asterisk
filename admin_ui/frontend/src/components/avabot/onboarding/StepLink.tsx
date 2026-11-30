@@ -8,7 +8,7 @@ import type { BotStatus } from '../BotSetup';
 import { copyTextToClipboard } from '../../../utils/clipboard';
 import { httpStatus, issueCode, listLinks, setReplyLanguage, welcomePreview, type Channel, type LinkCode } from '../../../api/avaBotOnboarding';
 import type { WhatsAppMode } from './useOnboardingState';
-import { externalLink, Foot, Line, StepTitle } from './parts';
+import { externalLink, Foot, Line, ProfileLink, StepTitle } from './parts';
 import QrCode from './QrCode';
 
 type Profile = {profile: Record<string, string>; version: string};
@@ -30,10 +30,14 @@ function openUrl(channel: Channel, code: LinkCode, status: BotStatus | null) {
     return digits ? `https://wa.me/${digits}?text=${encodeURIComponent(code.code)}` : null;
 }
 
-export default function StepLink({channel, wamode, status, named, botName, bizName, language, onNames, onBack, onNext}: {
+export default function StepLink({channel, wamode, status, named, botName, bizName, language, onNames, onBack, onNext, onOpenProfile}: {
     channel: Channel; wamode: WhatsAppMode; status: BotStatus | null; named: boolean; botName: string; bizName: string; language: string;
     onNames: (names: {botName?: string; bizName?: string; language?: string}) => void; onBack: () => void; onNext: () => void;
+    onOpenProfile: () => void;
 }) {
+    // Names already saved in Profile are shown as a confirmation line; "Edit here" reveals the fields.
+    const [savedNames, setSavedNames] = useState(false);
+    const [editing, setEditing] = useState(false);
     const [code, setCode] = useState<LinkCode | null>(null);
     const [copied, setCopied] = useState('');
     const [busy, setBusy] = useState(false);
@@ -96,8 +100,13 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
         if (!named) return;
         loadProfile().then(data => {
             if (!data) return;
+            if (data.profile.business_name) {
+                // Profile is the source of truth once it holds a business name: show it for confirmation.
+                onNames({botName: data.profile.bot_name || 'AVA', bizName: data.profile.business_name});
+                setSavedNames(true);
+                return;
+            }
             if (names.current.botName === 'AVA' && data.profile.bot_name) onNames({botName: data.profile.bot_name});
-            if (!names.current.bizName && data.profile.business_name) onNames({bizName: data.profile.business_name});
         });
         if (!issued.current) { issued.current = true; void issue(); }
         // Runs once per step visit: prefill from the saved profile and issue the link code.
@@ -151,6 +160,8 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
         : channel === 'slack' ? 'In Slack, open AVA’s Messages tab and send this code:'
         : `Send this code to ${digits ? '+' + digits : 'the number'} from your WhatsApp:`;
     const bubbleName = botName.trim() || 'AVA';
+    // The link (open button, QR and code) waits for a business name so the first message greets with it.
+    const ready = !!bizName.trim();
     const fallback = `Hi, I’m ${bubbleName}${bizName.trim() ? `, your assistant for ${bizName.trim()}` : ', your assistant'}. I’ll keep you posted and answer your questions, even when you’re away.`;
     if (!named) return <div>
         <StepTitle title="Link your own chat" lead="AVA sends your first message there."/>
@@ -160,11 +171,18 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
     return <div>
         <StepTitle title="Link your own chat" lead={linked ? 'Done. Here is the first message.' : 'Name your assistant, then link.'}/>
         {!linked && <>
+            {savedNames && !editing && <p className="mt-4 text-sm">
+                Assistant <ProfileLink onOpen={onOpenProfile}>{bubbleName}</ProfileLink> · business <ProfileLink onOpen={onOpenProfile}>{bizName.trim()}</ProfileLink>
+                {' · change under '}<ProfileLink onOpen={onOpenProfile}>Profile</ProfileLink>
+                {' · '}<button type="button" className={'text-brand-text underline underline-offset-2 ' + focusRing} onClick={() => setEditing(true)}>Edit here</button>
+            </p>}
             <div className="mt-4 flex flex-wrap gap-4">
+                {(!savedNames || editing) && <>
                 <Field label="Assistant’s name" help="The name AVA uses in your chat. Leave it as AVA if you like.">
                     <TextInput maxLength={60} value={botName} onChange={e => onNames({botName: e.target.value})} onBlur={() => void saveNames()} className="w-48"/></Field>
                 <Field className="min-w-[14rem] flex-1 space-y-2" label="Your business" help="Used in AVA’s greeting, such as the name callers know you by.">
                     <TextInput maxLength={100} value={bizName} onChange={e => onNames({bizName: e.target.value})} onBlur={() => void saveNames()}/></Field>
+                </>}
                 <Field label="Reply language" help="Auto answers in the language your chat app uses. Pick one to always get replies in it.">
                     <Select value={language} onChange={e => onNames({language: e.target.value})}>
                         <option value="">Auto · follows your chat app</option>
@@ -173,7 +191,11 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
             </div>
             {nameError && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void saveNames()}>Try again</Button>}>{nameError}</Line>}
             {busy && !code && <Line tone="wait">Preparing your link…</Line>}
-            {code && <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[auto_1fr]">
+            {code && !ready && <>
+                <Line tone="quiet">Enter your business name first.</Line>
+                <div className="mt-3"><Button disabled>{label}</Button></div>
+            </>}
+            {code && ready && <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[auto_1fr]">
                 {url?.startsWith('https://') && <figure className="flex flex-col items-center gap-2">
                     <QrCode value={url} label={`QR code to link ${APPS[channel]}`}/>
                     <figcaption className="text-xs text-muted-foreground">Or scan with your phone</figcaption>

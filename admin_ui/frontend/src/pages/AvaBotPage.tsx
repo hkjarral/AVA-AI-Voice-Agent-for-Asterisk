@@ -61,6 +61,7 @@ const linkedPlace = (search:string,hash:string):Place|undefined => {
     const link=hash.toLowerCase();
     if (new URLSearchParams(search).has('draft') || link==='#calling') return {tab:'Tools',tool:'Actions',drawer:'calls'};
     if (link==='#channels') return {tab:'Channels'};
+    if (link==='#profile') return {tab:'Profile'};
     if (link==='#operations') return {tab:'Tools',tool:'Actions',drawer:null};
     if (link==='#frogman') return {tab:'Tools',tool:'Actions',drawer:'freepbx'};
     if (link==='#alerts' || link==='#phone-lines') return {tab:'Tools',tool:'Alerts',drawer:null};
@@ -287,6 +288,10 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                 {tab === 'Overview' && <ChatApprovalSettings onPolicyChange={setApprovalEnabled} renderOverview={()=><>
                     {showSetup ? <OnboardingStepper key={setupStep ?? 'first'} named={named} initialStep={setupStep ?? undefined}
                         onOpenChannels={()=>void go({tab:'Channels'})}
+                        onOpenProfile={()=>{
+                            // Keep the flow: it reopens at its stored step when Overview is shown again.
+                            setFlowStarted(true);setDismissed(false);setSetupStep(null);void go({tab:'Profile'});
+                        }}
                         onClose={closeSetup}
                         onFinish={()=>{endSetup();setDismissed(true);void Promise.allSettled([refresh(),refreshSummary()]);}}/> : <>
                     <div aria-label="AVA Bot overview" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
