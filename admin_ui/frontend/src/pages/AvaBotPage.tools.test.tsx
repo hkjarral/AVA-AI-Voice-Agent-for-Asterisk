@@ -62,6 +62,7 @@ it('has seven tabs in the approved order', () => {
 
 it.each([
     ['#channels', 'Channels', null, null],
+    ['#profile', 'Profile', null, null],
     ['#operations', 'Tools', 'Actions', null],
     ['#frogman', 'Tools', 'Actions', 'Full FreePBX control'],
     ['#alerts', 'Tools', 'Alerts', null],

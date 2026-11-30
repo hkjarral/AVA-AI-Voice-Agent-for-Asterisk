@@ -61,6 +61,7 @@ const linkedPlace = (search:string,hash:string):Place|undefined => {
     const link=hash.toLowerCase();
     if (new URLSearchParams(search).has('draft') || link==='#calling') return {tab:'Tools',tool:'Actions',drawer:'calls'};
     if (link==='#channels') return {tab:'Channels'};
+    if (link==='#profile') return {tab:'Profile'};
     if (link==='#operations') return {tab:'Tools',tool:'Actions',drawer:null};
     if (link==='#frogman') return {tab:'Tools',tool:'Actions',drawer:'freepbx'};
     if (link==='#alerts' || link==='#phone-lines') return {tab:'Tools',tool:'Alerts',drawer:null};
@@ -89,10 +90,15 @@ function NameSync({status}:{status:BotStatus}) {
     </section>;
 }
 
-function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) {
+function License({status,saved,state,expiresAt}: {status:BotStatus; saved:(v:BotStatus)=>void; state?:string|null; expiresAt?:string|null}) {
     const [key,setKey]=useState('');
     const [error,setError]=useState('');
     const [busy,setBusy]=useState(false);
+    const current=state ?? status.license_state;
+    // One status line, for example "Trial · 30 days left · ends 29 Dec 2026".
+    const line=[...(current ? [sentence(current)] : []),
+        ...(status.days_remaining!=null && current!=='licensed' && current!=='idle' ? [status.days_remaining+' days left'] : []),
+        ...(expiresAt ? ['ends '+human(expiresAt)] : [])];
     async function save() {
         setBusy(true);setError('');
         try {
@@ -103,8 +109,8 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
     }
     return <section id="ava-license" aria-labelledby="ava-license-form-title" className="space-y-3 rounded-lg border bg-card p-4">
         <h2 id="ava-license-form-title" className="font-semibold">Trial and license</h2>
+        {line.length > 0 && <p className="text-sm text-muted-foreground">{line.join(' · ')}</p>}
         {status.warn && <p role="status" className="text-sm">Request an extension to keep chat available.</p>}
-        <ExternalSetupGuide title="Enter an AVA Bot license"/>
         <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-[16rem] flex-1"><SecretInput name="ava_bot_license_key" label="License key" tooltip="The bot verifies the key for this installation."
                 value={key || (status.license_key_set ? {set:true} : '')} onChange={setKey}/></div>
@@ -112,6 +118,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
             <a className="inline-flex items-center rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface-2" href={licenseExtension(status)}>Request extension</a>
         </div>
         {error && <p role="alert">{error}</p>}
+        <ExternalSetupGuide title="Enter an AVA Bot license" summary="How to get a key"/>
     </section>;
 }
 
@@ -287,6 +294,10 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                 {tab === 'Overview' && <ChatApprovalSettings onPolicyChange={setApprovalEnabled} renderOverview={()=><>
                     {showSetup ? <OnboardingStepper key={setupStep ?? 'first'} named={named} initialStep={setupStep ?? undefined}
                         onOpenChannels={()=>void go({tab:'Channels'})}
+                        onOpenProfile={()=>{
+                            // Keep the flow: it reopens at its stored step when Overview is shown again.
+                            setFlowStarted(true);setDismissed(false);setSetupStep(null);void go({tab:'Profile'});
+                        }}
                         onClose={closeSetup}
                         onFinish={()=>{endSetup();setDismissed(true);void Promise.allSettled([refresh(),refreshSummary()]);}}/> : <>
                     <div aria-label="AVA Bot overview" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -339,7 +350,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                     </div>
                     <MakeItYours onTab={next=>void selectTab(next)} onSetup={step=>setSetupStep(step)} groupsPaused={status?.groups_paused}/>
                     </>}
-                    {status && <License key={status.generation} status={status} saved={next=>{saved(next);void refreshSummary();}}/>}
+                    {status && <License key={status.generation} status={status} state={summary?.license.state} expiresAt={summary?.license.expires_at} saved={next=>{saved(next);void refreshSummary();}}/>}
                 </>}/>}
                 {tab === 'Channels' && <div className="space-y-4">
                     <div className="flex flex-wrap items-center gap-2">

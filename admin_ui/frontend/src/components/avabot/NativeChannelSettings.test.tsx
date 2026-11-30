@@ -130,3 +130,15 @@ it('omits the own-number field for a server that does not report it',async()=>{
     await waitFor(()=>expect(axios.put).toHaveBeenCalled());
     expect(vi.mocked(axios.put).mock.calls[0][1]).not.toHaveProperty('self_mode');
 });
+
+it.each([
+    ['slack', {}, true],
+    ['slack', {app_token_set: true, bot_token_set: true, enabled: true, installation_epoch: 2}, false],
+    ['whatsapp', {}, true],
+    ['whatsapp', {api_key_set: true, sending_number: '15550100', enabled: true}, false],
+] as const)('opens the %s setup guide only while nothing is configured %#', (channel, change, open) => {
+    const status = {generation: 1, enabled: false, installation_epoch: null, channel_state: 'disabled', proactive: false, template_verified: false, ...change};
+    render(<NativeChannelSettings channel={channel} status={status} refresh={() => undefined}/>);
+    const guide = screen.getByText(channel === 'slack' ? 'Connect a Slack workspace' : 'Pair a dedicated WhatsApp number', {selector: 'summary'}).closest('details')!;
+    if (open) expect(guide).toHaveAttribute('open'); else expect(guide).not.toHaveAttribute('open');
+});

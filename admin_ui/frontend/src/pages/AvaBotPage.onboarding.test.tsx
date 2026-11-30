@@ -9,12 +9,12 @@ import { freshStatus, nativeStatus, routes } from '../components/avabot/onboardi
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: async () => true})}));
 vi.mock('../components/avabot/onboarding/OnboardingStepper', () => ({
-    default: ({initialStep, onFinish, onOpenChannels, onClose}: {initialStep?: number; onFinish: () => void; onOpenChannels: () => void; onClose?: () => void}) => {
+    default: ({initialStep, onFinish, onOpenChannels, onOpenProfile, onClose}: {initialStep?: number; onFinish: () => void; onOpenChannels: () => void; onOpenProfile?: () => void; onClose?: () => void}) => {
         // The real stepper stores its progress as soon as it is shown.
         sessionStorage.setItem('ava.onboarding', JSON.stringify({step: initialStep ?? 3, channel: 'telegram'}));
         return <div>
             <p>Guided setup from step {initialStep ?? 'saved'}</p>
-            <button onClick={onFinish}>Finish setup</button><button onClick={onOpenChannels}>Open the Channels tab</button>
+            <button onClick={onFinish}>Finish setup</button><button onClick={onOpenChannels}>Open the Channels tab</button>{onOpenProfile && <button onClick={onOpenProfile}>Open Profile from setup</button>}
             {onClose && <button onClick={onClose}>Close setup</button>}
         </div>;
     },
@@ -129,4 +129,15 @@ it('lets the operator close the first setup for this visit', async () => {
     fireEvent.click(await screen.findByRole('button', {name: 'Close setup'}));
     expect(await screen.findByLabelText('AVA Bot overview')).toBeVisible();
     expect(sessionStorage.getItem('ava.onboarding')).toBeNull();
+});
+
+it('opens Profile from the setup and resumes the stored step on Overview', async () => {
+    page(freshStatus({installation_epoch: 1, enabled: true, channel_state: 'ready'}), 'online');
+    fireEvent.click(await screen.findByRole('button', {name: 'Add another chat app'}));
+    expect(screen.getByText('Guided setup from step 2')).toBeVisible();
+    sessionStorage.setItem('ava.onboarding', JSON.stringify({step: 4, channel: 'telegram'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Open Profile from setup'}));
+    expect(await screen.findByRole('tab', {name: 'Profile', selected: true})).toBeVisible();
+    fireEvent.click(screen.getByRole('tab', {name: 'Overview'}));
+    expect(await screen.findByText('Guided setup from step saved')).toBeVisible();
 });

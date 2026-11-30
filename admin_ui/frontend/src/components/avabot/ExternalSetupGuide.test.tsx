@@ -20,3 +20,10 @@ it('renders nothing for an optional title the manual does not have yet', () => {
 it('still refuses a required title that is missing', () => {
     expect(() => render(<ExternalSetupGuide title="A section that has not been written"/>)).toThrow(/Missing setup instructions/);
 });
+
+it('can label the disclosure differently from the manual section and stays collapsed by default', () => {
+    render(<ExternalSetupGuide title="Enter an AVA Bot license" summary="How to get a key"/>);
+    const summary = screen.getByText('How to get a key', {selector: 'summary'});
+    expect(summary.closest('details')).not.toHaveAttribute('open');
+    expect(screen.queryByText('Enter an AVA Bot license', {selector: 'summary'})).toBeNull();
+});

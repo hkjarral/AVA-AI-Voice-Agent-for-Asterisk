@@ -37,4 +37,10 @@ export function StepTitle({title, lead}: {title: string; lead: ReactNode}) {
     return <><h2 className="text-lg font-semibold">{title}</h2><p className="mt-1 text-sm text-muted-foreground">{lead}</p></>;
 }
 
+/** An in-page link that opens the AVA Bot Profile tab; the setup flow keeps its step. */
+export function ProfileLink({onOpen, children}: {onOpen: () => void; children: ReactNode}) {
+    return <a href="/ava-bot#profile" className={'text-brand-text underline underline-offset-2 ' + focusRing}
+        onClick={event => { event.preventDefault(); onOpen(); }}>{children}</a>;
+}
+
 export const externalLink = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm font-medium hover:bg-surface-2 ' + focusRing;

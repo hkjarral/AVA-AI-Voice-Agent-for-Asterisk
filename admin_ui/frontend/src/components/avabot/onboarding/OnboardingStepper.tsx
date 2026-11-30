@@ -20,6 +20,8 @@ type Props = {
     initialStep?: OnboardingState['step'];
     onFinish?: () => void;
     onOpenChannels?: () => void;
+    /** Open the Profile tab while keeping the flow's step (it is stored for the browser session). */
+    onOpenProfile?: () => void;
     /** Offer "Close setup": ends the flow without finishing it. */
     onClose?: () => void;
 };
@@ -33,7 +35,7 @@ export default function OnboardingStepper(props: Props) {
     return props.named === undefined ? <WithSession {...props}/> : <Stepper {...props} named={props.named}/>;
 }
 
-function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props & {named: boolean}) {
+function Stepper({named, initialStep, onFinish, onOpenChannels, onOpenProfile, onClose}: Props & {named: boolean}) {
     const navigate = useNavigate();
     const {state, update, clear} = useOnboardingState(initialStep);
     const {status, error, saved, refresh} = useBotStatus(3000);
@@ -93,6 +95,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props 
         if (onFinish) onFinish(); else navigate('/ava-bot');
     };
     const openChannels = onOpenChannels ?? (() => navigate('/ava-bot#channels'));
+    const openProfile = onOpenProfile ?? (() => navigate('/ava-bot#profile'));
     const preparing = <InstallState summary={summary} retryDetail={retryDetail} onRetry={() => void install()} onRefresh={() => void readSummary()}/>;
     const back = () => go((step - 1) as OnboardingState['step']);
     const next = () => go((step + 1) as OnboardingState['step']);
@@ -117,7 +120,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props 
         {step === 3 && channel === 'whatsapp' && <StepCreateWhatsApp status={status} refresh={refresh} wamode={state.wamode} onMode={wamode => update({wamode})}
             botName={state.botName} onBack={back} onNext={next} onOpenChannels={openChannels}>{preparing}</StepCreateWhatsApp>}
         {step === 4 && <StepLink channel={channel} wamode={state.wamode} status={status} named={named} botName={state.botName} bizName={state.bizName} language={state.language}
-            onNames={update} onBack={back} onNext={next}/>}
-        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} language={state.language} summary={summary} onFinish={finish}/>}
+            onNames={update} onBack={back} onNext={next} onOpenProfile={openProfile}/>}
+        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} language={state.language} summary={summary} onFinish={finish} onOpenProfile={openProfile}/>}
     </section>;
 }
