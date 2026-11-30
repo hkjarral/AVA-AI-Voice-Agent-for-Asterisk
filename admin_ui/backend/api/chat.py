@@ -4,10 +4,10 @@ import sqlite3
 import yaml
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import business_profile, bot_control, chat_channels, chat_links, chat_subscriptions
+from services import business_profile, bot_control, chat_channels, chat_links, chat_subscriptions, telegram_admin
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -27,6 +27,31 @@ class GroupInput(CodeInput):
     expected_epoch: int = Field(ge=1)
     group_id: str = Field(pattern=r"^[!-~]{1,200}$")
     audience: Literal["counts", "call_content"] = "counts"
+
+
+class GroupAudience(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    audience: Literal["counts", "call_content"]
+
+
+class GroupChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    audience: Literal["counts", "call_content"] | None = None
+    reply_mode: Literal["always", "addressed"] | None = None
+
+
+class GroupPause(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    paused: bool
+
+
+class FeedLevel(CodeInput):
+    level: Literal["every_call", "missed_failed", "digest_only"]
+
+
+class TelegramCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str = Field(pattern=r"^[0-9]{5,16}:[A-Za-z0-9_-]{20,128}$")
 
 
 @contextmanager
@@ -123,6 +148,34 @@ def list_groups():
         return chat_links.groups()
 
 
+@router.put("/groups/pause")
+@policy(SESSION_APPROVAL)
+def pause_groups(body: GroupPause, admin: str = Depends(own)):
+    with storage():
+        return chat_links.set_paused(body.paused, actor=admin)
+
+
+@router.post("/groups/{channel}/{group_id}/allow")
+@policy(SESSION_APPROVAL)
+def allow_pending_group(channel: Channel, body: GroupAudience, group_id: str = Path(pattern=r"^[!-~]{1,200}$"),
+                        admin: str = Depends(own)):
+    with storage():
+        row = chat_links.allow_pending(channel, group_id, owner=admin, audience=body.audience)
+    if row is None:
+        raise HTTPException(404, "Chat group unavailable.")
+    return row
+
+
+@router.patch("/groups/{channel}/{group_id}")
+@policy(SESSION_APPROVAL)
+def change_group(channel: Channel, body: GroupChange, group_id: str = Path(pattern=r"^[!-~]{1,200}$")):
+    with storage():
+        row = chat_links.change_group(channel, group_id, audience=body.audience, reply_mode=body.reply_mode)
+    if row is None:
+        raise HTTPException(404, "Chat group unavailable.")
+    return row
+
+
 @router.put("/groups", status_code=204)
 @policy(SESSION_APPROVAL)
 def allow_group(body: GroupInput, admin: str = Depends(own)):
@@ -146,6 +199,13 @@ def bot_settings(admin: str = Depends(own)):
         return bot_control.public(admin)
 
 
+@summary_router.post("/onboarding", status_code=204)
+@policy(SESSION_APPROVAL)
+def onboarding_progress(body: bot_control.Onboarding, admin: str = Depends(own)):
+    with storage():
+        bot_control.record_onboarding(body)
+
+
 @summary_router.get("/summary")
 @policy(SESSION_APPROVAL)
 def bot_summary(admin: str = Depends(own)):
@@ -163,6 +223,21 @@ def update_bot(body: bot_control.Settings, admin: str = Depends(own)):
             raise HTTPException(409, "Bot settings have changed.") from None
         except ValueError:
             raise HTTPException(422, "Invalid bot settings.") from None
+
+
+@router.post("/bot/telegram/check")
+@policy(SESSION_APPROVAL)
+async def check_telegram_token(body: TelegramCheck, response: Response, admin: str = Depends(own)):
+    response.headers["Cache-Control"] = "no-store"
+    return await telegram_admin.check(body.token)
+
+
+@router.get("/bot/channels/slack/manifest")
+@policy(SESSION_APPROVAL)
+def slack_manifest(admin: str = Depends(own)):
+    from services import slack_manifest
+
+    return slack_manifest.manifest()
 
 
 @router.put("/bot/channels/{channel}")
@@ -194,11 +269,47 @@ class RetryInput(BaseModel):
 def retry_bot(body: RetryInput):
     with storage():
         try:
-            return bot_control.retry_install()
+            return bot_control.start_install()
         except bot_control.Stale:
             raise HTTPException(409,"Bot is running or an installation retry is in progress.") from None
         except bot_control.PackageUnavailable:
             raise HTTPException(503,"The optional bot package could not be started.") from None
+
+def _own_principal(owner, channel):
+    """The caller's own direct link on a channel, resolved as the bot would resolve it."""
+    from contextlib import closing
+    from services import chat_authority
+
+    with closing(chat_links._store()._connect()) as db:
+        row = db.execute("""SELECT l.external_id,i.generation,i.binding FROM chat_links l
+            JOIN active_chat_installations i ON i.channel=l.channel AND i.binding=l.installation_binding
+            WHERE l.account_id=? AND l.channel=? ORDER BY l.linked_at LIMIT 1""", (owner, channel)).fetchone()
+    actor = row and chat_authority.resolve(channel, row["external_id"], generation=row["generation"],
+                                           installation_binding=row["binding"])
+    if not actor:
+        raise HTTPException(404, "Chat link unavailable.")
+    return actor
+
+
+@router.put("/me/feed")
+@policy(AUTHENTICATED)
+def set_my_feed(body: FeedLevel, owner: str = Depends(own)):
+    from services import chat_call_feed
+
+    with storage():
+        actor = _own_principal(owner, body.channel)
+        try:
+            return chat_call_feed.set_level(actor, body.level)
+        except chat_call_feed.Unavailable:
+            raise HTTPException(409, "This chat cannot receive call cards now.") from None
+
+
+@router.get("/me/welcome-preview")
+@policy(AUTHENTICATED)
+def welcome_preview(principal: Principal = Depends(get_principal)):
+    own(principal)
+    return {"text": business_profile.welcome_greeting(business_profile.for_assistant(), principal.name)}
+
 
 @router.get("/me/reports")
 @policy(AUTHENTICATED)
@@ -317,12 +428,16 @@ def get_business_profile(response: Response, principal: Principal = Depends(appr
 
 @router.put("/business-profile")
 @policy(SESSION_APPROVAL)
-def save_business_profile(body: business_profile.Edit, response: Response, principal: Principal = Depends(approval_admin)):
+def save_business_profile(body: business_profile.Edit, response: Response, background: BackgroundTasks,
+                          principal: Principal = Depends(approval_admin)):
     from services.config_actor import actor_from_principal
 
     response.headers["Cache-Control"] = "no-store"
     try:
-        return business_profile.update(body, actor=actor_from_principal(principal))
+        saved = business_profile.update(body, actor=actor_from_principal(principal))
+        # After the response and outside the configuration write; a rename failure never undoes the save.
+        background.add_task(telegram_admin.sync_quietly)
+        return saved
     except business_profile.Stale:
         raise HTTPException(409, "The business profile has changed. Load the saved profile before editing.") from None
     except business_profile.InvalidProfile:

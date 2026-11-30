@@ -22,6 +22,8 @@ from services.route_policy import CHAT_SIGNED, policy
 
 router = APIRouter(prefix="/internal/chat")
 UNLINKED = "This chat has no access. Link your account in AVA or ask your administrator."
+# No message in the chat. Groups never receive the direct-chat refusal.
+SILENT = {"kind": "none"}
 SLOW = "Too many requests. Please try again later."
 
 HISTORY_UNREADABLE = "AVA cannot read its call history right now. Open AVA, go to System and check the connection list."
@@ -90,8 +92,6 @@ class Sender(ChatIdentity):
             raise ValueError("Invalid thread")
         if self.channel == "slack" and not self.conversation_id.startswith(("C","G") if self.is_group else "D"):
             raise ValueError("Invalid Slack destination")
-        if self.channel == "whatsapp" and self.is_group:
-            raise ValueError("Unsupported WhatsApp group")
         if self.channel in {"telegram","whatsapp"} and not self.is_group and self.external_id != self.conversation_id:
             raise ValueError("Invalid private conversation")
         return self
@@ -191,6 +191,70 @@ async def _welcome(principal):
     return f"{greeting}\n{capabilities}\n{chat_conversation.MEMORY_NOTICE}"
 
 
+def welcome_greeting(principal):
+    """The linked person's first line, shared with the browser preview."""
+    return business_profile.welcome_greeting(business_profile.for_assistant(), principal.on_behalf_of.name, principal.channel)
+
+
+def _addressed(body):
+    """Mention-only groups answer a message that names the assistant or mentions its bot account."""
+    from contextlib import closing
+    text = body.text.casefold()
+    names = {"ava", (business_profile.for_assistant().bot_name or "ava").casefold()}
+    with closing(chat_links._store()._connect()) as db:
+        username = db.execute("SELECT telegram_username FROM bot_install WHERE id=1").fetchone()[0]
+        slack = db.execute("SELECT bot_user_id FROM chat_slack_identity WHERE id=1").fetchone()[0]
+    mentions = [f"@{username}".casefold()] if username else []
+    if slack:
+        mentions.append(f"<@{slack}>".casefold())
+    return (any(m in text for m in mentions)
+            or any(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text) for name in names if name))
+
+
+async def _guest_message(body, principal):
+    """An unlinked member of an active group: the group's audience only, nothing remembered or proposed."""
+    async def finish(result, text):
+        receipt = None
+        if result == "completed" and body.want_receipt:
+            receipt = await asyncio.to_thread(bot_control.issue_receipt, principal, body.delivery_room)
+            if receipt is None:
+                return SILENT
+        elif not await asyncio.to_thread(chat_authority.current, principal):
+            return SILENT
+        # The activity row names no person; the member's chat identity is never recorded.
+        await asyncio.to_thread(assistant_actions.record, account_id=None, channel=body.channel,
+                                kind="message", result=result)
+        response = reply(text)
+        if receipt:
+            response["receipt"] = receipt
+        return response
+
+    if not await asyncio.to_thread(chat_authority.admit, None, body.channel, principal.id):
+        return await finish("rate_limited", SLOW)
+    question = _question(body.text)
+    try:
+        if question in _HELP_QUESTIONS:
+            outcome, text = "completed", _capability_list(principal)
+        elif question in {"hello", "hi", "hey"}:
+            greeting = await asyncio.to_thread(business_profile.current_greeting, principal.channel)
+            outcome, text = "completed", f"{greeting}\n{_capability_list(principal)}"
+        elif question in _FIXED_QUESTIONS:
+            outcome, text = await _fixed_answer(principal, _FIXED_QUESTIONS[question])
+        else:
+            answer = await ask(principal, body.text)
+            text = redact_for(principal, answer.text)
+            outcome = "completed" if answer.model else "unavailable"
+            if outcome == "unavailable" and answer.text == ASK_DISABLED:
+                text = MODEL_HELP
+    except Limited:
+        return await finish("rate_limited", SLOW)
+    except (ToolError, TimeoutError, OSError, sqlite3.Error, AdminStateError):
+        return await finish("unavailable", TRY_AGAIN)
+    if not await asyncio.to_thread(chat_authority.current, principal):
+        return SILENT
+    return await finish(outcome, text)
+
+
 def _question(text):
     return " ".join(text.casefold().split()).rstrip(" ?.!")
 
@@ -209,12 +273,14 @@ async def handle_message(payload):
         except ValidationError:
             return {"accepted":False}
         sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id,
-                                         generation=event.generation, installation_binding=event.installation_binding)
+                                         generation=event.generation, installation_binding=event.installation_binding,
+                                         guest=True)
+        guest = chat_authority.is_guest(sender)
         from services import chat_wait_details, chat_pbx_alert_details
         pbx_validation = (await chat_pbx_alert_details.validate_pending(sender,event.delivery_room,event.receipt)
-                          if sender and event.kind == "check_delivery" else None)
+                          if sender and not guest and event.kind == "check_delivery" else None)
         wait_validation = (await chat_wait_details.validate_pending(sender, event.delivery_room, event.receipt)
-                           if sender and event.kind == "check_delivery" else None)
+                           if sender and not guest and event.kind == "check_delivery" else None)
         accepted = bool(
             sender
             and await asyncio.to_thread(
@@ -229,7 +295,7 @@ async def handle_message(payload):
             )
         )
         response={"accepted":accepted}
-        if accepted and event.kind == "delivered":
+        if accepted and event.kind == "delivered" and not guest:
             from services.chat_call_pages import advance,receipt_response
             import hashlib
             offered=await asyncio.to_thread(advance,sender,event.delivery_room,hashlib.sha256(event.receipt.encode()).hexdigest())
@@ -243,7 +309,14 @@ async def handle_message(payload):
         raise HTTPException(422, "Invalid chat message.") from None
     principal = await asyncio.to_thread(chat_authority.resolve, body.channel, body.external_id,
                                         body.group_id, record_use=True, generation=body.generation,
-                                        installation_binding=body.installation_binding)
+                                        installation_binding=body.installation_binding, guest=True)
+    if principal is None and body.is_group:
+        # A pending, paused, removed or unknown group: stay quiet.
+        return SILENT
+    if principal is not None and principal.reply_mode == "addressed" and not await asyncio.to_thread(_addressed, body):
+        return SILENT
+    if chat_authority.is_guest(principal):
+        return await _guest_message(body, principal)
     account_id = principal.on_behalf_of.id if principal else None
 
     turn = (
@@ -305,6 +378,8 @@ async def handle_message(payload):
             message_text=body.text if result == "completed" and not feed_action and not command and not memory_welcome
                 and not private_call and not (conversation and conversation.action_name == "call.place") else None,
         )
+        if body.is_group and result == "withheld" and text == UNLINKED:
+            return SILENT
         response = card if card is not None else reply(text)
         if receipt:
             response["receipt"] = receipt
@@ -317,7 +392,8 @@ async def handle_message(payload):
     if body.customer_message_at is not None:
         await asyncio.to_thread(chat_subscriptions.observe_customer,body.external_id,body.customer_message_at,
                                 generation=body.generation,installation_binding=body.installation_binding)
-    if not await asyncio.to_thread(chat_authority.admit, account_id, body.channel):
+    group = chat_authority.group_key(body.channel, body.group_id) if body.is_group else None
+    if not await asyncio.to_thread(chat_authority.admit, account_id, body.channel, group):
         return await finish("rate_limited", SLOW)
     card = None
     try:
@@ -401,7 +477,7 @@ async def handle_message(payload):
                         intro = "Your AVA account is linked. This chat will receive a card when each new call finishes."
                         if configured.level != "every_call":
                             intro = "Your AVA account is linked. Choose what this chat should receive."
-                        greeting = await asyncio.to_thread(business_profile.current_greeting, principal.channel)
+                        greeting = await asyncio.to_thread(welcome_greeting, principal)
                         capabilities = await asyncio.to_thread(_capability_list, principal)
                         text = (f"{greeting} {intro} {call_cards.CARD_EXPLANATION}\n{capabilities}\n"
                                 "Alerts follow your notification settings. Choose a feed level below or set quiet hours.")
@@ -484,7 +560,12 @@ async def message(request: Request):
 @policy(CHAT_SIGNED)
 async def control(request: Request):
     try:
-        response = await asyncio.to_thread(bot_control.control, verified_chat_body(request))
+        payload = verified_chat_body(request)
+        response = await asyncio.to_thread(bot_control.control, payload)
+        if payload.get("op") == "connected" and payload.get("channel") == "telegram":
+            # Outside the control transaction, after it committed; never delays the bot.
+            from services import telegram_admin
+            telegram_admin.schedule_sync()
         return JSONResponse(response, headers={"Cache-Control":"no-store"})
     except bot_control.Stale:
         raise HTTPException(409,"Bot configuration changed.") from None

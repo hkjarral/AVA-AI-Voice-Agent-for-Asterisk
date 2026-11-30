@@ -87,6 +87,22 @@ def greeting(profile, channel=None):
     return template.format(name=name, business=business)
 
 
+def first_name(username):
+    """A friendly first name from an account name such as jane.doe or Jane Doe."""
+    first = re.split(r"[\s._@-]+", username.strip())[0] if username else ""
+    return first[:1].upper() + first[1:] if first.islower() else first
+
+
+def welcome_greeting(profile, person, channel=None):
+    """The first line a newly linked chat receives; the browser preview shows the same text."""
+    name, business = profile.bot_name or "AVA", profile.business_name
+    person = first_name(person)
+    if channel is not None:
+        name, business, person = _native_name(name), _native_name(business), _native_name(person)
+    text = f"Hi {person}, I’m {name}, your assistant" if person else f"Hi, I’m {name}, your assistant"
+    return text + (f" for {business}." if business else ".")
+
+
 def _section(document):
     section = document.get("operator_assistant", {})
     if not isinstance(section, dict):

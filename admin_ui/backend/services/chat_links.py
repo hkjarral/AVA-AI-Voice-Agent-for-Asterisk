@@ -7,6 +7,7 @@ import secrets
 import time
 
 from services.accounts import AccountStore, _legacy
+from services.account_audit import deliver_after_write, enqueue
 from services.admin_state import AdminStateError, validate_admin_state
 
 _now = time.time
@@ -26,7 +27,41 @@ class RateLimited(Exception):
 def _store():
     if validate_admin_state() is None:
         raise AdminStateError("Chat linking requires private Admin storage.")
-    return AccountStore()
+    store = AccountStore()
+    with closing(store._connect()) as db:
+        ready = "reply_mode" in {row[1] for row in db.execute("PRAGMA table_info(chat_groups)")}
+    if not ready:
+        with store.transaction() as db:
+            migrate(db)
+    return store
+
+
+def migrate(db):
+    """Group states and one-row bot setup state. Idempotent; runs once per store."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(chat_groups)")}
+    for column, definition in (("title", "TEXT"), ("state", "TEXT NOT NULL DEFAULT 'active'"),
+                               ("reply_mode", "TEXT NOT NULL DEFAULT 'always'")):
+        if column not in columns:
+            db.execute(f"ALTER TABLE chat_groups ADD COLUMN {column} {definition}")
+    db.execute("""CREATE TABLE IF NOT EXISTS bot_setup_state(id INTEGER PRIMARY KEY CHECK(id=1),
+        install_error TEXT, last_step INTEGER, completed_at TEXT, telegram_name_sync TEXT,
+        groups_paused INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("INSERT OR IGNORE INTO bot_setup_state(id) VALUES(1)")
+    db.execute("""CREATE TABLE IF NOT EXISTS bot_onboarding_counts(step INTEGER NOT NULL, outcome TEXT NOT NULL,
+        channel TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(step,outcome,channel))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS chat_slack_identity(id INTEGER PRIMARY KEY CHECK(id=1),
+        team_id TEXT, app_id TEXT, bot_user_id TEXT, mismatch INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("INSERT OR IGNORE INTO chat_slack_identity(id) VALUES(1)")
+
+
+def setup_state(db):
+    return db.execute("SELECT * FROM bot_setup_state WHERE id=1").fetchone()
+
+
+def set_setup_state(**values):
+    with _store().transaction() as db:
+        for column, value in values.items():
+            db.execute(f"UPDATE bot_setup_state SET {column}=? WHERE id=1", (value,))
 
 
 def _identity(channel, external_id):
@@ -201,24 +236,132 @@ def resolve_account(channel, external_id):
     return None
 
 
+REPLY_MODES = {"always", "addressed"}
+PENDING_REPLY = "Ask an AVA admin to allow this group."
+
+
+_GROUP_ROWS = """SELECT g.channel,g.group_id,g.title,g.audience,g.state,g.reply_mode,
+    u.username AS added_by_name,i.epoch AS installation_epoch
+    FROM chat_groups g JOIN active_chat_installations i ON i.binding=g.installation_binding
+    LEFT JOIN accounts u ON u.id=g.added_by"""
+
+
+def _row(db, channel, group_id):
+    return db.execute(_GROUP_ROWS + " WHERE g.channel=? AND g.group_id=?", (channel, group_id)).fetchone()
+
+
+def _activate(db, install, channel, group_id, owner, audience, title=None):
+    db.execute("""INSERT INTO chat_groups(channel,group_id,audience,added_by,installation_binding,title,state)
+                  VALUES(?,?,?,?,?,?,'active') ON CONFLICT(channel,group_id) DO UPDATE SET audience=excluded.audience,
+                  added_by=excluded.added_by,state='active',title=coalesce(excluded.title,chat_groups.title)""",
+               (channel, group_id, audience, owner, install["binding"], title))
+
+
 def allow_group(channel, group_id, *, owner, audience="counts", expected_epoch=None):
-    if channel == "whatsapp" or not _identity(channel, group_id) or audience not in AUDIENCES:
+    if not _identity(channel, group_id) or audience not in AUDIENCES:
         raise Refused()
     with _store().transaction() as db:
         install = active(db, channel)
         if not install or (expected_epoch is not None and install["epoch"] != expected_epoch):
             raise Refused()
-        db.execute("""INSERT INTO chat_groups(channel,group_id,audience,added_by,installation_binding) VALUES(?,?,?,?,?)
-                      ON CONFLICT(channel,group_id) DO UPDATE SET audience=excluded.audience,added_by=excluded.added_by""",
-                   (channel, group_id, audience, owner, install["binding"]))
+        _activate(db, install, channel, group_id, owner, audience)
 
 
 def groups():
     with closing(_store()._connect()) as db:
-        rows = db.execute("""SELECT g.channel,group_id,audience,added_by,i.epoch AS installation_epoch
-            FROM chat_groups g JOIN active_chat_installations i ON i.binding=g.installation_binding
-            ORDER BY g.channel,group_id""")
+        rows = db.execute(_GROUP_ROWS + " ORDER BY g.channel,g.group_id")
         return [dict(row) for row in rows]
+
+
+def allow_pending(channel, group_id, *, owner, audience):
+    """An administrator turns a pending group on; an unknown group is unavailable."""
+    if audience not in AUDIENCES:
+        raise Refused()
+    with _store().transaction() as db:
+        install = active(db, channel)
+        if not install or not _row(db, channel, group_id):
+            return None
+        _activate(db, install, channel, group_id, owner, audience)
+        return dict(_row(db, channel, group_id))
+
+
+def change_group(channel, group_id, *, audience=None, reply_mode=None):
+    if (audience is not None and audience not in AUDIENCES) or (reply_mode is not None and reply_mode not in REPLY_MODES):
+        raise Refused()
+    with _store().transaction() as db:
+        if not active(db, channel) or not _row(db, channel, group_id):
+            return None
+        if audience is not None:
+            db.execute("UPDATE chat_groups SET audience=? WHERE channel=? AND group_id=? AND audience!=?",
+                       (audience, channel, group_id, audience))
+        if reply_mode is not None:
+            db.execute("UPDATE chat_groups SET reply_mode=? WHERE channel=? AND group_id=?", (reply_mode, channel, group_id))
+        return dict(_row(db, channel, group_id))
+
+
+def paused(db):
+    return bool(setup_state(db)["groups_paused"])
+
+
+def set_paused(value, *, actor):
+    store = _store()
+    with store.transaction() as db:
+        before = paused(db)
+        if before != value:
+            db.execute("UPDATE bot_setup_state SET groups_paused=? WHERE id=1", (int(value),))
+            enqueue(db, actor=actor, target="ava_bot", summary="Group replies paused" if value else "Group replies resumed",
+                    changes=[{"path": "groups_paused", "before": before, "after": value}])
+    deliver_after_write(store)
+    return {"paused": value}
+
+
+def group_joined(channel, group_id, *, title, added_by, generation, installation_binding):
+    """Being added by an enabled linked person turns a group on at the counts audience."""
+    from services import business_profile
+
+    if not _identity(channel, group_id) or (added_by is not None and not _identity(channel, added_by)):
+        raise ValueError("Invalid group")
+    store = _store()
+    with store.transaction() as db:
+        install = active(db, channel, generation=generation, installation_binding=installation_binding)
+        if not install:
+            return None
+        row = _row(db, channel, group_id)
+        link = None if added_by is None else db.execute(
+            "SELECT account_id FROM chat_links WHERE channel=? AND external_id=? AND installation_binding=?",
+            (channel, added_by, installation_binding)).fetchone()
+        owner = link["account_id"] if link and _enabled(db, link["account_id"]) else None
+        quiet = paused(db)
+        if row and row["state"] == "active":
+            return {"state": "active", "reply": None}
+        if channel == "whatsapp" and json.loads(db.execute(
+                "SELECT settings FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()[0]).get("self_mode"):
+            # The owner's own number has no auto-activation; groups come from the picker.
+            return {"state": "ignored", "reply": None}
+        if owner:
+            _activate(db, install, channel, group_id, owner, "counts", title)
+            # A title can name a person or carry a number. History records only the event.
+            enqueue(db, actor=owner, target="ava_bot", summary="Group activated",
+                    changes=[{"path": "groups", "before": "not active", "after": "active"}])
+            result = {"state": "active", "reply": None if quiet else business_profile.current_greeting(channel)}
+        elif row:
+            return {"state": "pending", "reply": None}
+        else:
+            # Pending rows never answer; they make the admin request a one-time reply.
+            db.execute("""INSERT INTO chat_groups(channel,group_id,audience,added_by,installation_binding,title,state)
+                          VALUES(?,?,'counts','',?,?,'pending')""", (channel, group_id, install["binding"], title))
+            result = {"state": "pending", "reply": None if quiet else PENDING_REPLY}
+    deliver_after_write(store)
+    return result
+
+
+def group_left(channel, group_id, *, generation, installation_binding):
+    with _store().transaction() as db:
+        if not active(db, channel, generation=generation, installation_binding=installation_binding):
+            return None
+        db.execute("DELETE FROM chat_groups WHERE channel=? AND group_id=? AND installation_binding=?",
+                   (channel, group_id, installation_binding))
+        return {"state": "removed", "reply": None}
 
 
 def remove_group(channel, group_id, *, expected_epoch=None):

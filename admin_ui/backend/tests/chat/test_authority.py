@@ -31,7 +31,9 @@ async def test_unlinked_or_disallowed_group_never_dispatches(site, monkeypatch, 
     dm = {**source(), "channel":"telegram", "external_id":"unknown", "conversation_id":"unknown", "is_group":False, "text":text}
     assert (await gateway.handle_message(dm))["kind"] == "text"
     group = {**dm,"external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team"}
-    assert (await gateway.handle_message(group))["text"] == (await gateway.handle_message(dm))["text"]
+    # A group AVA was never allowed into stays quiet; only a direct chat gets the link refusal.
+    assert await gateway.handle_message(group) == gateway.SILENT
+    assert (await gateway.handle_message(dm))["text"] == gateway.UNLINKED
     ask.assert_not_awaited()
     tool.assert_not_awaited()
 
@@ -207,7 +209,7 @@ async def test_counts_from_revoked_group_are_withheld(site, monkeypatch):
     monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("unexpected model call")))
     payload = {**source(), "channel":"telegram", "external_id":"desk", "conversation_id":"team", "group_id":"team",
                "is_group":True, "text":"How many calls today?"}
-    assert (await gateway.handle_message(payload))["text"] == gateway.UNLINKED
+    assert await gateway.handle_message(payload) == gateway.SILENT
 
 
 @pytest.mark.asyncio

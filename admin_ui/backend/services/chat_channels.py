@@ -11,10 +11,11 @@ from pydantic import Field, field_validator
 
 from services import bot_control, chat_links
 from services.account_audit import deliver_after_write, enqueue
-from services.bot_control import Count, EvolutionConnected, SlackConnected, Stale, Strict
+from services.bot_control import Count, EvolutionConnected, Mismatch, SlackConnected, Stale, Strict
 
 Channel = Literal["slack", "whatsapp"]
 SECRETS = {"app_token", "bot_token", "api_key"}
+SLACK_IDS = ("team_id", "app_id", "bot_user_id")
 # One short-lived image in the Admin process. SQLite, logs and public status never contain its bytes.
 _pairing = None
 
@@ -68,7 +69,7 @@ class WhatsApp(Update):
 
 MODELS = {"slack": Slack, "whatsapp": WhatsApp}
 REQUIRED = {
-    "slack": ("team_id", "app_id", "bot_user_id", "app_token", "bot_token"),
+    "slack": ("app_token", "bot_token"),
     "whatsapp": ("url", "instance", "mode", "sending_number", "api_key"),
 }
 
@@ -77,17 +78,32 @@ def project(db, row):
     channel = row["channel"]
     config = json.loads(row["settings"])
     active = chat_links.active(db, channel)
-    safe = {k: config[k] for k in MODELS[channel].model_fields.keys() - SECRETS if k in config}
+    # The Slack bot user ID is never shown, whether typed as a pin or derived.
+    safe = {k: config[k] for k in MODELS[channel].model_fields.keys() - SECRETS - {"bot_user_id"} if k in config}
     safe.update({f"{k}_set": bool(config.get(k)) for k in REQUIRED[channel] if k in SECRETS})
     health = json.loads(row["health"] or "{}")
     seen = row["last_seen_at"]
     state = "disabled" if not row["enabled"] else "awaiting_connection"
     if row["enabled"] and seen:
         state = health.get("state", "awaiting_connection") if bot_control._now() - seen <= 60 else "offline"
-    return {**safe, "channel_state":state, "last_error":health.get("last_error"), "channel": channel, "generation": row["generation"], "enabled": bool(row["enabled"]),
+    if channel == "slack":
+        safe.update(_slack_identity(db, config))
+    last_error = health.get("last_error")
+    if safe.get("identity") == "mismatch":
+        last_error = "slack_identity_mismatch"
+    return {**safe, "channel_state":state, "last_error":last_error, "channel": channel, "generation": row["generation"], "enabled": bool(row["enabled"]),
             "installation_epoch": active["epoch"] if active else None,
             "proactive": bool(active and row["proactive"]), "template_verified": bool(active and row["template_verified"]),
             "last_seen_at": row["last_seen_at"]}
+
+
+def _slack_identity(db, config):
+    """Typed IDs are pins. Without them the bot's first verified connection decides; the bot user stays private."""
+    row = db.execute("SELECT * FROM chat_slack_identity WHERE id=1").fetchone()
+    derived = {"team_id": row["team_id"], "app_id": row["app_id"]} if row["team_id"] else None
+    identity = ("mismatch" if row["mismatch"] else "pinned" if any(config.get(k) for k in SLACK_IDS)
+                else "derived" if derived else "pending")
+    return {"derived": derived, "identity": identity}
 
 
 def public(db):
@@ -117,6 +133,13 @@ def configure(channel, payload, *, actor):
             raise ValueError("Complete the channel settings before enabling it.")
         if enabled and config.get("mode") == "WHATSAPP-BAILEYS" and config.get("risk_acknowledged") is not True:
             raise ValueError("Acknowledge the linked-device risk before pairing.")
+        if channel == "slack" and config != old and (
+                any(config.get(k) != old.get(k) for k in SLACK_IDS)
+                or all(config.get(k) != old.get(k) for k in ("app_token", "bot_token"))):
+            # New pins or a complete new pair of tokens start a new identity; one swapped token does not.
+            db.execute("UPDATE chat_slack_identity SET team_id=NULL,app_id=NULL,bot_user_id=NULL,mismatch=0 WHERE id=1")
+        elif channel == "slack" and config != old:
+            db.execute("UPDATE chat_slack_identity SET mismatch=0 WHERE id=1")
         if config != old or enabled != bool(row["enabled"]):
             db.execute("""UPDATE chat_channel_settings SET settings=?, enabled=?, generation=generation+1,
                 health=NULL,last_seen_at=NULL,proactive=0,template_verified=0 WHERE channel=?""",
@@ -137,6 +160,11 @@ def private(db, supported):
             config = json.loads(row["settings"])
             config.pop("risk_acknowledged", None)
             result[channel] = {**config, "generation":row["generation"]}
+            if channel == "whatsapp":
+                # Active groups only; pending groups get no replies.
+                result[channel]["groups"] = [r[0] for r in db.execute("""SELECT g.group_id FROM chat_groups g
+                    JOIN active_chat_installations i ON i.binding=g.installation_binding
+                    WHERE g.channel='whatsapp' AND g.state='active' ORDER BY g.group_id""")]
     return result
 
 def observe(db, cmd, installation, now, core_time):
@@ -146,8 +174,12 @@ def observe(db, cmd, installation, now, core_time):
         raise Stale
     config = json.loads(row["settings"])
     if isinstance(cmd, SlackConnected):
-        if any(config[k] != getattr(cmd, k) for k in ("team_id","app_id","bot_user_id")):
-            raise Stale
+        derived = db.execute("SELECT * FROM chat_slack_identity WHERE id=1").fetchone()
+        # Zero to three typed pins, and every ID derived earlier, must match this connection.
+        if any(value and value != getattr(cmd, k) for k in SLACK_IDS for value in (config.get(k), derived[k])):
+            raise Mismatch
+        db.execute("UPDATE chat_slack_identity SET team_id=?,app_id=?,bot_user_id=?,mismatch=0 WHERE id=1",
+                   (cmd.team_id, cmd.app_id, cmd.bot_user_id))
         identity = (cmd.team_id, cmd.app_id)
         proactive = cmd.proactive
     elif isinstance(cmd, EvolutionConnected):

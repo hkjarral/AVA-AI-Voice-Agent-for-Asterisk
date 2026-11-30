@@ -111,8 +111,9 @@ def test_whatsapp_identity_mode_and_number_require_native_evidence_and_groups_st
         bind("whatsapp",1,**{**identity,"sending_number":"999999"},evidence="linked_device_open")
     linked = bind("whatsapp",1,**identity,evidence="linked_device_open")
     assert chat_links.redeem("whatsapp","account",chat_links.issue(owner,"whatsapp")["code"],**linked)
-    with pytest.raises(chat_links.Refused):
-        chat_links.allow_group("whatsapp","group",owner=owner)
+    # The picker allows WhatsApp groups through the same route as Telegram and Slack.
+    chat_links.allow_group("whatsapp","group@g.us",owner=owner)
+    assert [g["state"] for g in chat_links.groups()] == ["active"]
     chat_channels.configure("whatsapp",{"expected":1,"mode":"WHATSAPP-BUSINESS"},actor=owner)
     assert bot_control.public()["channels"]["whatsapp"]["installation_epoch"] is None
     cloud = {**identity,"mode":"WHATSAPP-BUSINESS"}
