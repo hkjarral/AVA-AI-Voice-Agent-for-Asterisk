@@ -17,6 +17,23 @@ class ToolError(Exception):
         super().__init__(code)
 
 
+class Denied(ToolError):
+    """Core admission refused the call; the reason is a fixed rule or state word."""
+
+    def __init__(self, reason: str):
+        super().__init__("denied")
+        self.reason = reason
+
+
+async def _admit(principal, name, args, turn):
+    from services.agent_admission import admit
+    # Without an agent turn, admission reads only the loaded rules and live permissions.
+    decision = (await asyncio.to_thread(admit, principal, "tool", name, args, turn, permitted=True) if turn is not None
+                else admit(principal, "tool", name, args, permitted=True))
+    if not decision.allowed:
+        raise Denied(decision.reason or "forbidden")
+
+
 class CurrentValues(ToolError):
     """Internal continuation after a validated, ask-scoped proposal field read."""
 
@@ -108,9 +125,11 @@ def _bounded(value: dict, *, max_bytes=_MAX_BYTES) -> dict:
     return best
 
 
-async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
+async def call_tool(principal: Principal, name: str, raw_args: dict, *, turn=None) -> dict:
     if getattr(principal, "kind", None) == "phone":
         from services.call_ava_tools import execute
+        # The phone grant and its argument checks run inside execute; admission comes first.
+        await _admit(principal, name, raw_args if isinstance(raw_args, dict) else {}, turn)
         return await execute(name, call_id=principal.call_id, grant=principal.grant, arguments=raw_args)
     if getattr(principal, "audience", None):
         from services.chat_authority import current
@@ -131,6 +150,8 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
         args = None
     if args is None:
         raise ToolError('bad_args')
+    # After fresh authority and validated arguments, before the handler or any early return.
+    await _admit(principal, name, args.model_dump(mode="json"), turn)
 
     # Raise outside the except block so diagnostic text/arguments never become
     # the exception context consumed by HTTP handlers or model adapters.

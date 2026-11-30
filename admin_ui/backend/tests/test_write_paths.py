@@ -103,8 +103,6 @@ _DESTINATIONS = {
     'services/agent_command_key.py': {
         '_write_private': {'temporary', 'path', 'fd'},
         '_publish': {'temporary', 'name', 'fd'},
-        '_prune': {"TRUST_DIR / f'{kid}.pub'", 'directory / RETIRE_NAME', 'entry'},
-        'rotate': {'directory / RETIRE_NAME'},
     },
     # Persisted release cleanup progress and fixed locks; never config or credentials.
     'services/docker_cleanup.py': {

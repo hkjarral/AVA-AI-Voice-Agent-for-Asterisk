@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PUBLIC_KEY = Path("/var/lib/ava-engine-trust/admin.pub")
 CHAT_PUBLIC_KEY = Path("/run/ava-chat-public/bot.pub")
-AGENT_PUBLIC_KEY = Path("/run/ava-agent-public/agent.pub")
+AGENT_PUBLIC_KEY = Path("/run/ava-agent-public/agent.json")
 PHONE_PUBLIC_KEY = Path("/var/lib/ava-phone-trust/engine-phone.pub")
 _MOUNTINFO = Path("/proc/self/mountinfo")
 NANOSECOND = 1_000_000_000
@@ -32,7 +32,7 @@ MAX_BODY = 128 * 1024
 
 
 def _packaged(path):
-    return path in (PHONE_PUBLIC_KEY, CHAT_PUBLIC_KEY, AGENT_PUBLIC_KEY) or (path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()))
+    return path in (PHONE_PUBLIC_KEY, CHAT_PUBLIC_KEY) or (path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()))
 
 
 def has_trust_mount(directory, mode, mountinfo):

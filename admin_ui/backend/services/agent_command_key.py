@@ -1,16 +1,17 @@
 """Core's agent-command key: Core signs its POSTs to the assistant container.
 
 The private seed stays in the Admin state directory (0600). Only public keys are written
-to the trust mount, one file per key named ``<key id>.pub`` (32 raw bytes, 0644). The
-agent verifies a request against the file its ``X-AVA-Key-Id`` names. On rotation both
-keys stay trusted for ten minutes, then the old file is removed. The engine signer is
-not reused: it refuses non-loopback targets by design.
+to the trust mount, as ``keys.json`` (contract addendum L1):
+``{"keys": [{"key_id", "public_key": <base64 raw 32 bytes>, "created_at", "not_after"?}]}``.
+On rotation the new key is added and the previous one gets ``not_after`` ten minutes
+ahead; it is dropped from the file after that. The file is rewritten atomically. The
+engine signer is not reused: it refuses non-loopback targets by design.
 """
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import stat
 import threading
@@ -24,8 +25,8 @@ from services.agent_boundary import key_id
 from src.core.admin_request_auth import signature_input, signed_timestamp
 
 TRUST_DIR = Path("/run/ava-agent-trust")
+TRUST_NAME = "keys.json"
 KEY_NAME = "agent-command.key"
-RETIRE_NAME = "agent-command.retire.json"
 PATHS = frozenset({"/turn", "/resume", "/cancel", "/revoke", "/health"})
 OVERLAP_SECONDS = 600
 MAX_BODY = 128 * 1024
@@ -75,77 +76,72 @@ def _public(seed):
         serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
-def _publish(raw):
+def _entry(raw, *, not_after=None):
+    entry = {"key_id": key_id(raw), "public_key": base64.b64encode(raw).decode("ascii"), "created_at": int(_now())}
+    if not_after is not None:
+        entry["not_after"] = int(not_after)
+    return entry
+
+
+def _trusted():
+    try:
+        document = json.loads((TRUST_DIR / TRUST_NAME).read_text(encoding="utf-8"))
+        keys = document.get("keys") if isinstance(document, dict) else None
+        return [k for k in keys if isinstance(k, dict) and isinstance(k.get("key_id"), str)] if isinstance(keys, list) else []
+    except (FileNotFoundError, ValueError):
+        return []
+
+
+def _publish(keys):
     TRUST_DIR.mkdir(mode=0o755, exist_ok=True)
-    name = TRUST_DIR / f"{key_id(raw)}.pub"
+    name = TRUST_DIR / TRUST_NAME
     temporary = name.with_name(name.name + ".tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(raw)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump({"keys": keys}, stream, separators=(",", ":"))
+        stream.flush()
+        os.fsync(stream.fileno())
     os.chmod(temporary, 0o644)
     os.replace(temporary, name)
 
 
-def _retiring(directory):
-    try:
-        data = json.loads((directory / RETIRE_NAME).read_text())
-    except (FileNotFoundError, ValueError):
-        return {}
-    return {k: float(v) for k, v in data.items() if re.fullmatch(r"[0-9a-f]{16}", k)} if isinstance(data, dict) else {}
-
-
-def _prune(directory, current):
-    """Remove trust files past their overlap; never the current key."""
-    retiring = _retiring(directory)
-    keep = {}
-    for kid, until in retiring.items():
-        if kid != current and until <= _now():
-            try:
-                (TRUST_DIR / f"{kid}.pub").unlink()
-            except FileNotFoundError:
-                pass
-        elif kid != current:
-            keep[kid] = until
-    if keep != retiring:
-        (directory / RETIRE_NAME).write_text(json.dumps(keep))
-    if TRUST_DIR.is_dir():
-        for entry in TRUST_DIR.glob("*.pub"):
-            kid = entry.name[:-4]
-            if kid != current and kid not in keep:
-                entry.unlink(missing_ok=True)
+def _reconcile(raw):
+    """Keep the current key (no expiry) and any previous key still inside its overlap."""
+    kid = key_id(raw)
+    keys = [k for k in _trusted() if k["key_id"] != kid and isinstance(k.get("not_after"), (int, float))
+            and k["not_after"] > _now()][:1]
+    current = next((k for k in _trusted() if k["key_id"] == kid and k.get("not_after") is None), None)
+    wanted = [current or _entry(raw), *keys]
+    if wanted != _trusted():
+        _publish(wanted)
 
 
 def current():
     """Return (seed, key id), creating the key and publishing its public half on first use."""
     with _lock:
-        directory = _state_dir()
-        path = directory / KEY_NAME
+        path = _state_dir() / KEY_NAME
         seed = _read_seed(path)
         if seed is None:
             seed = secrets.token_bytes(32)
             _write_private(path, seed)
         raw = _public(seed)
-        kid = key_id(raw)
-        if not (TRUST_DIR / f"{kid}.pub").is_file():
-            _publish(raw)
-        _prune(directory, kid)
-        return seed, kid
+        _reconcile(raw)
+        return seed, key_id(raw)
 
 
 def rotate():
     """New signing key now; the previous public key stays trusted for the overlap."""
     with _lock:
-        directory = _state_dir()
-        path = directory / KEY_NAME
+        path = _state_dir() / KEY_NAME
         old = _read_seed(path)
         seed = secrets.token_bytes(32)
         raw = _public(seed)
-        _publish(raw)
-        _write_private(path, seed)
-        retiring = _retiring(directory)
+        keys = [_entry(raw)]
         if old is not None:
-            retiring[key_id(_public(old))] = _now() + OVERLAP_SECONDS
-        (directory / RETIRE_NAME).write_text(json.dumps(retiring))
+            keys.append(_entry(_public(old), not_after=_now() + OVERLAP_SECONDS))
+        # Publish before switching, so nothing is ever signed by an untrusted key.
+        _publish(keys)
+        _write_private(path, seed)
         return key_id(raw)
 
 

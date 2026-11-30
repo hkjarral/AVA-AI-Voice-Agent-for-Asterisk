@@ -21,7 +21,7 @@ PEER = "172.31.248.3"
 @pytest.fixture
 def site(tmp_path):
     key = AgentKey()
-    path = key.write(tmp_path / "agent.pub")
+    path = key.write(tmp_path / "agent.json")
     now = [time.time()]
     verifier = AgentVerifier(path, clock=lambda: now[0])
     app = FastAPI(dependencies=[Depends(enforce)])
@@ -124,21 +124,47 @@ def test_agent_and_chat_scopes_do_not_cross(site):
     assert not permits(CHAT_SIGNED, agent, "/internal/chat/message")
     assert not permits(AGENT_SIGNED, agent, "/internal/chat/message")
     assert PATHS == {f"/internal/agent/{name}" for name in
-                     ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack")}
+                     ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack", "investigation")}
+
+
+def test_key_id_and_malformed_key_file(site, tmp_path):
+    import hashlib
+    from services.agent_boundary import key_id, read_key_file
+    client, key, path, _ = site
+    assert key.kid == hashlib.sha256(key.raw).hexdigest()[:16]
+    raw = body()
+    path.write_text(json.dumps({"keys": [{"key_id": "0" * 16, "public_key": "AA=="}]}))
+    assert client().post("/internal/agent/context", content=raw,
+                         headers=key.headers("/internal/agent/context", raw)).status_code == 503
+    with pytest.raises(ValueError):
+        read_key_file(path)
+
+
+def test_a_stated_digest_must_match_the_body(site):
+    import hashlib
+    client, key, _, _ = site
+    raw = body()
+    headers = {**key.headers("/internal/agent/context", raw), "X-AVA-Content-SHA256": hashlib.sha256(b"x").hexdigest()}
+    assert client().post("/internal/agent/context", content=raw, headers=headers).status_code == 401
 
 
 def test_command_key_signs_core_to_agent_posts_with_rotation_overlap(tmp_path, monkeypatch):
+    import base64
     from services import agent_command_key as keys
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "state").mkdir(mode=0o700)
     monkeypatch.setattr(keys, "TRUST_DIR", tmp_path / "trust")
+    trust = tmp_path / "trust" / "keys.json"
     raw = b'{"turn_id":"x"}'
     headers = keys.sign("POST", "/turn", raw)
     private = tmp_path / "state" / keys.KEY_NAME
     assert oct(os.stat(private).st_mode & 0o777) == "0o600"
+    assert oct(os.stat(trust).st_mode & 0o777) == "0o644"
     first = headers["X-AVA-Key-Id"]
-    public = (tmp_path / "trust" / f"{first}.pub").read_bytes()
-    assert len(public) == 32 and private.read_bytes() not in public
+    entries = json.loads(trust.read_text())["keys"]
+    assert [e["key_id"] for e in entries] == [first] and "not_after" not in entries[0]
+    public = base64.b64decode(entries[0]["public_key"])
+    assert len(public) == 32 and private.read_bytes() not in trust.read_bytes()
     Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(headers["X-AVA-Signature"]), signature_input(
         "POST", "/turn", raw, headers["X-AVA-Timestamp"], headers["X-AVA-Nonce"]))
     with pytest.raises(ValueError):
@@ -148,11 +174,13 @@ def test_command_key_signs_core_to_agent_posts_with_rotation_overlap(tmp_path, m
     second = keys.rotate()
     assert second != first
     assert keys.sign("POST", "/health", b"{}")["X-AVA-Key-Id"] == second
-    assert {p.name for p in (tmp_path / "trust").glob("*.pub")} == {f"{first}.pub", f"{second}.pub"}
+    entries = json.loads(trust.read_text())["keys"]
+    assert [e["key_id"] for e in entries] == [second, first]
+    assert "not_after" not in entries[0] and entries[1]["not_after"] > time.time()
     clock = time.time() + keys.OVERLAP_SECONDS + 1
     monkeypatch.setattr(keys, "_now", lambda: clock)
     keys.sign("POST", "/health", b"{}")
-    assert {p.name for p in (tmp_path / "trust").glob("*.pub")} == {f"{second}.pub"}
+    assert [e["key_id"] for e in json.loads(trust.read_text())["keys"]] == [second]
 
 
 def test_command_key_requires_admin_state(monkeypatch, tmp_path):

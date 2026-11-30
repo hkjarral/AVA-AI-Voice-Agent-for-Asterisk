@@ -127,6 +127,8 @@ def _matching(rules, name):
 
 def _tool_permitted(actor, name):
     from assistant import registry
+    if getattr(actor, "kind", None) == "phone":
+        return ALLOW if name in registry.PHONE_TOOLS else Decision("deny", "forbidden")
     registry.load_tools()
     spec = registry.REGISTRY.get(name)
     if spec is None:
@@ -147,8 +149,12 @@ def _action_permitted(actor, name):
     return ALLOW
 
 
-def admit(actor, kind, name, args, turn=None):
-    """Return allow, ask or deny(reason). ``turn`` is an agent turn context, or None."""
+def admit(actor, kind, name, args, turn=None, *, permitted=False):
+    """Return allow, ask or deny(reason). ``turn`` is an agent turn context, or None.
+
+    ``permitted`` is set only by a call site that has just applied the same registered
+    permission itself (the dispatcher, or the phone executor's grant check).
+    """
     if kind not in KINDS:
         raise ValueError("unknown admission kind")
     policy = POLICY.ensure()
@@ -167,9 +173,10 @@ def admit(actor, kind, name, args, turn=None):
     rule = _matching(policy.deny, name)
     if rule is not None:
         return Decision("deny", rule.reason)
-    permitted = _tool_permitted(actor, name) if kind == "tool" else _action_permitted(actor, name)
-    if not permitted.allowed:
-        return permitted
+    if not (permitted and kind == "tool"):
+        found = _tool_permitted(actor, name) if kind == "tool" else _action_permitted(actor, name)
+        if not found.allowed:
+            return found
     if turn is not None and turn.verify_only and (kind == "action" or not is_read(name)):
         return Decision("deny", "verify_only")
     if kind == "action":
