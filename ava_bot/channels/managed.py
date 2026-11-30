@@ -2,12 +2,15 @@
 """Common lifecycle for a channel peer that acknowledges and receives native deliveries."""
 
 import asyncio
+import logging
 import math
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Protocol
 from .base import Capabilities, Card, ChannelHealth, Event, OnEvent, SentRef
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -141,9 +144,15 @@ class ManagedChannel:
                 await on_event(event)
                 if self._health.state == "degraded":
                     self._health = ChannelHealth("ready", self._health.last_error)
-            except Exception:
+            except Exception as error:
+                # Only the class and the handler: messages and identifiers stay out of logs.
+                kind = type(error).__name__
+                _log.warning(
+                    "%s event handler %s failed: %s",
+                    self.name, getattr(on_event, "__qualname__", "handler"), kind,
+                )
                 if self._health.state in {"ready", "degraded"}:
-                    self._health = ChannelHealth("degraded", "handler_failed")
+                    self._health = ChannelHealth("degraded", f"handler_failed:{kind}")
             finally:
                 work.finish(event)
 

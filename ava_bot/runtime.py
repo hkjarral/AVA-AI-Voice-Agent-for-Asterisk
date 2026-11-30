@@ -350,7 +350,9 @@ class ChannelSession:
                 "last_error": (
                     "invalid_license"
                     if self.runtime.invalid_key
-                    else ("delivery_failed" if self.delivery_failed else health.last_error)
+                    # Core accepts the bare code; the exception class stays in local health.
+                    else ("delivery_failed" if self.delivery_failed
+                          else health.last_error and health.last_error.partition(":")[0])
                 ),
                 "count": self.count,
                 "license_state": status.state,

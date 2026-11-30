@@ -210,7 +210,7 @@ async def test_slow_work_does_not_hold_next_ack_or_repeat_delivery(harness):
         await channel.stop()
 
 
-async def test_group_and_handler_health(harness):
+async def test_group_and_handler_health(harness, caplog):
     channel, peer, clock = harness
     received = []
 
@@ -228,7 +228,10 @@ async def test_group_and_handler_health(harness):
         peer.offer("work", 100, False, native_message(channel, "1003", "2001", None, "failure"))
         await until(lambda: channel.health().state == "degraded")
         assert [m.text for m in received] == ["failure"]
-        assert channel.health().last_error == "handler_failed"
+        assert channel.health().last_error == "handler_failed:RuntimeError"
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1 and warnings[0].endswith("failed: RuntimeError")
+        assert "synthetic" not in warnings[0] and "2001" not in warnings[0]
         peer.offer("next", 100, False, native_message(channel, "1003", "2001", None, "good"))
         await until(lambda: channel.health().state == "ready")
     finally:
