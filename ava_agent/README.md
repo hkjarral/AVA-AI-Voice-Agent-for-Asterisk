@@ -30,7 +30,7 @@ The prompt is rebuilt every round from Core's context, the latest summary and ev
 
 Results Core marks sensitive stay in memory for the turn only; the event log keeps a neutral receipt. Results over 8 KiB are stored separately and shown as a pointer. Stored results expire after 7 days and events after 30 days.
 
-When an approval card is prepared, the agent sends an interim reply and waits. After an executed action it runs at most three read-only rounds. These do not use up the original turn's rounds but count toward the investigation budget. Core evaluates the action's post-condition, and the reply reports Core's result: verified, not verified or inconclusive. If a final reply claims a change that Core has not executed, the agent replaces that claim with a fixed line.
+When an approval card is prepared, the agent sends an interim reply and waits. After an executed action it runs at most three read-only rounds and six read-only tool executions. These do not use up the original turn's allowance but count toward the investigation budget. Core evaluates the action's post-condition, and the reply reports Core's result: verified, not verified or inconclusive. If a final reply claims a change that Core has not executed, the agent replaces that claim with a fixed line.
 
 Replies are plain text and carry the call, revision and alert ids found in tool results. Each reply is saved before delivery and retried until Core accepts it. After a restart, the agent asks Core which saved turns are still live, drops the rest and resumes from the last event.
 

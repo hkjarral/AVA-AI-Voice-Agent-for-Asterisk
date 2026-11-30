@@ -181,3 +181,29 @@ async def test_verification_rounds_still_count_toward_investigation_ceiling(harn
     await run_resume(harness, resume())
     assert len(harness.fake.bodies("complete")) == 1 + 1
     assert harness.fake.replies()[-1]["text"].startswith(loop.VERDICT["inconclusive"])
+
+
+async def test_verification_after_turn_used_all_twelve_executions(harness):
+    harness.fake.completions = [
+        answer("", [tool_call("system_health", {"a": i}, f"a{i}") for i in range(8)]),
+        answer("", [tool_call("system_health", {"b": i}, f"b{i}") for i in range(3)]
+               + [tool_call("request_action", {"name": "service.restart"}, "act")]),
+    ]
+    await harness.turn("Check everything, then restart")
+    # 11 reads plus the action: all 12 turn executions are used before the card.
+    assert len(harness.fake.bodies("tool")) == 11 and len(harness.fake.bodies("action")) == 1
+    assert harness.store.turn("t1")["state"] == "awaiting"
+    harness.fake.tool_handler = lambda n, a: {"result": {}, "postcondition_result": {"ok": True, "observed": "ready"}}
+    harness.fake.completions = [answer("", [tool_call("system_health", {}, "v1")])]
+    await run_resume(harness, resume())
+    assert len(harness.fake.bodies("tool")) == 12
+    assert harness.fake.replies()[-1]["text"].startswith(loop.VERDICT["verified"])
+
+
+async def test_verification_tool_allowance_is_six(harness):
+    await awaiting(harness)
+    harness.fake.completions = [answer("", [tool_call("system_health", {"v": i}, f"v{i}") for i in range(8)]), answer("ok")]
+    await run_resume(harness, resume())
+    assert len(harness.fake.bodies("tool")) == 6
+    cut = [e for e in harness.events() if e["kind"] == "tool_result" and e["payload"].get("error") == "tool_budget"]
+    assert len(cut) == 2

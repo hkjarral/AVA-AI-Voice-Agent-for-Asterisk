@@ -15,7 +15,6 @@ from .store import digest
 log = logging.getLogger("ava_agent.loop")
 EVICT_BYTES = 8 * 1024
 SUBJECT_IDLE_S = 30 * 60
-VERIFY_ROUNDS = 3
 SUMMARY_WINDOW = 64 * 1024
 SENSITIVE_RECEIPT = "showed call content"
 TIMEOUT = "I ran out of time on this one. Ask me to continue and I'll pick up from here."
@@ -560,10 +559,10 @@ class Runner:
             f"{json.dumps(resume.get('observe'), ensure_ascii=False)}. Use reads only. Do not judge whether it worked; "
             "AVA evaluates the check."
         )
-        # A separate allowance of 3 read-only rounds: the originating turn's 6 rounds are not
-        # consumed, while the investigation ceilings from Core still are (L1.5).
-        work.budget.rounds_used = 0
-        await self._rounds(work, verify=True, note=note, max_rounds=VERIFY_ROUNDS)
+        # A separate allowance of 3 read-only rounds and 6 read-only tool executions: the
+        # originating turn's 6/12 are not consumed; Core's investigation ceilings still are (L1.5).
+        work.budget.start_verification()
+        await self._rounds(work, verify=True, note=note, max_rounds=limits.VERIFY_ROUNDS)
         result = verdict(work.postcondition)
         observed = work.postcondition.get("observed") if isinstance(work.postcondition, dict) else None
         await self._event(work, "verification", {"result": result, "observed": observed, "reads": work.reads,

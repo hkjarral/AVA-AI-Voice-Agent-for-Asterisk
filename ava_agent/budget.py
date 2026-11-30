@@ -12,6 +12,8 @@ CALLS_PER_ROUND = 8
 TURN_WALL_S = 220
 COMPLETION_S = 30
 MODEL_CONTENT_CHARS = 32000
+VERIFY_ROUNDS = 3
+VERIFY_TOOL_CALLS = 6
 CEILINGS = {"rounds": 40, "tool_calls": 120, "prompt_tokens": 400000, "model_wall_s": 1800}
 WARN_SHARE = 0.8
 EXHAUSTED = (
@@ -34,6 +36,7 @@ class Budget:
             self.remaining[name] = ceiling if value is None else value
         self.rounds_used = rounds_used
         self.tool_calls_used = tool_calls_used
+        self.tool_cap = TURN_TOOL_CALLS
         self._warned = False
 
     def exhausted(self, prompt_tokens=0):
@@ -58,7 +61,13 @@ class Budget:
         self.remaining["model_wall_s"] -= max(0.0, wall_s)
 
     def tool_allowance(self):
-        return max(0, min(TURN_TOOL_CALLS - self.tool_calls_used, self.remaining["tool_calls"]))
+        return max(0, min(self.tool_cap - self.tool_calls_used, self.remaining["tool_calls"]))
+
+    def start_verification(self):
+        """A fresh allowance of 3 rounds and 6 tool executions; investigation ceilings still apply (L1.5)."""
+        self.rounds_used = 0
+        self.tool_calls_used = 0
+        self.tool_cap = VERIFY_TOOL_CALLS
 
     def take_tool(self):
         self.tool_calls_used += 1
