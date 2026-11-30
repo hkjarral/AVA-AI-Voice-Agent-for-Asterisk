@@ -14,6 +14,7 @@ from .store import digest
 
 log = logging.getLogger("ava_agent.loop")
 EVICT_BYTES = 8 * 1024
+DISCOVER_PER_TURN = 2
 SUMMARY_WINDOW = 64 * 1024
 SENSITIVE_RECEIPT = "showed call content"
 TIMEOUT = "I ran out of time on this one. Ask me to continue and I'll pick up from here."
@@ -502,6 +503,10 @@ class Runner:
                 continue
             if card is not None:
                 await self._error_result(work, call, "awaiting_approval", "Not run: an approval card is waiting.")
+                continue
+            if call["name"] == "discover" and work.reads.count("discover") >= DISCOVER_PER_TURN:
+                await self._error_result(work, call, "discover_limit",
+                                         "discover already ran twice this turn. Use ava_read with a resource it listed.")
                 continue
             if last and call["name"] != tools.ACTION_TOOL:
                 await self._error_result(work, call, "last_step", "Not run: this was the last step for this message.")

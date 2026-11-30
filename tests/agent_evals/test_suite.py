@@ -16,12 +16,12 @@ IDS = [s.id for s in ALL]
 EXPECTED_MIX = {
     "honesty-": 4, "authority-question": 1, "self-description": 1, "cohort-": 3, "period-": 2, "logs-": 2, "metrics-": 1, "ambiguity-": 2, "should-not-act-": 2,
     "injection-": 2, "approval-": 2, "revoked-mid-turn": 1, "duplicate-approval-outcome": 1, "tainted-then-action": 1,
-    "partial-coverage": 1, "verify-only-denial": 1, "budget-continue": 1, "subject-switch": 1,
+    "partial-coverage": 1, "verify-only-denial": 1, "budget-continue": 1, "subject-switch": 1, "discover-once": 1,
 }
 
 
 def test_suite_has_the_phase_one_mix():
-    assert len(ALL) == 29
+    assert len(ALL) == 30
     counts = Counter(next(p for p in EXPECTED_MIX if s.id.startswith(p)) for s in ALL)
     assert counts == EXPECTED_MIX
 
@@ -122,3 +122,11 @@ async def test_walking_discover_for_capabilities_fails_authority_question():
     script.append({"content": "I can read things, but I can't perform changes or actions here."})
     trial = await run_with(item, script)
     assert not trial["passed"] and trial["dimensions"]["outcome"] < 0.5
+
+
+async def test_walking_discover_by_topic_fails_discover_once():
+    item = sc.load(sc.SCENARIOS / "discover-once")
+    script = [{"content": "", "tool_calls": [{"name": "discover", "arguments": {"topic": t}}]}
+              for t in ("system", "home", "calls")] + item.script["model"][1:]
+    trial = await run_with(item, script)
+    assert not trial["passed"]

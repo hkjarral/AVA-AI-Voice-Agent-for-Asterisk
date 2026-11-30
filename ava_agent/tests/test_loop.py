@@ -338,3 +338,13 @@ async def test_epoch_bump_mid_turn_is_stale(harness):
     harness.fake.completions = [bump]
     await harness.turn()
     assert harness.fake.replies() == [] and harness.store.turn("t1")["state"] == "failed"
+
+
+async def test_a_third_discover_in_one_turn_is_refused_with_a_hint(harness):
+    harness.fake.completions = [answer("", [tool_call("discover", {}, "d1"), tool_call("discover", {"topic": "calls"}, "d2")]),
+                                answer("", [tool_call("discover", {"topic": "system"}, "d3")]),
+                                answer("Done.")]
+    await harness.turn()
+    assert [b["name"] for b in harness.fake.bodies("tool")] == ["discover", "discover"]
+    (refused,) = [e for e in harness.events() if e["kind"] == "tool_result" and e["payload"].get("error") == "discover_limit"]
+    assert refused["payload"]["tool_call_id"] == "d3" and "ava_read" in refused["payload"]["content"]

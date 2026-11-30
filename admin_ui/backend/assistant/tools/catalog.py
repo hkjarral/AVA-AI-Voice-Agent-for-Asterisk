@@ -9,6 +9,7 @@ from assistant.dispatcher import ToolError, _page_prefix, _size, note_taint
 from assistant.registry import tool
 
 _MAX_ROWS = 25
+_PAGE_BYTES = 4 * 1024  # One discover page, well under the size at which the agent stores a result away.
 _DATA_BYTES = 60 * 1024  # Headroom under the dispatcher's 64 KiB cap for redaction and the envelope.
 
 
@@ -37,8 +38,14 @@ class Row(BaseModel):
     needs: str | None
 
 
+class Brief(BaseModel):
+    resource: str
+    topic: str
+    summary: str
+
+
 class DiscoverResult(BaseModel):
-    resources: list[Row]
+    resources: list[Row] | list[Brief]
     total: int
     truncated: bool
 
@@ -53,8 +60,15 @@ def _params(schema):
 
 
 @tool("discover", capability="calls.read", args=DiscoverArgs, returns=DiscoverResult,
-      summary="List reviewed AVA read resources by topic or words. Each row shows its params and, when unavailable, the access it needs.")
+      summary="List reviewed AVA read resources. Call once without arguments to see every resource; then ava_read the "
+              "one you need. A topic or words show each matching resource's params and, when unavailable, the access "
+              "it needs. Not for working out what you may do.")
 async def discover(principal, args: DiscoverArgs):
+    if args.topic is None and args.query is None:
+        # Every resource in one page: names and summaries only.
+        rows = [{"resource": name, "topic": row["topic"], "summary": row["summary"]} for name, row in catalog.index().items()]
+        page = _fit_page(rows)
+        return {"resources": page, "total": len(rows), "truncated": len(page) < len(rows)}
     words = args.query.casefold().split() if args.query else []
     rows = []
     for name, row in catalog.index().items():
@@ -62,7 +76,16 @@ async def discover(principal, args: DiscoverArgs):
         if (args.topic is None or row["topic"] == args.topic) and all(word in text for word in words):
             rows.append({"resource": name, "topic": row["topic"], "summary": row["summary"],
                          "params": _params(row["params"]), "needs": needs(principal, catalog.resources()[name])})
-    return {"resources": rows[:_MAX_ROWS], "total": len(rows), "truncated": len(rows) > _MAX_ROWS}
+    page = _fit_page(rows[:_MAX_ROWS])
+    return {"resources": page, "total": len(rows), "truncated": len(page) < len(rows)}
+
+
+def _fit_page(rows):
+    """The longest prefix of rows whose page stays within 4 KiB."""
+    page = list(rows)
+    while page and _size({"resources": page, "total": len(rows), "truncated": True}) > _PAGE_BYTES:
+        page = page[:-1]
+    return page
 
 
 class ReadArgs(BaseModel):

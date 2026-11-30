@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 import catalog
-from assistant.dispatcher import ToolError, call_tool, call_tool_envelope
+from assistant.dispatcher import ToolError, _size, call_tool, call_tool_envelope
 from assistant.registry import AGENT_TOOLS, tool_schemas
 from assistant.testing import FakePrincipal
 from conftest import ADMIN, VIEWER
@@ -22,12 +22,35 @@ def fresh_links(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_discover_is_bounded_ordered_and_names_missing_access(site):
+async def test_discover_without_arguments_lists_every_resource_in_one_small_page(site):
     first = await call_tool(ADMIN, "discover", {})
     assert first == await call_tool(ADMIN, "discover", {})
-    assert len(first["resources"]) == 25 and first["total"] == 30 and first["truncated"] is True
+    assert len(first["resources"]) == 30 and first["total"] == 30 and first["truncated"] is False
+    assert all(set(row) == {"resource", "topic", "summary"} for row in first["resources"])
     names = [row["resource"] for row in first["resources"]]
-    assert names == sorted(names) and all(row["needs"] is None for row in first["resources"])
+    assert names == sorted(names)
+    assert _size(first) <= 4096
+
+
+@pytest.mark.asyncio
+async def test_a_topic_page_carries_params_and_needs_within_four_kilobytes(site):
+    page = await call_tool(ADMIN, "discover", {"topic": "calls"})
+    assert page["total"] == 9 and page["truncated"] is True and 0 < len(page["resources"]) < 9
+    assert all(set(row) == {"resource", "topic", "summary", "params", "needs"} for row in page["resources"])
+    assert _size(page) <= 4096
+    small = await call_tool(ADMIN, "discover", {"topic": "agents"})
+    assert small["truncated"] is False and len(small["resources"]) == small["total"] == 2
+
+
+def test_discover_says_to_call_it_once_then_read():
+    from assistant.registry import REGISTRY, load_tools
+    load_tools()
+    assert "Call once without arguments to see every resource; then ava_read the one you need." in \
+        REGISTRY["discover"].summary
+
+
+@pytest.mark.asyncio
+async def test_discover_names_missing_access(site):
     calls_only = await call_tool(FakePrincipal("calls.read"), "discover", {"topic": "agents"})
     assert {row["needs"] for row in calls_only["resources"]} == {"config.read"}
     found = await call_tool(VIEWER, "discover", {"query": "latency stack"})
