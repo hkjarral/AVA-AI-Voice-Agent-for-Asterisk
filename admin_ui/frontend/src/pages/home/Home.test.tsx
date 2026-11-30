@@ -221,13 +221,13 @@ it('removes the release block and its mutations while preserving an unfinished c
     expect(axios.post).not.toHaveBeenCalled();
 });
 
-it.each([[true,false,false],[true,true,false],[false,false,false]])('removes the loose Phone lines shortcut for every account',async(admin,recovery,visible)=>{
+it.each([[true,false,false],[true,true,false],[false,false,false]])('removes the loose Trunks shortcut for every account',async(admin,recovery,visible)=>{
     access.isAdmin=admin;
     access.user = {is_recovery: recovery};
     try {
         page();
         await screen.findByRole('region',{name:'Calls'});
-        const link=screen.queryByRole('link',{name:'Phone lines'});
+        const link=screen.queryByRole('link',{name:'Trunks'});
         if (visible) expect(link).toHaveAttribute('href','/ava-bot#phone-lines');
         else expect(link).toBeNull();
         expect(axios.get).not.toHaveBeenCalledWith('/api/chat/phone-lines', expect.anything());

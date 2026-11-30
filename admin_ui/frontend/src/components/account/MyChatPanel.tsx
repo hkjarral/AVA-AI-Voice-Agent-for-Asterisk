@@ -95,7 +95,7 @@ function CompletedCallGuide({capabilities,links,readiness,uncertain}: {
                 <li>Choose <strong>Every call</strong>, or reply <strong>Every call</strong> if no buttons appear. Check AVA&apos;s reply for your saved choice and quiet hours.</li>
                 <li>After a normal incoming Agent call ends, find it in <PageLink to="/history" className="text-brand-text underline">Call History</PageLink>, then look for its card in your own chat. If it is missing, check your feed settings and ask an administrator to check delivery.</li>
             </ol>}
-        <p className="text-muted-foreground">These are personal call messages; administrator alerts and outgoing phone-line checks are separate.</p>
+        <p className="text-muted-foreground">These are personal call messages; administrator alerts and outgoing trunk checks are separate.</p>
     </section>;
 }
 

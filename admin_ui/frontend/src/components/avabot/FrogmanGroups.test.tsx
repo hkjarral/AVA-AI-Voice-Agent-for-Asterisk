@@ -37,7 +37,7 @@ it('uses only the advertised groups and server choices, with all fresh choices o
     expect(controls).toHaveLength(5);
     controls.forEach(control => expect(control).not.toBeChecked());
     expect(screen.getByText('Configuration counts')).toBeVisible();
-    expect(screen.getByText('Phone-line directory')).toBeVisible();
+    expect(screen.getByText('Trunk directory')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
     expect(screen.getByText(/Your Frogman token must allow the selected reads/)).toBeVisible();
     expect(axios.put).not.toHaveBeenCalled();

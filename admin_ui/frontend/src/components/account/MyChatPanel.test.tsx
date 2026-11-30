@@ -231,7 +231,7 @@ it('explains personal completed-call messages after a verified own link without 
     await waitFor(()=>expect(guide.querySelector('code')).toHaveTextContent('feed'));
     expect(guide).toHaveTextContent('Every call');
     expect(guide).toHaveTextContent(/normal incoming Agent call/);
-    expect(guide).toHaveTextContent(/administrator alerts and outgoing phone-line checks are separate/);
+    expect(guide).toHaveTextContent(/administrator alerts and outgoing trunk checks are separate/);
     expect(screen.getByRole('link',{name:'Call History'})).toHaveAttribute('href','/history');
     expect(axios.post).not.toHaveBeenCalled();
     expect(axios.put).not.toHaveBeenCalled();

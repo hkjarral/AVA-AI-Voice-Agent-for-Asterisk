@@ -127,7 +127,7 @@ export default function ViewerHome() {
             <PageHeader title="Dashboard" actions={config && (
                 <div className="flex flex-wrap gap-2">
                 {isAdmin && user?.is_recovery === false && capabilities.includes('config.read') &&
-                    <Link className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`} to="/ava-bot#phone-lines">Phone lines</Link>}
+                    <Link className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`} to="/ava-bot#phone-lines">Trunks</Link>}
                 <Link to={topologyPage.path} className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`}>
                     Live System Topology
                 </Link>

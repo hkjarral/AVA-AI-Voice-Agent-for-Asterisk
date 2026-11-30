@@ -11,7 +11,7 @@ type Settings = { version: number; enabled: boolean; origin: string; token_set: 
 const groupLabels = {
     inventory_counts: 'Configuration counts',
     extension_directory: 'Extension directory',
-    trunk_directory: 'Phone-line directory',
+    trunk_directory: 'Trunk directory',
     ring_groups: 'Ring groups',
     modules: 'FreePBX modules',
 };

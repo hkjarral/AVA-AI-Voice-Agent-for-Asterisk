@@ -35,7 +35,7 @@ beforeEach(()=>{
 it('removes release block while retaining bot setup and authorized Issues link',async()=>{
  page();await screen.findByRole('link',{name:'0 issues'});
  expect(screen.queryByText("What's new in 8.0")).toBeNull();
- expect(screen.queryByRole('heading',{name:'Alerts'})).toBeNull();expect(screen.queryByRole('textbox',{name:'Ask AVA'})).toBeNull();expect(screen.queryByRole('link',{name:'Phone lines'})).toBeNull();
+ expect(screen.queryByRole('heading',{name:'Alerts'})).toBeNull();expect(screen.queryByRole('textbox',{name:'Ask AVA'})).toBeNull();expect(screen.queryByRole('link',{name:'Trunks'})).toBeNull();
  expect(await screen.findByText('Put AVA in your chat app')).toBeVisible();expect(screen.getByRole('link',{name:'Set up AVA Bot'})).toHaveAttribute('href','/ava-bot');
  expect(screen.getAllByText('Put AVA in your chat app')).toHaveLength(1);expect(screen.queryByText('Agents need attention')).toBeNull();
  expect(screen.getByRole('link',{name:'0 issues'})).toHaveAttribute('href','/agents?status=attention');
