@@ -1,0 +1,2154 @@
+{
+ "resources": [
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "agent.audio_profile": "business",
+    "agent.display_name": "business",
+    "agent.is_active": "business",
+    "agent.is_default": "business",
+    "agent.provider": "business",
+    "agent.slug": "business",
+    "agent.voice": "business",
+    "audio_profile": "business",
+    "avatar_image": "drop",
+    "avatar_preset": "drop",
+    "created_at": "drop",
+    "display_name": "business",
+    "email_enabled": "drop",
+    "email_from": "caller_pii",
+    "email_recipient": "caller_pii",
+    "extension": "drop",
+    "extra_json": "drop",
+    "found": "business",
+    "greeting": "secret",
+    "greeting_owned_at": "drop",
+    "hangup_policy_json": "drop",
+    "id": "drop",
+    "is_active": "business",
+    "is_default": "business",
+    "is_operator_managed": "drop",
+    "mcp_json": "secret",
+    "notes": "secret",
+    "prompt": "secret",
+    "prompt_owned_at": "drop",
+    "provider": "business",
+    "role_label": "drop",
+    "slug": "business",
+    "source_file": "drop",
+    "tool_configs_json": "secret",
+    "tools_json": "secret",
+    "updated_at": "drop",
+    "voice": "business"
+   },
+   "name": "agents.detail",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "slug": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Slug",
+      "type": "string"
+     }
+    },
+    "required": [
+     "slug"
+    ],
+    "title": "DetailParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/agents/{slug}",
+   "route_policy": "cap(config.read)",
+   "summary": "One agent's provider, voice and status (no prompt or greeting text).",
+   "topic": "agents"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "[].audio_profile": "business",
+    "[].avatar_image": "drop",
+    "[].avatar_preset": "drop",
+    "[].created_at": "drop",
+    "[].display_name": "business",
+    "[].email_enabled": "drop",
+    "[].email_from": "caller_pii",
+    "[].email_recipient": "caller_pii",
+    "[].extension": "drop",
+    "[].extra_json": "drop",
+    "[].greeting": "secret",
+    "[].greeting_owned_at": "drop",
+    "[].hangup_policy_json": "drop",
+    "[].id": "drop",
+    "[].is_active": "business",
+    "[].is_default": "business",
+    "[].is_operator_managed": "drop",
+    "[].mcp_json": "secret",
+    "[].notes": "secret",
+    "[].prompt": "secret",
+    "[].prompt_owned_at": "drop",
+    "[].provider": "business",
+    "[].role_label": "drop",
+    "[].slug": "business",
+    "[].source_file": "drop",
+    "[].tool_configs_json": "secret",
+    "[].tools_json": "secret",
+    "[].updated_at": "drop",
+    "[].voice": "business",
+    "agents[].audio_profile": "business",
+    "agents[].display_name": "business",
+    "agents[].is_active": "business",
+    "agents[].is_default": "business",
+    "agents[].provider": "business",
+    "agents[].slug": "business",
+    "agents[].voice": "business",
+    "next_cursor": "business"
+   },
+   "name": "agents.list",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Slug from next_cursor.",
+      "title": "Cursor"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "ListParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/agents",
+   "route_policy": "cap(config.read)",
+   "summary": "Configured agents with provider, voice and status.",
+   "topic": "agents"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "agents[].abandoned": "business",
+    "agents[].agent": "business",
+    "agents[].calls": "business",
+    "agents[].issues": "business",
+    "agents[].measured_calls": "business",
+    "agents[].median_duration_s": "business",
+    "agents[].median_latency_ms": "business",
+    "agents[].transfers": "business",
+    "period": "business",
+    "totals.calls": "business",
+    "totals.median_duration_s": "business",
+    "totals.median_latency_ms": "business",
+    "totals.transfers": "business"
+   },
+   "name": "calls.by_agent",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "caller_name": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Name"
+     },
+     "caller_number": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Number"
+     },
+     "context_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Context Name"
+     },
+     "end_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "End Date"
+     },
+     "exclude_outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Exclude Outcome"
+     },
+     "has_tool_calls": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Has Tool Calls"
+     },
+     "max_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Max Duration"
+     },
+     "min_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Min Duration"
+     },
+     "outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Keep only these outcomes (comma-separated).",
+      "title": "Outcome"
+     },
+     "period": {
+      "default": "all",
+      "enum": [
+       "24h",
+       "7d",
+       "15d",
+       "30d",
+       "all"
+      ],
+      "title": "Period",
+      "type": "string"
+     },
+     "pipeline_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Pipeline Name"
+     },
+     "provider_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Provider Name"
+     },
+     "start_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Start Date"
+     },
+     "transcript_search": {
+      "anyOf": [
+       {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Transcript Search"
+     }
+    },
+    "title": "PeriodParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/summary/by-agent",
+   "route_policy": "cap(calls.read)",
+   "summary": "Calls, transfers, abandonment and medians per configured agent.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "full_agents[].calls": "business",
+    "full_agents[].failed_calls": "business",
+    "full_agents[].last_error": "caller_pii",
+    "full_agents[].measured_calls": "business",
+    "full_agents[].median_first_reply_ms": "business",
+    "full_agents[].provider": "business",
+    "modular[].calls": "business",
+    "modular[].kind": "business",
+    "modular[].measured_calls": "business",
+    "modular[].median_stage_ms": "business",
+    "modular[].provider": "business",
+    "period": "business",
+    "stages{}": "business"
+   },
+   "name": "calls.by_provider",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "caller_name": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Name"
+     },
+     "caller_number": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Number"
+     },
+     "context_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Context Name"
+     },
+     "end_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "End Date"
+     },
+     "exclude_outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Exclude Outcome"
+     },
+     "has_tool_calls": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Has Tool Calls"
+     },
+     "max_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Max Duration"
+     },
+     "min_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Min Duration"
+     },
+     "outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Keep only these outcomes (comma-separated).",
+      "title": "Outcome"
+     },
+     "period": {
+      "default": "all",
+      "enum": [
+       "24h",
+       "7d",
+       "15d",
+       "30d",
+       "all"
+      ],
+      "title": "Period",
+      "type": "string"
+     },
+     "pipeline_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Pipeline Name"
+     },
+     "provider_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Provider Name"
+     },
+     "start_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Start Date"
+     },
+     "transcript_search": {
+      "anyOf": [
+       {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Transcript Search"
+     }
+    },
+    "title": "PeriodParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/summary/by-provider",
+   "route_policy": "cap(calls.read)",
+   "summary": "Full-agent and modular provider call counts, latency and last error.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "basis": "business",
+    "differences[].field": "business",
+    "differences[].other": "business",
+    "differences[].this": "business",
+    "found": "business",
+    "other_call_id": "business",
+    "revisions_between[].rev": "business",
+    "revisions_between[].summary": "business",
+    "revisions_between[].ts": "business"
+   },
+   "name": "calls.compare",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "call_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
+      "title": "Call Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "call_id"
+    ],
+    "title": "StageParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/{call_id}/compare",
+   "route_policy": "cap(calls.read)",
+   "summary": "Compare one call with the agent's last successful call and revisions between.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "contexts[]": "business",
+    "outcomes[]": "business",
+    "pipelines[]": "business",
+    "providers[]": "business"
+   },
+   "name": "calls.filters",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/filters",
+   "route_policy": "cap(calls.read)",
+   "summary": "Recorded provider, pipeline, context and outcome values.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "stacks[].median_ms": "business",
+    "stacks[].p95_ms": "business",
+    "stacks[].samples": "business",
+    "stacks[].stack": "business",
+    "window_hours": "business"
+   },
+   "name": "calls.latency",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "hours": {
+      "default": 24,
+      "maximum": 8760,
+      "minimum": 1,
+      "title": "Hours",
+      "type": "integer"
+     }
+    },
+    "title": "LatencyParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/latency",
+   "route_policy": "cap(calls.read)",
+   "summary": "Median and p95 turn latency by stack over a window.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "calls[].agent_name": "business",
+    "calls[].agent_slug": "business",
+    "calls[].avg_turn_latency_ms": "business",
+    "calls[].barge_in_count": "business",
+    "calls[].call_id": "business",
+    "calls[].called_number": "caller_pii",
+    "calls[].caller_name": "caller_pii",
+    "calls[].caller_number": "caller_pii",
+    "calls[].context_name": "business",
+    "calls[].created_at": "business",
+    "calls[].duration_seconds": "business",
+    "calls[].end_time": "business",
+    "calls[].ended_by": "business",
+    "calls[].error_message": "caller_pii",
+    "calls[].external_call_id": "drop",
+    "calls[].external_direction": "drop",
+    "calls[].external_disposition": "drop",
+    "calls[].external_platform": "drop",
+    "calls[].has_recording": "business",
+    "calls[].has_transcript": "business",
+    "calls[].id": "business",
+    "calls[].interruptions": "business",
+    "calls[].match_in[]": "business",
+    "calls[].median_latency_ms": "business",
+    "calls[].outcome": "business",
+    "calls[].pipeline_name": "business",
+    "calls[].provider_name": "business",
+    "calls[].routing_method": "business",
+    "calls[].start_time": "business",
+    "calls[].total_turns": "business",
+    "calls[].turns": "business",
+    "next_cursor": "business",
+    "page": "business",
+    "page_size": "business",
+    "total": "business",
+    "total_pages": "business"
+   },
+   "name": "calls.list",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "caller_name": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Name"
+     },
+     "caller_number": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Number"
+     },
+     "context_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Context Name"
+     },
+     "cursor": {
+      "anyOf": [
+       {
+        "pattern": "^[1-9][0-9]{0,6}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Page number from next_cursor.",
+      "title": "Cursor"
+     },
+     "end_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "End Date"
+     },
+     "exclude_outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Exclude Outcome"
+     },
+     "has_tool_calls": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Has Tool Calls"
+     },
+     "max_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Max Duration"
+     },
+     "min_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Min Duration"
+     },
+     "outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Keep only these outcomes (comma-separated).",
+      "title": "Outcome"
+     },
+     "page_size": {
+      "default": 20,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Page Size",
+      "type": "integer"
+     },
+     "pipeline_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Pipeline Name"
+     },
+     "provider_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Provider Name"
+     },
+     "start_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Start Date"
+     },
+     "transcript_search": {
+      "anyOf": [
+       {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Transcript Search"
+     }
+    },
+    "title": "ListParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls",
+   "route_policy": "cap(calls.read)",
+   "summary": "Page through call history with the Call History filters.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "explain.evidence[]": "business",
+    "explain.failing_stage": "business",
+    "explain.legacy": "business",
+    "explain.next_step": "business",
+    "explain.not_observed[]": "business",
+    "found": "business",
+    "stages[].at_ms": "business",
+    "stages[].detail": "business",
+    "stages[].name": "business",
+    "stages[].source": "business",
+    "stages[].status": "business"
+   },
+   "name": "calls.stages",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "call_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
+      "title": "Call Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "call_id"
+    ],
+    "title": "StageParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/{call_id}/stages",
+   "route_policy": "cap(calls.read)",
+   "summary": "Stage evidence and the failing stage of one call.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "active_calls": "business",
+    "avg_duration_seconds": "business",
+    "avg_latency_ms": "business",
+    "calls_per_day[]": "business",
+    "calls_with_tools": "business",
+    "contexts": "business",
+    "max_duration_seconds": "business",
+    "min_duration_seconds": "business",
+    "outcomes": "business",
+    "pipelines": "business",
+    "providers": "business",
+    "top_callers[]": "caller_pii",
+    "top_tools": "business",
+    "total_barge_ins": "business",
+    "total_calls": "business",
+    "total_duration_seconds": "business",
+    "total_turns": "business"
+   },
+   "name": "calls.stats",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "caller_name": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Name"
+     },
+     "caller_number": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Number"
+     },
+     "context_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Context Name"
+     },
+     "end_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "End Date"
+     },
+     "exclude_outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Exclude Outcome"
+     },
+     "has_tool_calls": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Has Tool Calls"
+     },
+     "max_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Max Duration"
+     },
+     "min_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Min Duration"
+     },
+     "outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Keep only these outcomes (comma-separated).",
+      "title": "Outcome"
+     },
+     "pipeline_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Pipeline Name"
+     },
+     "provider_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Provider Name"
+     },
+     "start_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Start Date"
+     },
+     "transcript_search": {
+      "anyOf": [
+       {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Transcript Search"
+     }
+    },
+    "title": "Filters",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/stats",
+   "route_policy": "cap(calls.read)",
+   "summary": "Totals, durations, outcome and provider counts for filtered calls.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "generated_at": "business",
+    "outcomes{}": "business",
+    "period": "business",
+    "quality.agent_hangups": "business",
+    "quality.caller_hangups": "business",
+    "quality.measured_calls": "business",
+    "quality.median_interruptions": "business",
+    "quality.median_latency_ms": "business",
+    "quality.median_turns": "business",
+    "quality.unknown_hangups": "business",
+    "tools.calls_with_tools": "business",
+    "tools.excluded[]": "business",
+    "tools.top[].count": "business",
+    "tools.top[].failed": "business",
+    "tools.top[].name": "business",
+    "tools.top[].ok": "business",
+    "total.bucket": "business",
+    "total.buckets[].count": "business",
+    "total.buckets[].start": "business",
+    "total.count": "business"
+   },
+   "name": "calls.summary",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "anyOf": [
+       {
+        "maxLength": 256,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Agent (context) name, or 'all'.",
+      "title": "Agent"
+     },
+     "caller_name": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Name"
+     },
+     "caller_number": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Caller Number"
+     },
+     "context_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Context Name"
+     },
+     "end_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "End Date"
+     },
+     "exclude_outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Exclude Outcome"
+     },
+     "has_tool_calls": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Has Tool Calls"
+     },
+     "max_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Max Duration"
+     },
+     "min_duration": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Min Duration"
+     },
+     "outcome": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Keep only these outcomes (comma-separated).",
+      "title": "Outcome"
+     },
+     "period": {
+      "default": "all",
+      "enum": [
+       "24h",
+       "7d",
+       "15d",
+       "30d",
+       "all"
+      ],
+      "title": "Period",
+      "type": "string"
+     },
+     "pipeline_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Pipeline Name"
+     },
+     "provider_name": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Provider Name"
+     },
+     "start_date": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Start Date"
+     },
+     "transcript_search": {
+      "anyOf": [
+       {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Requires calls.content.",
+      "title": "Transcript Search"
+     }
+    },
+    "title": "SummaryParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls/summary",
+   "route_policy": "cap(calls.read)",
+   "summary": "Call History cards: volume buckets, outcomes, hangups and top tools.",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "available": "business",
+    "found": "business",
+    "revision.actor_type": "business",
+    "revision.changes[].after": "business",
+    "revision.changes[].before": "business",
+    "revision.changes[].path": "business",
+    "revision.has_secret_change": "business",
+    "revision.rev": "business",
+    "revision.state": "business",
+    "revision.summary": "business",
+    "revision.target": "business",
+    "revision.ts": "business"
+   },
+   "name": "changes.detail",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "rev": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Rev",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "rev"
+    ],
+    "title": "DetailParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/changes/{rev}",
+   "route_policy": "cap(config.read)",
+   "summary": "The redacted field changes of one revision.",
+   "topic": "changes"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "available": "business",
+    "next_cursor": "business",
+    "revisions[].actor_type": "business",
+    "revisions[].has_secret_change": "business",
+    "revisions[].rev": "business",
+    "revisions[].state": "business",
+    "revisions[].summary": "business",
+    "revisions[].target": "business",
+    "revisions[].ts": "business"
+   },
+   "name": "changes.list",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Revision number from next_cursor.",
+      "title": "Cursor"
+     },
+     "limit": {
+      "default": 25,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "target": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Target"
+     }
+    },
+    "title": "ListParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/changes",
+   "route_policy": "cap(config.read)",
+   "summary": "Recent configuration revisions, optionally for one target.",
+   "topic": "changes"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
+    "active_calls": "business",
+    "bucket_hours": "business",
+    "buckets[]{}": "business",
+    "window_hours": "business"
+   },
+   "name": "home.activity",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/home/activity",
+   "route_policy": "cap(calls.read)",
+   "summary": "Calls in 4-hour buckets over 24 hours and the active call count.",
+   "topic": "home"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "agents[].calls": "business",
+    "agents[].failed": "business",
+    "agents[].outcomes[]": "business",
+    "agents[].slug": "business",
+    "agents[].unknown": "business",
+    "next_cursor": "business"
+   },
+   "name": "home.agent_health",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Slug from next_cursor.",
+      "title": "Cursor"
+     },
+     "limit": {
+      "default": 12,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "HealthParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/home/agents",
+   "route_policy": "cap(config.read)",
+   "summary": "Recent outcomes of each active agent's last calls.",
+   "topic": "home"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "alerts[].acknowledged_at": "business",
+    "alerts[].detail": "business",
+    "alerts[].first_seen": "business",
+    "alerts[].href": "business",
+    "alerts[].id": "business",
+    "alerts[].kind": "business",
+    "alerts[].last_seen": "business",
+    "alerts[].resolution_reason": "business",
+    "alerts[].severity": "business",
+    "alerts[].state": "business",
+    "alerts[].subject": "business",
+    "alerts[].summary": "business",
+    "attention.acknowledged_at": "business",
+    "attention.detail": "business",
+    "attention.first_seen": "business",
+    "attention.href": "business",
+    "attention.id": "business",
+    "attention.kind": "business",
+    "attention.last_seen": "business",
+    "attention.resolution_reason": "business",
+    "attention.severity": "business",
+    "attention.state": "business",
+    "attention.subject": "business",
+    "attention.summary": "business"
+   },
+   "name": "home.alerts",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 25,
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "enum": [
+         "open",
+         "acknowledged",
+         "resolved"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "State"
+     }
+    },
+    "title": "AlertParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/alerts",
+   "route_policy": "cap(config.read)",
+   "summary": "Home alerts by state, with the one that needs attention first.",
+   "topic": "home"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "dismissed": "business",
+    "items[].detail": "business",
+    "items[].href": "business",
+    "items[].id": "business",
+    "items[].label": "business",
+    "items[].state": "business",
+    "show_chat_card": "business",
+    "whats_new.available": "business",
+    "whats_new.dismissed": "business",
+    "whats_new.pending.agents": "business",
+    "whats_new.pending.asterisk": "business",
+    "whats_new.pending.chat": "business"
+   },
+   "name": "home.checklist",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/home/checklist",
+   "route_policy": "cap(config.read)",
+   "summary": "Setup checklist items and their done, todo or unknown state.",
+   "topic": "home"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "agents.disabled": "business",
+    "agents.enabled": "business",
+    "agents.issues": "business",
+    "agents.state": "business",
+    "agents.total": "business",
+    "history.attention_total": "business",
+    "history.duration.average_seconds": "business",
+    "history.duration.denominator": "business",
+    "history.duration.median_seconds": "business",
+    "history.duration.sample_calls": "business",
+    "history.hangup{}": "business",
+    "history.latency.coverage": "business",
+    "history.latency.definition": "business",
+    "history.latency.median_ms": "business",
+    "history.latency.sample_calls": "business",
+    "history.latency.sample_turns": "business",
+    "history.outcomes{}": "business",
+    "history.state": "business",
+    "history.total": "business",
+    "observed_at": "business",
+    "window.hours": "business",
+    "window.since": "business",
+    "window.timezone": "business",
+    "window.until": "business"
+   },
+   "name": "home.overview",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "window": {
+      "default": "24h",
+      "enum": [
+       "24h",
+       "7d",
+       "30d",
+       "all"
+      ],
+      "title": "Window",
+      "type": "string"
+     }
+    },
+    "title": "OverviewParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/home/overview",
+   "route_policy": "cap(config.read)",
+   "summary": "Overview totals: outcomes, hangups, duration, latency and agent counts.",
+   "topic": "home"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "agents[].enabled": "business",
+    "agents[].name": "business",
+    "agents[].route.kind": "business",
+    "agents[].route.mode": "business",
+    "agents[].route.pipeline_name": "business",
+    "agents[].route.provider_instance": "business",
+    "agents[].slug": "business",
+    "observed_at": "business",
+    "pipelines[].component_kinds{}": "business",
+    "pipelines[].components{}": "business",
+    "pipelines[].enabled": "business",
+    "pipelines[].local_components[]": "business",
+    "pipelines[].mode": "business",
+    "pipelines[].name": "business",
+    "providers[].enabled": "business",
+    "providers[].full_agent": "business",
+    "providers[].kind": "business",
+    "providers[].name": "business",
+    "state": "business"
+   },
+   "name": "home.topology",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/home/topology",
+   "route_policy": "cap(config.read)",
+   "summary": "Providers, pipelines and how each agent is routed.",
+   "topic": "home"
+  },
+  {
+   "audiences": [
+    "direct",
+    "counts"
+   ],
+   "fields": {
+    "folders": "business",
+    "imported_docs": "business",
+    "index.chunks": "business",
+    "index.rebuilt_at": "business",
+    "index.status": "business",
+    "note_total": "business",
+    "used_by.agents": "business",
+    "used_by.folders_in_scope": "business"
+   },
+   "name": "knowledge.summary",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/knowledge/summary",
+   "route_policy": "cap(config.read)",
+   "summary": "Knowledge note, folder and import counts and index state.",
+   "topic": "knowledge"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "entries[].folder": "business",
+    "entries[].mtime_ns": "business",
+    "entries[].path": "business",
+    "entries[].size": "business",
+    "entries[].title": "business",
+    "folders[]": "business"
+   },
+   "name": "knowledge.tree",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/knowledge/tree",
+   "route_policy": "cap(config.read)",
+   "summary": "Knowledge folders and note titles (no note text).",
+   "topic": "knowledge"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "items[].created_at": "business",
+    "items[].detail": "business",
+    "items[].href": "business",
+    "items[].id": "business",
+    "items[].kind": "business",
+    "items[].read": "business",
+    "items[].severity": "business",
+    "items[].title": "business",
+    "unread": "business"
+   },
+   "name": "notices.list",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/notices",
+   "route_policy": "cap(config.read)",
+   "summary": "Product notices for this account and how many are unread.",
+   "topic": "notices"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "enabled{}": "business",
+    "version": "business"
+   },
+   "name": "pbx.catalog_settings",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/pbx/catalog/settings",
+   "route_policy": "cap(config.read)",
+   "summary": "Which Asterisk display groups are switched on for curated reads.",
+   "topic": "pbx"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "proposals[].created_at": "business",
+    "proposals[].expires_at": "business",
+    "proposals[].id": "business",
+    "proposals[].kind": "business",
+    "proposals[].state": "business",
+    "proposals[].summary": "business",
+    "proposals[].target": "business",
+    "proposals[].version": "business"
+   },
+   "name": "proposals.list",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 25,
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "enum": [
+         "pending",
+         "approved",
+         "rejected",
+         "expired",
+         "superseded",
+         "failed"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "State"
+     },
+     "target": {
+      "anyOf": [
+       {
+        "maxLength": 512,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Target"
+     }
+    },
+    "title": "ListParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/assistant/proposals",
+   "route_policy": "cap(config.read)",
+   "summary": "Configuration proposals and their state.",
+   "topic": "proposals"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "currency": "business",
+    "providers[].provider": "business",
+    "providers[].rate": "business",
+    "providers[].rate_source": "business",
+    "providers[].status": "business",
+    "providers[].total": "business",
+    "providers[].unit": "business",
+    "rate_table_date": "business",
+    "total_estimate": "business"
+   },
+   "name": "providers.cost_estimate",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "tab": {
+      "default": "full",
+      "enum": [
+       "full",
+       "modular"
+      ],
+      "title": "Tab",
+      "type": "string"
+     }
+    },
+    "title": "CostParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/providers/cost-estimate",
+   "route_policy": "cap(config.read)",
+   "summary": "Cost estimate rows per enabled provider (no rate table yet).",
+   "topic": "providers"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "providers{}.failures": "business",
+    "providers{}.status": "business",
+    "providers{}.summary": "business",
+    "providers{}.total": "business"
+   },
+   "name": "providers.health",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/providers/health",
+   "route_policy": "cap(config.read)",
+   "summary": "Per-provider call success over the last 24 hours.",
+   "topic": "providers"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "providers[].agent_language": "business",
+    "providers[].default_voice": "business",
+    "providers[].enabled": "business",
+    "providers[].is_full_agent": "business",
+    "providers[].kind": "business",
+    "providers[].name": "business",
+    "providers[].tts_version": "business",
+    "providers[].voice_mode": "business",
+    "providers[].voices[]{}": "business"
+   },
+   "name": "providers.meta",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/config/providers/meta",
+   "route_policy": "cap(config.read)",
+   "summary": "Configured providers with voice mode, voices and default voice.",
+   "topic": "providers"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "checks[].detail": "business",
+    "checks[].fix": "business",
+    "checks[].id": "business",
+    "checks[].source": "business",
+    "checks[].status": "business",
+    "checks[].title": "business",
+    "ports[].end_port": "business",
+    "ports[].id": "business",
+    "ports[].port": "business",
+    "ports[].protocol": "business",
+    "ports[].purpose": "business"
+   },
+   "name": "system.connection_check",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/system/connection-check",
+   "route_policy": "cap(config.read)",
+   "summary": "Asterisk, dialplan and media connection checks with fixes and ports.",
+   "topic": "system"
+  },
+  {
+   "audiences": [
+    "direct",
+    "counts"
+   ],
+   "fields": {
+    "components{}.status": "business"
+   },
+   "name": "system.health",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/system/health",
+   "route_policy": "cap(config.read)",
+   "summary": "Whether the AI engine and local AI server are connected.",
+   "topic": "system"
+  },
+  {
+   "audiences": [
+    "direct"
+   ],
+   "fields": {
+    "components{}.state": "business",
+    "generated_at": "business",
+    "summary.component_count": "business",
+    "summary.state": "business"
+   },
+   "name": "system.live_status",
+   "params": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+   },
+   "policy": "cap:config.read",
+   "route": "GET /api/system/live-status",
+   "route_policy": "cap(config.read)",
+   "summary": "Status hub summary and the state of each component.",
+   "topic": "system"
+  }
+ ],
+ "version": "45eda4ce36920560a066dc5ec51cd6861438591bfffa4bbba20f2d7210ce2ee7"
+}

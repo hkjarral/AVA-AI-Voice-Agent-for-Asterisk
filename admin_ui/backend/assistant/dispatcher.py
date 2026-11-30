@@ -1,5 +1,6 @@
 """Run one typed read tool with the caller's actual grants."""
 import asyncio
+import contextvars
 import json
 
 from assistant import registry
@@ -7,7 +8,7 @@ from assistant.bounds import fit_turn
 from assistant.redaction import redact_for
 from assistant.registry import Principal, tool_schemas
 
-__all__ = ['call_tool', 'ToolError', 'tool_schemas']
+__all__ = ['call_tool', 'call_tool_envelope', 'note_taint', 'ToolError', 'tool_schemas']
 _MAX_BYTES = 64 * 1024
 
 
@@ -170,3 +171,29 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
     except Exception:
         pass
     raise ToolError(code)
+
+
+# Taint sources: caller_pii projections, full log text, knowledge passages and contact candidates.
+_TAINT = contextvars.ContextVar("assistant_tool_taint", default=None)
+_TAINTING = frozenset({"search_knowledge", "find_contact"})
+_CONTENT_TAINTING = frozenset({"list_calls", "get_call", "get_call_logs"})
+
+
+def note_taint():
+    """Called by a tool whose result carried caller content; the envelope reports it."""
+    holder = _TAINT.get()
+    if holder is not None:
+        holder[0] = True
+
+
+async def call_tool_envelope(principal: Principal, name: str, raw_args: dict) -> dict:
+    """call_tool plus `taint_added`. Core records taint from this field; the agent cannot set it."""
+    holder = [False]
+    token = _TAINT.set(holder)
+    try:
+        result = await call_tool(principal, name, raw_args)
+    finally:
+        _TAINT.reset(token)
+    tainted = holder[0] or name in _TAINTING or (
+        name in _CONTENT_TAINTING and getattr(principal, "has", lambda _: False)("calls.content"))
+    return {"result": result, "taint_added": tainted}
