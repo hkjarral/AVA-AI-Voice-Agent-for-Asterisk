@@ -235,7 +235,7 @@ REFRESH_COMPOSE = r"""#!/bin/sh
 echo "$*" >> "$OPS"
 case "$1" in
   ps) case " $INSTALLED " in *" $4 "*) echo cid;; esac; exit 0;;
-  exec) cat > "$OPS.$6"; exit 0;;
+  exec) cat > "$OPS.$8"; exit 0;;
 esac
 """
 
@@ -260,13 +260,13 @@ def test_refresh_never_installs_a_missing_service(tmp_path):
     assert r.returncode == 0
     assert "optional-bot.sh ran" in ops and "optional-agent.sh ran" not in ops
     assert "ava_agent is not installed; an update never installs it." in r.stdout
-    assert "exec -T admin_ui python3 -m services.optional_install_record bot 0" in ops
+    assert "exec -T --user 1000:1000 admin_ui python3 -m services.optional_install_record bot 0" in ops
 
 
 def test_refresh_failure_is_recorded_and_never_fails(tmp_path):
     r, ops = _run_refresh(tmp_path, installed="ava_bot ava_agent", fail="optional-agent.sh")
     assert r.returncode == 0
     assert ops.index("optional-bot.sh ran") < ops.index("optional-agent.sh ran")
-    assert "exec -T admin_ui python3 -m services.optional_install_record agent 1" in ops
+    assert "exec -T --user 1000:1000 admin_ui python3 -m services.optional_install_record agent 1" in ops
     assert (tmp_path / "ops.services.optional_install_record").read_text().strip() == "output of optional-agent.sh"
     assert "ava_agent was not refreshed; AVA keeps working. Retry it from the AVA Bot page." in r.stdout

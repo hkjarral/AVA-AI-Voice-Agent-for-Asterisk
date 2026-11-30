@@ -14,7 +14,8 @@ installed() {
 }
 
 record() {  # service, exit code, output on stdin
-    "${compose[@]}" exec -T admin_ui python3 -m services.optional_install_record "$1" "$2" >/dev/null 2>&1 \
+    # exec enters the container as root; the Admin state is private to the Admin user (uid 1000).
+    "${compose[@]}" exec -T --user 1000:1000 admin_ui python3 -m services.optional_install_record "$1" "$2" >/dev/null 2>&1 \
         || echo "Could not record the $1 outcome in AVA; the AVA Bot page shows it after its next check."
 }
 
