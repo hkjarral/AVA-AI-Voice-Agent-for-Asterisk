@@ -33,7 +33,7 @@ const BargeInPage = () => {
     // value is passed to the field rather than replaced with the default, so an
     // invalid value never looks valid. The number input shows non-numeric text as blank.
     const preGreetingDisplay = preGreetingValue === undefined
-        ? 2500
+        ? 8000
         : typeof preGreetingValue === 'number' ? preGreetingValue : String(preGreetingValue ?? '');
     const saveBlockedId = useId();
     // The advanced section's open state lives only in React state. The effect below

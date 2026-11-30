@@ -418,15 +418,19 @@ pre-greeting guard withholds it. Google's server VAD can treat forwarded audio a
 an interruption, and Google then cancels and discards the in-progress greeting
 generation. No local guard can recover audio that was never generated, so the
 caller can be left in silence. When a greeting is configured,
-`barge_in.pre_greeting_input_suppress_ms` (default 2500, range 0 to 10000,
-0 disables) sends silence in place of caller audio on AudioSocket and the shared
-ExternalMedia/WebSocket input path from call start until the first playback
+`barge_in.pre_greeting_input_suppress_ms` (default 8000, range 0 to
+10000, 0 disables) sends silence in place of caller audio on AudioSocket and the
+shared ExternalMedia/WebSocket input path from call start until the first playback
 begins. Frames that arrive before the Google session is active are dropped, as
 before, and are not counted as protected. Playback gating then takes over without
 a gap. The value is a ceiling measured from call start on a monotonic clock, so
-wall-clock adjustments do not move it. When it elapses, real caller audio resumes
-even if Google never produced a greeting, and the guard does not re-engage for
-that call. Withholding caller audio in this interval cannot cut off the agent,
+wall-clock adjustments do not move it. The default covers the time some Google
+endpoints take to produce the first greeting audio, which can be several seconds
+on Developer API native-audio preview models. When the first playback starts
+within the window, the guard releases at that point, so the full value is reached
+only when no playback starts within it. When the value elapses, real caller audio
+resumes even if Google never produced a greeting, and the guard does not re-engage
+for that call. Withholding caller audio in this interval cannot cut off the agent,
 because the agent has not spoken yet. A caller who speaks before the greeting is
 not heard, however, and may need to repeat themselves after the greeting.
 

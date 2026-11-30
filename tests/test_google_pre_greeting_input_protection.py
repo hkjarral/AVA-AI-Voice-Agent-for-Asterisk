@@ -610,8 +610,8 @@ async def test_session_creation_stamps_a_monotonic_call_start(monkeypatch):
 
 
 def test_config_default_and_bounds():
-    """The setting defaults to 2500 ms and accepts only whole numbers from 0 to 10000 ms."""
-    assert BargeInConfig().pre_greeting_input_suppress_ms == 2500
+    """The setting defaults to 8000 ms and accepts only whole numbers from 0 to 10000 ms."""
+    assert BargeInConfig().pre_greeting_input_suppress_ms == 8000
     assert BargeInConfig(pre_greeting_input_suppress_ms=0).pre_greeting_input_suppress_ms == 0
     assert BargeInConfig(pre_greeting_input_suppress_ms=10000).pre_greeting_input_suppress_ms == 10000
     for invalid in (-1, 10001, "2500", 2500.0, True):

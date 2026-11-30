@@ -170,7 +170,7 @@ barge_in:
   energy_threshold: 1800        # RMS threshold for speech detection; 1000–3000. Raise on noisy lines.
   cooldown_ms: 1000             # Ignore retriggers for this period after one fires; 500–1500 ms.
   post_tts_end_protection_ms: 250  # Echo-tail guard; 0 disables. Larger values can clip early caller speech.
-  pre_greeting_input_suppress_ms: 2500  # Engine-gated Google Live with a greeting: silence caller input until the first playback starts, at most this long. 0 disables.
+  pre_greeting_input_suppress_ms: 8000  # Engine-gated Google Live with a greeting: silence caller input until the first playback starts, at most this long. 0 disables.
 
 streaming:
   sample_rate: 8000

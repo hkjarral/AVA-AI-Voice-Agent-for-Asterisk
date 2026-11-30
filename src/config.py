@@ -1224,7 +1224,7 @@ class BargeInConfig(BaseModel):
     # let Google's server VAD cancel the in-progress greeting generation. The bound
     # keeps a greeting that never arrives from leaving the call deaf to the caller.
     # 0 disables the guard.
-    pre_greeting_input_suppress_ms: int = Field(default=2500, strict=True, ge=0, le=10000)
+    pre_greeting_input_suppress_ms: int = Field(default=8000, strict=True, ge=0, le=10000)
     # Provider-owned mode: local VAD fallback for providers whose server-side
     # interruption event may be disabled or unavailable for a given agent.
     provider_fallback_enabled: bool = Field(default=True)

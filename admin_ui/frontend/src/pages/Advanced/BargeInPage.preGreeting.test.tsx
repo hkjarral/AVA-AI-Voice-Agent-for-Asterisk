@@ -111,7 +111,7 @@ afterEach(cleanup);
 describe('pre-greeting input suppression', () => {
     it('displays the backend default without inserting the key on an unrelated save', async () => {
         await open();
-        expect(preGreeting()).toHaveValue(2500);
+        expect(preGreeting()).toHaveValue(8000);
         fireEvent.change(screen.getByLabelText('Cooldown (ms)'), { target: { value: '700' } });
         fireEvent.click(save());
         await waitFor(() => expect(state.post).toHaveBeenCalledOnce());
