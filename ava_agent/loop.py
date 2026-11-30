@@ -524,6 +524,10 @@ class Runner:
             log.warning("resume ack not delivered")
         work = await self._context(turn, env)
         await self.store.update_meta(turn["turn_id"], resume=None)
+        if resume["outcome"] == "deferred":
+            # Still queued: Core sends another outcome for the same card when it runs.
+            await self.outbox.send(turn, "interim", OUTCOME["deferred"], [], state="awaiting")
+            return
         if resume["outcome"] != "executed":
             await self._final(work, OUTCOME.get(resume["outcome"], OUTCOME["failed"]), rewrite=False)
             return
