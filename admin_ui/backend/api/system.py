@@ -29,6 +29,9 @@ from services.update_build_retry import RetryBinding
 logger = logging.getLogger(__name__)
 
 _RECREATE_PROVENANCE_LABEL = "org.ava.recreate-recovery"
+# Shown with every update impact; the same sentence as the CLI updater and runner.
+OPTIONAL_SERVICES_RULE = ("An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt "
+                          "last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry.")
 
 
 def _validate_git_ref(ref: str) -> str:
@@ -8174,6 +8177,8 @@ async def updates_impact(
         "rollback_point_taken_first": True,
         "expected_downtime_seconds": downtime,
         "preview_available": preview is not None,
+        # D133: never installs optional services; installed ones are refreshed last, non-blocking.
+        "optional_services": OPTIONAL_SERVICES_RULE,
     }
 
 

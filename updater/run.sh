@@ -16,8 +16,8 @@ ROLLBACK_FROM_JOB="${AAVA_UPDATE_ROLLBACK_FROM_JOB:-}"
 FORCE_ACTIVE_CALLS="${AAVA_UPDATE_FORCE_ACTIVE_CALLS:-false}" # true|false
 UPDATE_CLI_HOST="${AAVA_UPDATE_UPDATE_CLI_HOST:-true}" # true|false
 CLI_INSTALL_PATH="${AAVA_UPDATE_CLI_INSTALL_PATH:-}" # optional absolute host path
-# D128: rollback and recovery never install or rebuild ava_bot or ava_agent.
-OPTIONAL_SERVICES_RULE="Optional services are not installed or rebuilt by an upgrade; rebuild them from the AVA Bot page."
+# D133: rollback never installs ava_bot or ava_agent; installed ones are refreshed last.
+OPTIONAL_SERVICES_RULE="An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry."
 BUILD_CLI_FROM_SOURCE="${AAVA_UPDATE_BUILD_CLI_FROM_SOURCE:-false}" # true|false
 KEEP_JOB_LOGS="${AAVA_UPDATE_KEEP_JOB_LOGS:-10}" # keep last N job logs
 COMPOSE_BUILD_HELPER="${AAVA_COMPOSE_BUILD_HELPER:-/usr/local/bin/aava-compose-build}"
@@ -1226,6 +1226,9 @@ run_rollback() {
     fi
   fi
   if [ "${code}" -eq 0 ]; then
+    # Final, non-blocking: refresh installed optional services; never fails the rollback.
+    echo "==> ${OPTIONAL_SERVICES_RULE}" >>"${JOB_LOG_PATH}"
+    (cd "${PROJECT_ROOT}" && bash scripts/optional-refresh.sh) >>"${JOB_LOG_PATH}" 2>&1 || true
     write_job_state "success" "${code}"
   else
     write_job_state "failed" "${code}"

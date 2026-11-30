@@ -206,14 +206,67 @@ def test_disabled_and_invalid_settings(tmp_path, enabled, expected, rc):
         assert "AVA agent disabled." in r.stdout.splitlines()
 
 
-# --- updater: optional profiles are never installed or rebuilt by an upgrade ---------
+# --- updater: never install; refresh installed optional services last (D133) ---------
 
-def test_updater_never_installs_or_rebuilds_optional_services():
+RULE = ("An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt last, "
+        "after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry.")
+
+
+def test_updater_refreshes_only_installed_optional_services_last():
     updater = (ROOT / "cli/cmd/agent/update.go").read_text()
     assert "optional-bot.sh" not in updater and "optional-agent.sh" not in updater
     assert 'delete(targets, "ava_bot")' in updater and 'delete(targets, "ava_agent")' in updater
+    # After the post-update check passes, never on a build retry or --rebuild none.
+    check = updater.index("runPostUpdateCheckWithRetry(60*time.Second")
+    refresh = updater.index("refreshInstalledOptionalServices(ctx.repoRoot)", check)
+    assert "err == nil && failCount == 0 && refreshOptional" in updater[check:refresh + 60]
+    assert "refreshOptional := retry == nil" in updater
     runner = (ROOT / "updater/run.sh").read_text()
     assert runner.count('$0 != "ava_bot" && $0 != "ava_agent"') == 3
-    rule = "Optional services are not installed or rebuilt by an upgrade; rebuild them from the AVA Bot page."
-    assert rule in updater and rule in runner
-    assert rule in (ROOT / "admin_ui/frontend/src/pages/System/UpdatesPage.tsx").read_text()
+    tail = runner[runner.index("run_rollback() {"):]
+    assert tail.index("bash scripts/optional-refresh.sh") < tail.index('write_job_state "success"')
+    assert "optional-refresh.sh) >>\"${JOB_LOG_PATH}\" 2>&1 || true" in runner
+    for text in (updater, runner, (ROOT / "admin_ui/backend/api/system.py").read_text().replace('"\n                          "', ""),
+                 (ROOT / "admin_ui/frontend/src/pages/System/UpdatesPage.tsx").read_text()):
+        assert RULE in text
+
+
+REFRESH_COMPOSE = r"""#!/bin/sh
+echo "$*" >> "$OPS"
+case "$1" in
+  ps) case " $INSTALLED " in *" $4 "*) echo cid;; esac; exit 0;;
+  exec) cat > "$OPS.$6"; exit 0;;
+esac
+"""
+
+
+def _run_refresh(tmp_path, installed, fail=""):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / "scripts/optional-refresh.sh", scripts / "optional-refresh.sh")
+    for name in ("optional-bot.sh", "optional-agent.sh"):
+        code = 1 if name == fail else 0
+        (scripts / name).write_text(f'#!/bin/sh\necho "{name} ran" >> "$OPS"\necho "output of {name}"\nexit {code}\n')
+    (tmp_path / "compose").write_text(REFRESH_COMPOSE)
+    (tmp_path / "compose").chmod(0o700)
+    log = tmp_path / "ops"
+    env = {**os.environ, "AAVA_COMPOSE_BIN": str(tmp_path / "compose"), "OPS": str(log), "INSTALLED": installed}
+    r = subprocess.run(["bash", str(scripts / "optional-refresh.sh")], env=env, capture_output=True, text=True)
+    return r, log.read_text().splitlines()
+
+
+def test_refresh_never_installs_a_missing_service(tmp_path):
+    r, ops = _run_refresh(tmp_path, installed="ava_bot")
+    assert r.returncode == 0
+    assert "optional-bot.sh ran" in ops and "optional-agent.sh ran" not in ops
+    assert "ava_agent is not installed; an update never installs it." in r.stdout
+    assert "exec -T admin_ui python3 -m services.optional_install_record bot 0" in ops
+
+
+def test_refresh_failure_is_recorded_and_never_fails(tmp_path):
+    r, ops = _run_refresh(tmp_path, installed="ava_bot ava_agent", fail="optional-agent.sh")
+    assert r.returncode == 0
+    assert ops.index("optional-bot.sh ran") < ops.index("optional-agent.sh ran")
+    assert "exec -T admin_ui python3 -m services.optional_install_record agent 1" in ops
+    assert (tmp_path / "ops.services.optional_install_record").read_text().strip() == "output of optional-agent.sh"
+    assert "ava_agent was not refreshed; AVA keeps working. Retry it from the AVA Bot page." in r.stdout

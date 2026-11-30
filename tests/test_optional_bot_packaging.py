@@ -123,8 +123,8 @@ def test_both_install_paths_and_updater_separate_optional_work():
         )[0]
     )
     updater = (ROOT / "cli/cmd/agent/update.go").read_text()
-    # D128: an upgrade never installs or rebuilds the optional bot.
-    assert "optional-bot.sh" not in updater
+    # D133: the updater refreshes installed optional services last through one helper.
+    assert "optional-bot.sh" not in updater and "optional-refresh.sh" in updater
     assert 'delete(targets, "ava_bot")' in updater
     workflow = (ROOT / ".github/workflows/release-images.yml").read_text()
     assert "ava_bot_tags" in workflow and "context: ./ava_bot" in workflow

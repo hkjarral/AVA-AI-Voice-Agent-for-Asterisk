@@ -218,3 +218,19 @@ def test_readiness_probe_without_state_waits(tmp_path, monkeypatch):
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path / "absent"))
     assert agent_readiness.generation() == 0
     assert agent_readiness.state_after(0) == agent_readiness.WAITING
+
+
+def test_update_refresh_outcomes_are_recorded_per_service(site):
+    import io
+    from services import optional_install_record
+    client, *_ = site
+    summary = lambda: client.get("/api/ava-bot/summary").json()
+    assert optional_install_record.main(["agent", "1"], io.StringIO("AVA agent did not report ready within 90 seconds.")) == 0
+    assert summary()["agent"]["install_error_detail"] == "AVA agent did not report ready within 90 seconds."
+    assert summary()["connection"]["install_error"] is None
+    assert optional_install_record.main(["bot", "1"], io.StringIO("#5 ERROR: failed to solve: exit 2")) == 0
+    assert summary()["connection"]["install_error_detail"] == "The bot image could not be built on this server."
+    optional_install_record.main(["agent", "0"], io.StringIO("AVA agent started."))
+    optional_install_record.main(["bot", "0"], io.StringIO("AVA Bot started."))
+    assert summary()["agent"]["install_error"] is None and summary()["connection"]["install_error"] is None
+    assert optional_install_record.main(["engine", "0"], io.StringIO("")) == 2

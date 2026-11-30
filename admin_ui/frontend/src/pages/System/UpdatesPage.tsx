@@ -129,13 +129,15 @@ interface RollbackPoint {
   available: boolean; job_id: string | null; restores_version: string | null; restores_ref: string | null;
   taken_at: string | null; covers: string[] | null; excludes_note: string | null;
 }
-/** D128: shown wherever an update or its recovery is described. */
-const OPTIONAL_SERVICES_RULE = 'Optional services are not installed or rebuilt by an upgrade; rebuild them from the AVA Bot page.';
+/** D133: shown wherever an update or its recovery is described; the impact API sends the same sentence. */
+const OPTIONAL_SERVICES_RULE = 'An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry.';
 
 interface UpdateImpact {
   target_version: string | null; target_source: string; target_ref: string; from_version: string | null; from_ref: string | null;
   from_commit: string | null; containers_restarting: string[]; calls_in_progress: number | null; calls_in_progress_known: boolean;
   rollback_point_taken_first: boolean; expected_downtime_seconds: number | null; preview_available: boolean;
+  /** D133 sentence about optional services; absent on older Admin builds. */
+  optional_services?: string;
 }
 const UPDATE_TABS = [{ id: 'check', label: 'Check & target' }, { id: 'jobs', label: 'Jobs' }] as const;
 const RELEASES_URL = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/tag/';
@@ -464,7 +466,7 @@ const UpdatesPage = () => {
       '# Roll back only to the verified recorded source + restore operator config',
       '# NOTE: this restores code + config only. It does NOT restore agents.db or call_history.db.',
       '# Restore DB snapshots manually only when you are sure newer call/agent data can be discarded.',
-      `# ${OPTIONAL_SERVICES_RULE}`,
+      '# Installed optional services (AVA Bot, AVA agent) are refreshed last; a failure there does not stop recovery.',
       `REPO=${shQuote(repoRoot)}`,
       'cd "$REPO"',
       'git() { command git -c safe.directory="$REPO" "$@"; }',
@@ -485,6 +487,7 @@ const UpdatesPage = () => {
       '',
       `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo ${shQuote(sourceStop)} >&2; exit 2; }`,
       `docker compose up -d --build ${composeTargets}`,
+      'bash scripts/optional-refresh.sh || true',
       `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo ${shQuote(sourceStop)} >&2; exit 2; }`,
       ')',
     ].join('\n');
@@ -805,7 +808,7 @@ const UpdatesPage = () => {
         description: [
           `From ${fromVersion} on ${fromWhere}.`,
           `Rollback point taken first (config + compose).`,
-          OPTIONAL_SERVICES_RULE,
+          impact?.optional_services || OPTIONAL_SERVICES_RULE,
           `Update UI: ${includeUI ? 'yes' : 'no'} · Update CLI: ${updateCliHost ? 'yes' : 'no'} · Files changed: ${plan.changed_file_count ?? 'unknown'}`,
           ...(plan.dirty ? [`Local changes: ${localChangeText}`] : []),
           ...(Object.keys(plan.skipped_services || {}).length ? [`Skipped services: ${skipped}`] : []),

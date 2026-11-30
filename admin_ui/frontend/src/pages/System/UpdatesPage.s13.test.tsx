@@ -124,7 +124,7 @@ it('Proceed opens the impact confirm with calls in progress and starts the updat
     expect(within(dialog).getByText('Update to 8.0.1 (stable)?')).toBeVisible();
     expect(within(dialog).getByText(/From 8\.0\.0 on main · 05cf7d6\./)).toBeVisible();
     expect(within(dialog).getByText(/Rollback point taken first \(config \+ compose\)\./)).toBeVisible();
-    expect(within(dialog).getByText(/Optional services are not installed or rebuilt by an upgrade; rebuild them from the AVA Bot page\./)).toBeVisible();
+    expect(within(dialog).getByText(/An upgrade never installs optional services\. Installed ones \(AVA Bot, AVA agent\) are rebuilt last/)).toBeVisible();
     expect(within(dialog).getByText(/Wait for the calls to finish, or start now\./)).toBeVisible();
     expect(within(dialog).getByText('2')).toHaveClass('text-destructive');
     expect(within(dialog).getByText('ai_engine, admin_ui')).toBeVisible();
