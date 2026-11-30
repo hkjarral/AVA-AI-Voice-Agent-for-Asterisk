@@ -154,6 +154,7 @@ class ChannelSession:
         self.attempt = 0
         self.worker = None
         self.delivery_failed = False
+        self.waiting = 0  # messages sent to Core and not yet answered
 
     async def start(self, config):
         if self.name == "telegram":
@@ -331,28 +332,44 @@ class ChannelSession:
                 now=max(self.runtime.clock_floor, int(self.runtime.clock())),
             ).allows_messages
 
-        while self.current(authority):
-            try:
-                await self.runtime._advance_clock(self.binding["install_id"])
-                if current():
-                    presentation = {}
-                    if self.runtime.operator_buttons_supported:
-                        from .channels.feed import operator_buttons
-                        presentation["operator_buttons"] = operator_buttons(getattr(self.runtime,"operator_buttons_version",1))
-                    # Live one-liners first, so a call's final card can edit its live card.
+        async def deliveries():
+            presentation = {}
+            if self.runtime.operator_buttons_supported:
+                from .channels.feed import operator_buttons
+                presentation["operator_buttons"] = operator_buttons(getattr(self.runtime,"operator_buttons_version",1))
+            await self.runtime.scheduler.poll(
+                channel, authority, current=current, licensed=licensed, **presentation
+            )
+
+        keep_typing = getattr(self.runtime.scheduler, "keep_typing", None)
+        typing = asyncio.create_task(keep_typing(channel, current)) if keep_typing else None
+        try:
+            while self.current(authority):
+                try:
+                    await self.runtime._advance_clock(self.binding["install_id"])
+                    if current():
+                        # Live one-liners first, so a call's final card can edit its live card.
+                        await self._poll_live(channel, authority, current, licensed)
+                        await deliveries()
+                    self.delivery_failed = False
+                except Exception:
+                    self.delivery_failed = True
+                ticks = max(1, int(POLL_SECONDS // LIVE_POLL_SECONDS))
+                for _ in range(ticks):
+                    await asyncio.sleep(POLL_SECONDS / ticks)
+                    if not self.current(authority):
+                        return
                     await self._poll_live(channel, authority, current, licensed)
-                    await self.runtime.scheduler.poll(
-                        channel, authority, current=current, licensed=licensed, **presentation
-                    )
-                self.delivery_failed = False
-            except Exception:
-                self.delivery_failed = True
-            ticks = max(1, int(POLL_SECONDS // LIVE_POLL_SECONDS))
-            for _ in range(ticks):
-                await asyncio.sleep(POLL_SECONDS / ticks)
-                if not self.current(authority):
-                    return
-                await self._poll_live(channel, authority, current, licensed)
+                    busy = getattr(self.runtime.scheduler, "busy", None)
+                    if current() and (self.waiting or (busy is not None and busy(channel.name))):
+                        # While an answer is on its way, typing, progress and the answer are polled sooner.
+                        try:
+                            await deliveries()
+                        except Exception:
+                            pass
+        finally:
+            if typing is not None:
+                typing.cancel()
 
     async def _poll_live(self, channel, authority, current, licensed):
         poll_live = getattr(self.runtime.scheduler, "poll_live", None)
@@ -525,7 +542,11 @@ class ChannelSession:
         if decision is not None:
             result = await self.runtime.core.post(DECIDE, {**sender, **decision})
         else:
-            result = await self.runtime.core.post(MESSAGE, request)
+            self.waiting += 1
+            try:
+                result = await self.runtime.core.post(MESSAGE, request)
+            finally:
+                self.waiting -= 1
         if not self.current(authority):
             return
         if not self.runtime._license().allows_messages:
@@ -588,6 +609,10 @@ class ChannelSession:
         ):
             return
         next_card = None
+        scheduler = self.runtime.scheduler
+        working = getattr(scheduler, "working", None)
+        if working is not None:
+            working.stop(self.name, event.conversation)
         if result["kind"] == "card":
             card = _card(result["card"])
             if card.kind in feed.KINDS and event.group is not None:
@@ -604,10 +629,21 @@ class ChannelSession:
             sent = await self.reply(channel, event, card)
         elif result["kind"] == "text" and isinstance(result["text"], str) and result["text"]:
             text = result["text"]
+            take = getattr(scheduler, "take_progress", None)
+            progress = take(self.name, event.conversation) if take is not None else None
             for offset in range(0, len(text), 4096):
                 if not self.current(authority) or not self.runtime._license().allows_messages:
                     return
-                sent = await self.reply(channel, event, text[offset : offset + 4096])
+                sent = None
+                if progress is not None and callable(getattr(channel, "edit", None)):
+                    # The answer takes over the progress message shown while it was prepared.
+                    try:
+                        sent = await channel.edit(progress, text[offset : offset + 4096])
+                    except Exception:
+                        sent = None
+                    progress = None
+                if sent is None:
+                    sent = await self.reply(channel, event, text[offset : offset + 4096])
                 if sent.conversation != event.conversation:
                     return
         elif result["kind"] == "audio" and event.group is None and self.name == "telegram":

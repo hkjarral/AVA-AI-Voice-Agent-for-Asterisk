@@ -18,6 +18,8 @@ LIVE_RETRY_SECONDS = 300  # An older Core without live call cards is asked again
 HANDLE = re.compile(r"[0-9a-f]{32}")
 RECEIPT = re.compile(r"[A-Za-z0-9_-]{43}")
 BATCH = 32
+TYPING_EVERY = 4  # Telegram shows a chat action for about five seconds.
+TYPING_LIMIT = 220  # A turn never runs longer.
 
 
 def _valid(pattern, value):
@@ -83,12 +85,70 @@ async def _write(channel, target, value, previous):
     return await channel.send_card(target, value)
 
 
+class Working:
+    """Chats Core lists as having an assistant turn in progress; typing is shown there."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.chats = {}  # (channel, chat) -> first seen
+
+    def update(self, name, entries):
+        listed = {
+            entry["chat_id"]
+            for entry in (entries if isinstance(entries, list) else ())
+            if isinstance(entry, dict) and entry.get("channel") == name
+            and isinstance(entry.get("chat_id"), str) and 0 < len(entry["chat_id"]) <= 128
+        }
+        self.chats = {key: at for key, at in self.chats.items() if key[0] != name or key[1] in listed}
+        for chat in listed:
+            self.chats.setdefault((name, chat), self.clock())
+
+    def stop(self, name, chat):
+        self.chats.pop((name, chat), None)
+
+    def active(self, name):
+        now = self.clock()
+        return [chat for (owner, chat), at in self.chats.items() if owner == name and now - at < TYPING_LIMIT]
+
+
 class DeliveryScheduler:
     def __init__(self, core, *, clock=time.monotonic):
         self.core = core
         self.clock = clock
         self._active = set()
         self._live_paused_until = {}
+        self.working = Working(clock)
+        self._progress = {}  # (channel, conversation) -> (SentRef, shown at)
+
+    def busy(self, name):
+        """True while a chat on this channel waits for an assistant answer."""
+        return bool(self.working.active(name))
+
+    def remember_progress(self, name, conversation, ref):
+        self._progress[(name, conversation)] = (ref, self.clock())
+
+    def take_progress(self, name, conversation):
+        """The progress message the next answer in this chat replaces, if one is still showing."""
+        ref, at = self._progress.pop((name, conversation), (None, 0))
+        return ref if ref is not None and self.clock() - at < TYPING_LIMIT else None
+
+    async def typing(self, channel):
+        """One typing signal for each working chat; best effort."""
+        send = getattr(channel, "typing", None)
+        if send is None:
+            return
+        for chat in self.working.active(channel.name):
+            try:
+                kind = "group" if chat.startswith("-") or chat.endswith("@g.us") else "direct"
+                async with asyncio.timeout(5):
+                    await send(_route(channel, {"destination": chat, "destination_kind": kind}))
+            except Exception:
+                pass
+
+    async def keep_typing(self, channel, current, *, sleep=asyncio.sleep):
+        while current():
+            await self.typing(channel)
+            await sleep(TYPING_EVERY)
 
     async def poll_live(self, channel, authority, *, current, licensed):
         """Live call cards: one short, frequent tick. Core decides who gets which one-liner."""
@@ -165,6 +225,7 @@ class DeliveryScheduler:
         self._active.add(key)
         try:
             listing = await self.core.post(PATH, {**scope, "op": "list"})
+            self.working.update(channel.name, listing.get("working"))
             items = listing.get("items")
             if not isinstance(items, list):
                 return
@@ -280,7 +341,15 @@ class DeliveryScheduler:
                         raise DeliveryHeld()
                     thread["thread_ts"] = item["thread_ts"]
             previous = _replacement(channel, item, target) if card is not None and card.kind == "call_feed" else None
-            if previous is not None and not thread:
+            progress = item.get("progress") if card is None and not thread else None
+            if progress == "show" and not channel.capabilities.edit_message:
+                raise DeliveryHeld()  # One status line edited in place, or none at all.
+            if progress in ("show", "replace"):
+                # The answer (or a newer status line) takes over the chat's progress message.
+                result = await _write(channel, target, text, self.take_progress(channel.name, target))
+                if progress == "replace":
+                    self.working.stop(channel.name, target)
+            elif previous is not None and not thread:
                 # The end-of-call card takes over this person's live call card.
                 value = card if channel.capabilities.buttons or card.buttons else "\n".join(
                     f"{label}: {content}" for label, content in card.fields)
@@ -300,4 +369,6 @@ class DeliveryScheduler:
             or not 0 < len(result.id) <= 256
         ):
             raise ConnectionError("delivery_acknowledgement_unverified")
+        if mode == "text" and item.get("progress") == "show":
+            self.remember_progress(channel.name, target, result)
         return result

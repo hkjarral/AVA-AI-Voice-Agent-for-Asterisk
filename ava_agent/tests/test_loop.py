@@ -369,3 +369,24 @@ async def test_a_third_discover_in_one_turn_is_refused_with_a_hint(harness):
     assert [b["name"] for b in harness.fake.bodies("tool")] == ["discover", "discover"]
     (refused,) = [e for e in harness.events() if e["kind"] == "tool_result" and e["payload"].get("error") == "discover_limit"]
     assert refused["payload"]["tool_call_id"] == "d3" and "ava_read" in refused["payload"]["content"]
+
+
+async def test_progress_is_sent_from_the_second_read_of_a_turn(harness):
+    harness.fake.completions = [answer("", [tool_call("query_calls", {}, "c1")]),
+                                answer("", [tool_call("search_logs", {}, "c2"), tool_call("system_health", {}, "c3")]),
+                                answer("Done.")]
+    await harness.turn()
+    progress = harness.fake.progress
+    assert [p["text"] for p in progress] == ["Checking the logs…", "Checking the system's health…"]
+    assert all(len(p["text"]) <= 80 and p["turn_id"] == "t1" for p in progress)
+    assert [r["kind"] for r in harness.fake.replies()] == ["final"]
+
+
+async def test_a_lost_progress_line_never_stops_the_turn(harness):
+    harness.fake.completions = [answer("", [tool_call("query_calls", {}, "c1")]),
+                                answer("", [tool_call("search_logs", {}, "c2")]), answer("Done.")]
+    harness.fake.unavailable_paths.add("reply")
+    await harness.turn()
+    harness.fake.unavailable_paths.discard("reply")
+    await harness.agent.outbox.flush()
+    assert harness.fake.replies()[-1]["text"] == "Done."

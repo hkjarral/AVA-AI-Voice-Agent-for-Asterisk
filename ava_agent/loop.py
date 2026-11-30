@@ -35,6 +35,7 @@ WRAP_UP = (
     "next step you would take."
 )
 CONTINUE = "Say continue and I'll go on."
+PROGRESS = "Checking {what}…"
 TURN_LIMITS = frozenset({"turn_rounds", "turn_tools", "timeout"})
 OUTCOME = {
     "denied": "The request was declined, so nothing changed.",
@@ -517,8 +518,17 @@ class Runner:
                     continue
                 card = await self._action(work, call)
                 continue
+            if work.reads:
+                await self._progress(work, call["name"])
             await self._tool(work, call)
         return card
+
+    async def _progress(self, work, name):
+        """A short status line for the chat, from the second read of a turn. Best effort: never persisted."""
+        try:
+            await self.core.reply(work.env, len(work.reads), "progress", PROGRESS.format(what=tools.plain(name))[:80], [])
+        except CoreUnavailable:
+            pass
 
     async def _error_result(self, work, call, code, detail):
         content = json.dumps({"error": code, "detail": detail})

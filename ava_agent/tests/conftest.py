@@ -59,6 +59,7 @@ class FakeCore:
         self.public_dir = public_dir
         self.requests = []
         self.delivered = []
+        self.progress = []
         self.nonces = set()
         self.completions = []
         self.tool_handler = lambda name, args: {"result": {"ok": True, "name": name}, "sensitive": False, "taint_added": False}
@@ -137,6 +138,9 @@ class FakeCore:
             return web.json_response(result)
         if name == "action":
             return web.json_response(self.action_handler(body["name"], body["inputs"]))
+        if name == "reply" and body["kind"] == "progress":
+            self.progress.append(body)
+            return web.json_response({"ok": True, "turn_state": "running"})
         if name == "reply":
             if self.reply_failures:
                 self.reply_failures -= 1

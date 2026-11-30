@@ -77,7 +77,8 @@ class Action(Envelope):
 
 class Reply(Envelope):
     reply_seq: int = Field(ge=1, lt=1_000_000)
-    kind: Literal["interim", "final"]
+    # Optional (L3): `progress` is a short status line while the turn works; Core keeps the latest.
+    kind: Literal["interim", "final", "progress"]
     text: str = Field(max_length=32000)
     evidence_refs: list[str] = Field(default_factory=list, max_length=64)
     # Optional (L3): the kernel judged the subject finished; the investigation closes.
@@ -443,7 +444,14 @@ async def reply(request: Request):
     decision = await asyncio.to_thread(agent_admission.admit, actor, "reply", "reply", {}, turn)
     if not decision.allowed:
         return _stale()
+    if body.kind == "progress":
+        text = redact_for(actor, body.text.strip())
+        if text and turn.state in agent_routing.WORKING:
+            await asyncio.to_thread(agent_routing.store_progress, turn.turn_id, text)
+        return {"ok": True, "turn_state": turn.state}
     text = redact_for(actor, body.text.strip())[:4000] or "I have nothing more to add."
+    if body.kind == "final":
+        await asyncio.to_thread(agent_routing.withhold_progress, turn.turn_id)
     if await asyncio.to_thread(agent_routing.store_reply, turn.turn_id, body.reply_seq, body.kind, text, body.evidence_refs):
         agent_routing.deliver(turn.turn_id, body.reply_seq, agent_routing.Item("text", text))
         if body.kind == "final":

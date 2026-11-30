@@ -461,6 +461,9 @@ async def handle_message(payload):
                     outcome, text = "withheld", "That card is for another chat or has expired. Repeat your request to get a new one."
                 elif (routed := await _agent_answer(principal, conversation, body)) is not None:
                     # Accepted by the assistant container: its reply or card, never Core's runtime as well.
+                    if routed.kind == "none":
+                        # A progress line already shows in this chat; the answer follows by the poll.
+                        return SILENT
                     if routed.kind == "card":
                         card, decision = routed.offer
                         conversation.retain_operator_request = True

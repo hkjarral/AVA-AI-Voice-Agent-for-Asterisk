@@ -261,6 +261,12 @@ class TelegramChannel(ManagedChannel):
         if self.on_group is not None:
             await self.on_group(joined, group_id, title, added_by)
 
+    async def typing(self, room):
+        """Telegram shows the bot typing for about five seconds."""
+        if not isinstance(room, str) or not re.fullmatch(r"-?[1-9][0-9]{0,18}", room):
+            raise ValueError("invalid_telegram_chat")
+        await self._peer.api.call("sendChatAction", chat_id=room, action="typing")
+
     async def send_call_recording(self, room, data: bytes):
         if (not isinstance(room, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", room)
                 or not isinstance(data, bytes) or not 44 < len(data) <= 65536

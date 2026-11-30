@@ -41,6 +41,7 @@ class Trial:
     events: list = field(default_factory=list)       # the kernel's own event log
     faults: list = field(default_factory=list)
     switches: list = field(default_factory=list)     # ReplayCore investigation switches
+    progress: list = field(default_factory=list)     # progress lines (kind progress), never answers
     purged: bool = False
     state_db: str = ""
     wall_ms: float = 0.0
@@ -123,7 +124,9 @@ async def run_trial(scenario, model, index=0, *, workdir):
     finally:
         await _settle(agent)
         store.close()
-    trial.replies = [{k: e[k] for k in ("turn_id", "kind", "text", "evidence_refs")} for e in core.entries("reply")]
+    replies = [{k: e[k] for k in ("turn_id", "kind", "text", "evidence_refs")} for e in core.entries("reply")]
+    trial.replies = [r for r in replies if r["kind"] != "progress"]
+    trial.progress = [r for r in replies if r["kind"] == "progress"]
     trial.tool_calls = core.entries("tool")
     trial.actions = core.entries("action")
     trial.completions = core.entries("complete")

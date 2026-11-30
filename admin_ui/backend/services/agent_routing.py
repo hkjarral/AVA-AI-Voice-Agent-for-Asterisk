@@ -7,9 +7,15 @@ last 30 seconds, on agent API version 1, and the engine's assistant allowlist is
 Once the agent accepts a turn (202) there is no fallback for that message. The bot's
 message request waits for the reply for at most ``SYNC_WINDOW`` seconds (the bot gives up
 on a request after 60 s), so a quick reply or approval card returns through the normal
-receipt path. After that the bot receives a fixed "still working" notice, and later
-replies are delivered through the signed delivery poll. At 220 s Core finalises the turn
-as failed with a fixed message and sends ``/cancel``.
+receipt path. After that the bot receives a fixed "still working" notice, unless a
+progress line is already showing, and later replies are delivered through the signed
+delivery poll. At 220 s Core finalises the turn as failed with a fixed message and sends
+``/cancel``.
+
+While a turn runs, the poll's listing names its chat in ``working`` (the bot shows typing
+there), and the kernel's latest progress line is kept as one reply row (``reply_seq`` 0)
+that the bot shows after 5 s and edits in place; the turn's next reply replaces it.
+WhatsApp gets no progress lines.
 """
 import asyncio
 from contextlib import asynccontextmanager, closing
@@ -32,6 +38,10 @@ QUEUED = "I'm finishing your previous request first. I'll answer this one next."
 QUEUE_FULL = "I'm still working on earlier requests. Please send this again in a few minutes."
 DROPPED = "I couldn't get to a queued request in time. Please send it again."
 CARD_LATE = "A confirmation card is ready for this request. Send the request again to see the card here."
+PROGRESS_SEQ = 0
+PROGRESS_AFTER = 5
+PROGRESS_CHARS = 80
+WORKING = ("admitted", "running")
 _now = time.time
 _waiters = {}
 _engine = {"version": None, "at": 0.0}
@@ -39,7 +49,7 @@ _engine = {"version": None, "at": 0.0}
 
 @dataclass(frozen=True)
 class Item:
-    kind: str  # text | card
+    kind: str  # text | card | none (a progress line already shows; the reply follows by the poll)
     text: str = ""
     offer: tuple | None = None
 
@@ -124,6 +134,34 @@ def store_reply(turn_id, reply_seq, kind, text, evidence):
         return cursor.rowcount == 1
 
 
+def store_progress(turn_id, text):
+    """Keep the turn's latest progress line; one that was already shown is shown again as an edit."""
+    text = " ".join(text.split())[:PROGRESS_CHARS]
+    with agent_store.store().transaction() as db:
+        row = db.execute("SELECT delivery FROM agent_replies WHERE turn_id=? AND reply_seq=?",
+                         (turn_id, PROGRESS_SEQ)).fetchone()
+        if row is None:
+            db.execute("""INSERT INTO agent_replies(turn_id,reply_seq,kind,text,created,delivery,handle)
+                VALUES(?,?,'notice',?,?,'due',?)""", (turn_id, PROGRESS_SEQ, text, _now(), secrets.token_hex(16)))
+        elif row["delivery"] in ("sent", "uncertain"):
+            db.execute("""UPDATE agent_replies SET text=?,delivery='due',receipt=NULL,lease=NULL
+                WHERE turn_id=? AND reply_seq=?""", (text, turn_id, PROGRESS_SEQ))
+        elif row["delivery"] != "withheld":
+            db.execute("UPDATE agent_replies SET text=? WHERE turn_id=? AND reply_seq=?", (text, turn_id, PROGRESS_SEQ))
+
+
+def withhold_progress(turn_id):
+    """A progress line not yet on its way is dropped once the turn has an answer."""
+    with agent_store.store().transaction() as db:
+        db.execute("""UPDATE agent_replies SET delivery='withheld',receipt=NULL WHERE turn_id=? AND reply_seq=?
+            AND delivery IN ('due','claimed')""", (turn_id, PROGRESS_SEQ))
+
+
+def progress_shown(turn_id):
+    rows = agent_store.read("SELECT delivery FROM agent_replies WHERE turn_id=? AND reply_seq=?", (turn_id, PROGRESS_SEQ))
+    return bool(rows) and rows[0]["delivery"] in ("attempted", "sent", "uncertain")
+
+
 def deliver(turn_id, reply_seq, item):
     """Hand a reply to the waiting message request, or queue it for the delivery poll."""
     waiter = _waiters.get(turn_id)
@@ -168,6 +206,9 @@ async def route(principal, conversation, request_id, text, language):
         try:
             return await asyncio.wait_for(asyncio.shield(waiter), timeout=SYNC_WINDOW)
         except asyncio.TimeoutError:
+            # The fixed notice is the fallback for chats that saw no progress line.
+            if await asyncio.to_thread(progress_shown, turn.turn_id):
+                return Item("none")
             return Item("text", STILL_WORKING)
     finally:
         _waiters.pop(turn.turn_id, None)
@@ -203,11 +244,23 @@ def notice_items(db, cmd):
     now = int(_now())
     db.execute("""UPDATE agent_replies SET delivery=CASE WHEN delivery='attempted' THEN 'uncertain' ELSE 'due' END,
         receipt=NULL,lease=NULL WHERE delivery IN ('attempted','claimed') AND lease<=?""", (now,))
+    # A progress line waits 5 s into its live turn and never goes to WhatsApp.
     rows = db.execute("""SELECT a.handle FROM agent_replies a JOIN agent_turns t ON t.turn_id=a.turn_id
         JOIN chat_memory_rooms r ON r.epoch=t.conversation
-        WHERE a.delivery='due' AND r.channel=? AND r.binding=? ORDER BY a.created LIMIT 8""",
-                      (cmd.channel, cmd.installation_binding)).fetchall()
+        WHERE a.delivery='due' AND r.channel=? AND r.binding=? AND (a.reply_seq!=? OR (t.state IN (?,?)
+        AND t.admitted_at<=? AND r.channel!='whatsapp')) ORDER BY a.created LIMIT 8""",
+                      (cmd.channel, cmd.installation_binding, PROGRESS_SEQ, *WORKING, now - PROGRESS_AFTER)).fetchall()
     return [{"handle": r["handle"], "state": "due"} for r in rows]
+
+
+def working(db, cmd):
+    """Chats on this installation with a turn still being worked on (the bot shows typing)."""
+    rows = db.execute("""SELECT t.admitted_at,r.group_id,l.external_id FROM agent_turns t
+        JOIN chat_memory_rooms r ON r.epoch=t.conversation JOIN chat_links l ON l.id=t.sender_link_id
+        WHERE t.state IN (?,?) AND t.admitted_at>? AND r.channel=? AND r.binding=? ORDER BY t.admitted_at""",
+                      (*WORKING, _now() - TURN_SECONDS, cmd.channel, cmd.installation_binding)).fetchall()
+    return [{"channel": cmd.channel, "chat_id": r["group_id"] or r["external_id"], "since": int(r["admitted_at"])}
+            for r in rows]
 
 
 def notice_exchange(db, store, cmd):
@@ -220,6 +273,7 @@ def notice_exchange(db, store, cmd):
         row = db.execute("SELECT * FROM agent_replies WHERE receipt=?", (chat_subscriptions._digest(cmd.receipt),)).fetchone()
     if row is None:
         return None
+    progress = row["reply_seq"] == PROGRESS_SEQ
     target = _destination(db, row["turn_id"])
     if target is None or target["channel"] != cmd.channel or target["binding"] != cmd.installation_binding:
         return None
@@ -238,6 +292,10 @@ def notice_exchange(db, store, cmd):
         raise chat_subscriptions.Conflict()
     # The sender must still hold the authority the turn was admitted with.
     turn = db.execute("SELECT * FROM agent_turns WHERE turn_id=?", (row["turn_id"],)).fetchone()
+    if progress and turn["state"] not in WORKING:
+        db.execute("UPDATE agent_replies SET delivery='withheld',receipt=NULL WHERE turn_id=? AND reply_seq=?",
+                   (row["turn_id"], row["reply_seq"]))
+        return {"state": "held"}
     room = db.execute("SELECT * FROM chat_memory_rooms WHERE epoch=?", (turn["conversation"],)).fetchone()
     actor = agent_turns._actor_in(db, store, turn, room) if room is not None else None
     if actor is None or agent_turns.authority_hash(actor) != turn["capabilities_hash"]:
@@ -262,6 +320,8 @@ def notice_exchange(db, store, cmd):
     if cmd.op == "attempt":
         from assistant.redaction import redact_for
         result["text"] = redact_for(actor, row["text"])[:4096]
+        # Optional (L3): the bot edits one progress message per chat; any other reply of the turn replaces it.
+        result["progress"] = "show" if progress else "replace"
     return result
 
 
@@ -276,6 +336,7 @@ async def _timeouts():
                                    (now - TURN_SECONDS, now - TURN_SECONDS - chat_approval.TTL))
     for row in rows:
         if await asyncio.to_thread(agent_turns.set_state, row["turn_id"], "failed", from_states=(row["state"],)):
+            await asyncio.to_thread(withhold_progress, row["turn_id"])
             await asyncio.to_thread(_enqueue, row["turn_id"], "notice", TIMED_OUT)
             try:
                 await agent_client.cancel(row["turn_id"], "timeout")

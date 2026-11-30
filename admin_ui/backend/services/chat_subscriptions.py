@@ -444,7 +444,12 @@ def _prepare(cmd):
                 items.append(item)
                 if len(items) == 32:
                     break
-            return {"items": (items + second_turns)[:32]}
+            listing = {"items": (items + second_turns)[:32]}
+            # Optional (L3): chats with an open assistant turn, for the bot's typing indicator.
+            busy = agent_routing.working(db, cmd)
+            if busy:
+                listing["working"] = busy
+            return listing
         action_result = chat_action_dispatch.notice_exchange(db, store, cmd)
         if action_result is not None:
             return action_result

@@ -32,6 +32,8 @@ ROOM_SENDS_PER_MINUTE = 10
 SENDS_PER_MINUTE = 30
 # Evolution shows "composing" for this long before a linked-device send.
 COMPOSING_MS = 1000
+# A typing signal while an answer is prepared; the bot repeats it every few seconds.
+TYPING_MS = 3000
 ECHO_SECONDS = 600
 _SDK_LOG = logging.Logger("ava-bot.evolution.socket", level=logging.CRITICAL + 1)
 _SDK_LOG.addHandler(logging.NullHandler())
@@ -578,6 +580,13 @@ class EvolutionPeer:
                 self.sent.popitem(last=False)
         return ref
 
+    async def typing(self, room):
+        """Show "composing" on the linked device. The Cloud API has no typing indicator."""
+        if self.mode != BAILEYS or self.verified is None or not self._can_send(room):
+            return
+        await self._request("POST", "/chat/sendPresence/" + self.instance,
+                            json={"number": room, "presence": "composing", "delay": TYPING_MS})
+
     @staticmethod
     def _sent_ref(room, result):
         key = result.get("key") if isinstance(result, dict) else None
@@ -665,6 +674,9 @@ class EvolutionChannel(ManagedChannel):
             # Clear before send: a transport timeout may still have delivered the message.
             self._peer.choices.pop(room, None)
             return await super().send_text(room, text)
+
+    async def typing(self, room):
+        await self._peer.typing(room)
 
     async def send_template(self, room, *, name, language):
         async with self._room_lock(room):
