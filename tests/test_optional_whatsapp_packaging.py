@@ -291,3 +291,11 @@ def test_root_hands_the_project_state_and_instance_key_to_the_admin_user(tmp_pat
         tool["give_to_admin"](tmp_path / "private", tmp_path / "private" / "ava.key")
         assert tool["owners"](state) == {0, 1000} and tool["owners"](tmp_path / "private") == {0}
     chown.assert_called_once_with(state / "ava.key", 1000, 1000, follow_symlinks=False)
+
+
+def test_the_project_whatsapp_state_directory_is_never_committed():
+    for name in ("evolution.env", "postgres.env", "ava.key"):
+        result = subprocess.run(
+            ["git", "check-ignore", "--no-index", "-q", "data/whatsapp/" + name], cwd=ROOT
+        )
+        assert result.returncode == 0, name

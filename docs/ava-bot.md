@@ -77,7 +77,7 @@ Evolution is the service between AVA and WhatsApp. In guided setup, **Start What
 3. Select **Start WhatsApp**. The first start can take a minute or two.
 4. Wait for the service to be running before continuing with the matching pairing guide below.
 
-The service’s private configuration lives in `data/whatsapp` in the installation directory. Include its private keys and environment files in confidential backups; a restore needs them. Keep these files out of chat and public support packages.
+The service’s private configuration lives in `data/whatsapp` in the installation directory. Include its private keys and environment files in confidential backups; a restore needs them. A configuration export with secrets included carries them in its `whatsapp/` folder. The paired WhatsApp session is kept in the service's Docker volumes, so a restore without those volumes needs the number paired again. Keep these files out of chat and public support packages.
 
 **If it doesn’t work**
 

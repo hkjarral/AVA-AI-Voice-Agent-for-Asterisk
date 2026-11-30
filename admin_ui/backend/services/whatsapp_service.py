@@ -13,6 +13,7 @@ INSTANCE = "ava"
 URL = "http://evolution-api:8080"
 SERVICE = "evolution-api"
 TIMEOUT = 300
+BACKUP_LIMIT = 64 * 1024
 GROUP = re.compile(r"[0-9]{6,40}(-[0-9]{6,20})?@g\.us")
 _SCRIPT = 'python3 "$PROJECT_ROOT/scripts/optional-whatsapp.py" --state-dir "$PROJECT_ROOT/data/whatsapp"'
 # Evolution needs a moment after `start` before it accepts the instance request.
@@ -61,6 +62,35 @@ def instance_key():
             return None
         value = stream.read(256).strip()
     return value if re.fullmatch(r"[a-f0-9]{64}", value) else None
+
+
+def backup_files():
+    """The local service's credential and instance key files, for a confidential export only.
+
+    A restore needs them; only regular `*.env` and `*.key` files in a real directory are read.
+    """
+    directory = _state_dir()
+    try:
+        if not stat.S_ISDIR(os.lstat(directory).st_mode):
+            return []
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    files = []
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}\.(env|key)", name):
+            continue
+        try:
+            fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                continue
+            data = stream.read(BACKUP_LIMIT + 1)
+        if len(data) <= BACKUP_LIMIT:
+            files.append((name, data))
+    return files
 
 
 def fill_settings(payload, current=None):
