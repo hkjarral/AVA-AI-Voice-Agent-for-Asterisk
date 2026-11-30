@@ -29,6 +29,9 @@ _ID = r"^[0-9a-f]{32}$"
 # Results that can carry caller details or free text mark the investigation tainted.
 TAINT_TOOLS = frozenset({"find_contact", "search_knowledge", "get_call", "get_call_logs", "compare_calls"})
 SENSITIVE_TOOLS = frozenset({"get_call", "get_call_logs", "compare_calls", "find_contact"})
+# Schema results (assistant.dispatcher.SCHEMA_TOOLS: discover) skip identity and credential
+# redaction where every tool result is redacted, so this route and Ask AVA agree; the tool
+# schemas served in /context are never redacted.
 
 
 class Strict(BaseModel):

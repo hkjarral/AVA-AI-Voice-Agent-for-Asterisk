@@ -136,3 +136,30 @@ async def test_envelope_reports_taint_only_for_taint_sources(site, monkeypatch):
     from assistant.tools import knowledge
     monkeypatch.setattr(knowledge, "_read", lambda query: {"status": "no_match", "passages": []})
     assert (await call_tool_envelope(ADMIN, "search_knowledge", {"query": "hours"}))["taint_added"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["viewer", "counts"])
+async def test_discover_schemas_are_never_redacted(site, fresh_links, who):
+    import json
+    principal = VIEWER if who == "viewer" else _group("direct", "calls.read")
+    page = await call_tool(principal, "discover", {"topic": "calls", "query": "list"})
+    (row,) = page["resources"]
+    text = json.dumps(row["params"])
+    assert "REDACTED" not in text
+    caller = row["params"]["properties"]["caller_name"]
+    assert "caller_name" in row["params"]["properties"] and "type" in json.dumps(caller)
+
+
+@pytest.mark.asyncio
+async def test_data_tools_are_still_redacted(site, monkeypatch):
+    from assistant import dispatcher
+    assert "discover" in dispatcher.SCHEMA_TOOLS and "ava_read" not in dispatcher.SCHEMA_TOOLS
+    seen = []
+    real = dispatcher.redact_for
+    monkeypatch.setattr(dispatcher, "redact_for", lambda principal, value, **kw: seen.append(1) or real(principal, value, **kw))
+    await call_tool(VIEWER, "ava_read", {"resource": "calls.latency"})
+    assert seen
+    seen.clear()
+    await call_tool(VIEWER, "discover", {"topic": "calls"})
+    assert not seen

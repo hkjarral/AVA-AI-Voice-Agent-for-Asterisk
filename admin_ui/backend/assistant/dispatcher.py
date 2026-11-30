@@ -10,6 +10,9 @@ from assistant.registry import Principal, tool_schemas
 
 __all__ = ['call_tool', 'call_tool_envelope', 'note_taint', 'ToolError', 'tool_schemas']
 _MAX_BYTES = 64 * 1024
+# Results that are schemas, not data: field names such as caller_name or minLength describe
+# parameters and carry no values, so identity and credential redaction would only garble them.
+SCHEMA_TOOLS = frozenset({"discover"})
 
 
 class ToolError(Exception):
@@ -176,7 +179,7 @@ async def call_tool(principal: Principal, name: str, raw_args: dict, *, turn=Non
                                   field_prefix=("passages",))
             return _bounded({"status": result["status"], "passages": passages})
         if isinstance(result, dict):
-            return _bounded(redact_for(principal, result, source=raw))
+            return _bounded(result if name in SCHEMA_TOOLS else redact_for(principal, result, source=raw))
     except CurrentValues:
         raise
     except ToolError as exc:
