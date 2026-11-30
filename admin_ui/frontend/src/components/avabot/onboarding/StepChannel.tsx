@@ -13,10 +13,10 @@ export function InstallState({summary, onRetry, onRefresh, retryDetail}: {summar
     /** Plain-text reason from a failed install retry. */
     retryDetail?: string | null}) {
     const connection = summary?.connection;
-    const detail = connection?.install_error_detail || retryDetail;
+    const detail = connection?.install_error_detail || retryDetail || null;
     if (connection?.install_error === 'disabled') return <Line tone="err" action={<Button size="sm" variant="secondary" onClick={onRefresh}>Check again</Button>}>
         The chat service is turned off on this server (AVA_BOT_ENABLED). Ask the person who runs this server to turn it on.</Line>;
-    if (connection?.install_error === 'failed' || retryDetail) return <Line tone="err" action={<Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button>}>
+    if (connection?.install_error === 'failed' || retryDetail != null) return <Line tone="err" action={<Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button>}>
         The chat service could not be installed.{detail && <span className="block">{detail}</span>}</Line>;
     if (connection?.status === 'installing') return <Line tone="wait">Preparing the chat service…</Line>;
     return null;

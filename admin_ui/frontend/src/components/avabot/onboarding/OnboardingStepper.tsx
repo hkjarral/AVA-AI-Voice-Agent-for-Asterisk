@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '../../ui';
 import { useAuth } from '../../../auth/AuthContext';
 import { useBotStatus } from '../BotSetup';
-import { detail, getSummary, ownLinks, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
+import { detail, getSummary, httpStatus, ownLinks, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
 import { useOnboardingState, type OnboardingState } from './useOnboardingState';
 import StepModel from './StepModel';
 import StepChannel, { InstallState } from './StepChannel';
@@ -55,12 +55,14 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props 
 
     useEffect(() => { reportStep(step, 'entered', step >= 3 ? channel : null); }, [step, channel]);
     const install = useCallback(async () => {
+        // 409 means the bot is already running or an install is under way: not a failure. Only 503 is.
         try { await retryInstall(); setRetryDetail(null); }
-        catch (error) { setRetryDetail(detail(error) ?? null); }
+        catch (error) { setRetryDetail(httpStatus(error) === 503 ? detail(error) ?? '' : null); }
         await Promise.allSettled([readSummary(), refresh()]);
     }, [readSummary, refresh]);
     useEffect(() => {
-        if (step < 2 || installAsked.current || summary?.connection?.status !== 'not_installed' || summary.connection.install_error) return;
+        // `installed` / `bot_reporting`: the bot already runs and only lacks a channel, so there is nothing to install.
+        if (step < 2 || installAsked.current || summary?.connection?.status !== 'not_installed' || summary.connection.install_error || summary.connection.bot_reporting) return;
         installAsked.current = true;
         void install();
     }, [step, summary, install]);

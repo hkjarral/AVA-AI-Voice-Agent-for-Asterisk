@@ -425,3 +425,27 @@ it('stays on Done when the channel is installed and this account is linked', asy
     expect(screen.getByRole('heading', {name: 'Max is live'})).toBeVisible();
     expect(screen.getByRole('button', {name: 'Close setup'})).toBeVisible();
 });
+
+it('treats a 409 from the install request as already running, not as a failure', async () => {
+    const api = base({'POST /api/chat/bot/retry': fail(409, 'Bot is running or an installation retry is in progress.')});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 2}));
+    page();
+    await waitFor(() => expect(api.sent('POST', '/api/chat/bot/retry')).toHaveLength(1));
+    await tick(100);
+    expect(screen.queryByText(/could not be installed/)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', {name: 'Continue'})).toBeEnabled();
+});
+
+it.each([
+    [{status: 'installed', bot_reporting: true}],
+    [{status: 'not_installed', bot_reporting: true}],
+])('does not ask for an install when the bot already reports (%o)', async connection => {
+    const api = base({'GET /api/ava-bot/summary': {...summary(), connection: {channel: null, install_error: null, last_report_at: null, ...connection}}});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 2}));
+    page();
+    await waitFor(() => expect(api.sent('GET', '/api/ava-bot/summary').length).toBeGreaterThan(0));
+    await tick(200);
+    expect(api.sent('POST', '/api/chat/bot/retry')).toHaveLength(0);
+    expect(screen.getByRole('button', {name: 'Continue'})).toBeEnabled();
+});
