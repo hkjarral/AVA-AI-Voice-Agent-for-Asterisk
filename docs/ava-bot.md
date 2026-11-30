@@ -365,6 +365,27 @@ Choose **Full summary and transcript** to view what was recorded. AVA explains w
 Enable **record_callback_request** in an Agent’s tools to capture a request during a call. The Agent can record the caller’s reason, a confirmed callback number and a requested time. It holds the request in memory until the call ends and Call History saves its shared note. An engine restart before that save can lose the request. The operator can edit or complete the note in Call History. Completing the Agent’s request resolves its alert. Calling the person back is a separate operator action.
 
 
+### Live call cards
+
+With **Every call**, AVA can follow each call in one message. It shows **📞 Ringing** when an inbound call reaches your phone system, then **AVA answering** when AVA picks up, and becomes the call card when the call ends. Telegram and Slack update that one message. WhatsApp cannot update a sent message, so it gets the call card only unless you turn on separate messages. A call that ends before AVA answers changes to **Ended before AVA answered**. Calls between your own extensions are never announced.
+
+To change it:
+
+1. Open **AVA Bot → Tools → Alerts**.
+2. Under **Your call cards**, set **Call cards in** your chat to **Every call**. Live cards need this level.
+3. Turn **Tell me when a call is answered** on or off. It is on by default.
+4. If WhatsApp is linked, turn on **Separate WhatsApp messages** to get ringing and answered as their own messages before the card.
+
+AVA sends at most three live messages to one chat at a time; the call cards still follow in your feed. Live cards stop during your quiet hours. The message arrives within a few seconds; a very short ring may show only as answered. If Admin restarts during a call, that call's card arrives as a new message.
+
+### Choose your card fields
+
+1. Open **AVA Bot → Tools → Alerts**.
+2. Under **Your call cards**, select the **Card fields** chips to show or hide time, caller number, caller name, called number, agent, duration, transfer destination, outcome, summary, tool warning and recording link. Called number is off by default.
+3. Your choice applies to every chat you have linked, to live call cards and to the rows of a **List calls** page.
+
+Caller details appear only with call content access, and call list rows never show caller details. The outcome keeps its usual wording. Turning off the summary or the recording link also skips the summary request and the recording lookup for your cards.
+
 ### Listening to a call recording
 
 Listen requires call content access and a recording for the selected call. In a private Telegram chat, AVA can send a PCM WAV of up to 64 KiB as a document named `call.wav`. Larger recordings, other playback formats, and recordings on Slack, WhatsApp or in shared chats open in AVA. A recording link expires after ten minutes or when Admin restarts. Open it while signed in with the AVA account linked to that chat. If it expires, ask for Listen again.
