@@ -18,7 +18,7 @@ if [[ -L "${TOOL_DIR:?}/upgrade_recovery" ]]; then
     printf '%s\n' 'Stop: the recovery module directory must not be a symbolic link.' >&2
     exit 2
 fi
-for component in backup.py restore.py common.py volumes.py images.py host_command.py; do
+for component in backup.py restore.py common.py volumes.py images.py host_command.py backup_receipt.py; do
     if [[ ! -f "${TOOL_DIR:?}/upgrade_recovery/${component:?}" || -L "${TOOL_DIR:?}/upgrade_recovery/${component:?}" ]]; then
         printf '%s\n' 'Stop: extract the complete verified scripts/upgrade_recovery bundle next to this launcher.' >&2
         exit 2

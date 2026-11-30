@@ -123,7 +123,7 @@ def test_launch_ignores_python_environment_and_user_site(tmp_path, launcher, ent
     modules = bundle / "upgrade_recovery"
     modules.mkdir(parents=True)
     shutil.copy2(scripts / launcher, bundle / launcher)
-    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py", "host_command.py"]:
+    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py", "host_command.py", "backup_receipt.py"]:
         (modules / name).write_text("pass\n")
     (modules / entry).write_text(
         "import json,sys\nprint(json.dumps([sys.flags.ignore_environment,sys.flags.no_user_site,sys.flags.dont_write_bytecode]))\n"
@@ -148,7 +148,7 @@ def test_launch_ignores_python_environment_and_user_site(tmp_path, launcher, ent
 
 
 @pytest.mark.parametrize("launcher", ["ava-upgrade-backup.sh", "ava-restore-7x.sh"])
-@pytest.mark.parametrize("component", ["common.py", "host_command.py"])
+@pytest.mark.parametrize("component", ["common.py", "host_command.py", "backup_receipt.py"])
 def test_launch_refuses_symlinked_component_before_python(tmp_path, launcher, component):
     scripts = Path(__file__).resolve().parents[2] / "scripts"
     bundle = tmp_path / "bundle"
@@ -156,7 +156,7 @@ def test_launch_refuses_symlinked_component_before_python(tmp_path, launcher, co
     modules.mkdir(parents=True)
     shutil.copy2(scripts / launcher, bundle / launcher)
     marker = tmp_path / "executed"
-    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py", "host_command.py"]:
+    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py", "host_command.py", "backup_receipt.py"]:
         (modules / name).write_text(
             "from pathlib import Path\nPath(" + repr(str(marker)) + ").touch()\n"
         )

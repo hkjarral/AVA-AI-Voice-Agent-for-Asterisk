@@ -18,7 +18,7 @@ if [[ -L "${SCRIPT_DIR:?}/upgrade_recovery" ]]; then
     printf '%s\n' 'Recovery refused: the recovery module directory must not be a symbolic link.' >&2
     exit 2
 fi
-for required in backup.py restore.py common.py images.py volumes.py host_command.py; do
+for required in backup.py restore.py common.py images.py volumes.py host_command.py backup_receipt.py; do
     if [[ ! -f "${SCRIPT_DIR:?}/upgrade_recovery/${required:?}" || -L "${SCRIPT_DIR:?}/upgrade_recovery/${required:?}" ]]; then
         printf '%s\n' 'Recovery refused: extract the complete verified recovery-tool bundle.' >&2
         exit 2

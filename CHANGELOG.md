@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The host backup tool can publish a bounded, nonsecret completion record only after the saved copy is verified and the exact prior services are resumed. Records bind the trusted tool bundle, source, configuration and runtime selection without exposing backup contents or relaxing private archive permissions. Unavailable record publication is reported separately and never repeats a completed backup; both standalone launchers carry the complete shared receipt dependency.
+
 - Enabled legacy Web users can request a bounded, read-only preparation report. The partial report keeps unfinished checks unchecked, redacts private engine identity and cannot record preparation or authorize an upgrade. Call observation text uses browser-local time and zone while retaining the exact checked timestamp.
 
 - Internal preparation observations can read a bounded call-count advisory from a qualified local installed engine endpoint. The checklist preserves unknown results and asks operators to confirm calls on the phone system; this does not prove listener ownership, certify upgrade readiness, or expose a public preparation action.

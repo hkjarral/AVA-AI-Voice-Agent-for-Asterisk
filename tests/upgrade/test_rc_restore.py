@@ -981,6 +981,7 @@ def test_complete_bundle_launcher_works_from_another_directory_without_target_wr
         "images.py",
         "volumes.py",
         "host_command.py",
+        "backup_receipt.py",
     ]:
         shutil.copy2(MODULE.parent / name, bundle / "upgrade_recovery" / name)
     elsewhere = tmp_path / "elsewhere"

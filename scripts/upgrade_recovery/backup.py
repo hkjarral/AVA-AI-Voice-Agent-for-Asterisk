@@ -15,14 +15,16 @@ import socket
 import stat
 import subprocess
 import sys
+import uuid
 
 sys.dont_write_bytecode = True
 
 if __package__:
-    from . import common, volumes
+    from . import common, volumes, backup_receipt
 else:
     import common
     import volumes
+    import backup_receipt
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}")
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -40,6 +42,7 @@ class Runtime:
     def __init__(self):
         self.install = None
         self.host = None
+        self._daemon_pid = None
 
     def docker(self, *args, timeout=120):
         return common.run(["docker"] + list(args), cwd=self.install, timeout=timeout)
@@ -51,6 +54,60 @@ class Runtime:
             raise common.Refused(
                 "Docker returned an unrecognized observation."
             ) from exc
+
+    def receipt_issuer(self, plan):
+        """Qualify actual host/container UID mapping; never infer it from a label."""
+        rows = [row for row in plan["services"] if row["name"] == "admin_ui"]
+        if (len(rows) != 1 or not sys.platform.startswith("linux")
+                or type(self._daemon_pid) is not int or self._daemon_pid <= 0):
+            raise backup_receipt.Unavailable()
+        # Docker State.Pid is meaningful here only in the caller's PID namespace.
+        # This daemon PID came from the existing local socket SO_PEERCRED proof.
+        try:
+            caller_ns = os.readlink("/proc/self/ns/pid")
+            daemon_ns = os.readlink("/proc/" + str(self._daemon_pid) + "/ns/pid")
+            if not re.fullmatch(r"pid:\[[0-9]+\]", caller_ns) or caller_ns != daemon_ns:
+                raise backup_receipt.Unavailable()
+        except OSError:
+            raise backup_receipt.Unavailable() from None
+        ident = rows[0]["container_id"]
+        before = self.docker_json("inspect", ident)
+        if not isinstance(before, list) or len(before) != 1:
+            raise backup_receipt.Unavailable()
+        row = before[0]
+        state = row.get("State", {})
+        pid = state.get("Pid")
+        labels = row.get("Config", {}).get("Labels", {})
+        if (row.get("Id") != ident or row.get("Image") != rows[0]["image_id"]
+                or not state.get("Running") or type(pid) is not int or pid <= 0
+                or labels.get("com.docker.compose.service") != "admin_ui"
+                or labels.get("com.docker.compose.project") != plan["installation"]["project"]):
+            raise backup_receipt.Unavailable()
+        mounts = [mount for mount in row.get("Mounts", []) if mount.get("Destination") == "/app/project"]
+        if (len(mounts) != 1 or mounts[0].get("Type") != "bind"
+                or mounts[0].get("Source") != plan["installation"]["path"]):
+            raise backup_receipt.Unavailable()
+
+        def proc(name):
+            with open("/proc/" + str(pid) + "/" + name, "r", encoding="ascii") as stream:
+                value = stream.read(16385)
+            if len(value) > 16384:
+                raise backup_receipt.Unavailable()
+            return value
+
+        status = dict(line.split(":", 1) for line in proc("status").splitlines() if ":" in line)
+        issuer = backup_receipt.issuer_from_maps(os.geteuid(), os.getegid(),
+            int(status["Uid"].split()[1]), int(status["Gid"].split()[1]), proc("uid_map"), proc("gid_map"))
+        after = self.docker_json("inspect", ident)
+        daemon = self.docker_json("info", "--format", "{{json .}}")
+        identity = lambda item: tuple(item.get("State", {}).get(key) for key in
+            ("Pid", "StartedAt", "Running", "Paused", "Restarting", "Dead")) + (item.get("RestartCount"),)
+        if (not isinstance(after, list) or len(after) != 1
+                or identity(after[0]) != identity(row) or after[0].get("Mounts") != row.get("Mounts")
+                or after[0].get("Config") != row.get("Config") or after[0].get("Image") != row.get("Image")
+                or daemon.get("ID") != plan["installation"]["daemon_id"]):
+            raise backup_receipt.Unavailable()
+        return issuer
 
     def compose(self, plan, *args):
         setup = plan["installation"]
@@ -106,6 +163,7 @@ class Runtime:
             raise common.Refused(
                 "The selected socket is a forwarder/proxy, not a proven local Docker daemon."
             )
+        self._daemon_pid = pid
         self.host = host
         info = self.docker_json("info", "--format", "{{json .}}")
         if (
@@ -1399,6 +1457,35 @@ def _check_interrupted_backup(
         )
 
 
+def publish_completion_receipt(install, target, result, *, runtime, inventory, resumed_at, verified_at):
+    """Publish the host tool's own completed proof, never a Web archive check."""
+    tool = backup_receipt.load_tool_identity(Path(__file__).resolve().parents[2])
+    issuer = runtime.receipt_issuer(result)
+    setup = result["installation"]
+    environment_files = [".env"] if any(row["path"] == ".env" for row in inventory) else []
+    selection = {"daemon_id": setup["daemon_id"], "project": setup["project"],
+                 "ordered_compose_files": setup["compose_files"], "ordered_environment_files": environment_files}
+    selection["selection_sha256"] = backup_receipt.digest_json({
+        **selection, "compose_environment": setup["compose_environment"]})
+    selection["prior_runtime_sha256"] = backup_receipt.digest_json({
+        "services": _service_witness(result)["services"], "preserved_stopped": result.get("preserved_stopped", [])})
+    value = {"schema_version": 1, "kind": "ava_backup_completion", "backup_id": uuid.uuid4().hex,
+        "install_path": str(install), "backup_path": str(target), "source_commit": setup["source_sha"],
+        "tool": tool, "completed_at": datetime.now(timezone.utc).isoformat(),
+        "verified_at": verified_at, "resumed_at": resumed_at,
+        "hashes": {"manifest": common.digest(target / "recovery.json"),
+                   "inventory": result["inventory_sha256"], "image_archive": result["image_archive_sha256"],
+                   "operator_summary": result["operator_summary_sha256"],
+                   "volumes": {row["archive"]: row["sha256"] for row in result["volumes"]}},
+        "selection": selection, "configuration": backup_receipt.configuration_binding(inventory, selection),
+        "issuer": issuer, "verification": "succeeded", "resumption": "succeeded"}
+    data = [row for row in inventory if row["path"] == "data" and row["type"] == "directory"]
+    if len(data) != 1:
+        raise backup_receipt.Unavailable()
+    return backup_receipt.publish(install, value,
+        data_witness={name: data[0][name] for name in ("uid", "gid", "mode")})
+
+
 def run(
     install,
     backup,
@@ -1535,6 +1622,7 @@ def run(
                     with common.protected_cleanup():
                         runtime.resume(plan)
                         runtime.verify_resumed(plan)
+                        resumed_at = datetime.now(timezone.utc).isoformat()
                         os.ftruncate(lock_fd, 0)
                         os.fsync(lock_fd)
                 except BaseException as exc:
@@ -1545,6 +1633,16 @@ def run(
         common.write_json(target / "recovery.json", result)
         with common.inventory_hash_cache(enabled=False):
             common.verify_snapshot(target)
+        verified_at = datetime.now(timezone.utc).isoformat()
+        try:
+            publish_completion_receipt(install, target, result, runtime=runtime,
+                inventory=before, resumed_at=resumed_at, verified_at=verified_at)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, common.Refused):
+            # An older/missing release descriptor or an unsupported mapping
+            # cannot invalidate a genuinely verified private recovery copy.
+            # Never print exception text, retry the backup or fabricate a record.
+            print("The backup was verified, but its page verification record is unavailable. "
+                  "Keep the copy; do not rerun the backup merely to publish a record.", file=sys.stderr)
         return result
 
 
