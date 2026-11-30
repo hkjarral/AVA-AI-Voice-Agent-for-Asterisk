@@ -88,7 +88,7 @@ it('waits for active calls before the engine restart and allows continuing', asy
     await choose();
     fireEvent.click(await screen.findByRole('radio', {name: /gpt-6-luna/}));
     fireEvent.click(await screen.findByRole('button', {name: 'Continue'}));
-    expect(await screen.findByText('Waiting for 2 calls to finish before AVA restarts its engine.')).toBeVisible();
+    expect(await screen.findByText('AVA restarts its engine · waiting for 2 calls to finish.')).toBeVisible();
     fireEvent.click(screen.getByRole('button', {name: 'Continue anyway'}));
     expect(onDone).toHaveBeenCalledWith(false);
 });
@@ -102,7 +102,7 @@ it('adds a key inline, selects its card and lists its models', async () => {
     fireEvent.change(screen.getByLabelText('API key'), {target: {value: 'sk-synthetic-test-key'}});
     fireEvent.click(screen.getByRole('button', {name: 'Check key'}));
     expect(await screen.findByRole('button', {name: /Your DeepSeek key/})).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('Restarting AVA’s engine · no calls in progress.')).toBeVisible();
+    expect(screen.getByText('AVA restarts its engine · no calls in progress.')).toBeVisible();
     expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'deepseek', api_key: 'sk-synthetic-test-key', base_url: null, label: null}]);
     await waitFor(() => expect(api.calls.some(call => call.url === '/api/assistant/models')).toBe(true));
     expect(screen.queryByDisplayValue('sk-synthetic-test-key')).toBeNull();
@@ -141,4 +141,31 @@ it('offers a retry when the saved keys cannot be read', async () => {
     setup({'GET /api/assistant/status': () => (++attempts === 1 ? fail(503) : {enabled: false, provider: null, providers: ['openai_llm']})});
     fireEvent.click(await screen.findByRole('button', {name: 'Try again'}));
     expect(await screen.findByRole('button', {name: /Your OpenAI key/})).toBeVisible();
+});
+
+it('starts from the default agent’s text provider when no assistant provider is saved', async () => {
+    setup({'GET /api/agents': [{is_default: 0, provider: 'other'}, {is_default: 1, provider: 'pipeline', extra_json: '{"pipeline":"front_desk"}'}],
+        'GET /api/config/yaml': {content: 'pipelines:\n  front_desk:\n    llm: groq_llm\n'}});
+    await waitFor(() => expect(screen.getByRole('button', {name: /Your Groq key/})).toHaveAttribute('aria-pressed', 'true'));
+    expect(screen.getByRole('button', {name: /Your OpenAI key/})).toHaveAttribute('aria-pressed', 'false');
+});
+
+it('keeps the saved assistant provider ahead of the default agent', async () => {
+    const {api} = setup({'GET /api/assistant/status': {enabled: true, provider: 'openai_llm', providers: ['openai_llm', 'groq_llm']}});
+    await waitFor(() => expect(screen.getByRole('button', {name: /Your OpenAI key/})).toHaveAttribute('aria-pressed', 'true'));
+    expect(api.calls.some(call => call.url === '/api/agents')).toBe(false);
+});
+
+it('greys keys the assistant cannot use with a one-line reason', async () => {
+    setup({'GET /api/assistant/status': {enabled: false, provider: null, providers: ['openai_llm'], ineligible: [
+        {provider: 'google_llm', reason: 'google'}, {provider: 'openai_realtime', reason: 'realtime'}, {provider: 'groq_llm', reason: 'no_tools'}]}});
+    expect(await screen.findByRole('button', {name: /Not available for the assistant yet/})).toBeDisabled();
+    expect(screen.getByRole('button', {name: /Voice only/})).toBeDisabled();
+    expect(screen.getByRole('button', {name: /Needs tool calls/})).toBeDisabled();
+});
+
+it('shows no greyed cards when the server does not list ineligible keys', async () => {
+    setup();
+    await screen.findByRole('button', {name: /Your OpenAI key/});
+    expect(screen.queryAllByRole('button').filter(button => (button as HTMLButtonElement).disabled && /Saved under/.test(button.textContent ?? ''))).toHaveLength(0);
 });

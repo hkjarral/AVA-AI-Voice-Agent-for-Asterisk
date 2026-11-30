@@ -4,8 +4,8 @@ import { Button, Field, Select, TextInput } from '../../ui';
 import { SecretInput } from '../../ui/SecretInput';
 import { focusRing } from '../../ui/fieldControl';
 import {
-    addKey, checkModel, detail, getAssistantStatus, httpStatus, listModels, saveSelection,
-    type ModelCheckResult, type ModelList, type Restart,
+    addKey, checkModel, defaultAgentTextProvider, detail, getAssistantStatus, httpStatus, listModels, restartLine, saveSelection,
+    selectionRestart, type Ineligible, type ModelCheckResult, type ModelList,
 } from '../../../api/avaBotOnboarding';
 import { Choice, Foot, Line, StepTitle } from './parts';
 
@@ -17,19 +17,16 @@ const NAMES: Record<string, string> = {openai: 'OpenAI', groq: 'Groq', deepseek:
     gemini: 'Gemini', minimax: 'MiniMax', ollama: 'this server', local: 'this server'};
 const vendorOf = (provider: string) => NAMES[provider.split('_')[0]] ?? provider;
 const cardTitle = (provider: string) => vendorOf(provider) === 'this server' ? 'Local model on this server' : `Your ${vendorOf(provider)} key`;
+const REASONS: Record<string, string> = {google: 'Not available for the assistant yet', realtime: 'Voice only', no_tools: 'Needs tool calls',
+    unsupported_type: 'Not a text model', no_model: 'No model set for this key'};
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}$/;
 
-function restartLine(restart: Restart | undefined) {
-    if (!restart?.required) return '';
-    const waiting = restart.waiting_for_calls ?? 0;
-    return waiting > 0 ? `Waiting for ${waiting} call${waiting === 1 ? '' : 's'} to finish before AVA restarts its engine.`
-        : 'Restarting AVA’s engine · no calls in progress.';
-}
 
 type Check = {state: 'idle' | 'checking' | 'ok' | 'err'; result?: ModelCheckResult; failed?: boolean};
 
 export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}) {
     const [providers, setProviders] = useState<string[] | null>(null);
+    const [ineligible, setIneligible] = useState<Ineligible[]>([]);
     const [loadFailed, setLoadFailed] = useState(false);
     const [provider, setProvider] = useState<string | null>(null);
     const [adding, setAdding] = useState(false);
@@ -56,7 +53,12 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
             const status = await getAssistantStatus();
             const eligible = Array.isArray(status?.providers) ? status.providers : [];
             setProviders(eligible);
-            setProvider(old => old ?? (status.provider && eligible.includes(status.provider) ? status.provider : null));
+            setIneligible(Array.isArray(status?.ineligible) ? status.ineligible.filter(row => typeof row?.provider === 'string') : []);
+            if (status.provider && eligible.includes(status.provider)) { setProvider(old => old ?? status.provider); return; }
+            // No assistant provider yet: start from the default agent's text provider when it qualifies.
+            const preferred = await defaultAgentTextProvider().catch(() => null);
+            const match = [preferred, preferred + '_llm'].find(key => key && eligible.includes(key));
+            if (match) setProvider(old => old ?? match);
         } catch { setLoadFailed(true); }
     }, []);
     useEffect(() => { void load(); }, [load]);
@@ -90,7 +92,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
         setSaving(true); setSaveError('');
         try {
             const result = await saveSelection(true, provider, model);
-            const line = restartLine(result?.restart ?? (result?.apply?.restart_required ? {required: true} : undefined));
+            const line = selectionRestart(result);
             if (line && (result?.restart?.waiting_for_calls ?? 0) > 0) setRestart(line);
             else onDone(false);
         } catch (error) {
@@ -120,6 +122,8 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
         {providers && <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {providers.map(key => <Choice key={key} selected={provider === key && !adding && !skipped} title={cardTitle(key)}
                 onSelect={() => { setAdding(false); setSkipped(false); setProvider(key); }}>Saved under Providers · {key}</Choice>)}
+            {ineligible.map(row => <Choice key={row.provider} disabled selected={false} onSelect={() => undefined} title={cardTitle(row.provider)}
+                note={REASONS[row.reason] ?? 'Not available for the assistant'}>Saved under Providers · {row.provider}</Choice>)}
             <Choice selected={adding} title="+ Add a key" onSelect={() => { setAdding(true); setSkipped(false); }}>
                 OpenAI · Groq · DeepSeek · OpenRouter · xAI · any OpenAI-compatible endpoint</Choice>
         </div>}
