@@ -84,12 +84,10 @@ it('walks the Telegram flow from model to Done and never stores the token', asyn
     expect(await screen.findByText('@frontdesk_bot is yours.')).toBeVisible();
     expect(api.sent('POST', '/api/chat/bot/telegram/check')).toEqual([{token: TOKEN}]);
     fireEvent.click(screen.getByRole('button', {name: 'Connect'}));
-    expect(await screen.findByText('@frontdesk_bot is connected and ready.')).toBeVisible();
+    // Ready while step 3 is open: the flow moves on to linking by itself.
+    fireEvent.change(await screen.findByLabelText('Assistant’s name'), {target: {value: 'Max'}});
     expect(api.sent('PUT', '/api/chat/bot')).toEqual([{expected: 1, enabled: true, telegram_token: TOKEN}]);
     expect(sessionStorage.getItem(STORAGE_KEY)).not.toContain(TOKEN);
-    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
-
-    fireEvent.change(await screen.findByLabelText('Assistant’s name'), {target: {value: 'Max'}});
     fireEvent.change(screen.getByLabelText('Your business'), {target: {value: 'Tahoe Tram'}});
     fireEvent.click(screen.getByRole('button', {name: 'Open in Telegram'}));
     await waitFor(() => expect(open).toHaveBeenCalledWith('https://t.me/frontdesk_bot?start=avl_fixture', '_blank', 'noopener,noreferrer'));
@@ -139,10 +137,8 @@ it('connects Slack with two tokens and opens the app from the derived IDs', asyn
     fireEvent.change(screen.getByLabelText('App-level token'), {target: {value: 'xapp-1-fixture'}});
     fireEvent.change(screen.getByLabelText('Bot token'), {target: {value: 'xoxb-fixture'}});
     fireEvent.click(screen.getByRole('button', {name: 'Connect'}));
-    expect(await screen.findByText('Slack is connected and ready.')).toBeVisible();
-    expect(api.sent('PUT', '/api/chat/bot/channels/slack')).toEqual([{expected: 4, enabled: true, app_token: 'xapp-1-fixture', bot_token: 'xoxb-fixture'}]);
-    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
     fireEvent.click(await screen.findByRole('button', {name: 'Open AVA in Slack'}));
+    expect(api.sent('PUT', '/api/chat/bot/channels/slack')).toEqual([{expected: 4, enabled: true, app_token: 'xapp-1-fixture', bot_token: 'xoxb-fixture'}]);
     await waitFor(() => expect(open).toHaveBeenCalledWith('slack://app?team=T01&id=A01', '_blank', 'noopener,noreferrer'));
     expect(await screen.findByText(/Paste the code in AVA’s Messages tab/)).toBeVisible();
 });
@@ -192,8 +188,6 @@ it.each([['dedicated', false, 'Open chat'], ['own', true, 'Open your own chat']]
         expect(await screen.findByRole('button', {name: 'Show pairing image'})).toBeVisible();
         bot = {...bot, channels: {...bot.channels, whatsapp: {...bot.channels.whatsapp, channel_state: 'ready', installation_epoch: 3}}};
         await tick(3100);
-        expect(await screen.findByText(wamode === 'own' ? 'Connected. Replies will start with Max:' : 'Connected.')).toBeVisible();
-        fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
         fireEvent.click(await screen.findByRole('button', {name: button}));
         await waitFor(() => expect(open).toHaveBeenCalledWith('https://wa.me/15550100?text=AVA-4K7Q', '_blank', 'noopener,noreferrer'));
     }, 15_000);
@@ -357,4 +351,14 @@ it('shows the detail from a failed install request', async () => {
     const alert = (await screen.findByText('Docker is not running on this server.')).closest('[role="alert"]')!;
     expect(alert).toHaveTextContent('The chat service could not be installed.');
     expect(screen.getByRole('button', {name: 'Try again'})).toBeVisible();
+});
+
+it('does not skip ahead when the channel was already ready on arrival', async () => {
+    base();
+    bot = freshStatus({enabled: true, channel_state: 'ready', installation_epoch: 1, telegram_username: 'frontdesk_bot'});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'telegram'}));
+    page();
+    expect(await screen.findByText('@frontdesk_bot is connected and ready.')).toBeVisible();
+    await tick(3100);
+    expect(screen.getByRole('heading', {name: 'Create your Telegram bot'})).toBeVisible();
 });
