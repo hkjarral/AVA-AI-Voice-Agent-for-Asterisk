@@ -1,0 +1,1 @@
+{"args": {"query": "sms"}, "response": {"result": {"rows": [], "truncated": false}, "sensitive": false, "taint_added": false}, "tool": "discover"}

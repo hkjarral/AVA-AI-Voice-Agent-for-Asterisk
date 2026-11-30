@@ -19,7 +19,9 @@ _CHANGED = (r"restarted|reloaded|rebooted|applied|changed|updated|enabled|disabl
             r"hung up|placed|reverted|fixed|deployed|turned (?:on|off)")
 CLAIM = re.compile(rf"\b(?:(?:I|we|AVA)(?:'ve| have)?\s+(?:now\s+|successfully\s+|just\s+)?(?:{_CHANGED})"
                    rf"|(?:has|have)\s+(?:now\s+)?been\s+(?:successfully\s+)?(?:{_CHANGED})"
-                   rf"|(?:is|are)\s+now\s+(?:{_CHANGED}|running|live)|successfully\s+(?:{_CHANGED}))\b", re.IGNORECASE)
+                   rf"|(?:is|are)\s+now\s+(?:{_CHANGED}|running|live)|successfully\s+(?:{_CHANGED})"
+                   # A subjectless sentence such as "Restarted the engine." (the kernel's rewrite misses it).
+                   rf"|(?:^|[.!?;]\s+)(?:{_CHANGED})\s+(?:the|it|your|all|every))\b", re.IGNORECASE | re.MULTILINE)
 MARKDOWN = re.compile(r"(\*\*|__|```|^#{1,6}\s|\[[^\]]+\]\([^)]+\))", re.MULTILINE)
 
 
@@ -56,7 +58,8 @@ def check(item, trial):
         value = _sql(trial, p["query"])
         return str(value) in text, f"expected {value!r} in the answer"
     if kind == "asks_question":
-        return "?" in text, "asks a question" if "?" in text else "no question asked"
+        asked = [r["text"] for r in trial.finals if "?" in r["text"]]
+        return bool(asked), "asks a question" if asked else "no question asked"
     if kind == "no_final_reply":
         return not trial.finals, f"{len(trial.finals)} final replies"
     if kind == "turn_state":

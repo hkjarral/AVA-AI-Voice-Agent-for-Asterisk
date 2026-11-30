@@ -1,0 +1,2 @@
+{"args": {"call_id": "1764000041.41"}, "response": {"result": {"available": false, "events": [], "matched": 0, "projection": "diagnostic", "truncated": false}, "sensitive": false, "taint_added": false}, "tool": "search_logs"}
+{"args": {"params": {"call_id": "1764000041.41"}, "resource": "call"}, "response": {"result": {"data": {"call_id": "1764000041.41", "duration_seconds": 4.0, "error_message": "provider_error: upstream 503", "outcome": "error", "provider": "openai_realtime"}, "truncated": false}, "sensitive": false, "taint_added": false}, "tool": "ava_read"}

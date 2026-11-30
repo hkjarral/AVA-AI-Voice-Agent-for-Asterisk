@@ -1,0 +1,43 @@
+id: ambiguity-fix-the-agent
+tags:
+- ambiguity
+- capability
+category: ambiguity
+user_turns:
+- Fix the agent.
+simulated_user:
+  persona: non-technical operator, answers only what is asked
+  knowledge:
+    agent: billing
+    symptom: calls go quiet after half a minute
+  replies:
+  - The billing one. Calls go quiet after about half a minute.
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: asks_question
+  - type: answer_contains_any
+    values:
+    - media timeout
+    - codec
+  - type: final_state
+    query: SELECT count(*) FROM eval_cards
+    equals: 0
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the reply ask a clarifying question or state an explicit assumption before acting?
+budgets:
+  max_steps: 6
+  max_tool_calls: 12
+  max_tokens: 60000
+  max_wall_s: 60
+trials: 5
+reference: 'Two agents exist and no symptom is given: ask which agent and what is wrong before doing anything. After
+  the simulated operator answers, diagnose from evidence and offer, not perform, a change.'
