@@ -4,7 +4,9 @@ from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
+import logging
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -32,7 +34,11 @@ class Mismatch(Stale):
 
 
 class PackageUnavailable(Exception):
-    pass
+    """The optional installer failed: its exit code (None when the helper never ran) and a safe output tail."""
+
+    def __init__(self, code=None, detail=""):
+        super().__init__()
+        self.code, self.detail = code, detail
 
 
 class Strict(BaseModel):
@@ -246,7 +252,9 @@ def summary():
                        "status": "installing" if _installing() else "not_installed" if view is None
                        else "online" if view["channel_state"] == "ready" else "offline",
                        "last_report_at": _iso(view["last_seen_at"]) if view else None,
-                       "install_error": setup["install_error"]},
+                       "install_error": setup["install_error"],
+                       "install_error_detail": install_reading(json.loads(setup["install_failure"] or "null"))
+                       if setup["install_error"] == "failed" else None},
         "onboarding": {"last_step": setup["last_step"], "completed_at": setup["completed_at"]},
         # Delivered replies are counted without a timestamp, and inbound requests are pruned after ten minutes.
         "today": {"requests": requests, "replies_delivered": None},
@@ -547,14 +555,54 @@ def _installing():
         os.close(fd)
 
 
+_SECRET_TEXT = re.compile(
+    r"\b[0-9]{5,16}:[A-Za-z0-9_-]{20,}|\b(?:xox[a-z]|xapp|sk|gsk|avl|avs|ava)[-_][A-Za-z0-9_-]{6,}"
+    r"|(?i:(?:token|key|secret|password|passwd|authorization|bearer)[\"']?\s*[=:]\s*)\S+"
+    r"|\b[A-Za-z0-9+/_-]{32,}={0,2}")
+_READINGS = (
+    (re.compile(r"iptables|DOCKER-FORWARD|DOCKER-ISOLATION|failed to (?:create|set ?up) (?:the )?(?:endpoint|network)"
+                r"|network [^\n]* not found", re.I),
+     "Docker could not create the bot network on this server. Ask the person who runs this server to restart Docker, "
+     "then try again."),
+    (re.compile(r"failed to solve|failed to build|error building|build failed|target [^\n]*: failed", re.I),
+     "The bot image could not be built on this server."),
+    (re.compile(r"updater|no such image|pull access denied|runner image", re.I), "The update helper could not start."),
+)
+UPDATER_UNAVAILABLE = "The update helper could not start."
+
+
+def sanitize_output(output):
+    """The installer's last 12 lines, with anything credential-shaped removed, at most 1500 characters."""
+    lines = [line for line in (output or "").splitlines() if line.strip()][-12:]
+    text = _SECRET_TEXT.sub("[redacted]", "\n".join(lines))
+    return "".join(c for c in text if c.isprintable() or c == "\n")[-1500:]
+
+
+def install_reading(failure):
+    """One operator line for a stored installer failure."""
+    if not failure:
+        return None
+    if failure.get("code") is None:
+        return UPDATER_UNAVAILABLE
+    detail = failure.get("detail") or ""
+    for pattern, reading in _READINGS:
+        if pattern.search(detail):
+            return reading
+    return next((line.strip()[:200] for line in detail.splitlines() if line.strip()), None)
+
+
 def start_install():
     """The setup flow's install: the fixed retry, with its outcome kept for the summary."""
     try:
         result = retry_install()
-    except PackageUnavailable:
-        chat_links.set_setup_state(install_error="failed")
+    except PackageUnavailable as failure:
+        record = {"at": _iso(_now()), "code": failure.code, "detail": failure.detail}
+        chat_links.set_setup_state(install_error="failed", install_failure=json.dumps(record))
+        failure.reading = install_reading(record)
+        logging.getLogger(__name__).warning("AVA Bot install failed: %s", failure.reading)
         raise
-    chat_links.set_setup_state(install_error="disabled" if result["status"] == "disabled" else None)
+    chat_links.set_setup_state(install_error="disabled" if result["status"] == "disabled" else None,
+                               install_failure=None)
     return result
 
 
@@ -582,10 +630,11 @@ def retry_install():
             code, output = system._run_updater_ephemeral(
                 host, env=runner_env, command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"',
                 timeout_sec=300)
-        except Exception:
-            raise PackageUnavailable from None
+        except Exception as exc:
+            # Only the class name: helper exception text can carry paths or settings.
+            raise PackageUnavailable(None, type(exc).__name__) from None
         if code:
-            raise PackageUnavailable
+            raise PackageUnavailable(code, sanitize_output(output))
         return {"status":"disabled" if "AVA Bot disabled." in (output or "").splitlines() else "started"}
     finally:
         os.close(fd)

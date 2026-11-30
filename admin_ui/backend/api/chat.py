@@ -272,8 +272,9 @@ def retry_bot(body: RetryInput):
             return bot_control.start_install()
         except bot_control.Stale:
             raise HTTPException(409,"Bot is running or an installation retry is in progress.") from None
-        except bot_control.PackageUnavailable:
-            raise HTTPException(503,"The optional bot package could not be started.") from None
+        except bot_control.PackageUnavailable as failure:
+            raise HTTPException(503, getattr(failure, "reading", None)
+                                or "The optional bot package could not be started.") from None
 
 def _own_principal(owner, channel):
     """The caller's own direct link on a channel, resolved as the bot would resolve it."""

@@ -55,7 +55,8 @@ def test_not_installed_is_ok(site):
     assert res.status_code == 200
     body = res.json()
     assert body["day"] == "2026-11-28" and body["day_basis"] == "UTC"
-    assert body["connection"] == {"channel": None, "status": "not_installed", "last_report_at": None, "install_error": None}
+    assert body["connection"] == {"channel": None, "status": "not_installed", "last_report_at": None, "install_error": None,
+                                  "install_error_detail": None}
     assert body["onboarding"] == {"last_step": None, "completed_at": None}
     assert body["license"] == {"state": "awaiting", "expires_at": None}
     assert body["approvals"]["used_today"] == 0 and body["approvals"]["limit"] == 5
