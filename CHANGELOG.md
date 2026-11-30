@@ -310,6 +310,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 
 ### Fixed
+- One "today" for AVA Bot and the AVA agent: the first chat message's "Today so far" line, call counts for today or yesterday, and the agent's call queries now all use the business profile's time zone, or the server's time zone when none is set (never bare UTC), so they no longer disagree near midnight. The agent notes "server time" when no business time zone is set.
 - Call history: the call details header shows the Asterisk call ID again, with a copy button, so a call can be matched to logs and troubleshooting.
 - Call history: the call details tabs (Transcript, Details, Timeline) stay visible when the Details tab is open; the tab strip no longer collapses when the tab content is taller than the dialog.
 

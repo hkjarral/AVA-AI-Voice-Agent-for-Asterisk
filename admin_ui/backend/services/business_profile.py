@@ -211,6 +211,24 @@ def for_assistant():
         return Profile()
 
 
+def report_zone():
+    """The time zone that defines "today": the business profile's, else the server's (never bare UTC).
+
+    Returns (tzinfo, name, server_fallback); server_fallback is True when no valid business zone is set.
+    """
+    from zoneinfo import ZoneInfo
+    from api.calls import _get_server_timezone
+
+    name = (for_assistant().time_zone or "").strip()
+    if name:
+        try:
+            return ZoneInfo(name), name, False
+        except (ValueError, KeyError, OSError):
+            pass
+    server = _get_server_timezone()
+    return server, getattr(server, "key", None) or "UTC", True
+
+
 def current_greeting(channel=None):
     return greeting(for_assistant(), channel)
 

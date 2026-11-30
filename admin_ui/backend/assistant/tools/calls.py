@@ -15,7 +15,6 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from api.calls import _get_server_timezone
 from api.log_events import parse_log_line
 from api.logs import _extract_ids_from_kv, _read_container_logs_sync
 from api.system import _fetch_ai_engine_sessions_stats
@@ -356,7 +355,10 @@ async def find_contact(principal: Principal, args: ContactArgs):
 async def call_stats(principal: Principal, args: StatsArgs):
     until = datetime.now(timezone.utc)
     if args.period:
-        local = until.astimezone(_get_server_timezone())
+        from services import business_profile
+
+        zone, _, _ = await asyncio.to_thread(business_profile.report_zone)
+        local = until.astimezone(zone)
         midnight = local.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
         start = midnight.astimezone(timezone.utc)
         if args.period == "yesterday":

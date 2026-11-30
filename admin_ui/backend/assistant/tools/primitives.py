@@ -108,7 +108,8 @@ Metric = Literal["count", "duration", "latency", "abandoned", "failing_stage"]
 
 class QueryCallsArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
-    period: Period | None = Field(None, description="Calendar period in the business time zone. Default today.")
+    period: Period | None = Field(None, description="Calendar period in the business time zone, else the server's "
+                                  "(coverage.tz_fallback; then say once that times are server time). Default today.")
     from_: AwareDatetime | None = Field(None, alias="from", description="Explicit start, inclusive.")
     to: AwareDatetime | None = Field(None, description="Explicit end, exclusive.")
     agent: Identifier | None = Field(None, description="Agent slug or display name, or context:<name>.")
@@ -198,14 +199,9 @@ class QueryCallsResult(BaseModel):
 
 
 def _business_tz():
-    from zoneinfo import ZoneInfo
     from services import business_profile
 
-    name = (business_profile.for_assistant().time_zone or "").strip()
-    try:
-        return ZoneInfo(name), name, False
-    except (ValueError, KeyError, OSError):
-        return timezone.utc, "UTC", True
+    return business_profile.report_zone()
 
 
 def resolve_period(args, tz, now=None):
@@ -468,7 +464,7 @@ async def query_calls(principal, args: QueryCallsArgs):
     result["coverage"].update(
         period_resolved={"label": label, "start": start.isoformat() if start else None,
                          "end": end.isoformat() if end else None},
-        tz=tz_name if not tz_fallback else "UTC", tz_fallback=tz_fallback)
+        tz=tz_name, tz_fallback=tz_fallback)
     return {"status": "ok", **result}
 
 

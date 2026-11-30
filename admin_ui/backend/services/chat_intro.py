@@ -69,9 +69,8 @@ async def _today(principal):
             return None
         if total == 0:
             return today_line(0, None)
-        from api.calls import _get_server_timezone
-
-        local = datetime.now(_get_server_timezone())
+        zone, _, _ = await asyncio.to_thread(business_profile.report_zone)
+        local = datetime.now(zone)
         midnight = local.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
         outcomes = await asyncio.to_thread(_outcomes, midnight)
     except (ToolError, Limited, TimeoutError, OSError, sqlite3.Error, AdminStateError, ValueError, AttributeError):
