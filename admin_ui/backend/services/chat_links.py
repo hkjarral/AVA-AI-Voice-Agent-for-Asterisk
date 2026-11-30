@@ -347,9 +347,9 @@ def group_joined(channel, group_id, *, title, added_by, generation, installation
         elif row:
             return {"state": "pending", "reply": None}
         else:
-            if channel != "whatsapp":
-                db.execute("""INSERT INTO chat_groups(channel,group_id,audience,added_by,installation_binding,title,state)
-                              VALUES(?,?,'counts','',?,?,'pending')""", (channel, group_id, install["binding"], title))
+            # Pending rows never answer; they make the admin request a one-time reply.
+            db.execute("""INSERT INTO chat_groups(channel,group_id,audience,added_by,installation_binding,title,state)
+                          VALUES(?,?,'counts','',?,?,'pending')""", (channel, group_id, install["binding"], title))
             result = {"state": "pending", "reply": None if quiet else PENDING_REPLY}
     deliver_after_write(store)
     return result

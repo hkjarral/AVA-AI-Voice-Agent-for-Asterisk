@@ -78,7 +78,8 @@ def project(db, row):
     channel = row["channel"]
     config = json.loads(row["settings"])
     active = chat_links.active(db, channel)
-    safe = {k: config[k] for k in MODELS[channel].model_fields.keys() - SECRETS if k in config}
+    # The Slack bot user ID is never shown, whether typed as a pin or derived.
+    safe = {k: config[k] for k in MODELS[channel].model_fields.keys() - SECRETS - {"bot_user_id"} if k in config}
     safe.update({f"{k}_set": bool(config.get(k)) for k in REQUIRED[channel] if k in SECRETS})
     health = json.loads(row["health"] or "{}")
     seen = row["last_seen_at"]
@@ -159,6 +160,11 @@ def private(db, supported):
             config = json.loads(row["settings"])
             config.pop("risk_acknowledged", None)
             result[channel] = {**config, "generation":row["generation"]}
+            if channel == "whatsapp":
+                # Active groups only; pending groups get no replies.
+                result[channel]["groups"] = [r[0] for r in db.execute("""SELECT g.group_id FROM chat_groups g
+                    JOIN active_chat_installations i ON i.binding=g.installation_binding
+                    WHERE g.channel='whatsapp' AND g.state='active' ORDER BY g.group_id""")]
     return result
 
 def observe(db, cmd, installation, now, core_time):

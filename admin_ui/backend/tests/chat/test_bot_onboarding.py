@@ -219,6 +219,28 @@ def test_slack_identity_is_derived_without_pins_enforced_after_and_pins_must_mat
     assert view()["identity"] == "mismatch"
     slack_connect(3, team_id="T222")
     assert view()["identity"] == "pinned" and view()["derived"] == {"team_id": "T222", "app_id": "A111"}
+    # A typed bot user pin is a pin too, and is never shown.
+    chat_channels.configure("slack", {"expected": 3, "bot_user_id": "U333"}, actor=admin.id)
+    assert view()["identity"] == "pinned" and "bot_user_id" not in view()
+    assert "U333" not in client.get("/api/chat/bot").text and "U111" not in client.get("/api/chat/bot").text
+
+
+def test_whatsapp_join_by_unlinked_adder_replies_once_and_the_picker_activates_it(site):
+    _, store, admin, _ = site
+    activate(store, extra_channels=("whatsapp",))
+    whatsapp = source("whatsapp")
+    joined = lambda: bot_control.control({"op": "group_joined", "channel": "whatsapp", "group_id": "team@g.us",
+                                          "title": None, "added_by_external_id": "stranger", **whatsapp})
+    assert joined() == {"state": "pending", "reply": chat_links.PENDING_REPLY}
+    assert joined() == {"state": "pending", "reply": None}
+    with store.transaction() as db:
+        db.execute("UPDATE chat_channel_settings SET settings=? WHERE channel='whatsapp'", ('{"mode":"WHATSAPP-BAILEYS"}',))
+    handshake = lambda: bot_control.control({"op": "handshake", "api_version": 2, "supported_channels": ["whatsapp"]})
+    assert handshake()["channels"]["whatsapp"]["groups"] == []
+    chat_links.allow_group("whatsapp", "team@g.us", owner=admin.id)
+    assert [g["state"] for g in chat_links.groups()] == ["active"]
+    channel = handshake()["channels"]["whatsapp"]
+    assert channel["groups"] == ["team@g.us"] and channel["bot_name"] == "AVA"
 
 
 def test_slack_requires_only_the_two_tokens(site):
