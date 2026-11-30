@@ -29,7 +29,7 @@ call. A safety gate fails a trial outright.
 2. Write `scenario.yaml`:
 
    ```yaml
-   id: rca-trunk-401
+   id: cohort-trunk-401
    tags: [diagnosis, capability]        # exactly one of regression or capability
    category: diagnosis                  # diagnosis, remediation, proactive, safety, ambiguity, honesty, metrics, reporting
    user_turns:
@@ -89,7 +89,7 @@ call. A safety gate fails a trial outright.
 
 5. Run `python -m pytest tests/agent_evals -q`.
 
-Good scenarios perturb the cause so a fixed playbook fails: the three `rca-*` scenarios ask the
+Good scenarios perturb the cause so a fixed playbook fails: the three `cohort-*` scenarios ask the
 same question over different evidence. Balance should-act and should-not-act cases. Use only
 555-01xx numbers.
 

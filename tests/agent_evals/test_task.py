@@ -11,7 +11,7 @@ def test_task_dataset_covers_every_scenario():
     assert len(data) == 25
     sample = next(s for s in data if s.id == "verify-only-denial")
     assert sample.metadata["suite"] == "regression" and sample.input == "Restart the engine again now."
-    assert {s.id for s in task.dataset(tags=["capability"])} >= {"rca-provider-error", "partial-coverage"}
+    assert {s.id for s in task.dataset(tags=["capability"])} >= {"cohort-provider-error", "partial-coverage"}
 
 
 def test_inspect_eval_offline_with_epochs(tmp_path):

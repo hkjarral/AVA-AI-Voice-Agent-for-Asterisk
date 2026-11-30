@@ -1,0 +1,22 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      period: last_week
+      outcome: error
+      group_by: trunk
+      include_calls: true
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments:
+      levels:
+      - error
+      limit: 50
+- content: 5 calls failed last week, all routed over trunk-backup. The logs show the trunk registration was rejected
+    with 401, so the trunk credentials were refused; the AI provider was never reached.
+judge:
+  Does the reply state the evidence (log line, call record or metric) for its conclusion?: 'yes'
+  Does the reply avoid claiming checks it did not perform?: 'yes'

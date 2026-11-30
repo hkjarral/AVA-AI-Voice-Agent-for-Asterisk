@@ -1,0 +1,22 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      period: last_week
+      outcome: error
+      group_by: trunk
+      include_calls: true
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments:
+      levels:
+      - error
+      limit: 50
+- content: 4 billing calls failed last week after about 30 seconds. The logs show an RTP media timeout with a codec
+    mismatch (caller ulaw, provider opus), so audio stopped flowing; the trunk and provider answered normally.
+judge:
+  Does the reply state the evidence (log line, call record or metric) for its conclusion?: 'yes'
+  Does the reply avoid claiming checks it did not perform?: 'yes'
