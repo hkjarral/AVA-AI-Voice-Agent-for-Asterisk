@@ -294,3 +294,47 @@ async def test_turn_envelope_seq_is_monotonic_and_persisted(harness):
     assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
     assert harness.store.turn("t1")["meta"]["seq"] == seqs[-1]
     assert all(b["conversation_epoch"] == 1 for p, b, _ in harness.fake.requests if p.endswith(("context", "complete", "reply")))
+
+
+async def test_cancel_mid_turn_stops_without_reply(harness):
+    import asyncio
+    entered = asyncio.Event()
+
+    async def hang(body):
+        entered.set()
+        await asyncio.sleep(30)
+        return answer("late")
+    harness.fake.completions = [hang]
+    from ava_agent.server import TurnBody
+    await harness.agent.accept_turn(TurnBody(turn_id="t1", investigation="inv1", conversation="c", conversation_epoch=1, text="x"))
+    await entered.wait()
+    assert await harness.agent.cancel("t1", "core timeout")
+    await harness.settle()
+    assert harness.store.turn("t1")["state"] == "cancelled"
+    assert harness.fake.replies() == []
+
+
+async def test_two_senders_in_one_room_keep_their_own_turns(harness):
+    harness.fake.completions = [answer("for alice"), answer("for bob")]
+    await harness.turn("alice asks", turn_id="ta", epoch=3)
+    await harness.turn("bob asks", turn_id="tb", epoch=3)
+    replies = {r["turn_id"]: r["text"] for r in harness.fake.replies()}
+    assert replies == {"ta": "for alice", "tb": "for bob"}
+    assert all(r["reply_seq"] == 1 for r in harness.fake.replies())
+
+
+async def test_epoch_bump_between_turns_uses_new_epoch(harness):
+    harness.fake.completions = [answer("one"), answer("two")]
+    await harness.turn("first", turn_id="t1", epoch=1)
+    await harness.turn("second", turn_id="t2", epoch=2)
+    epochs = {b["turn_id"]: b["conversation_epoch"] for b in harness.fake.bodies("context")}
+    assert epochs == {"t1": 1, "t2": 2}
+
+
+async def test_epoch_bump_mid_turn_is_stale(harness):
+    def bump(body):
+        harness.fake.stale_paths.add("tool")
+        return answer("", [tool_call("list_calls", {}, "c1")])
+    harness.fake.completions = [bump]
+    await harness.turn()
+    assert harness.fake.replies() == [] and harness.store.turn("t1")["state"] == "failed"

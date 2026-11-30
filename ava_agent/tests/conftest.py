@@ -113,6 +113,8 @@ class FakeCore:
                 return web.json_response({"content": "Nothing more to add.", "tool_calls": [], "usage": {}})
             item = self.completions.pop(0)
             item = item(body) if callable(item) else item
+            if asyncio.iscoroutine(item):
+                item = await item
             return web.json_response(item)
         if name == "tool":
             result = self.tool_handler(body["name"], body["arguments"])
