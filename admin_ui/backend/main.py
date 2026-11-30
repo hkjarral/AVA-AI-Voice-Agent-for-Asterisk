@@ -346,7 +346,7 @@ if _enable_api_docs:
 from api import (
     assistant, assistant_activity, call_ava, chat, chat_actions, chat_alerts, chat_calling,
     chat_gateway, chat_phone_lines, engine_pairing, frogman, knowledge, pbx, pbx_audio,
-    pbx_catalog, proposals, users, v1,
+    pbx_catalog, proposals, users, v1, chat_whatsapp,
 )
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
@@ -363,6 +363,7 @@ include_admin_router(chat_actions.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(chat_calling.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(chat_alerts.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(chat_phone_lines.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(chat_whatsapp.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(assistant_activity.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])
 include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])

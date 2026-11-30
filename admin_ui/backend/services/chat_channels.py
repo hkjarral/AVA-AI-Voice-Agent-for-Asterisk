@@ -42,6 +42,7 @@ class WhatsApp(Update):
     sending_number: str | None = Field(None, pattern=r"^[1-9][0-9]{1,19}$")
     api_key: str | None = Field(None, min_length=1, max_length=1024, pattern=r"^[!-~]+$")
     risk_acknowledged: bool | None = None
+    self_mode: bool | None = None
 
     @field_validator("url")
     @classmethod
