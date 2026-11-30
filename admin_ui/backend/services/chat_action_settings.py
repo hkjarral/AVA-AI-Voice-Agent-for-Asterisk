@@ -73,6 +73,22 @@ def policy_in(db, name):
         return False, action.daily_ceiling
 
 
+_FAMILIES = {
+    "services.chat_actions": "proposal",
+    "services.chat_service_restart": "service",
+    "services.chat_engine_switch": "engine",
+    "services.chat_agent_operations": "agent",
+    "services.chat_call_action": "call",
+    "services.chat_pbx_operations": "pbx",
+    "services.chat_pbx_member_actions": "pbx_member",
+}
+
+
+def _family(action):
+    """The page group for an action: the module that defines it."""
+    return _FAMILIES.get(action.execute.__module__)
+
+
 def _view(db):
     from services.chat_action_dispatch import usage_in
     from services.chat_actions import ACTIONS
@@ -84,6 +100,7 @@ def _view(db):
                 "name": action.name,
                 "title": action.title,
                 "risk": action.risk,
+                "family": _family(action),
                 "approve_capability": action.approve_capability,
                 "daily_ceiling": action.daily_ceiling,
                 "used_today": usage_in(db, action.name),
