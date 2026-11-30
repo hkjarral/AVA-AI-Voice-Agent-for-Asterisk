@@ -1,6 +1,7 @@
 """The AVA Bot's first message: one short plain-text introduction, no card and no list."""
 import asyncio
 from datetime import datetime, timezone
+import re
 import sqlite3
 
 from assistant import dispatcher
@@ -21,6 +22,37 @@ CLOSING = "What would you like to know first? Calls, trunks, settings, anything 
 def feed_command(channel):
     """Slack takes the bare word; the other chat apps take the slash command."""
     return "feed" if channel == "slack" else "/feed"
+
+
+def commands(principal):
+    """The chat's fixed commands this person can use here, for the agent to name instead of a tool call."""
+    from services import call_feed_actions
+
+    found = []
+    if chat_call_feed.settings(principal) is not None:
+        found.append({"command": feed_command(principal.channel),
+                      "does": "choose which call cards you get (every call, only missed and failed, or a daily digest) "
+                              "and set quiet hours"})
+    found.append({"command": "privacy", "does": "show what AVA keeps about this chat"})
+    if principal.group_id is None:
+        found += [{"command": "list notes", "does": "list your saved notes"},
+                  {"command": "forget note <n>", "does": "delete saved note number n"}]
+    found.append({"command": "forget this conversation", "does": "clear this chat's recent messages"})
+    if principal.audience == "direct" and principal.has("calls.content"):
+        found.append({"command": f"{call_feed_actions.command_hint(principal)} open <id>",
+                      "does": "open a call card again by the id shown on it"})
+    return found
+
+
+def named_command(principal, text):
+    """The one fixed command a reply names, or None when it names none or several."""
+    named = []
+    for item in commands(principal):
+        stem = item["command"].split(" <", 1)[0]
+        pattern = r"(?<![\w/])" + re.escape(stem) + r"(?!\w)"
+        if re.search(pattern, text, re.IGNORECASE):
+            named.append(item["command"])
+    return named[0] if len(named) == 1 else None
 
 
 def today_line(total, outcomes):

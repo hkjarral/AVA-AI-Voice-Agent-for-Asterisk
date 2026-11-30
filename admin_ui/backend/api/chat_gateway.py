@@ -470,6 +470,10 @@ async def handle_message(payload):
                         text = ""
                     else:
                         text = redact_for(principal, routed.text)
+                        # A reply that points to the feed command alone brings its menu, to tap instead of typing.
+                        named = await asyncio.to_thread(chat_intro.named_command, principal, text)
+                        if named is not None and named == chat_intro.feed_command(principal.channel):
+                            card = call_feed_actions.menu(text)
                     outcome = "completed"
                     # A progress or queue notice is not an answer, so it never counts as the setup test.
                     setup_test = (question == SETUP_TEST and body.channel == "telegram" and not body.is_group

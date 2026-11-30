@@ -40,6 +40,11 @@ AUTHORITY_RULES = (
     "starts, write one short plain paragraph, not a numbered list. Use discover only to find a read resource you "
     "need, never to work out what you can do."
 )
+COMMAND_RULES = (
+    "This chat has fixed commands, listed in commands. When one of them does what the person asks, answer in one "
+    "sentence that names the command and what it does (for example: Say /feed and pick Only missed and failed.), "
+    "without calling a tool. Never say a setting is unavailable when a command covers it."
+)
 _SILENT = frozenset({"condensation", "budget", "stuck", "error", "approval_requested", "tool_call"})
 
 
@@ -157,10 +162,12 @@ def system_text(context, summary=None, notes=()):
             parts.append(value)
     if ctx.get("authority") is not None:
         parts.append(AUTHORITY_RULES)
+    if ctx.get("commands"):
+        parts.append(COMMAND_RULES)
     if ctx.get("reply_language"):
         parts.append(f"Reply language: {ctx['reply_language']}.")
     parts.append("Replies are plain text: no markdown, tables or code blocks.")
-    for name in ("business_profile", "authority", "turn", "entitlement"):
+    for name in ("business_profile", "authority", "commands", "turn", "entitlement"):
         if ctx.get(name) is not None:
             parts.append(f"{name}: " + json.dumps(ctx[name], ensure_ascii=False, sort_keys=True))
     if ctx.get("deployment_brief") is not None:

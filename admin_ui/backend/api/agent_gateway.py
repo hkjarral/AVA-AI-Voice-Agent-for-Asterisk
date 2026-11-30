@@ -219,7 +219,7 @@ async def context(request: Request):
     turn, actor = resolved
     from assistant.character import CHARACTER
     from assistant.prompts import RULES, SAFETY
-    from services import agent_brief, business_profile, chat_links
+    from services import agent_brief, business_profile, chat_intro, chat_links
     authority, offered = await asyncio.to_thread(_authority, actor, turn.room)
     budget = (await asyncio.to_thread(agent_routing.agent_config))["budget"]
     pending = await asyncio.to_thread(agent_store.read, """SELECT ref_id,kind FROM agent_action_refs
@@ -241,6 +241,8 @@ async def context(request: Request):
             lambda: business_profile.for_assistant().provided())},
         "deployment_brief": await agent_brief.build(actor),
         "authority": authority,
+        # Optional (L4): the chat's fixed commands, so a request one of them fulfils is answered by naming it.
+        "commands": await asyncio.to_thread(chat_intro.commands, actor),
         "turn": {"turn_id": turn.turn_id, "investigation": turn.investigation, "conversation_epoch": turn.conversation_epoch,
                  "budgets_remaining": await asyncio.to_thread(agent_turns.remaining, turn, budget),
                  "verify_only": turn.verify_only,
