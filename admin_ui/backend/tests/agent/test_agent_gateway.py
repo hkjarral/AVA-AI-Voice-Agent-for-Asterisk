@@ -176,7 +176,6 @@ def test_close_and_open_rebinds_the_turn(agent):
 
 
 def test_agent_path_offers_and_runs_agent_tools_while_ask_does_not(agent, monkeypatch):
-    import asyncio
     from assistant import dispatcher, registry
     post, turn, person, _ = agent
     from services import agent_brief
@@ -186,8 +185,6 @@ def test_agent_path_offers_and_runs_agent_tools_while_ask_does_not(agent, monkey
     names = {t["function"]["name"] for t in post("context", env(turn)).json()["tools"]}
     assert registry.AGENT_TOOLS <= names
     assert registry.AGENT_TOOLS.isdisjoint({t["function"]["name"] for t in registry.tool_schemas(person)})
-    with pytest.raises(dispatcher.ToolError):
-        asyncio.run(dispatcher.call_tool_envelope(person, "discover", {}))
     seen = []
     async def call_tool(actor, name, args, *, turn=None):
         seen.append((name, turn.turn_id))

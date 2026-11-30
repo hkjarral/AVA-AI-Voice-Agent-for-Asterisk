@@ -210,10 +210,9 @@ def note_taint():
 async def call_tool_envelope(principal: Principal, name: str, raw_args: dict, *, turn=None, agent_tools=False) -> dict:
     """call_tool plus `taint_added`. Core records taint from this field; the agent cannot set it.
 
-    Agent-phase tools run only for a caller that offers them (the agent path, MCP).
+    ``agent_tools`` marks a caller that offers the agent-phase tools (the agent path); Ask
+    offers them only through ``tool_schemas(agent_tools=...)`` once the version gate passes.
     """
-    if name in registry.AGENT_TOOLS and not agent_tools:
-        raise ToolError('unknown_tool')
     holder = [False]
     token = _TAINT.set(holder)
     try:
