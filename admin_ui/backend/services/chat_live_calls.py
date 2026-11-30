@@ -28,6 +28,7 @@ CALL_TTL = 4 * 3600
 MAX_CALLS = 512
 LIVE_PER_LINK = 3  # A burst never floods one chat; the final cards still follow the feed.
 ENDED_GRACE = 90  # Seconds an ended, answered call waits for its final card to take over.
+ENDED_KEEP = 900  # Caller details leave memory this long after the call ends.
 TOKEN_TTL = 120
 MAX_ITEMS = 32
 _ID = re.compile(r"[!-~]{1,128}")
@@ -87,6 +88,8 @@ def reset():
 def _prune(now):
     while _calls and (len(_calls) > MAX_CALLS or next(iter(_calls.values()))["at"] < now - CALL_TTL):
         _calls.popitem(last=False)
+    for key in [key for key, call in _calls.items() if call["ended_at"] and call["ended_at"] < now - ENDED_KEEP]:
+        _calls.pop(key, None)
     for pair in [pair for pair in _sent if pair[1] not in _calls]:
         _sent.pop(pair, None)
     for token in [token for token, value in _tokens.items() if value[-1] <= now]:

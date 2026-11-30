@@ -233,3 +233,17 @@ async def test_feed_card_and_list_rows_follow_the_same_choice(site, tmp_path, mo
     page = chat_call_feed.list_batch(owner, batch)["text"]
     assert re.search(r"1\. front-desk · Handled · /call open [0-9a-f]{32}", page)
     assert "Pat" not in page and "555-01" not in page
+
+
+def test_caller_details_leave_memory_after_the_call(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(chat_live_calls, "_now", lambda: clock[0])
+    chat_live_calls.record([_ringing(), _ringing("chan-2")])
+    chat_live_calls.record([{"call": "chan-1", "phase": "ended"}])
+    clock[0] += chat_live_calls.ENDED_KEEP + 1
+    chat_live_calls.record([])
+    chat_live_calls.record([{"call": "chan-3", "phase": "ringing"}])
+    assert set(chat_live_calls._calls) == {"chan-2", "chan-3"}
+    clock[0] += chat_live_calls.CALL_TTL + 1
+    chat_live_calls.record([{"call": "chan-4", "phase": "ringing"}])
+    assert set(chat_live_calls._calls) == {"chan-4"}
