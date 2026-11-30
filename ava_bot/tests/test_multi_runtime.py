@@ -455,3 +455,53 @@ async def test_queued_membership_keeps_the_latest_op_per_group_and_syncs():
         }
     finally:
         await r.close()
+
+
+class Languages(Core):
+    def __init__(self, features=("chat_language",)):
+        super().__init__()
+        self.features = list(features)
+
+    async def post(self, path, payload):
+        result = await super().post(path, payload)
+        if payload.get("op") == "handshake":
+            result["features"] = self.features
+        if path.endswith("/redeem"):
+            return {"linked": True}
+        return result
+
+
+@pytest.mark.parametrize("features", [("chat_language",), ()])
+async def test_message_and_redeem_carry_each_channel_language_only_when_core_accepts_it(features):
+    core = Languages(features)
+    b = Builder()
+    r = Runtime(core, make_channel=b.telegram, make_slack=b.slack, make_evolution=b.whatsapp,
+                clock=lambda: 100)
+    await r.refresh()
+    try:
+        t, s, w = (b.adapters[n] for n in ("telegram", "slack", "whatsapp"))
+        lookups = []
+
+        async def locale(user):
+            lookups.append(user)
+            return "en-US"
+
+        s.language = locale
+        for native in (t, s, w):
+            await native.connect()
+        await t.handler(Message("123", "123", None, "hi", language="PT-br"))
+        await t.handler(Message("123", "123", None, "avl_" + "a" * 22, language="en_US"))
+        await s.handler(Message("U222", "D123", None, "hi"))
+        await w.handler(Message("111@s.whatsapp.net", "111@s.whatsapp.net", None, "hi"))
+        sent = [(p["channel"], p.get("text") or p.get("code"), p.get("language", "absent"))
+                for path, p in core.posts if "text" in p or path.endswith("/redeem")]
+        if not features:
+            assert {language for *_, language in sent} == {"absent"} and not lookups
+            return
+        assert sent == [
+            ("telegram", "hi", "pt-br"), ("telegram", "avl_" + "a" * 22, None),
+            ("slack", "hi", "en-US"), ("whatsapp", "hi", None),
+        ]
+        assert lookups == ["U222"]
+    finally:
+        await r.close()

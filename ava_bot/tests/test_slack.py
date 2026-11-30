@@ -729,3 +729,27 @@ async def test_each_connection_reports_the_channels_the_bot_is_in():
         assert syncs == [[ROOM, "G00000002"]] * 2
     finally:
         await h.stop()
+
+
+async def test_user_locale_is_cached_for_a_day_and_null_on_failure():
+    h = Harness()
+    calls = []
+
+    async def users_info(*, user):
+        calls.append(user)
+        if user == "U00000009":
+            raise ConnectionError("synthetic")
+        return Response(user={"id": user, "locale": "fr-CA"})
+
+    h.api.users_info = users_info
+    await h.start()
+    try:
+        await h.bind()
+        assert await h.channel.language("U00000001") == "fr-CA"
+        assert await h.channel.language("U00000001") == "fr-CA"
+        assert await h.channel.language("U00000009") is None
+        h.now += 86401
+        assert await h.channel.language("U00000001") == "fr-CA"
+        assert calls == ["U00000001", "U00000009", "U00000001"]
+    finally:
+        await h.stop()

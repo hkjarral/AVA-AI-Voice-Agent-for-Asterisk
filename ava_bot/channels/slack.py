@@ -83,6 +83,7 @@ class SlackPeer:
         self.on_verified = on_verified
         self.on_group = on_group
         self.on_sync = on_sync
+        self.locales = OrderedDict()
         self.group_posts = OrderedDict()
         self.clients = clients
         self.clock = clock
@@ -419,6 +420,26 @@ class SlackPeer:
 
             return EventDelivery(event_id, occurred, False, event, acknowledge)
 
+    async def language(self, user):
+        now = self.clock()
+        cached = self.locales.get(user)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        try:
+            async with asyncio.timeout(2):
+                result = await self._connected().users_info(user=user)
+            profile = result.get("user")
+            if result.get("ok") is not True or not isinstance(profile, dict):
+                return None
+        except Exception:
+            # The reply language is a preference; Core falls back to the business default.
+            return None
+        self.locales[user] = (now + 86400, profile.get("locale"))
+        self.locales.move_to_end(user)
+        if len(self.locales) > 4096:
+            self.locales.popitem(last=False)
+        return profile.get("locale")
+
     def _connected(self):
         if not self.bound or self.web is None:
             raise ConnectionError("slack_installation_unverified")
@@ -591,6 +612,9 @@ class SlackChannel(ManagedChannel):
 
     async def open_direct(self, user):
         return await self._peer.open_direct(user)
+
+    async def language(self, user):
+        return await self._peer.language(user)
 
     async def send_text(self, conversation, text, *, thread_ts=None):
         return await self._peer.write(conversation, text, thread_ts=thread_ts)

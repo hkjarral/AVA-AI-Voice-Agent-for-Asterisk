@@ -224,3 +224,24 @@ async def test_own_membership_changes_are_reported_with_the_adder_and_acknowledg
                                "allowed_updates": ["message", "callback_query", "my_chat_member"]}) in api.requests
     finally:
         await chan.stop()
+
+
+@pytest.mark.asyncio
+async def test_sender_language_code_is_carried_on_the_event():
+    api = Api()
+    chan = TelegramChannel(api=api, clock=lambda: 100)
+    events = []
+
+    async def handle(event):
+        events.append(event)
+
+    await chan.start(handle)
+    try:
+        update = message(30, 100)
+        update["message"]["from"]["language_code"] = "de"
+        api.incoming.put_nowait(update)
+        api.incoming.put_nowait(message(31, 100, text="no language"))
+        await until(lambda: len(events) == 2)
+        assert [e.language for e in events] == ["de", None]
+    finally:
+        await chan.stop()
