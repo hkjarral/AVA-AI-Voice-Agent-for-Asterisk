@@ -17,9 +17,11 @@ const BargeInPage = () => {
     const [loading, setLoading] = useState(() => getCachedConfig() == null);
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
     const [saving, setSaving] = useState(false);
-    const { restartRequired, refetch } = useRestartRequired();
+    const { restartRequired, applyRequired, recommendedApplyMethod, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
-    const [applyMethod, setApplyMethod] = useState<string>('restart');
+    // The pending action comes from the engine apply state, as on the Tools page.
+    // A save, an earlier unapplied save, or a partial hot reload all show there.
+    const hotReload = !restartRequired && applyRequired && recommendedApplyMethod === 'hot_reload';
     // Immediate feedback for the bound the backend enforces on save.
     const preGreetingMaxMs = 10000;
     const preGreetingValue = config.barge_in?.pre_greeting_input_suppress_ms;
@@ -81,10 +83,8 @@ const BargeInPage = () => {
         try {
             const sanitized = sanitizeConfigForSave(config);
             const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
-            const method = response.data?.recommended_apply_method || 'restart';
-            setApplyMethod(method);
             await refetch();
-            if (method === 'hot_reload') {
+            if (response.data?.recommended_apply_method === 'hot_reload') {
                 toast.success('Barge-in configuration saved. Changes can be applied via hot-reload.');
             } else {
                 toast.success('Barge-in configuration saved. Restart AI Engine to apply changes.');
@@ -97,15 +97,20 @@ const BargeInPage = () => {
         }
     };
 
+    /**
+     * Apply saved changes to the AI Engine. Hot reload when the engine reports
+     * that it suffices, so no calls drop. Otherwise restart, asking before a
+     * forced restart when active calls block it. A partial hot reload leaves a
+     * deferred restart in the engine state, so the refetch then offers Restart AI Engine.
+     */
     const handleApplyAIEngine = async (force: boolean = false) => {
         setRestartingEngine(true);
         try {
             // Prefer hot-reload (no dropped calls) when the backend says it suffices (MED-R1).
-            if (applyMethod === 'hot_reload') {
+            if (hotReload) {
                 const response = await axios.post('/api/system/containers/ai_engine/reload');
 
                 if (response.data?.restart_required) {
-                    setApplyMethod('restart');
                     await refetch();
                     toast.warning('Hot reload applied partially', { description: response.data.message || 'Restart AI Engine to fully apply changes' });
                     return;
@@ -147,7 +152,7 @@ const BargeInPage = () => {
                 toast.success('AI Engine restarted! Changes are now active.');
             }
         } catch (error: any) {
-            const actionLabel = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
+            const actionLabel = hotReload ? 'hot reload' : 'restart';
             toast.error(`Failed to ${actionLabel} AI Engine`, { description: error.response?.data?.detail || error.message });
         } finally {
             setRestartingEngine(false);
@@ -193,13 +198,13 @@ const BargeInPage = () => {
             ? bargeInConfig.provider_fallback_min_ms_by_provider
             : {};
 
-    const bannerMessage = applyMethod === 'hot_reload'
+    const bannerMessage = hotReload
         ? 'Changes saved. Apply Changes to hot reload AI Engine without dropping active calls.'
-        : 'Changes to barge-in configurations require an AI Engine restart to take effect.';
+        : 'Some saved configuration changes require an AI Engine restart to take effect.';
 
     return (
         <div className="space-y-6">
-            {restartRequired && (
+            {(applyRequired || restartRequired) && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2" />
@@ -216,8 +221,8 @@ const BargeInPage = () => {
                             <RefreshCw className="w-3 h-3 mr-1.5" />
                         )}
                         {restartingEngine
-                            ? (applyMethod === 'hot_reload' ? 'Applying...' : 'Restarting...')
-                            : (applyMethod === 'hot_reload' ? 'Apply Changes' : 'Restart AI Engine')}
+                            ? (hotReload ? 'Applying...' : 'Restarting...')
+                            : (hotReload ? 'Apply Changes' : 'Restart AI Engine')}
                     </button>
                 </div>
             )}

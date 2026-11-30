@@ -10,24 +10,39 @@ type TestConfig = {
     barge_in: Record<string, unknown>;
     providers: Record<string, unknown>;
 };
+type ApplyMethod = 'none' | 'hot_reload' | 'restart';
+// restart, apply and method are what the hook last returned to the page. server is
+// what GET /api/system/config-state reports now, and only refetch copies it across.
 const state = vi.hoisted(() => ({
     disk: {} as TestConfig,
     restart: false,
+    apply: false,
+    method: 'none' as ApplyMethod,
+    server: { restart: false, apply: false, method: 'none' as ApplyMethod },
+    reloadPartial: false,
     post: vi.fn(),
     refetch: vi.fn(),
 }));
 vi.mock('axios', () => ({ default: { post: state.post } }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../../hooks/useRestartRequired', () => ({
-    useRestartRequired: () => ({ restartRequired: state.restart, refetch: state.refetch }),
+    useRestartRequired: () => ({
+        restartRequired: state.restart,
+        applyRequired: state.apply,
+        recommendedApplyMethod: state.method,
+        refetch: state.refetch,
+    }),
 }));
 vi.mock('../../utils/configCache', () => ({
     getCachedConfig: () => ({ config: structuredClone(state.disk), yamlError: null }),
     loadConfigYaml: vi.fn(async () => ({ config: structuredClone(state.disk), yamlError: null })),
 }));
 
+const RELOAD_URL = '/api/system/containers/ai_engine/reload';
+const RESTART_URL = '/api/system/containers/ai_engine/restart?force=false';
 const preGreeting = () => screen.getByLabelText('Pre-Greeting Input Suppress (ms)');
 const save = () => screen.getByRole('button', { name: 'Save Changes' });
+const postedUrls = () => state.post.mock.calls.map(call => call[0]);
 const FIELD_ERROR = 'Enter a whole number from 0 to 10000 ms.';
 const SAVE_REASON = `Pre-Greeting Input Suppress (ms): ${FIELD_ERROR}`;
 /** Render the page and wait for the cached configuration to settle. */
@@ -39,25 +54,57 @@ async function open() {
     return result;
 }
 
+/** Set the engine apply state on the server only. The page sees it after a refetch. */
+function serverState(restart: boolean, apply: boolean, method: ApplyMethod) {
+    state.server = { restart, apply, method };
+}
+
+/** Set the engine apply state on the server and in the hook, as when the page opens. */
+function pending(restart: boolean, apply: boolean, method: ApplyMethod) {
+    serverState(restart, apply, method);
+    state.restart = restart;
+    state.apply = apply;
+    state.method = method;
+}
+
 beforeEach(() => {
     vi.clearAllMocks();
-    state.restart = false;
+    pending(false, false, 'none');
+    state.reloadPartial = false;
     state.disk = {
         barge_in: { enabled: true, post_tts_end_protection_ms: 250, custom_yaml_setting: 'preserve' },
         providers: { named: { type: 'google_live', enabled: true } },
     };
     state.post.mockImplementation(fakePost);
+    state.refetch.mockImplementation(async () => {
+        state.restart = state.server.restart;
+        state.apply = state.server.apply;
+        state.method = state.server.method;
+    });
 });
 
-/** Stand in for the backend: a YAML save updates the stored config and reports its apply method. */
+/**
+ * Stand in for the backend. A Barge-in-only save is hot reloadable, so it
+ * reports apply required, no restart and hot reload, unless a restart is
+ * already pending, which the backend reconciles to a restart. A partial hot
+ * reload leaves a deferred restart, as the engine reports after one.
+ */
 async function fakePost(url: string, payload?: { content: string }) {
     if (url === '/api/config/yaml') {
         state.disk = yaml.load(payload!.content) as TestConfig;
-        state.restart = true;
-        // A Barge-in-only change is hot reloadable, so the backend recommends hot reload.
-        return { data: { recommended_apply_method: 'hot_reload' } };
+        if (state.server.restart) {
+            serverState(true, true, 'restart');
+            return { data: { restart_required: true, recommended_apply_method: 'restart' } };
+        }
+        serverState(false, true, 'hot_reload');
+        return { data: { restart_required: false, recommended_apply_method: 'hot_reload' } };
     }
-    return { data: { status: 'success' } };
+    if (url === RELOAD_URL && state.reloadPartial) {
+        serverState(true, false, 'restart');
+        return { data: { status: 'partial', restart_required: true } };
+    }
+    serverState(false, false, 'none');
+    return { data: { status: 'success', restart_required: false } };
 }
 afterEach(cleanup);
 
@@ -82,7 +129,7 @@ describe('pre-greeting input suppression', () => {
         expect(state.disk.barge_in.pre_greeting_input_suppress_ms).toBe(value);
         expect(state.disk.barge_in.post_tts_end_protection_ms).toBe(250);
         expect(state.disk.providers).toEqual(oldProviders);
-        expect(state.post.mock.calls[0][0]).toBe('/api/config/yaml'); // save never reloads or restarts
+        expect(postedUrls()).toEqual(['/api/config/yaml']); // save never reloads or restarts
         expect(await screen.findByText(/Apply Changes to hot reload AI Engine/)).toBeInTheDocument();
         view.unmount();
         await open();
@@ -156,5 +203,48 @@ describe('pre-greeting input suppression', () => {
         state.disk.barge_in.pre_greeting_input_suppress_ms = 0;
         await open();
         expect(preGreeting()).toHaveValue(0);
+    });
+});
+
+describe('apply after a Barge-in save', () => {
+    it('offers Apply Changes after a save and applies it by hot reload', async () => {
+        await open();
+        expect(screen.queryByRole('button', { name: 'Apply Changes' })).not.toBeInTheDocument();
+        fireEvent.change(preGreeting(), { target: { value: '1200' } });
+        fireEvent.click(save());
+        fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
+        await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml', RELOAD_URL]));
+        expect(postedUrls()).not.toContain(RESTART_URL);
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Apply Changes' })).not.toBeInTheDocument());
+    });
+
+    it('shows a pending hot reload when the page opens without a save', async () => {
+        pending(false, true, 'hot_reload');
+        await open();
+        expect(screen.getByText(/Apply Changes to hot reload AI Engine/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        await waitFor(() => expect(postedUrls()).toEqual([RELOAD_URL]));
+    });
+
+    it('offers Restart AI Engine while a restart is pending, including after a save', async () => {
+        pending(true, false, 'restart');
+        await open();
+        expect(screen.getByText(/require an AI Engine restart/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Apply Changes' })).not.toBeInTheDocument();
+        fireEvent.change(preGreeting(), { target: { value: '1200' } });
+        fireEvent.click(save());
+        await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml']));
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
+        await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml', RESTART_URL]));
+    });
+
+    it('switches to Restart AI Engine when a hot reload applies only partially', async () => {
+        state.reloadPartial = true;
+        await open();
+        fireEvent.change(preGreeting(), { target: { value: '1200' } });
+        fireEvent.click(save());
+        fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
+        await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml', RELOAD_URL, RESTART_URL]));
     });
 });
