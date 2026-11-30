@@ -5,11 +5,13 @@ import { controlWhatsappService, httpStatus, whatsappService, type WhatsAppServi
 export function useWhatsAppService() {
     const [service, setService] = useState<WhatsAppService | null>(null);
     const [failed, setFailed] = useState(false);
+    /** True when this server has no guided WhatsApp service yet (404); null until the first answer. */
+    const [missing, setMissing] = useState<boolean | null>(null);
     const seq = useRef(0);
     const read = useCallback(async () => {
         const n = ++seq.current;
-        try { const data = await whatsappService(); if (n === seq.current) { setService(data); setFailed(false); } }
-        catch { if (n === seq.current) setFailed(true); }
+        try { const data = await whatsappService(); if (n === seq.current) { setService(data); setFailed(false); setMissing(false); } }
+        catch (error) { if (n === seq.current) { const absent = httpStatus(error) === 404; setMissing(absent); setFailed(!absent); } }
     }, []);
     useEffect(() => { const current = seq; void read(); return () => { current.current++; }; }, [read]);
     const busy = service?.state === 'starting' || service?.state === 'stopping';
@@ -23,7 +25,7 @@ export function useWhatsAppService() {
         catch (error) { if (httpStatus(error) !== 409) { setFailed(true); return; } setService(old => ({...old, state: action === 'start' ? 'starting' : 'stopping'})); }
         void read();
     }, [read]);
-    return {service, failed, read, control};
+    return {service, failed, missing, read, control};
 }
 
 export function serviceProblem(service: WhatsAppService | null) {
