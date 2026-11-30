@@ -11,7 +11,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from assistant.dispatcher import CurrentValues, ToolError, call_tool, tool_schemas
-from assistant.prompts import instruction_messages
+from assistant.prompts import LANGUAGE_CODE, instruction_messages
 from assistant.model_results import model_result
 from assistant.settings import settings
 from assistant.tools import actions as action_cards
@@ -142,7 +142,8 @@ MODEL_INCOMPLETE = "The assistant model did not finish. Try your question again.
 _CALL_TOOLS = {"get_call", "get_call_stages", "get_call_logs", "compare_calls"}
 
 
-async def ask(principal: Principal, question: str, *, call_id: str | None = None, intent: Literal["ask", "review_setting"] = "ask") -> Answer:
+async def ask(principal: Principal, question: str, *, call_id: str | None = None, intent: Literal["ask", "review_setting"] = "ask",
+              reply_language: str | None = None) -> Answer:
     if not principal.has("calls.read"):
         raise ToolError("forbidden")
     if not isinstance(question, str) or not question.strip() or len(question) > 4000 or (
@@ -150,6 +151,8 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
     ):
         raise ToolError("bad_args")
     if intent not in ("ask", "review_setting"):
+        raise ToolError("bad_args")
+    if reply_language is not None and not (isinstance(reply_language, str) and LANGUAGE_CODE.fullmatch(reply_language)):
         raise ToolError("bad_args")
     if intent == "review_setting" and not (
         call_id and principal.kind == "user" and principal.is_admin and
@@ -218,7 +221,8 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
             return _finding(stage_data, trace, reason + " Showing the built-in explanation. No model was used.")
         return Answer(text=reason, disclosure="No model was used.")
     try:
-        return await _answer(principal, question.strip(), call_id, stage_data, trace, policy["provider"], review=review)
+        return await _answer(principal, question.strip(), call_id, stage_data, trace, policy["provider"], review=review,
+                             reply_language=reply_language)
     finally:
         await _release(limits, slot)
 
@@ -291,7 +295,8 @@ async def _missing_display_target(arguments, question, conversation):
     return not any(re.search(pattern, text) for text in words)
 
 
-async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None):
+async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None,
+                  reply_language=None):
     from services import chat_conversation, chat_memory
 
     conversation = chat_conversation.active(principal)
@@ -337,7 +342,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
         schemas = [s for s in schemas if s["function"]["name"] in names]
     if review:
         schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
-    messages = await asyncio.to_thread(instruction_messages, include_profile=not (review or evaluation_model is not None))
+    messages = await asyncio.to_thread(instruction_messages, include_profile=not (review or evaluation_model is not None),
+                                       reply_language=reply_language)
     if conversation and ordinary:
         messages.extend(await conversation.prior_messages())
     allowed = {spec["function"]["name"] for spec in schemas}
