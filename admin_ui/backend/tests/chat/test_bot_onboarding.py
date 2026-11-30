@@ -1,0 +1,268 @@
+"""Guided AVA Bot setup: install state, onboarding counters, Telegram check and name, Slack identity, feed, welcome."""
+import asyncio
+from contextlib import closing
+import fcntl
+import logging
+import os
+import sqlite3
+
+import httpx
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from services import bot_control, chat_channels, chat_links, telegram_admin
+from services.accounts import AccountStore
+from services.principal import Principal, get_principal
+from services.route_policy import enforce
+
+from .installations import activate, source
+
+TOKEN = "123456789:offline_test_token_material"
+OTHER = "987654321:another_offline_token_material"
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    import auth
+    from api import chat
+    root = tmp_path / "admin"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(root))
+    monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
+    store = AccountStore()
+    admin = store.create("jane.doe", "fixture-password", "admin", ())
+    actor = Principal("user", admin.id, admin.username, frozenset(admin.capabilities), True)
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(chat.router, prefix="/api/chat")
+    app.include_router(chat.summary_router, prefix="/api/ava-bot")
+    app.dependency_overrides[get_principal] = lambda: actor
+    return TestClient(app), store, admin, root
+
+
+def telegram(monkeypatch, handler):
+    calls = []
+
+    def wrapped(request):
+        calls.append(request)
+        return handler(request)
+
+    transport = httpx.MockTransport(wrapped)
+    monkeypatch.setattr(telegram_admin, "_client",
+                        lambda: httpx.AsyncClient(transport=transport, timeout=1, follow_redirects=False))
+    return calls
+
+
+def test_install_state_reports_installing_while_locked_then_the_last_error(site, monkeypatch):
+    from api import system
+    client, _, _, root = site
+    summary = lambda: client.get("/api/ava-bot/summary").json()["connection"]
+    assert summary()["status"] == "not_installed" and summary()["install_error"] is None
+    fd = os.open(root / "optional-bot-retry.lock", os.O_CREAT | os.O_WRONLY, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert summary()["status"] == "installing"
+        assert client.post("/api/chat/bot/retry", json={}).status_code == 409
+    finally:
+        os.close(fd)
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/synthetic")
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (1, "private output"))
+    assert client.post("/api/chat/bot/retry", json={}).status_code == 503
+    assert summary() == {"channel": None, "status": "not_installed", "last_report_at": None, "install_error": "failed"}
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (0, "AVA Bot disabled."))
+    assert client.post("/api/chat/bot/retry", json={}).json() == {"status": "disabled"}
+    assert summary()["install_error"] == "disabled"
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (0, "ok"))
+    client.post("/api/chat/bot/retry", json={})
+    assert summary()["install_error"] is None
+
+
+def test_onboarding_progress_is_counters_only(site):
+    client, store, _, _ = site
+    assert client.post("/api/ava-bot/onboarding", json={"step": 2, "outcome": "entered", "channel": "slack"}).status_code == 204
+    client.post("/api/ava-bot/onboarding", json={"step": 2, "outcome": "entered", "channel": "slack"})
+    assert client.get("/api/ava-bot/summary").json()["onboarding"] == {"last_step": 2, "completed_at": None}
+    client.post("/api/ava-bot/onboarding", json={"step": 5, "outcome": "completed", "channel": None})
+    onboarding = client.get("/api/ava-bot/summary").json()["onboarding"]
+    assert onboarding["last_step"] == 5 and onboarding["completed_at"]
+    for bad in ({"step": 6, "outcome": "entered"}, {"step": 1, "outcome": "done"}, {"step": 1, "outcome": "entered", "x": 1}):
+        assert client.post("/api/ava-bot/onboarding", json=bad).status_code == 422
+    with closing(store._connect()) as db:
+        assert db.execute("SELECT count FROM bot_onboarding_counts WHERE step=2").fetchone()[0] == 2
+
+
+def test_telegram_check_never_stores_or_logs_the_token(site, monkeypatch, caplog):
+    client, store, _, _ = site
+    caplog.set_level(logging.DEBUG)
+    calls = telegram(monkeypatch, lambda r: httpx.Response(200, json={"ok": True, "result": {
+        "is_bot": True, "first_name": "Front Desk Assistant", "username": "frontdesk_bot"}}))
+    res = client.post("/api/chat/bot/telegram/check", json={"token": TOKEN})
+    assert res.json() == {"ok": True, "name": "Front Desk Assistant", "username": "frontdesk_bot"}
+    assert calls[0].url.path.endswith("/getMe") and not bot_control.public()["telegram_token_set"]
+    telegram(monkeypatch, lambda r: httpx.Response(401, json={"ok": False}))
+    assert client.post("/api/chat/bot/telegram/check", json={"token": TOKEN}).json() == {"ok": False, "error": "rejected"}
+
+    def down(request):
+        raise httpx.ConnectError(f"cannot reach {request.url}")
+
+    telegram(monkeypatch, down)
+    res = client.post("/api/chat/bot/telegram/check", json={"token": TOKEN})
+    assert res.json() == {"ok": False, "error": "unreachable"} and TOKEN not in res.text
+    assert TOKEN not in caplog.text and TOKEN.split(":")[1] not in caplog.text
+    assert client.post("/api/chat/bot/telegram/check", json={"token": "not-a-token"}).status_code == 422
+
+
+def test_name_sync_runs_outside_any_transaction_and_failure_does_not_block(site, monkeypatch, caplog):
+    client, store, _, _ = site
+    monkeypatch.setattr(telegram_admin, "_sleep", lambda s: asyncio.sleep(0))
+    bot_control.configure({"expected": 0, "enabled": True, "telegram_token": TOKEN}, actor="fixture")
+    sent = []
+
+    def handler(request):
+        # Another writer can lock the store at once: no transaction is open across the HTTP call.
+        with closing(sqlite3.connect(store.path, timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+        sent.append((request.url.path.rsplit("/", 1)[1], request.content))
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    telegram(monkeypatch, handler)
+    assert asyncio.run(telegram_admin.sync_names()) == "ok"
+    assert [name for name, _ in sent] == ["setMyName", "setMyDescription"] and b'"AVA"' in sent[0][1]
+    assert client.get("/api/chat/bot").json()["telegram_name_sync"] == "ok"
+    calls = telegram(monkeypatch, lambda r: httpx.Response(500, json={"ok": False}))
+    assert asyncio.run(telegram_admin.sync_names()) == "failed" and len(calls) == telegram_admin.RETRIES
+    assert client.get("/api/chat/bot").json()["telegram_name_sync"] == "failed"
+    assert TOKEN not in caplog.text
+
+    async def broken():
+        raise OSError("disk")
+
+    monkeypatch.setattr(telegram_admin, "sync_names", broken)
+    asyncio.run(telegram_admin.sync_quietly())
+
+
+@pytest.mark.asyncio
+async def test_telegram_connected_schedules_name_sync_after_the_control_write(site, monkeypatch):
+    from api import chat_gateway
+    started = []
+    monkeypatch.setattr(chat_gateway, "verified_chat_body", lambda request: request)
+    from services import telegram_admin as admin
+    monkeypatch.setattr(admin, "schedule_sync", lambda: started.append(True))
+    cfg = bot_control.configure({"expected": 0, "enabled": True, "telegram_token": TOKEN}, actor="fixture")
+    await chat_gateway.control({"op": "connected", "api_version": 2, "channel": "telegram",
+                                "install_id": cfg["install_id"], "generation": cfg["generation"], "bot_id": "123456789"})
+    assert started == [True]
+
+
+def test_business_profile_save_triggers_background_name_sync(site, monkeypatch):
+    client, *_ = site
+    from services import business_profile
+    ran = []
+
+    async def quietly():
+        ran.append(True)
+
+    monkeypatch.setattr(telegram_admin, "sync_quietly", quietly)
+    monkeypatch.setattr(business_profile, "update", lambda edit, actor: {"profile": {}, "version": "0" * 64})
+    profile = {"expected": "0" * 64, "profile": {"bot_name": "Max"}}
+    assert client.put("/api/chat/business-profile", json=profile).status_code == 200 and ran == [True]
+
+
+def test_slack_manifest_carries_the_contract_scopes_and_events(site, monkeypatch):
+    client, *_ = site
+    from services import business_profile
+    monkeypatch.setattr(business_profile, "for_assistant", lambda: business_profile.Profile(bot_name="Max"))
+    body = client.get("/api/chat/bot/channels/slack/manifest").json()
+    assert body["display_name"] == "Max"
+    manifest = body["manifest"]
+    assert manifest["settings"]["socket_mode_enabled"] and manifest["settings"]["interactivity"]["is_enabled"]
+    assert set(manifest["oauth_config"]["scopes"]["bot"]) == set(
+        "chat:write app_mentions:read im:history im:write users:read channels:read groups:read "
+        "channels:history groups:history".split())
+    assert set(manifest["settings"]["event_subscriptions"]["bot_events"]) == set(
+        "message.im app_mention message.channels message.groups member_joined_channel member_left_channel "
+        "channel_left".split())
+    home = manifest["features"]["app_home"]
+    assert home["messages_tab_enabled"] and not home["messages_tab_read_only_enabled"]
+
+
+def slack_connect(generation, **ids):
+    return bot_control.control({"op": "connected", "api_version": 2, "channel": "slack",
+                                "install_id": bot_control.public()["install_id"], "generation": generation,
+                                **{"team_id": "T111", "app_id": "A111", "bot_user_id": "U111", **ids}})
+
+
+def test_slack_identity_is_derived_without_pins_enforced_after_and_pins_must_match(site):
+    client, store, admin, _ = site
+    activate(store)
+    tokens = {"app_token": "xapp-synthetic-app-fixture", "bot_token": "xoxb-synthetic-bot-fixture"}
+    view = lambda: client.get("/api/chat/bot").json()["channels"]["slack"]
+    assert client.put("/api/chat/bot/channels/slack", json={"expected": 0, "enabled": True, **tokens}).status_code == 200
+    assert view()["identity"] == "pending" and view()["derived"] is None
+    slack_connect(1)
+    assert view()["identity"] == "derived" and view()["derived"] == {"team_id": "T111", "app_id": "A111"}
+    assert "U111" not in client.get("/api/chat/bot").text
+    # One swapped token cannot move the installation to another workspace.
+    chat_channels.configure("slack", {"expected": 1, "bot_token": "xoxb-rotated-fixture"}, actor=admin.id)
+    with pytest.raises(bot_control.Stale):
+        slack_connect(2, team_id="T999")
+    assert view()["identity"] == "mismatch"
+    assert view()["last_error"] == "slack_identity_mismatch"
+    slack_connect(2)
+    assert view()["identity"] == "derived"
+    # Partial pins are pins: the typed one must match the connection.
+    chat_channels.configure("slack", {"expected": 2, "team_id": "T222"}, actor=admin.id)
+    assert view()["identity"] == "pinned"
+    with pytest.raises(bot_control.Stale):
+        slack_connect(3)
+    assert view()["identity"] == "mismatch"
+    slack_connect(3, team_id="T222")
+    assert view()["identity"] == "pinned" and view()["derived"] == {"team_id": "T222", "app_id": "A111"}
+
+
+def test_slack_requires_only_the_two_tokens(site):
+    _, store, admin, _ = site
+    with pytest.raises(ValueError):
+        chat_channels.configure("slack", {"expected": 0, "enabled": True, "app_token": "xapp-synthetic-fixture"},
+                                actor=admin.id)
+    assert chat_channels.REQUIRED["slack"] == ("app_token", "bot_token")
+
+
+def test_my_feed_sets_the_level_for_my_own_link_only(site):
+    client, store, admin, _ = site
+    assert client.put("/api/chat/me/feed", json={"channel": "telegram", "level": "digest_only"}).status_code == 404
+    activate(store)
+    assert chat_links.redeem("telegram", "desk", chat_links.issue(admin.id, "telegram")["code"], **source())
+    res = client.put("/api/chat/me/feed", json={"channel": "telegram", "level": "missed_failed"})
+    assert res.json() == {"level": "missed_failed", "digest_at": "18:00"}
+    assert client.put("/api/chat/me/feed", json={"channel": "telegram", "level": "sometimes"}).status_code == 422
+    assert client.put("/api/chat/me/feed", json={"channel": "slack", "level": "every_call"}).status_code == 404
+
+
+def test_welcome_preview_is_the_greeting_a_new_link_receives(site, monkeypatch):
+    client, *_ = site
+    from services import business_profile
+    monkeypatch.setattr(business_profile, "for_assistant",
+                        lambda: business_profile.Profile(bot_name="Max", business_name="Tahoe Tram"))
+    assert client.get("/api/chat/me/welcome-preview").json() == {
+        "text": "Hi Jane, I’m Max, your assistant for Tahoe Tram."}
+
+
+def test_groups_routes_allow_patch_and_pause(site):
+    client, store, admin, _ = site
+    activate(store)
+    row = bot_control.public()
+    bot_control.control({"op": "group_joined", "channel": "telegram", "group_id": "-100123", "title": "Ops",
+                         "added_by_external_id": None, "install_id": row["install_id"], "api_version": 2, **source()})
+    [pending] = client.get("/api/chat/groups").json()
+    assert pending["state"] == "pending" and pending["added_by_name"] is None and pending["reply_mode"] == "always"
+    assert client.post("/api/chat/groups/telegram/missing/allow", json={"audience": "counts"}).status_code == 404
+    active = client.post("/api/chat/groups/telegram/-100123/allow", json={"audience": "call_content"}).json()
+    assert active["state"] == "active" and active["audience"] == "call_content" and active["added_by_name"] == "jane.doe"
+    changed = client.patch("/api/chat/groups/telegram/-100123", json={"reply_mode": "addressed"}).json()
+    assert changed["reply_mode"] == "addressed" and changed["audience"] == "call_content"
+    assert client.patch("/api/chat/groups/telegram/-100123", json={"reply_mode": "never"}).status_code == 422
+    assert client.put("/api/chat/groups/pause", json={"paused": True}).json() == {"paused": True}
+    assert client.get("/api/chat/bot").json()["groups_paused"] is True
+    assert client.put("/api/chat/groups/pause", json={"paused": False}).json() == {"paused": False}

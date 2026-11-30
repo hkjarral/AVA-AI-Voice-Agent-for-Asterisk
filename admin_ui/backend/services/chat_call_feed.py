@@ -265,6 +265,37 @@ def settings(actor):
         return _settings_in(db, store, actor)
 
 
+def _change_level(db, actor, current, level):
+    if current.level == "digest_only" and level != "digest_only":
+        head = _ledger_head()
+        if head is None:
+            return False
+        db.execute("UPDATE chat_subscriptions SET last_occurrence=max(last_occurrence,?) WHERE handle=?",
+                   (head, actor.link_id))
+    db.execute("UPDATE chat_call_feed SET level=? WHERE link_id=?", (level, actor.link_id))
+    return True
+
+
+class Unavailable(Exception):
+    pass
+
+
+def set_level(actor, level):
+    """The browser's call-card switch: the same rules as the chat's /feed level commands."""
+    if level not in _LABELS:
+        raise ValueError("invalid level")
+    store = chat_links._store()
+    with store.transaction() as db:
+        current = _settings_in(db, store, actor)
+        if current is None:
+            if not actor.has("calls.content") or not chat_authority.current_in(db, store, actor):
+                raise Unavailable()
+            _enable_for_viewer(db, actor, level)
+        elif not _change_level(db, actor, current, level):
+            raise Unavailable()
+        return {"level": level, "digest_at": _settings_in(db, store, actor).digest_at}
+
+
 def handle(actor, text):
     """Interpret a closed set of operator choices with no model or transcript access."""
     command = " ".join(text.casefold().split()).rstrip(" ?.!")
@@ -293,14 +324,9 @@ def handle(actor, text):
 
             return chat_feed_pacing.uncertain_page(db, actor, int(_now()), command.removeprefix("uncertain").strip())
         if command in LEVELS:
-            if current.level == "digest_only" and LEVELS[command] != "digest_only":
-                head = _ledger_head()
-                if head is None:
-                    return ("Your feed is still digest only because AVA could not read Call History. "
-                            "Check Call History in AVA and choose your feed level again.")
-                db.execute("UPDATE chat_subscriptions SET last_occurrence=max(last_occurrence,?) WHERE handle=?",
-                           (head, actor.link_id))
-            db.execute("UPDATE chat_call_feed SET level=? WHERE link_id=?", (LEVELS[command], actor.link_id))
+            if not _change_level(db, actor, current, LEVELS[command]):
+                return ("Your feed is still digest only because AVA could not read Call History. "
+                        "Check Call History in AVA and choose your feed level again.")
             return f"Your feed is set to {_LABELS[LEVELS[command]]}. Send /feed to change it again."
         if command == "quiet hours off":
             db.execute("UPDATE chat_call_feed SET quiet_start=NULL, quiet_end=NULL WHERE link_id=?", (actor.link_id,))

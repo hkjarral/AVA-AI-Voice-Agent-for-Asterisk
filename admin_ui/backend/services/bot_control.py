@@ -27,6 +27,10 @@ class Stale(ValueError):
     pass
 
 
+class Mismatch(Stale):
+    """A Slack connection names another app, workspace or bot user than the saved identity."""
+
+
 class PackageUnavailable(Exception):
     pass
 
@@ -95,8 +99,27 @@ class Health(Active):
     warn: bool
 
 
+class GroupEvent(Strict):
+    api_version: Count | None = None
+    install_id: Install | None = None
+    channel: Literal["telegram","slack","whatsapp"]
+    group_id: str = Field(pattern=r"^[!-~]{1,200}$")
+    generation: Count
+    installation_binding: Install
+
+
+class GroupJoined(GroupEvent):
+    op: Literal["group_joined"]
+    title: str | None = Field(None, min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")
+    added_by_external_id: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
+
+
+class GroupLeft(GroupEvent):
+    op: Literal["group_left"]
+
+
 Connection = Annotated[Connected | SlackConnected | EvolutionConnected, Field(discriminator="channel")]
-_COMMAND = TypeAdapter(Annotated[Handshake | Connection | Health, Field(discriminator="op")])
+_COMMAND = TypeAdapter(Annotated[Handshake | Connection | Health | GroupJoined | GroupLeft, Field(discriminator="op")])
 
 
 def _public(row, total, mine, tests, today, install):
@@ -173,7 +196,9 @@ def public(account_id=None):
         today = db.execute("SELECT count(*) FROM assistant_actions WHERE at>=? AND at<=?",
                            (midnight.astimezone(timezone.utc).isoformat(),now.isoformat())).fetchone()[0]
         channels = chat_channels.public(db)
-    return {**_public(row, total, mine, tests, today, install), "channels":channels}
+        setup = chat_links.setup_state(db)
+    return {**_public(row, total, mine, tests, today, install), "channels":channels,
+            "telegram_name_sync": setup["telegram_name_sync"], "groups_paused": bool(setup["groups_paused"])}
 
 
 _LICENSE = {"idle": "awaiting", "trial": "trial", "licensed": "licensed", "grace": "grace", "lapsed": "expired"}
@@ -200,6 +225,7 @@ def summary():
         delivered_today = db.execute("SELECT coalesce(sum(delivered),0) FROM bot_exchange_daily "
                                      "WHERE installation_binding=? AND day=?",
                                      (install["binding"] if install else None, day.isoformat())).fetchone()[0]
+        setup = chat_links.setup_state(db)
     views = [("telegram", status)] + list(status["channels"].items())
     channel, view = next(((c, v) for c, v in views if v["installation_epoch"] is not None), (None, None))
     license_state = _LICENSE.get(status["license_state"], "awaiting")
@@ -209,8 +235,11 @@ def summary():
     return {
         "generated_at": _iso(now), "day": day.isoformat(), "day_basis": "UTC",
         "connection": {"channel": channel,
-                       "status": "not_installed" if view is None else "online" if view["channel_state"] == "ready" else "offline",
-                       "last_report_at": _iso(view["last_seen_at"]) if view else None},
+                       "status": "installing" if _installing() else "not_installed" if view is None
+                       else "online" if view["channel_state"] == "ready" else "offline",
+                       "last_report_at": _iso(view["last_seen_at"]) if view else None,
+                       "install_error": setup["install_error"]},
+        "onboarding": {"last_step": setup["last_step"], "completed_at": setup["completed_at"]},
         # Delivered replies are counted without a timestamp, and inbound requests are pruned after ten minutes.
         "today": {"requests": requests, "replies_delivered": None},
         "lifetime": {"requests": None, "replies_delivered": status["exchange_count"]},
@@ -220,6 +249,23 @@ def summary():
                       "undo_available": undo is not None, "undo_expires_at": _iso(undo)},
         "license": {"state": license_state, "expires_at": expires},
     }
+
+
+class Onboarding(Strict):
+    step: Annotated[int, Field(ge=1, le=5)]
+    outcome: Literal["entered", "completed", "abandoned", "error"]
+    channel: Literal["telegram", "slack", "whatsapp"] | None = None
+
+
+def record_onboarding(body):
+    """Counters only: no account, time per event or chat detail."""
+    with chat_links._store().transaction() as db:
+        db.execute("""INSERT INTO bot_onboarding_counts VALUES(?,?,?,1) ON CONFLICT(step,outcome,channel)
+                      DO UPDATE SET count=min(count+1,2147483647)""", (body.step, body.outcome, body.channel or ""))
+        if body.outcome in ("entered", "completed"):
+            db.execute("UPDATE bot_setup_state SET last_step=? WHERE id=1", (body.step,))
+        if body.step == 5 and body.outcome == "completed":
+            db.execute("UPDATE bot_setup_state SET completed_at=coalesce(completed_at,?) WHERE id=1", (_iso(_now()),))
 
 
 def configure(payload, *, actor, account_id=None):
@@ -254,6 +300,34 @@ def configure(payload, *, actor, account_id=None):
 
 def control(payload):
     cmd = _COMMAND.validate_python(payload)
+    if isinstance(cmd, GroupEvent):
+        return _group_event(cmd)
+    try:
+        return _control(cmd)
+    except Mismatch:
+        # The refused connection rolls back; the mismatch itself stays visible to the administrator.
+        with chat_links._store().transaction() as db:
+            db.execute("UPDATE chat_slack_identity SET mismatch=1 WHERE id=1")
+        raise
+
+
+def _group_event(cmd):
+    with closing(chat_links._store()._connect()) as db:
+        row = db.execute("SELECT install_id FROM bot_install WHERE id=1").fetchone()
+    if (cmd.api_version not in (None, API_VERSION)) or cmd.install_id not in (None, row["install_id"]):
+        raise Stale
+    scope = {"generation": cmd.generation, "installation_binding": cmd.installation_binding}
+    if isinstance(cmd, GroupJoined):
+        result = chat_links.group_joined(cmd.channel, cmd.group_id, title=cmd.title,
+                                         added_by=cmd.added_by_external_id, **scope)
+    else:
+        result = chat_links.group_left(cmd.channel, cmd.group_id, **scope)
+    if result is None:
+        raise Stale
+    return result
+
+
+def _control(cmd):
     if isinstance(cmd, Handshake) and cmd.api_version == API_VERSION:
         from services.chat_approval import recover
 
@@ -314,6 +388,11 @@ def control(payload):
         return {"ok":True}
 
 
+def _owner(principal):
+    # A group guest has no account; its receipts and counts are kept under the group's key.
+    return principal.id if chat_authority.is_guest(principal) else principal.on_behalf_of.id
+
+
 def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False, feed_protection=None, feed_welcome=False, memory=None, memory_welcome=False,call_page=None):
     now = int(_now())
     token = secrets.token_urlsafe(24)
@@ -326,7 +405,7 @@ def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decis
             receipt, account_id, link_id, channel, conversation, expires_at, setup_test,
             installation_binding, generation, audience, account_version, privacy_notice, feed_welcome
         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
-            hashlib.sha256(token.encode()).hexdigest(), principal.on_behalf_of.id, principal.link_id,
+            hashlib.sha256(token.encode()).hexdigest(), _owner(principal), principal.link_id,
             principal.channel, conversation, now + 600, int(setup_test), principal.installation_binding,
             principal.generation, principal.audience, principal.account_version, int(privacy_notice), int(feed_welcome),
         ))
@@ -374,12 +453,20 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         row = db.execute("""SELECT setup_test, privacy_notice, feed_welcome, memory_welcome FROM bot_exchange_receipts
             WHERE receipt=? AND account_id=? AND link_id=? AND channel=? AND conversation=? AND expires_at>?
             AND installation_binding=? AND generation=? AND admitted=? AND audience=? AND account_version=?""", (
-                digest, principal.on_behalf_of.id, principal.link_id, principal.channel, conversation, int(_now()),
+                digest, _owner(principal), principal.link_id, principal.channel, conversation, int(_now()),
                 principal.installation_binding, principal.generation, int(not check_delivery), principal.audience,
                 principal.account_version,
         )).fetchone()
         if row is None:
             return False
+        if chat_authority.is_guest(principal):
+            # A guest reply stages nothing else: no memory, feed, page or decision rows.
+            if check_delivery:
+                db.execute("UPDATE bot_exchange_receipts SET admitted=1 WHERE receipt=?", (digest,))
+                return True
+            db.execute("DELETE FROM bot_exchange_receipts WHERE receipt=?", (digest,))
+            _count_delivery(db, principal, row[0])
+            return True
         from services import chat_memory
         from services.call_feed_actions import check_reply
 
@@ -413,14 +500,47 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         from services.chat_call_flow import edit_delivered_in
         edit_delivered_in(db,principal,conversation,digest,native_ref)
         db.execute("DELETE FROM bot_exchange_receipts WHERE receipt=?", (digest,))
-        db.execute("INSERT INTO bot_exchange_counts VALUES(?,?,1,?) ON CONFLICT(account_id,installation_binding) DO UPDATE SET "
-                   "delivered=delivered+1,tests_delivered=tests_delivered+excluded.tests_delivered",
-                   (principal.on_behalf_of.id, principal.installation_binding, row[0]))
-        day = datetime.fromtimestamp(_now(), timezone.utc).date().isoformat()
-        db.execute("DELETE FROM bot_exchange_daily WHERE day<?", (day,))
-        db.execute("INSERT INTO bot_exchange_daily VALUES(?,?,1) ON CONFLICT(installation_binding,day) DO UPDATE SET "
-                   "delivered=delivered+1", (principal.installation_binding, day))
+        _count_delivery(db, principal, row[0])
         return True
+
+
+def _count_delivery(db, principal, setup_test):
+    db.execute("INSERT INTO bot_exchange_counts VALUES(?,?,1,?) ON CONFLICT(account_id,installation_binding) DO UPDATE SET "
+               "delivered=delivered+1,tests_delivered=tests_delivered+excluded.tests_delivered",
+               (_owner(principal), principal.installation_binding, setup_test))
+    day = datetime.fromtimestamp(_now(), timezone.utc).date().isoformat()
+    db.execute("DELETE FROM bot_exchange_daily WHERE day<?", (day,))
+    db.execute("INSERT INTO bot_exchange_daily VALUES(?,?,1) ON CONFLICT(installation_binding,day) DO UPDATE SET "
+               "delivered=delivered+1", (principal.installation_binding, day))
+
+
+def _installing():
+    """True while an install-and-retry run holds its lock."""
+    directory = validate_admin_state()
+    if directory is None:
+        return False
+    try:
+        fd = os.open(directory / "optional-bot-retry.lock", os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def start_install():
+    """The setup flow's install: the fixed retry, with its outcome kept for the summary."""
+    try:
+        result = retry_install()
+    except PackageUnavailable:
+        chat_links.set_setup_state(install_error="failed")
+        raise
+    chat_links.set_setup_state(install_error="disabled" if result["status"] == "disabled" else None)
+    return result
 
 
 def retry_install():
