@@ -1471,6 +1471,7 @@ def _normalize_pipelines(config_data: Dict[str, Any]) -> None:
 class OperatorAssistantConfig(BaseModel):
     enabled: bool = Field(default=False, strict=True)
     provider: Optional[str] = Field(default=None, max_length=96)
+    model: Optional[str] = Field(default=None, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}$")
 
 
 class AppConfig(BaseModel):

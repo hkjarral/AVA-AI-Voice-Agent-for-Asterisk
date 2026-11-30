@@ -58,9 +58,26 @@ def _local(host):
         return False
 
 
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}")
+
+
+def _override(config):
+    """The operator's model choice for the selected provider, or (None, None)."""
+    settings = getattr(config, "operator_assistant", None)
+    if hasattr(settings, "model_dump"):
+        settings = settings.model_dump()
+    if not isinstance(settings, dict):
+        return None, None
+    provider, model = settings.get("provider"), settings.get("model")
+    if isinstance(provider, str) and isinstance(model, str) and MODEL_ID.fullmatch(model):
+        return provider, model
+    return None, None
+
+
 def _choices(config):
     result = []
     hosted_order = ("openai_llm", "groq_llm", "deepseek_llm")
+    override_provider, override_model = _override(config)
     for key, settings in config.providers.items():
         if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,95}", key):
             continue
@@ -72,7 +89,7 @@ def _choices(config):
         kind = settings.get("type")
         if kind not in ("openai", "ollama", "minimax"):
             continue
-        model = settings.get("chat_model") or settings.get("model")
+        model = override_model if key == override_provider else settings.get("chat_model") or settings.get("model")
         if not isinstance(model, str) or not model.strip():
             continue
         endpoint = settings.get("chat_base_url") or settings.get("base_url") or {
@@ -98,6 +115,20 @@ def _choices(config):
             priority = 0 if local else 2
         result.append((priority, hosted_order.index(key) if key in hosted_order else 3, key, ProviderChoice(key, model, kind, endpoint)))
     return [item[-1] for item in sorted(result)]
+
+
+def rejection_reason(settings):
+    """First reason an enabled "_llm" entry that _choices rejected is not offered to the assistant."""
+    if settings.get("type") == "google":
+        return "google"
+    if settings.get("use_realtime"):
+        return "realtime"
+    if settings.get("tools_enabled") is False:
+        return "no_tools"
+    model = settings.get("chat_model") or settings.get("model")
+    if not isinstance(model, str) or not model.strip():
+        return "no_model"
+    return "unsupported_type"
 
 
 def select_provider(config, *, available=None):

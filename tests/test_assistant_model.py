@@ -518,3 +518,45 @@ async def test_actual_admin_and_linked_chat_passive_schemas_cross_signed_engine_
         assert len(payloads) == 16
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("override", "status", "model"), [
+    (None, 200, "local-model"), ("other-model", 200, "other-model"), ("unlisted-model", 503, None)])
+async def test_operator_model_override_is_honoured_and_still_must_be_listed(override, status, model):
+    from src.config import AppConfig
+    sent = []
+    async def models(_):
+        return web.json_response({'data':[{'id':'local-model'}, {'id':'other-model'}]})
+    async def completion(req):
+        sent.append((await req.json())['model'])
+        return web.json_response({'choices':[{'message':{'content':'ok'}}]})
+    remote = web.Application()
+    remote.router.add_get('/v1/models', models)
+    remote.router.add_post('/v1/chat/completions', completion)
+    fixture = web.AppRunner(remote)
+    await fixture.setup()
+    try:
+        await web.TCPSite(fixture, '127.0.0.1', 0).start()
+        raw = provider('http://127.0.0.1:%d/v1' % fixture.addresses[0][1])
+        app = engine({'native_llm': raw})
+        app.config.operator_assistant = AppConfig.model_fields['operator_assistant'].annotation(
+            enabled=True, provider='native_llm', model=override)
+        defaults = OpenAIProviderConfig(**raw)
+        app.pipeline_orchestrator._build_component.side_effect = lambda key, options: OpenAILLMAdapter(
+            key, app.config, defaults, options)
+        response = await app._assistant_complete_handler(request())
+        assert response.status == status
+        if model:
+            assert json.loads(response.body)['model'] == model and sent == [model]
+        else:
+            assert sent == []
+    finally:
+        await fixture.cleanup()
+
+
+def test_operator_model_override_rejects_unsafe_ids():
+    from pydantic import ValidationError
+    from src.config import AppConfig
+    with pytest.raises(ValidationError):
+        AppConfig.model_fields['operator_assistant'].annotation(model='bad model')
