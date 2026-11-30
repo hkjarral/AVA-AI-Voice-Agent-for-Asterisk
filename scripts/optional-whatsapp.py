@@ -13,6 +13,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ("evolution-api", "whatsapp-db", "whatsapp-cache")
+# The one in-project state directory: Admin (uid 1000) reads the instance key from it.
+STATE = ROOT / "data" / "whatsapp"
+ADMIN_UID = 1000
 
 # The global key stays inside Evolution. The operator passes only the instance key to AVA.
 CREATE_INSTANCE = """
@@ -25,7 +28,14 @@ const origin = 'http://127.0.0.1:8080';
   if (matching.ok) {
     const rows = await matching.json();
     if (Array.isArray(rows) && rows.length === 1 && rows[0].name === spec.instanceName &&
-        rows[0].integration === spec.integration) return;
+        rows[0].integration === spec.integration) {
+      // Existing instances also receive the group membership events.
+      const events = await fetch(origin + '/websocket/set/' + encodeURIComponent(spec.instanceName), {method:'POST',
+        headers:{apikey:spec.token,'content-type':'application/json'},
+        body:JSON.stringify({websocket:spec.websocket}),signal:AbortSignal.timeout(10000)});
+      if (!events.ok) process.exitCode = 1;
+      return;
+    }
   }
   const response = await fetch(origin + '/instance/create', {method:'POST',
     headers:{apikey:process.env.AUTHENTICATION_API_KEY,'content-type':'application/json'},
@@ -35,10 +45,21 @@ const origin = 'http://127.0.0.1:8080';
 """
 
 
-def require_private(path, directory=False):
+def owners(directory):
+    return {os.getuid(), ADMIN_UID} if directory == STATE else {os.getuid()}
+
+
+def give_to_admin(directory, *paths):
+    # Only root can hand files to the Admin user; a uid-1000 operator already owns them.
+    if directory == STATE and os.getuid() == 0:
+        for path in paths:
+            os.chown(path, ADMIN_UID, ADMIN_UID, follow_symlinks=False)
+
+
+def require_private(path, directory=False, allowed=None):
     item = path.lstat()
     check = stat.S_ISDIR if directory else stat.S_ISREG
-    if not check(item.st_mode) or item.st_uid != os.getuid() or item.st_mode & 0o077:
+    if not check(item.st_mode) or item.st_uid not in (allowed or {os.getuid()}) or item.st_mode & 0o077:
         raise ValueError(
             "Use an operator-owned directory and private credential files."
         )
@@ -52,11 +73,12 @@ def write_private(path, text):
 
 
 def init(directory):
+    allowed = owners(directory)
     if directory.exists():
-        require_private(directory, True)
+        require_private(directory, True, allowed)
         if any(directory.iterdir()):
             for name in ("evolution.env", "postgres.env"):
-                require_private(directory / name)
+                require_private(directory / name, allowed=allowed)
             return
     # Publish both generated credentials together; an incomplete initialization never becomes active.
     with tempfile.TemporaryDirectory(
@@ -70,13 +92,14 @@ def init(directory):
             stage / "evolution.env",
             f"AUTHENTICATION_API_KEY={secrets.token_hex(32)}\nDATABASE_CONNECTION_URI={uri}\n",
         )
+        give_to_admin(directory, stage / "postgres.env", stage / "evolution.env", stage)
         try:
             stage.rename(directory)
         except OSError:
             # Another init may have published the complete directory.
-            require_private(directory, True)
+            require_private(directory, True, allowed)
             for name in ("evolution.env", "postgres.env"):
-                require_private(directory / name)
+                require_private(directory / name, allowed=allowed)
 
 
 def run():
@@ -85,7 +108,7 @@ def run():
         "--state-dir",
         required=True,
         type=Path,
-        help="Dedicated private directory outside the project",
+        help="Dedicated private directory outside the project, or the project's data/whatsapp",
     )
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("init", "start", "stop"):
@@ -94,17 +117,18 @@ def run():
     args = parser.parse_args()
     os.umask(0o077)
     directory = args.state_dir.expanduser().absolute()
-    if directory.resolve() != directory or directory.is_relative_to(ROOT):
+    if directory.resolve() != directory or (directory.is_relative_to(ROOT) and directory != STATE):
         raise ValueError(
             "Choose a private state directory outside the project without symbolic links."
         )
+    allowed = owners(directory)
     if args.action == "init":
         init(directory)
         print("Private Evolution configuration is ready.")
         return
-    require_private(directory, True)
+    require_private(directory, True, allowed)
     for name in ("evolution.env", "postgres.env"):
-        require_private(directory / name)
+        require_private(directory / name, allowed=allowed)
     compose = [
         "docker",
         "compose",
@@ -130,9 +154,10 @@ def run():
         path = directory / (args.instance + ".key")
         try:
             write_private(path, secrets.token_hex(32) + "\n")
+            give_to_admin(directory, path)
         except FileExistsError:
             pass
-        require_private(path)
+        require_private(path, allowed=allowed)
         token = path.read_text().strip()
         if not re.fullmatch("[a-f0-9]{64}", token):
             raise ValueError("The existing instance key is invalid.")
@@ -141,9 +166,16 @@ def run():
             "token": token,
             "integration": "WHATSAPP-BAILEYS",
             "qrcode": False,
+            "groupsIgnore": False,
             "websocket": {
                 "enabled": True,
-                "events": ["CONNECTION_UPDATE", "QRCODE_UPDATED", "MESSAGES_UPSERT"],
+                "events": [
+                    "CONNECTION_UPDATE",
+                    "QRCODE_UPDATED",
+                    "MESSAGES_UPSERT",
+                    "GROUPS_UPSERT",
+                    "GROUP_PARTICIPANTS_UPDATE",
+                ],
             },
         }
         result = subprocess.run(

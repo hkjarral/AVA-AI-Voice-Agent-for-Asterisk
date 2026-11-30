@@ -178,9 +178,10 @@ async def test_baileys_dm_filters_echo_group_stale_duplicate_and_other_install(f
         await f.emit(item)
     await until(lambda: len(f.received) == 1)
     assert f.received == [Message(JID, JID, None, "hello", occurred_at=f.clock)]
-    assert not channel.capabilities.groups and not channel.capabilities.buttons
+    # Linked-device groups are supported; a group frame without a participant is not input.
+    assert channel.capabilities.groups and not channel.capabilities.buttons
     await channel.send_text(JID, "reply")
-    assert f.messages[-1] == {"number": JID, "text": "reply"}
+    assert f.messages[-1] == {"number": JID, "text": "reply", "delay": 1000}
     await f.ws.disconnect(f.sid, namespace="/fixture")
     await until(lambda: f.calls.count("subscribe") == 2)
     assert f.calls.count("/instance/connect/fixture") == 2
@@ -525,6 +526,7 @@ async def test_unavailable_numbered_choice_gets_actionable_native_reply(fixture,
     assert f.messages[-1] == {
         "number": JID,
         "text": "That card has expired. Ask again to get a new one.",
+        "delay": 1000,
     }
     assert len(f.received) == 1
 

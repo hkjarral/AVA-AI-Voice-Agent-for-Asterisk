@@ -31,6 +31,7 @@ PREFIX = b"CANARY-"
 # unconfigured/offline installation. Every other fixed GET must return 200.
 OFFLINE_STATUS = {
     "/api/calendly/appointment-types": 422,
+    "/api/chat/bot/channels/whatsapp/groups": 503,
     "/api/config/export": 405,
     "/api/local-ai/backends": 503,
     "/api/system/export/status": 503,
