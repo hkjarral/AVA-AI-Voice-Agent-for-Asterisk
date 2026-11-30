@@ -95,6 +95,13 @@ class Transport:
     async def conversations_info(self, *, channel):
         return Response(channel={"id": channel, "name": "ops-team"})
 
+    async def users_conversations(self, *, types, limit, cursor=None):
+        assert types == "public_channel,private_channel"
+        if cursor is None:
+            return Response(channels=[{"id": ROOM}, {"id": "D00000001"}],
+                            response_metadata={"next_cursor": "page2"})
+        return Response(channels=[{"id": "G00000002"}], response_metadata={"next_cursor": ""})
+
     async def connect(self):
         self.closed = False
         self.frames.put_nowait({"type": "hello", "connection_info": {"app_id": self.app}})
@@ -700,5 +707,25 @@ async def test_channel_message_and_its_mention_dispatch_once():
             Message("U00000001", ROOM, ROOM, "fixture", thread_ts="2000.800000"),
             Message("U00000001", ROOM, ROOM, "no mention", thread_ts="2000.800000"),
         ]
+    finally:
+        await h.stop()
+
+
+async def test_each_connection_reports_the_channels_the_bot_is_in():
+    h = Harness()
+    syncs = []
+
+    async def record(groups):
+        syncs.append(groups)
+
+    h.channel.on_membership_sync = record
+    await h.start()
+    try:
+        await h.bind()
+        h.api.frames.put_nowait(ConnectionError("synthetic drop"))
+        await until(lambda: h.channel.health().state == "reconnecting")
+        h.retries.put_nowait(None)
+        await until(lambda: len(syncs) == 2)
+        assert syncs == [[ROOM, "G00000002"]] * 2
     finally:
         await h.stop()

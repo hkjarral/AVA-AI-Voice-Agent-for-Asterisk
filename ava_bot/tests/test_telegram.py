@@ -204,19 +204,23 @@ async def test_own_membership_changes_are_reported_with_the_adder_and_acknowledg
     chan.on_group = record
     await chan.start(handle)
     try:
+        # Telegram sends one add twice: as my_chat_member and as a service message.
         added = {"update_id": 23, "message": {"message_id": 5, "date": 100,
-                 "chat": {"id": -199, "type": "group", "title": "Front desk"},
-                 "from": {"id": 78, "is_bot": False},
+                 "chat": {"id": -100123, "type": "supergroup", "title": "Ops team"},
                  "new_chat_members": [{"id": 12345, "is_bot": True}]}}
-        for update in (membership(20, "left", "member"), membership(21, "member", "administrator"),
-                       membership(22, "administrator", "kicked"), added,
-                       membership(24, "left", "member", user=999), message(25, 100)):
+        unknown = membership(26, "left", "member")
+        unknown["my_chat_member"].pop("from")
+        unknown["my_chat_member"]["chat"]["id"] = -100456
+        for update in (membership(20, "left", "member"), added,
+                       membership(21, "member", "administrator"),
+                       membership(22, "administrator", "kicked"),
+                       membership(24, "left", "member", user=999), unknown, message(27, 100)):
             api.incoming.put_nowait(update)
         await until(lambda: events)
         assert changes == [(True, "-100123", "Ops team", "77"), (False, "-100123", "Ops team", None),
-                           (True, "-199", "Front desk", "78")]
+                           (True, "-100456", "Ops team", None)]
         assert events == [Message("77", "77", None, "hello")]
-        assert ("getUpdates", {"offset": 25, "limit": 1, "timeout": 0,
+        assert ("getUpdates", {"offset": 28, "limit": 1, "timeout": 0,
                                "allowed_updates": ["message", "callback_query", "my_chat_member"]}) in api.requests
     finally:
         await chan.stop()

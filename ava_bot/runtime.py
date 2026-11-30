@@ -14,6 +14,7 @@ from .channels import action_result, feed
 from .channels.telegram import TelegramChannel
 from .channels.slack import SlackChannel, SlackInstallation
 from .channels.evolution import BAILEYS, EvolutionChannel
+from .core_client import CoreRejected, StaleConfiguration
 from .scheduler import DeliveryScheduler
 from .license import InvalidLicense, license_status, verify_key
 
@@ -174,6 +175,8 @@ class ChannelSession:
         channel = self.channel
         if self.name in {"telegram", "slack"}:
             channel.on_group = lambda *change: self.group_changed(channel, *change)
+        if self.name == "slack":
+            channel.on_membership_sync = lambda groups: self.membership_sync(channel, groups)
         await channel.start(lambda event: self._handle(channel, event))
 
     async def telegram_connected(self, username, bot_id):
@@ -237,32 +240,55 @@ class ChannelSession:
         self.ensure_worker()
 
     async def group_changed(self, channel, joined, group_id, title, added_by):
+        fields = {"op": "group_joined" if joined else "group_left", "group_id": group_id}
+        if joined:
+            fields.update(title=title, added_by_external_id=added_by)
+        await self.queue_membership(channel, group_id, fields)
+
+    async def membership_sync(self, channel, groups):
+        await self.queue_membership(channel, None, {"op": "membership_sync", "groups": list(groups)})
+
+    async def queue_membership(self, channel, key, fields):
         authority = self.authority
         if channel is not self.channel or authority is None:
             return
-        body = {
-            **self.binding,
-            "installation_binding": authority["installation_binding"],
-            "op": "group_joined" if joined else "group_left",
-            "group_id": group_id,
-        }
-        if joined:
-            body.update(title=title, added_by_external_id=added_by)
-        try:
-            result = await self.runtime.core.post(CONTROL, body)
-            reply = result.get("reply")
-            # Core words the one greeting or "ask an admin" line; leaving has none.
-            if (
-                joined
-                and isinstance(reply, str)
-                and 0 < len(reply) <= 4096
-                and self.current(authority)
-            ):
-                await channel.send_text(group_id, reply)
-        except Exception:
-            # Best effort: Core may predate these ops, and one lost report must not
-            # hold the channel's native queue. Rejoining the group reports it again.
-            pass
+        # The native event is already acknowledged. Keep the latest op per group until
+        # Core answers, across Core outages and session restarts of this process.
+        queue = self.runtime.membership.setdefault(self.name, OrderedDict())
+        queue.pop(key, None)
+        queue[key] = (authority["installation_binding"], fields)
+        while len(queue) > 200:
+            queue.popitem(last=False)
+        if not self.runtime.membership_lock.locked():
+            await self.flush_membership()
+
+    async def flush_membership(self):
+        async with self.runtime.membership_lock:
+            queue = self.runtime.membership.get(self.name, {})
+            while queue and self.authority is not None and self.current(self.authority):
+                key, item = next(iter(queue.items()))
+                scope, fields = item
+                result = None
+                # Ops observed under another installation describe another bot.
+                if scope == self.authority["installation_binding"]:
+                    try:
+                        result = await self.runtime.core.post(
+                            CONTROL, {**self.binding, "installation_binding": scope, **fields}
+                        )
+                    except (CoreRejected, StaleConfiguration):
+                        pass
+                    except Exception:
+                        return
+                if queue.get(key) is item:
+                    del queue[key]
+                joined = fields["op"] == "group_joined" and isinstance(result, dict)
+                reply = result.get("reply") if joined else None
+                # Core words the one greeting or "ask an admin" line; leaving has none.
+                if isinstance(reply, str) and 0 < len(reply) <= 4096 and self.channel is not None:
+                    try:
+                        await self.channel.send_text(fields["group_id"], reply)
+                    except Exception:
+                        pass
 
     def current(self, authority):
         return (
@@ -615,6 +641,8 @@ class Runtime:
             make_evolution,
         )
         self.sessions = {}
+        self.membership = {}
+        self.membership_lock = asyncio.Lock()
         self.scheduler = scheduler or DeliveryScheduler(core)
         self.running = False
         self.clock, self.monotonic = clock, monotonic
@@ -711,6 +739,7 @@ class Runtime:
                 session = self.sessions[name] = ChannelSession(self, name, install, generation)
                 await session.start(config)
             await session.health()
+            await session.flush_membership()
             session.ensure_worker()
         except Exception:
             if self.sessions.get(name) is session:
