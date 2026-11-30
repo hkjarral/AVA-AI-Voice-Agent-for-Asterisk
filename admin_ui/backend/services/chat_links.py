@@ -204,20 +204,27 @@ def _link_readiness(db, owner):
     return states
 
 
+_FEED = ("level", "quiet_start", "quiet_end", "digest_at")
+
+
 def list_links(owner=None, *, include_readiness=False):
     profile = _profile()
     with closing(_store()._connect()) as db:
         db.execute("BEGIN")
-        sql = "SELECT id,account_id,channel,external_id,linked_at,last_used_at,detected_language,language_override FROM chat_links "
-        sql += "WHERE installation_binding IN (SELECT binding FROM active_chat_installations)"
+        sql = """SELECT l.id,l.account_id,l.channel,l.external_id,l.linked_at,l.last_used_at,l.detected_language,
+            l.language_override,f.level,f.quiet_start,f.quiet_end,f.digest_at
+            FROM chat_links l LEFT JOIN chat_call_feed f ON f.link_id=l.id """
+        sql += "WHERE l.installation_binding IN (SELECT binding FROM active_chat_installations)"
         params = ()
         if owner is not None:
-            sql += " AND account_id=?"
+            sql += " AND l.account_id=?"
             params = (owner,)
         from services.chat_subscriptions import report_capabilities
         capabilities = report_capabilities(db)
-        links = [{**dict(row), "report":capabilities[row["channel"]], "effective_language": _effective(profile, row)}
-                 for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
+        links = [{**{k: row[k] for k in row.keys() if k not in _FEED}, "report":capabilities[row["channel"]],
+                  "effective_language": _effective(profile, row),
+                  "feed": {k: row[k] for k in _FEED} if row["level"] is not None else None}
+                 for row in db.execute(sql + " ORDER BY l.channel,l.linked_at,l.id", params)]
         if include_readiness:
             return {"links": links, "readiness": _link_readiness(db, owner)}
         return links

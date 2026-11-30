@@ -128,3 +128,13 @@ async def test_redeem_stores_the_language_and_invalid_codes_are_refused(site, mo
                 {"channel": "fax", "language": "es"}):
         assert client.put("/api/chat/me/language", json=bad).status_code == 422
     assert client.put("/api/chat/me/language", json={"channel": "slack", "language": "es"}).status_code == 404
+
+
+def test_my_links_show_the_feed_settings_or_null(site):
+    client, store, admin, _ = site
+    [row] = client.get("/api/chat/me/links").json()
+    assert row["feed"] == {"level": "every_call", "quiet_start": None, "quiet_end": None, "digest_at": "18:00"}
+    viewer = store.create("observer", "fixture-password", "viewer", ())
+    assert chat_links.redeem("telegram", "observer", chat_links.issue(viewer.id, "telegram")["code"], **source())
+    [other] = chat_links.list_links(viewer.id)
+    assert other["feed"] is None and "level" not in other
