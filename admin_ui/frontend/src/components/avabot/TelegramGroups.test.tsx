@@ -15,6 +15,8 @@ it('defaults new Telegram groups to counts and requires a separate explicit remo
     vi.mocked(axios.delete).mockImplementation(async()=>{rows=[];return {data:null};});
     render(<TelegramGroups epoch={2}/>);
     await screen.findByText('No Telegram groups allowed.');
+    expect(screen.queryByLabelText('Telegram group ID')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Add it by ID'}));
     fireEvent.change(screen.getByLabelText('Telegram group ID'),{target:{value:'-100123'}});
     fireEvent.click(screen.getByRole('button',{name:'Save group'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'telegram',group_id:'-100123',audience:'counts',expected_epoch:2}));
@@ -29,6 +31,7 @@ it('reviews Slack group changes against the selected installation',async()=>{
     vi.mocked(axios.put).mockResolvedValue({data:null});
     render(<TelegramGroups channel="slack" epoch={7}/>);
     await screen.findByText('No Slack groups allowed.');
+    fireEvent.click(screen.getByRole('button',{name:'Add it by ID'}));
     fireEvent.change(screen.getByLabelText('Slack group ID'),{target:{value:'C123'}});
     fireEvent.click(screen.getByRole('button',{name:'Save group'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'slack',group_id:'C123',audience:'counts',expected_epoch:7}));
@@ -37,6 +40,7 @@ it('locally converts a copied private supergroup message link and shows the revi
     vi.mocked(axios.get).mockResolvedValue({data:[]});
     vi.mocked(axios.put).mockResolvedValue({data:null});
     render(<TelegramGroups epoch={2}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Add it by ID'}));
     const input=screen.getByLabelText('Telegram group ID');
     fireEvent.change(input,{target:{value:'https://t.me/c/123456789/41'}});
     expect(input).toHaveValue('-1000123456789');
