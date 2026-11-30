@@ -170,7 +170,7 @@ it('keeps every control from the old Overview, Alerts, Operations and Calling ta
     fireEvent.click(screen.getByRole('button', {name: 'Configure Thresholds'}));
     expect(screen.getByLabelText('Trunk outage hold (seconds)')).toBeVisible();
     for (const name of ['Refresh alerts', 'Refresh trunks', 'Use default name (trunk-main)']) expect(screen.getByRole('button', {name})).toBeVisible();
-    expect(screen.getByRole('textbox', {name: 'Name this line — Main trunk'})).toBeVisible();
+    expect(screen.getByRole('textbox', {name: 'Name this trunk — Main trunk'})).toBeVisible();
     // Overview: cards, Make it yours, licence form and links.
     fireEvent.click(screen.getByRole('tab', {name: 'Overview'}));
     expect(await screen.findByRole('switch', {name: 'Pause group replies'})).toBeVisible();

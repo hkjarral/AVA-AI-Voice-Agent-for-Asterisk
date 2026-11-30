@@ -16,10 +16,10 @@ it('saves a name against the exact registration and resets it to the default',as
     vi.mocked(axios.put).mockResolvedValueOnce({data:{...snapshot,version:3,lines:[{...row,name:'Front desk',custom_name:true}]}})
         .mockResolvedValueOnce({data:{...snapshot,version:4}});
     show();
-    const input=await screen.findByRole('textbox',{name:'Name this line — Customer line'});
+    const input=await screen.findByRole('textbox',{name:'Name this trunk — Customer line'});
     fireEvent.change(input,{target:{value:'Front desk'}});
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
-    expect(await screen.findByRole('textbox',{name:'Name this line — Front desk'})).toBeVisible();
+    expect(await screen.findByRole('textbox',{name:'Name this trunk — Front desk'})).toBeVisible();
     expect(axios.put).toHaveBeenCalledWith('/api/chat/phone-lines/'+id+'/name',{expected:2,name:'Front desk'});
     fireEvent.click(screen.getByRole('button',{name:/Use default name/}));
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));

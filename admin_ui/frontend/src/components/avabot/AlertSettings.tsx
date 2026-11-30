@@ -1,5 +1,5 @@
 import axios from 'axios';
-import {useRef,useState,type ReactNode} from 'react';
+import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button,TextInput,Toggle} from '../ui';
 import HelpTooltip from '../ui/HelpTooltip';
@@ -36,7 +36,9 @@ const thresholdHelp: Record<Threshold, [string,string]> = {
 };
 type Snapshot={daily_status?:{state:string;reason:string;message:string};daily_time?:string|null;daily_timezone?:string;version:number;registration_reads:boolean;enabled:Record<string,boolean>;selected_extensions:string[];thresholds:Record<Threshold,number>;
     kinds:{id:string;label:string;available:boolean;guidance:string}[];eligible_extensions:{id:string;label:string}[];extensions_available:boolean};
-function valid(value:Snapshot){return (!value.enabled.daily_all_is_well||/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.daily_time??''))&&(!value.selected_extensions.length||value.extensions_available&&value.selected_extensions.every(id=>value.eligible_extensions.some(row=>row.id===id)))&&limits.every(([key,,min,max])=>Number.isFinite(value.thresholds[key])&&value.thresholds[key]>=min&&value.thresholds[key]<=max&&(key==='volume_ratio'||Number.isInteger(value.thresholds[key])));}
+const extensionsValid=(value:Snapshot)=>!value.selected_extensions.length||value.extensions_available&&value.selected_extensions.every(id=>value.eligible_extensions.some(row=>row.id===id));
+const thresholdsValid=(value:Snapshot)=>limits.every(([key,,min,max])=>Number.isFinite(value.thresholds[key])&&value.thresholds[key]>=min&&value.thresholds[key]<=max&&(key==='volume_ratio'||Number.isInteger(value.thresholds[key])));
+function valid(value:Snapshot){return (!value.enabled.daily_all_is_well||/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.daily_time??''))&&extensionsValid(value)&&thresholdsValid(value);}
 
 /** API labels that predate the Trunks wording; ids stay unchanged. */
 const ALERT_LABELS: Record<string,string> = {phone_line_down:'Trunk down'};
@@ -75,6 +77,9 @@ export default function AlertSettings({cards,trunks}:{
         invalidate:['changes','home'],
     });
     const value=form.value;
+    // When a saved or edited choice is invalid, open the section holding it so the cause is visible.
+    const badSection=!value ? null : !extensionsValid(value) ? 'extension_offline' : !thresholdsValid(value) ? 'thresholds' : null;
+    useEffect(()=>{if(badSection)setOpen(badSection);},[badSection]);
     const configure=(id:string,title:string)=><button type="button" className={configureClass} aria-expanded={open===id} aria-controls={'alert-settings-'+id}
         aria-label={(open===id?'Hide ':'Configure ')+title}
         onClick={()=>setOpen(open===id?null:id)}>{open===id?'Hide':'Configure'}</button>;

@@ -95,3 +95,16 @@ it('shows the truthful withheld startup reason and a plain phone-line check cont
     fireEvent.click(screen.getByRole('button',{name:'About outgoing trunk checks'}));
     expect(screen.getByRole('tooltip')).toHaveTextContent(/does not test incoming calls/i);
 });
+
+it('opens the section holding an invalid choice so the warning has a visible cause',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,selected_extensions:['PJSIP/200']}});
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/clear unavailable extension choices/);
+    expect(screen.getByRole('checkbox',{name:'Remove unavailable extension PJSIP/200'})).toBeVisible();
+    expect(screen.getByRole('button',{name:'Hide Extension offline'})).toHaveAttribute('aria-expanded','true');
+    cleanup();
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,thresholds:{...snapshot.thresholds,wait_hold:0}}});
+    show();
+    expect(await screen.findByLabelText('Queue or transfer wait (seconds)')).toHaveValue(0);
+    expect(screen.getByRole('button',{name:'Hide Thresholds'})).toHaveAttribute('aria-expanded','true');
+});

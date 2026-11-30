@@ -241,7 +241,7 @@ it('groups optional exact-module checks with aggregate inventory and refuses ext
     expect(screen.getByRole('button',{name:'Read Module inventory'})).toBeDisabled();
     fireEvent.change(operand,{target:{value:'app_queue.so'}});
     fireEvent.click(screen.getByRole('button',{name:'Read Module inventory'}));
-    await screen.findByText('The exact requested module is not running. Its use count is 2. This is not a phone-line health check.');
+    await screen.findByText('The exact requested module is not running. Its use count is 2. This is not a trunk health check.');
     expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'module show like app_queue.so'});
     expect(screen.queryByText(/Synthetic queue description/)).not.toBeInTheDocument();
 });

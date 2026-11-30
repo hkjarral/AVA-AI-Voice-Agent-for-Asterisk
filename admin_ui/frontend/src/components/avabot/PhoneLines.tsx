@@ -18,7 +18,7 @@ function draft(value:Inventory):Draft {
     if (!value || !Number.isSafeInteger(value.version) || !['known','unknown'].includes(value.coverage) ||
         !Array.isArray(value.lines) || value.lines.some(line=>!line || !/^[a-f0-9]{24}$/.test(line.id) ||
             typeof line.name!=='string' || typeof line.default_name!=='string')) {
-        throw new Error('AVA could not verify the line list. Refresh trunks to try again.');
+        throw new Error('AVA could not verify the trunk list. Refresh trunks to try again.');
     }
     return {inventory:value,edit:null};
 }
@@ -85,7 +85,7 @@ export default function PhoneLines({canName, toggle}:{canName:boolean;
                         <td className={cell+' font-mono text-xs'}>{line.default_name}</td>
                         <td className={cell}>{canName ? <div className="flex flex-wrap items-center gap-2">
                             <HelpTooltip ariaLabel={'Help for naming '+line.name} content="Operator-facing name for this outgoing trunk. Naming a trunk does not change its phone-system configuration."/>
-                            <TextInput id={'line-'+line.id} aria-label={'Name this line — '+line.name} className="w-40"
+                            <TextInput id={'line-'+line.id} aria-label={'Name this trunk — '+line.name} className="w-40"
                                 value={editing ? edit!.name ?? line.default_name : line.name} disabled={disabled}
                                 onChange={event=>change(line,event.target.value)}/>
                             {line.custom_name && <Button size="sm" variant="secondary" disabled={disabled}

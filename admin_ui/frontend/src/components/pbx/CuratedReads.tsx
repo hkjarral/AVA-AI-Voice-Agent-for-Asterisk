@@ -73,8 +73,8 @@ function detail(key: Key, value: Observation) {
     }
     if (key === 'modules') {
         if (data.state) {
-            if (data.state === 'not_loaded') return 'The exact requested module was not listed. This does not establish phone-line health.';
-            return `The exact requested module is ${data.state === 'running' ? 'running' : 'not running'}. Its use count is ${data.use_count}. This is not a phone-line health check.`;
+            if (data.state === 'not_loaded') return 'The exact requested module was not listed. This does not establish trunk health.';
+            return `The exact requested module is ${data.state === 'running' ? 'running' : 'not running'}. Its use count is ${data.use_count}. This is not a trunk health check.`;
         }
         return `Asterisk listed ${data.observed_modules} modules: ${data.running_modules} running and ${data.not_running_modules} not running. Names and descriptions are not shared.`;
     }
@@ -89,7 +89,7 @@ function detail(key: Key, value: Observation) {
     if (key === 'queues')
         return `Asterisk listed ${data.observed_queues} queues with ${data.queued_callers} queued callers and ${data.observed_members} ${data.observed_members === 1 ? 'member' : 'members'}. These counts cover the displayed queues.`;
     if (key === 'endpoints' && data.schema_version === 3)
-        return `Asterisk listed ${data.observed_endpoints} endpoints: ${data.unavailable_endpoints} marked Unavailable, ${data.not_in_use_endpoints} marked Not in use, and ${data.in_use_endpoints} marked In use across ${data.active_channels} active endpoint channels. These are endpoint-channel counts, not a count of distinct calls. Contact reachability and phone-line health are separate.`;
+        return `Asterisk listed ${data.observed_endpoints} endpoints: ${data.unavailable_endpoints} marked Unavailable, ${data.not_in_use_endpoints} marked Not in use, and ${data.in_use_endpoints} marked In use across ${data.active_channels} active endpoint channels. These are endpoint-channel counts, not a count of distinct calls. Contact reachability and trunk health are separate.`;
     if (key === 'endpoints' && data.schema_version === 2)
         return `Asterisk listed ${data.observed_endpoints} endpoints: ${data.unavailable_endpoints} marked Unavailable and ${data.not_in_use_endpoints} marked Not in use; ${data.available_contacts} Avail, ${data.nonqualified_contacts} NonQual and ${data.unavailable_contacts ?? 0} Unavail contact rows. NonQual reachability is unknown.`;
     if (key === 'contacts' && data.schema_version === 2)
