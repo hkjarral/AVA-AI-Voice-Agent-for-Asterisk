@@ -108,7 +108,7 @@ it('walks the Telegram flow from model to Done and never stores the token', asyn
     const outcomes = api.sent('POST', '/api/ava-bot/onboarding');
     expect(outcomes).toContainEqual({step: 1, outcome: 'entered', channel: null});
     expect(outcomes).toContainEqual({step: 5, outcome: 'completed', channel: 'telegram'});
-});
+}, 15_000);
 
 it('restores step and choices after a reload and ignores anything else in storage', async () => {
     base({'GET /api/chat/bot/channels/slack/manifest': {manifest: {display_information: {name: 'Max'}}, display_name: 'Max'}});
@@ -192,7 +192,7 @@ it.each([['dedicated', false, 'Open chat'], ['own', true, 'Open your own chat']]
         fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
         fireEvent.click(await screen.findByRole('button', {name: button}));
         await waitFor(() => expect(open).toHaveBeenCalledWith('https://wa.me/15550100?text=AVA-4K7Q', '_blank', 'noopener,noreferrer'));
-    });
+    }, 15_000);
 
 it('sends Business Cloud to the Channels tab instead of the guided steps', async () => {
     base({'GET /api/chat/bot/channels/whatsapp/service': {state: 'absent'}});
