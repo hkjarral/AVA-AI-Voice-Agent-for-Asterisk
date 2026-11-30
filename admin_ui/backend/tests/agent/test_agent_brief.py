@@ -19,7 +19,8 @@ def sources(monkeypatch):
     monkeypatch.setattr(dispatcher, "call_tool", call_tool)
     monkeypatch.setattr(agent_brief, "_version", lambda: "8.0.0")
     monkeypatch.setattr(agent_brief, "_calls", lambda actor: {"available": True, "first": None, "last": None, "last_30_days": {}})
-    monkeypatch.setattr(agent_brief, "_entitlement", lambda: {"state": "trial", "days_left": 3, "expiring": True})
+    from services import entitlement
+    monkeypatch.setattr(entitlement, "entitlement", lambda now=None: {"state": "trial", "days_left": 3, "expiring": True})
     import assistant.settings as settings
     monkeypatch.setattr(settings, "settings", lambda include_model=False: {"enabled": True, "provider": "openai_llm", "model": "m"})
     from services import bot_control

@@ -13,6 +13,8 @@ from chat.installations import source
 def ready(monkeypatch):
     monkeypatch.setenv("AVA_AGENT_PEER_IP", "172.31.248.3")
     monkeypatch.setattr(agent_routing, "agent_config", lambda: {"enabled": True, "budget": {}})
+    from services import assistant_models
+    monkeypatch.setattr(assistant_models, "agent_enabled", lambda: True)
     agent_routing._engine.update(version=2, at=time.time())
     with agent_store.store().transaction() as db:
         db.execute("UPDATE agent_install SET health='bootstrapped',api_version=1,last_seen_at=? WHERE id=1", (time.time(),))
@@ -22,6 +24,10 @@ def ready(monkeypatch):
 
 def test_gate_needs_enabled_recent_and_compatible_versions(chat_site, ready, monkeypatch):
     assert agent_routing.available()
+    from services import assistant_models
+    monkeypatch.setattr(assistant_models, "agent_enabled", lambda: False)
+    assert not agent_routing.available(), "the Tools switch is off"
+    monkeypatch.setattr(assistant_models, "agent_enabled", lambda: True)
     agent_routing._engine.update(version=1, at=time.time())
     assert not agent_routing.available(), "an engine without the phase 1 allowlist keeps Core answering"
     agent_routing._engine.update(version=2, at=time.time())

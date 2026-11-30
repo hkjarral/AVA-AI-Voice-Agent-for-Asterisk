@@ -49,20 +49,10 @@ def _calls(actor):
             "last_30_days": {str(outcome or "unknown"): count for outcome, count in rows}}
 
 
-def _entitlement():
-    from services import bot_control
-    status = bot_control.public()
-    state = bot_control._LICENSE.get(status.get("license_state"), "awaiting")
-    days = status.get("days_remaining")
-    return {"state": state, "days_left": days, "expiring": bool(state in {"trial", "grace"} and days is not None and days <= 7)}
-
-
 def entitlement():
-    """Core computes the licence; the agent only displays it. Never affects voice."""
-    try:
-        return _entitlement()
-    except Exception:
-        return {"state": "unknown", "days_left": None, "expiring": False}
+    """Core computes the licence (services.entitlement); the agent only displays it. Never affects voice."""
+    from services.entitlement import entitlement as current
+    return current()
 
 
 async def _read(actor, name, args=None):

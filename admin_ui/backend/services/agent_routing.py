@@ -86,7 +86,9 @@ def available(principal=None):
     """The version triple and recency gate; never raises."""
     from services import agent_client
     try:
-        if not agent_client.configured() or not agent_config()["enabled"]:
+        from services.assistant_models import agent_enabled
+        # The Tools switch (operator_assistant.agent.enabled) is the operator's control.
+        if not agent_client.configured() or not agent_enabled():
             return False
         version = engine_version()
         if version is None or version < ENGINE_TOOLS_VERSION:
@@ -387,7 +389,8 @@ async def maintenance():
 
     def enabled():
         from services import agent_client
-        return agent_client.configured() and agent_config()["enabled"]
+        from services.assistant_models import agent_enabled
+        return agent_client.configured() and agent_enabled()
 
     async def run():
         retained = 0.0
