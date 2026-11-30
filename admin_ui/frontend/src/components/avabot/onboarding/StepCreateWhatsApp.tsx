@@ -8,6 +8,7 @@ import { PairingImage } from '../NativeChannelSettings';
 import { serviceProblem, useWhatsAppService } from '../whatsappService';
 import type { WhatsAppMode } from './useOnboardingState';
 import { Choice, Foot, Line, StepTitle } from './parts';
+import { useAdvanceWhenReady } from './hooks';
 
 const LINKED = 'WHATSAPP-BAILEYS';
 const whatsappReady = (status: BotStatus | null) => {
@@ -28,6 +29,7 @@ export default function StepCreateWhatsApp({status, refresh, wamode, onMode, bot
     const saving = useRef(false);
     const {service, failed, missing, control} = useWhatsAppService();
     const ready = whatsappReady(status);
+    useAdvanceWhenReady(status ? ready : null, onNext);
     const paired = !!whatsapp?.enabled && whatsapp.mode === LINKED && !!whatsapp.risk_acknowledged && (whatsapp.self_mode ?? false) === own;
     const digits = number.replace(/\D/g, '');
     const problem = serviceProblem(service);

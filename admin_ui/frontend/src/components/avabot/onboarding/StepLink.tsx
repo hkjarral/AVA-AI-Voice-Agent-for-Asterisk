@@ -74,9 +74,16 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
     async function link() {
         setBusy(true); setError(''); setExpired(false); setShowCode(false);
         try {
-            if (profile && (profile.profile.bot_name !== botName.trim() || profile.profile.business_name !== bizName.trim())) {
-                const next = {...profile.profile, bot_name: botName.trim() === 'AVA' && !profile.profile.bot_name ? '' : botName.trim(), business_name: bizName.trim()};
-                try { const {data} = await axios.put<Profile>('/api/chat/business-profile', {expected: profile.version, profile: next}); setProfile(data?.profile ? data : {...profile, profile: next}); }
+            // The names typed here must be saved even if the profile had not loaded yet.
+            let current = profile;
+            if (!current) {
+                try { const {data} = await axios.get<Profile>('/api/chat/business-profile'); current = data?.profile && typeof data.version === 'string' ? data : null; }
+                catch { current = null; }
+            }
+            if (current && (current.profile.bot_name !== botName.trim() || current.profile.business_name !== bizName.trim())) {
+                const saved = current;
+                const next = {...saved.profile, bot_name: botName.trim() === 'AVA' && !saved.profile.bot_name ? '' : botName.trim(), business_name: bizName.trim()};
+                try { const {data} = await axios.put<Profile>('/api/chat/business-profile', {expected: saved.version, profile: next}); setProfile(data?.profile ? data : {...saved, profile: next}); }
                 catch { setError('AVA could not save the names.'); return; }
             }
             try { baseline.current = new Set((await listLinks()).map(row => row.id)); } catch { baseline.current = new Set(); }

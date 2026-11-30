@@ -6,7 +6,7 @@ import ExternalSetupGuide from '../ExternalSetupGuide';
 import type { BotStatus } from '../BotSetup';
 import { copyTextToClipboard } from '../../../utils/clipboard';
 import { httpStatus, slackManifest } from '../../../api/avaBotOnboarding';
-import { useStillConnecting } from './hooks';
+import { useAdvanceWhenReady, useStillConnecting } from './hooks';
 import { externalLink, Foot, Line, StepTitle } from './parts';
 
 const slackReady = (status: BotStatus | null) => {
@@ -28,6 +28,7 @@ export default function StepCreateSlack({status, refresh, onBack, onNext, onRetr
     const [saveError, setSaveError] = useState('');
     const [since, setSince] = useState<number | null>(null);
     const ready = slackReady(status);
+    useAdvanceWhenReady(status ? ready : null, onNext);
     const late = useStillConnecting(ready ? null : since);
 
     const loadManifest = useCallback(async () => {

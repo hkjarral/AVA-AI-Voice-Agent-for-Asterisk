@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Button } from '../../ui';
 import { useAuth } from '../../../auth/AuthContext';
 import { useBotStatus } from '../BotSetup';
 import { detail, getSummary, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
@@ -19,6 +20,8 @@ type Props = {
     initialStep?: OnboardingState['step'];
     onFinish?: () => void;
     onOpenChannels?: () => void;
+    /** Offer "Close setup": ends the flow without finishing it. */
+    onClose?: () => void;
 };
 
 function WithSession(props: Props) {
@@ -30,7 +33,7 @@ export default function OnboardingStepper(props: Props) {
     return props.named === undefined ? <WithSession {...props}/> : <Stepper {...props} named={props.named}/>;
 }
 
-function Stepper({named, initialStep, onFinish, onOpenChannels}: Props & {named: boolean}) {
+function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props & {named: boolean}) {
     const navigate = useNavigate();
     const {state, update, clear} = useOnboardingState(initialStep);
     const {status, error, saved, refresh} = useBotStatus(3000);
@@ -78,6 +81,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels}: Props & {named:
     const next = () => go((step + 1) as OnboardingState['step']);
 
     return <section ref={top} aria-label="Set up AVA Bot" className="rounded-xl border bg-card p-5 md:p-6">
+        {onClose && <div className="-mt-1 mb-2 flex justify-end"><Button size="sm" variant="ghost" onClick={() => { reportStep(step, 'abandoned', step >= 2 ? channel : null); clear(); onClose(); }}>Close setup</Button></div>}
         <ol aria-label="Setup steps" className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             {CHIPS.map((label, index) => {
                 const number = index + 1;

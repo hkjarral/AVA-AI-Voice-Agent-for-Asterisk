@@ -5,7 +5,7 @@ import { SecretInput } from '../../ui/SecretInput';
 import ExternalSetupGuide from '../ExternalSetupGuide';
 import type { BotStatus } from '../BotSetup';
 import { checkTelegram, httpStatus, type TelegramCheck } from '../../../api/avaBotOnboarding';
-import { useStillConnecting } from './hooks';
+import { useAdvanceWhenReady, useStillConnecting } from './hooks';
 import { externalLink, Foot, Line, StepTitle } from './parts';
 
 const telegramReady = (status: BotStatus | null) =>
@@ -22,6 +22,7 @@ export default function StepCreateTelegram({status, saved, onBack, onNext, onRet
     const [saveError, setSaveError] = useState('');
     const [since, setSince] = useState<number | null>(null);
     const ready = telegramReady(status);
+    useAdvanceWhenReady(status ? ready : null, onNext);
     const late = useStillConnecting(ready ? null : since);
 
     async function check(value = token) {

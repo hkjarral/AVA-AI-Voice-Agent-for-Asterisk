@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import AvaBotPage from './AvaBotPage';
@@ -9,17 +9,22 @@ import { freshStatus, nativeStatus, routes } from '../components/avabot/onboardi
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: async () => true})}));
 vi.mock('../components/avabot/onboarding/OnboardingStepper', () => ({
-    default: ({initialStep, onFinish, onOpenChannels}: {initialStep?: number; onFinish: () => void; onOpenChannels: () => void}) => <div>
-        <p>Guided setup from step {initialStep ?? 'saved'}</p>
-        <button onClick={onFinish}>Finish setup</button><button onClick={onOpenChannels}>Open the Channels tab</button>
-    </div>,
+    default: ({initialStep, onFinish, onOpenChannels, onClose}: {initialStep?: number; onFinish: () => void; onOpenChannels: () => void; onClose?: () => void}) => {
+        // The real stepper stores its progress as soon as it is shown.
+        sessionStorage.setItem('ava.onboarding', JSON.stringify({step: initialStep ?? 3, channel: 'telegram'}));
+        return <div>
+            <p>Guided setup from step {initialStep ?? 'saved'}</p>
+            <button onClick={onFinish}>Finish setup</button><button onClick={onOpenChannels}>Open the Channels tab</button>
+            {onClose && <button onClick={onClose}>Close setup</button>}
+        </div>;
+    },
 }));
 vi.mock('../components/avabot/MakeItYours', () => ({
     default: ({onSetup}: {onSetup: (step: number) => void}) => <button onClick={() => onSetup(2)}>Add another chat app</button>,
 }));
 vi.mock('../components/avabot/BotPeople', () => ({default: () => <p>Linked operator accounts</p>}));
 vi.mock('../components/chat/AssistantActivity', () => ({default: () => <p>Signed chat activity</p>}));
-afterEach(() => { cleanup(); vi.resetAllMocks(); window.history.replaceState(null, '', '/'); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/'); });
 
 const summary = (status: string) => ({connection: {channel: status === 'online' ? 'telegram' : null, status, last_report_at: null},
     today: {requests: 0, replies_delivered: 0}, lifetime: {requests: 0, replies_delivered: 0},
@@ -74,4 +79,45 @@ it('shows the install failure and its detail on the Connection card', async () =
     const card = (await screen.findByText('Image download failed: network unreachable')).closest('[role="alert"]')!;
     expect(card).toHaveTextContent('The chat service could not be installed.');
     expect(screen.getByLabelText('AVA Bot overview')).toContainElement(card as HTMLElement);
+});
+
+it('keeps the guided setup on screen when the bot comes online mid-flow, until it finishes', async () => {
+    vi.useFakeTimers({shouldAdvanceTime: true});
+    let status = freshStatus();
+    routes({'GET /api/chat/bot': () => status, 'GET /api/ava-bot/summary': summary('not_installed'), 'GET /api/chat/approval-settings': {enabled: false, version: 1}});
+    render(<MemoryRouter initialEntries={['/ava-bot']}><AvaBotPage named/></MemoryRouter>);
+    expect(await screen.findByText('Guided setup from step saved')).toBeVisible();
+    expect(screen.queryByRole('button', {name: 'Close setup'})).toBeNull();
+    status = freshStatus({installation_epoch: 1, enabled: true, channel_state: 'ready'});
+    await act(() => vi.advanceTimersByTimeAsync(15_100));
+    expect(screen.getByText('Guided setup from step saved')).toBeVisible();
+    expect(screen.queryByLabelText('AVA Bot overview')).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'Finish setup'}));
+    expect(await screen.findByLabelText('AVA Bot overview')).toBeVisible();
+    expect(sessionStorage.getItem('ava.onboarding')).toBeNull();
+});
+
+it('resumes a stored flow on a connected bot and lets the operator close it', async () => {
+    sessionStorage.setItem('ava.onboarding', JSON.stringify({step: 4, channel: 'telegram'}));
+    page(freshStatus({installation_epoch: 1, enabled: true, channel_state: 'ready'}), 'online');
+    expect(await screen.findByText('Guided setup from step saved')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Close setup'}));
+    expect(await screen.findByLabelText('AVA Bot overview')).toBeVisible();
+    expect(sessionStorage.getItem('ava.onboarding')).toBeNull();
+});
+
+it('shows one Telegram section on Channels as the bot generation and installation change', async () => {
+    vi.useFakeTimers({shouldAdvanceTime: true});
+    let status = freshStatus({generation: 1, installation_epoch: null, enabled: true, channel_state: 'connecting', telegram_token_set: true});
+    routes({'GET /api/chat/bot': () => status, 'GET /api/chat/groups': [], 'GET /api/chat/approval-settings': {enabled: false, version: 1}});
+    render(<MemoryRouter initialEntries={['/ava-bot#channels']}><AvaBotPage named/></MemoryRouter>);
+    await screen.findByRole('region', {name: 'Telegram connection'});
+    for (const [generation, installation_epoch, channel_state] of [[1, 1, 'ready'], [2, 1, 'ready'], [2, 2, 'ready'], [3, 2, 'connecting'], [3, 3, 'ready']] as const) {
+        status = {...status, generation, installation_epoch, channel_state};
+        await act(() => vi.advanceTimersByTimeAsync(15_100));
+        expect(screen.getAllByRole('region', {name: 'Telegram connection'})).toHaveLength(1);
+    }
+    const section = screen.getByRole('region', {name: 'Telegram connection'});
+    expect(within(section).getByRole('status')).toHaveTextContent('Telegram is ready');
+    expect(within(section).queryByText(/Wait for Telegram to show ready/)).toBeNull();
 });
