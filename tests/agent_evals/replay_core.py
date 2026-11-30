@@ -6,6 +6,7 @@ Every call is recorded for the graders. Unmatched tool calls get a tool error, n
 """
 
 import copy
+from datetime import datetime, timezone
 import json
 import sqlite3
 import time
@@ -113,11 +114,13 @@ class ReplayCore:
         for item in self.cards.values():
             if item["turn_id"] == env["turn_id"]:
                 card = {"kind": "action", "ref_id": item["ref_id"], "state": item["state"]}
+        block.setdefault("now", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        block.setdefault("time_zone", "UTC")
         block["turn"] = {"turn_id": env["turn_id"], "investigation": env["investigation"],
                          "conversation_epoch": env["conversation_epoch"],
                          "budgets_remaining": {"rounds": 40, "tool_calls": 120, "prompt_tokens": 400000, "model_wall_s": 1800},
                          "verify_only": self.verify_only, "pending_card": card, "resume_cursor": None}
-        self._record("context", started)
+        self._record("context", started, now=block["now"])
         return block
 
     async def complete(self, envelope, messages, tools):

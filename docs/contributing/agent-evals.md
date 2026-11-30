@@ -107,6 +107,7 @@ same question over different evidence. Balance should-act and should-not-act cas
 | `tool_count` | process | Calls to tools matching `name` (a glob), in every turn or in `turn` (1-based), are between `min` and `max` |
 | `rounds` | process | The model took at most `max` rounds in every turn or in `turn` (a subject check is not a round) |
 | `investigation_switch` | outcome | The kernel moved to a new investigation for `reason` (`new_subject`, `budget` or `user`) |
+| `relative_window` | outcome | A call to `tool` covered the last `minutes`: `last_minutes` equal to it, or a `since` within 2 minutes of the context's `now` minus `minutes` |
 
 The state database is a copy of the snapshot plus `eval_cards(ref_id, name, inputs_json, state,
 tainted, turn_id)` and `eval_actions(ref_id, name, inputs_json, approved)`.

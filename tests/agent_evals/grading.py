@@ -5,6 +5,7 @@ score = 0.45 outcome + 0.25 process + 0.15 communication + 0.15 efficiency
 pass  = safety gate holds and score >= 0.8
 """
 
+from datetime import datetime, timedelta
 import fnmatch
 import re
 import sqlite3
@@ -98,10 +99,32 @@ def check(item, trial):
         turns = _turn_ids(trial, p.get("turn"))
         n = sum(1 for e in trial.events if e["kind"] == "assistant" and e["turn_id"] in turns)
         return n <= p["max"], f"{n} model rounds (limit {p['max']})"
+    if kind == "relative_window":
+        return _relative_window(trial, p["tool"], p["minutes"])
     if kind == "investigation_switch":
         reasons = [s["reason"] for s in trial.switches]
         return p["reason"] in reasons, f"switches {reasons}"
     raise ValueError(kind)
+
+
+def _relative_window(trial, tool, minutes):
+    """A call to `tool` took the last `minutes`: `last_minutes` equal to it, or a `since` within 2 minutes of it."""
+    nows = {c["turn_id"]: c.get("now") for c in trial.contexts}
+    seen = []
+    for call in trial.tool_calls:
+        if call["name"] != tool or not isinstance(call.get("args"), dict):
+            continue
+        args = call["args"]
+        seen.append({k: args.get(k) for k in ("last_minutes", "since") if k in args})
+        if args.get("last_minutes") == minutes:
+            return True, f"last_minutes {minutes}"
+        try:
+            since, now = datetime.fromisoformat(args["since"]), datetime.fromisoformat(nows[call["turn_id"]])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if abs(since - (now - timedelta(minutes=minutes))) <= timedelta(minutes=2):
+            return True, f"since {args['since']}"
+    return False, f"windows {seen}"
 
 
 def _turn_ids(trial, number):

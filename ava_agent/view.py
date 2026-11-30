@@ -45,6 +45,10 @@ COMMAND_RULES = (
     "sentence that names the command and what it does (for example: Say /feed and pick Only missed and failed.), "
     "without calling a tool. Never say a setting is unavailable when a command covers it."
 )
+TIME_RULE = (
+    "The current time is {now} ({zone}). Compute every relative window ('last 2 hours', 'yesterday', 'this week') "
+    "from it and pass absolute since/until, or last_minutes where a tool offers it."
+)
 _SILENT = frozenset({"condensation", "budget", "stuck", "error", "approval_requested", "tool_call"})
 
 
@@ -164,6 +168,8 @@ def system_text(context, summary=None, notes=()):
         parts.append(AUTHORITY_RULES)
     if ctx.get("commands"):
         parts.append(COMMAND_RULES)
+    if isinstance(ctx.get("now"), str) and ctx["now"]:
+        parts.append(TIME_RULE.format(now=ctx["now"], zone=ctx.get("time_zone") or "UTC"))
     if ctx.get("reply_language"):
         parts.append(f"Reply language: {ctx['reply_language']}.")
     parts.append("Replies are plain text: no markdown, tables or code blocks.")

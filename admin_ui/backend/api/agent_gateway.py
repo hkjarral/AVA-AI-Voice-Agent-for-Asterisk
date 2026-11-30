@@ -5,6 +5,7 @@ envelope ``{turn_id, investigation, conversation_epoch, seq}``; Core re-resolves
 sender from its own admitted-turn record and answers ``409 stale_turn`` on any mismatch.
 """
 import asyncio
+from datetime import datetime
 import json
 import sqlite3
 import time
@@ -232,6 +233,7 @@ async def context(request: Request):
     awaiting = investigation and investigation[0]["state"] in {"awaiting_approval", "awaiting_dispatch"}
     await asyncio.to_thread(agent_turns.set_state, turn.turn_id, "running", from_states=("admitted",))
     carryover = await asyncio.to_thread(agent_turns.carryover, turn)
+    zone, zone_name, _ = await asyncio.to_thread(business_profile.report_zone)
     return {
         **({"carryover": carryover} if carryover else {}),
         "rules": SAFETY + "\n\n" + RULES,
@@ -240,6 +242,9 @@ async def context(request: Request):
         "business_profile": {"untrusted_business_profile": await asyncio.to_thread(
             lambda: business_profile.for_assistant().provided())},
         "deployment_brief": await agent_brief.build(actor),
+        # Optional (L4): relative windows ("last 2 hours") are computed from this.
+        "now": datetime.now(zone).isoformat(timespec="seconds"),
+        "time_zone": zone_name,
         "authority": authority,
         # Optional (L4): the chat's fixed commands, so a request one of them fulfils is answered by naming it.
         "commands": await asyncio.to_thread(chat_intro.commands, actor),

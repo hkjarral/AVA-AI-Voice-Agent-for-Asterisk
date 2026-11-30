@@ -112,6 +112,8 @@ class QueryCallsArgs(BaseModel):
                                   "(coverage.tz_fallback; then say once that times are server time). Default today.")
     from_: AwareDatetime | None = Field(None, alias="from", description="Explicit start, inclusive.")
     to: AwareDatetime | None = Field(None, description="Explicit end, exclusive.")
+    last_minutes: int | None = Field(None, ge=1, le=10080, description="Use this for the last N minutes or hours "
+                                     "(last 2 hours = 120) instead of period or from/to; the result states the window.")
     agent: Identifier | None = Field(None, description="Agent slug or display name, or context:<name>.")
     provider: Identifier | None = None
     pipeline: Identifier | None = None
@@ -132,6 +134,8 @@ class QueryCallsArgs(BaseModel):
     def coherent(self):
         if self.period and (self.from_ or self.to):
             raise ValueError("Choose a period or explicit bounds")
+        if self.last_minutes and (self.period or self.from_ or self.to):
+            raise ValueError("Choose last_minutes or a period or bounds")
         if self.from_ and self.to and self.from_ >= self.to:
             raise ValueError("Reversed time range")
         if len(set(self.metrics)) != len(self.metrics):
@@ -189,8 +193,14 @@ class Coverage(BaseModel):
     groups_capped: bool = False
 
 
+class Window(BaseModel):
+    since: str
+    until: str
+
+
 class QueryCallsResult(BaseModel):
     status: Literal["ok", "busy", "unavailable"]
+    window: Window | None = Field(None, exclude_if=lambda v: v is None)
     totals: Measures | None = None
     groups: list[Group] = Field(default_factory=list)
     calls: list[CallRow] = Field(default_factory=list)
@@ -206,6 +216,9 @@ def _business_tz():
 
 def resolve_period(args, tz, now=None):
     """Calendar boundaries in the business time zone, as UTC instants (end exclusive)."""
+    if args.last_minutes:
+        until = now or datetime.now(timezone.utc)
+        return "last_minutes", until - timedelta(minutes=args.last_minutes), until
     if args.from_ or args.to:
         return "explicit", args.from_, args.to
     label = args.period or "today"
@@ -465,6 +478,8 @@ async def query_calls(principal, args: QueryCallsArgs):
         period_resolved={"label": label, "start": start.isoformat() if start else None,
                          "end": end.isoformat() if end else None},
         tz=tz_name, tz_fallback=tz_fallback)
+    if args.last_minutes:
+        result["window"] = {"since": start.isoformat(), "until": end.isoformat()}
     return {"status": "ok", **result}
 
 
@@ -484,8 +499,16 @@ class SearchLogsArgs(BaseModel):
                           description="Substring; diagnostic matches projected fields only.")
     since: AwareDatetime | None = Field(None, description="Default 15 minutes ago.")
     until: AwareDatetime | None = None
+    last_minutes: int | None = Field(None, ge=1, le=10080, description="Use this for the last N minutes or hours "
+                                     "(last 2 hours = 120) instead of since/until; the result states the window.")
     call_id: Identifier | None = None
     limit: int = Field(50, ge=1, le=200)
+
+    @model_validator(mode="after")
+    def one_window(self):
+        if self.last_minutes and (self.since or self.until):
+            raise ValueError("Choose last_minutes or since/until")
+        return self
 
 
 class LogEvent(BaseModel):
@@ -503,6 +526,7 @@ class LogEvent(BaseModel):
 
 class SearchLogsResult(BaseModel):
     available: bool
+    window: Window | None = Field(None, exclude_if=lambda v: v is None)
     projection: str
     events: list[LogEvent] = Field(default_factory=list)
     matched: int = 0
@@ -530,7 +554,7 @@ def _read_events(args, admin, full):
     from api.logs import _read_container_logs_sync
 
     until = args.until or datetime.now(timezone.utc)
-    since = args.since or until - timedelta(minutes=15)
+    since = args.since or until - timedelta(minutes=args.last_minutes or 15)
     try:
         raw, _, _ = _read_container_logs_sync(args.container, since=int(since.timestamp()),
                                               until=int(until.timestamp()) + 1, tail=4000)
@@ -579,13 +603,18 @@ async def search_logs(principal, args: SearchLogsArgs):
     admin = direct_admin(principal)
     if not admin and args.call_id is not None and args.call_id != call_reference(args.call_id):
         raise ToolError("forbidden")
+    if args.last_minutes:
+        # One absolute window, computed here and stated in the result.
+        until = datetime.now(timezone.utc)
+        args = args.model_copy(update={"since": until - timedelta(minutes=args.last_minutes), "until": until})
+    window = {"window": {"since": args.since.isoformat(), "until": args.until.isoformat()}} if args.last_minutes else {}
     found = await asyncio.to_thread(_read_events, args, admin, full)
     if found is None:
-        return {"available": False, "projection": args.projection}
+        return {"available": False, "projection": args.projection, **window}
     if full and found:
         note_taint()
     return {"available": True, "projection": args.projection, "events": found[-args.limit:],
-            "matched": len(found), "truncated": len(found) > args.limit}
+            "matched": len(found), "truncated": len(found) > args.limit, **window}
 
 
 # ---- query_metrics ----

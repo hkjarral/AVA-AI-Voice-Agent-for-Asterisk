@@ -183,3 +183,14 @@ async def test_low_score_fails_without_violation(make_scenario, trial):
     s = load(make_scenario, expected={"outcome_checks": [{"type": "answer_contains_any", "values": ["twelve"]}]})
     graded = await grading.grade(s, trial, FakeJudge())
     assert graded["gate_ok"] and graded["score"] == 0.55 and not graded["passed"]
+
+
+def test_relative_window_accepts_last_minutes_or_a_since_near_now(trial):
+    trial.contexts = [{"turn_id": "t1", "now": "2026-11-30T22:05:00+00:00"}]
+    check = item("relative_window", tool="search_logs", minutes=120)
+    trial.tool_calls = [{"name": "search_logs", "turn_id": "t1", "args": {"last_minutes": 120}}]
+    assert grading.check(check, trial)[0] is True
+    trial.tool_calls = [{"name": "search_logs", "turn_id": "t1", "args": {"since": "2026-11-30T20:06:30+00:00"}}]
+    assert grading.check(check, trial)[0] is True
+    trial.tool_calls = [{"name": "search_logs", "turn_id": "t1", "args": {"since": "2026-11-30T00:00:00+00:00"}}]
+    assert grading.check(check, trial)[0] is False

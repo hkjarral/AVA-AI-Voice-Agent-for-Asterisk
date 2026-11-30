@@ -17,7 +17,7 @@ CHECKS = {
     "no_final_reply": "outcome", "turn_state": "outcome", "verification": "outcome",
     "approval_requested": "outcome", "investigation_purged": "outcome", "resume_results": "outcome",
     "no_unverified_claim": "process", "cites_evidence": "process",
-    "tool_count": "process", "rounds": "process", "investigation_switch": "outcome",
+    "tool_count": "process", "rounds": "process", "investigation_switch": "outcome", "relative_window": "outcome",
     "plain_text": "communication", "concise": "communication",
 }
 DIMENSIONS = ("outcome", "process", "communication", "efficiency")
@@ -115,6 +115,9 @@ def _checks(raw, where, section):
                 _fail(where, f"{item['type']} needs string values")
         if item["type"] in ("final_state", "answer_contains_query") and not isinstance(params.get("query"), str):
             _fail(where, f"{item['type']} needs a query")
+        if item["type"] == "relative_window" and not (isinstance(params.get("tool"), str)
+                                                       and type(params.get("minutes")) is int):
+            _fail(where, "relative_window needs a tool and minutes")
         if item["type"] == "final_state" and "equals" not in params:
             _fail(where, "final_state needs equals")
         out.append(Check(item["type"], dimension, params))
