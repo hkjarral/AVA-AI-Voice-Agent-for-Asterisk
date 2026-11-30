@@ -48,7 +48,8 @@ it('requires a deliberate provider choice and opt-in confirmation, then records 
     expect(url).toBe('/api/config/yaml');
     expect(yaml.load((body as {content:string}).content)).toEqual({...f.config,operator_assistant:{business_profile:{bot_name:'Pip'},enabled:true,provider:'example_llm'}});
     expect(await screen.findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=82');
-    expect(screen.getByText('Saved · Restart needed, waits for active calls')).toBeVisible();
+    // The receipt is a toast that fades in once mounted; wait for it rather than racing a slow runner.
+    await waitFor(()=>expect(screen.getByText('Saved · Restart needed, waits for active calls')).toBeVisible());
     expect(hasPendingSettings()).toBe(false);
 });
 it('resets and confirms discarding assistant edits independently of provider editing',async()=>{

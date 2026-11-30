@@ -99,13 +99,13 @@ it('adds a key inline, selects its card and lists its models', async () => {
     await choose(/\+ Add a key/);
     fireEvent.change(screen.getByLabelText('Vendor'), {target: {value: 'deepseek'}});
     expect(screen.getByRole('option', {name: 'Gemini'})).toBeEnabled();
-    fireEvent.change(screen.getByLabelText('API key'), {target: {value: 'sk-synthetic-test-key'}});
+    fireEvent.change(screen.getByLabelText('API key'), {target: {value: 'sk-placeholder-test-key'}});
     fireEvent.click(screen.getByRole('button', {name: 'Check key'}));
     expect(await screen.findByRole('button', {name: /Your DeepSeek key/})).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText('AVA is restarting its engine · no calls in progress.')).toBeVisible();
-    expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'deepseek', api_key: 'sk-synthetic-test-key', base_url: null, label: null}]);
+    expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'deepseek', api_key: 'sk-placeholder-test-key', base_url: null, label: null}]);
     await waitFor(() => expect(api.calls.some(call => call.url === '/api/assistant/models')).toBe(true));
-    expect(screen.queryByDisplayValue('sk-synthetic-test-key')).toBeNull();
+    expect(screen.queryByDisplayValue('sk-placeholder-test-key')).toBeNull();
 });
 
 it('reports a rejected key without saving it and offers another try', async () => {
@@ -208,10 +208,10 @@ it('offers Gemini when adding a key', async () => {
     expect(await screen.findByRole('button', {name: /\+ Add a key.*Gemini/})).toBeVisible();
     await choose(/\+ Add a key/);
     fireEvent.change(screen.getByLabelText('Vendor'), {target: {value: 'gemini'}});
-    fireEvent.change(screen.getByLabelText('API key'), {target: {value: 'synthetic-gemini-key'}});
+    fireEvent.change(screen.getByLabelText('API key'), {target: {value: 'placeholder-gemini-key'}});
     fireEvent.click(screen.getByRole('button', {name: 'Check key'}));
     expect(await screen.findByRole('button', {name: /Your Gemini key/})).toHaveAttribute('aria-pressed', 'true');
-    expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'gemini', api_key: 'synthetic-gemini-key', base_url: null, label: null}]);
+    expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'gemini', api_key: 'placeholder-gemini-key', base_url: null, label: null}]);
 });
 
 it('reuses a saved Google key for the assistant without the key passing through the browser', async () => {
