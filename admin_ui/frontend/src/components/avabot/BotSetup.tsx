@@ -15,9 +15,12 @@ export type BotStatus = {
     channel_state: string; last_error: string | null; first_connected_at: number | null;
     exchange_count: number; my_exchange_count: number; my_test_exchange_count: number; activity_today: number; last_seen_at: number | null;
     license_state: string | null; days_remaining: number | null; warn: boolean;
+    /** Group replies paused for all groups (guided-setup build); absent on older builds. */
+    groups_paused?: boolean;
 };
 
-export function useBotStatus() {
+/** Polls `/api/chat/bot`; the guided setup polls faster (3 s) than the pages (15 s). */
+export function useBotStatus(intervalMs = 15000) {
     const [status, setStatus] = useState<BotStatus | null>(null);
     const [error, setError] = useState('');
     const sequence = useRef(0);
@@ -32,9 +35,9 @@ export function useBotStatus() {
     }, []);
     useEffect(() => {
         void refresh();
-        const timer = window.setInterval(() => void refresh(), 15000);
+        const timer = window.setInterval(() => void refresh(), intervalMs);
         return () => { sequence.current++; window.clearInterval(timer); };
-    }, [refresh]);
+    }, [refresh, intervalMs]);
     const saved = (data: BotStatus) => { sequence.current++; setStatus(data); setError(''); };
     return {status, error, refresh, saved};
 }

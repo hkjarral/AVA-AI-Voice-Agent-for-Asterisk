@@ -11,6 +11,8 @@ export type NativeStatus = {
     team_id?:string; app_id?:string; bot_user_id?:string; url?:string; instance?:string;
     template_name?:string|null; template_language?:string|null; template_layout?:string|null;
     sending_number?:string; mode?:string; app_token_set?:boolean; bot_token_set?:boolean; api_key_set?:boolean;
+    /** Guided-setup fields; absent on older builds. */
+    self_mode?:boolean; last_error?:string|null; derived?:{team_id?:string;app_id?:string}|null; identity?:'pending'|'derived'|'pinned'|'mismatch';
 };
 const fields = {
     slack:[['team_id','Workspace ID'],['app_id','App ID'],['bot_user_id','Bot user ID']],
@@ -21,7 +23,7 @@ const linked = 'WHATSAPP-BAILEYS';
 const cloud = 'WHATSAPP-BUSINESS';
 const localOrigin = 'http://evolution-api:8080';
 
-function PairingImage() {
+export function PairingImage() {
     const [visible,setVisible]=useState(false);
     const [png,setPng]=useState('');
     const [failed,setFailed]=useState(false);
@@ -62,6 +64,7 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
     const [local,setLocal]=useState(status.url===localOrigin);
     const [mode,setMode]=useState(status.mode || linked);
     const [ack,setAck]=useState(!!status.risk_acknowledged);
+    const [selfMode,setSelfMode]=useState(!!status.self_mode);
     const [draft,setDraft]=useState<Record<string,string>>({});
     const [templateName,setTemplateName]=useState(status.template_name ?? '');
     const [language,setLanguage]=useState(status.template_language ?? '');
@@ -85,6 +88,7 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
             const data:Record<string,unknown>={expected:status.generation,enabled,...draft};
             if(!isSlack) {
                 data.mode=mode;data.risk_acknowledged=ack;
+                if(typeof status.self_mode==='boolean' || selfMode) data.self_mode=mode===linked && selfMode;
                 if(mode===cloud || status.template_name) {
                     const chosen=mode===cloud && hasTemplate;
                     data.template_name=chosen?templateName.trim():null;
@@ -135,6 +139,8 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
             value={draft[key] || (!scopeChanged && status[`${key}_set`] ? {set:true} : '')} onChange={v=>update(key,v)}/>)}
         {!isSlack && mode===linked && <Field help="Confirm that you accept the risk for this dedicated WhatsApp number before enabling linked-device pairing." label="Acknowledge linked-device pairing risk"><Toggle role="checkbox"
             aria-label="Acknowledge linked-device pairing risk" checked={ack} onChange={e=>setAck(e.target.checked)}/></Field>}
+        {!isSlack && mode===linked && <Field help="AVA answers only in your chat with yourself and in groups you pick, and signs every reply with its name." label="Use your own number"><Toggle role="checkbox"
+            aria-label="Use your own number" checked={selfMode} onChange={e=>setSelfMode(e.target.checked)}/></Field>}
         <Field label={'Enable '+name} help={`Allow this installation to use the saved ${name} connection.`}><Toggle role="checkbox" aria-label={'Enable '+name} checked={enabled}
             onChange={e=>setEnabled(e.target.checked)}/></Field>
         {error && <p role="alert">{error}</p>}
