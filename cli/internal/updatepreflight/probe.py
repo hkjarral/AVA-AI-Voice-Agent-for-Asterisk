@@ -27,13 +27,22 @@ class LocalExternalEvidenceUnavailable(Refusal):
     """Local daemon identity passed, but its private evidence needs a helper."""
 
 
+M = 1024**2
+# Memory limits the optional containers declare in Compose (ava_bot declares none).
+OPTIONAL_LIMITS = {"ava_bot": 0, "ava_agent": 512 * M}
+RUNTIME_HEADROOM = 768 * M
+
+
 def requirements(services):
-    costs = {"ai_engine": 6, "admin_ui": 4, "local_ai_server": 16}
+    costs = {"ai_engine": 6, "admin_ui": 4, "local_ai_server": 16, "ava_bot": 2, "ava_agent": 2}
     if set(services) - costs.keys():
         raise ValueError("Unknown update image set")
+    optional = set(services) & OPTIONAL_LIMITS.keys()
     return {
         "disk": (2 + sum(costs[x] for x in set(services))) * G,
         "local_ai": "local_ai_server" in services,
+        # Optional installs only: free RAM that must remain after the selected limits.
+        "runtime": sum(OPTIONAL_LIMITS[x] for x in optional) if optional else None,
     }
 
 
@@ -77,6 +86,16 @@ def assess(required, measured):
                 f"this update needs {(need + G - 1) // G} GiB there. Expand that verified store filesystem "
                 "and repeat preflight. DockerRootDir free space does not establish containerd capacity; "
                 "no build or update started."
+            )
+    if required.get("runtime") is not None:
+        left = measured["mem_available"] - required["runtime"]
+        if left < RUNTIME_HEADROOM:
+            raise Refusal(
+                f"This server has {measured['mem_available'] // M} MiB of memory available. The optional AVA services "
+                f"need {required['runtime'] // M} MiB for their limits and must leave {RUNTIME_HEADROOM // M} MiB free, "
+                f"so {(required['runtime'] + RUNTIME_HEADROOM) // M} MiB in all. "
+                "1. Stop unused programs on the server or add RAM. "
+                "2. Retry the optional installation from the AVA Bot page. AVA keeps answering without them."
             )
     if required["local_ai"]:
         available = measured["mem_available"] + measured["swap_free"]

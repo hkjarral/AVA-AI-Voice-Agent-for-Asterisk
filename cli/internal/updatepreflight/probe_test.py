@@ -15,8 +15,38 @@ def test_selected_set_and_updater_budget():
     assert m.requirements(["ai_engine"])["disk"] == 8 * G
     assert m.requirements(["ai_engine", "admin_ui"])["disk"] == 12 * G
     assert m.requirements(["local_ai_server"])["disk"] == 18 * G
+    assert m.requirements(["ava_agent"])["disk"] == 4 * G
+    assert m.requirements(["ava_bot", "ava_agent"])["disk"] == 6 * G
     with pytest.raises(ValueError):
         m.requirements(["supplied"])
+
+
+M = 1024**2
+
+
+def _optional(mem_available, services):
+    r = m.requirements(services)
+    m.assess(r, {"docker_free": r["disk"], "project_free": 2 * G, "mem_total": 2 * G,
+                 "mem_available": mem_available, "swap_free": 0})
+
+
+def test_optional_installs_keep_runtime_headroom_after_their_limits():
+    assert m.requirements(["ava_agent"])["runtime"] == 512 * M
+    assert m.requirements(["ava_bot", "ava_agent"])["runtime"] == 512 * M
+    _optional(512 * M + 768 * M, ["ava_agent"])
+    with pytest.raises(m.Refusal, match="768 MiB") as refusal:
+        _optional(512 * M + 768 * M - 1, ["ava_agent"])
+    assert "Local AI" not in str(refusal.value)
+    _optional(768 * M, ["ava_bot"])
+    with pytest.raises(m.Refusal, match="768 MiB"):
+        _optional(768 * M - 1, ["ava_bot"])
+
+
+def test_runtime_headroom_is_only_for_optional_installs():
+    # Engine and Admin updates keep their existing rules; Local AI keeps its own memory check.
+    assert m.requirements(["ai_engine", "admin_ui"])["runtime"] is None
+    _optional(M, ["ai_engine", "admin_ui"])
+    assert m.requirements(["local_ai_server"])["runtime"] is None
 
 
 def test_local_ai_measured_capacity_and_final_boundary():
