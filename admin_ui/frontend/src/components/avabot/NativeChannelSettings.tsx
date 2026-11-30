@@ -59,6 +59,8 @@ export function PairingImage() {
 
 export default function NativeChannelSettings({channel,status,refresh}:{channel:NativeChannel;status:NativeStatus;refresh:()=>void|Promise<void>}) {
     const isSlack=channel==='slack';
+    // Setup guides open only while nothing is configured for this channel yet.
+    const unset=!status.enabled && status.installation_epoch==null && !status.app_token_set && !status.bot_token_set && !status.api_key_set && !status.sending_number;
     const name=isSlack?'Slack':'WhatsApp';
     const [enabled,setEnabled]=useState(status.enabled);
     const [local,setLocal]=useState(status.url===localOrigin);
@@ -104,7 +106,7 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
     return <section aria-label={name+' connection'} className="space-y-3 rounded-lg border bg-card p-4">
         <h2 className="text-lg font-semibold">{name}</h2>
         {isSlack ? <div className="space-y-1 text-sm text-muted-foreground">
-            <ExternalSetupGuide title="Connect a Slack workspace"/>
+            <ExternalSetupGuide title="Connect a Slack workspace" expanded={unset}/>
             {status.installation_epoch != null && <p>{status.proactive?'Proactive Slack delivery is available.':'This token permits replies. Proactive Slack delivery is unavailable.'}</p>}
         </div> : <>
             <Field help="Choose the existing Evolution server or the managed local Compose profile." label="Evolution hosting"><Select value={local?'local':'existing'} onChange={e=>{
@@ -114,10 +116,10 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
             }}>
                 <option value="existing">Existing Evolution server</option><option value="local">Local Compose profile</option>
             </Select></Field>
-            {local && <ExternalSetupGuide title="Prepare a local Evolution instance" expanded/>}
+            {local && <ExternalSetupGuide title="Prepare a local Evolution instance" expanded={unset}/>}
             <Field help="Choose dedicated linked-device pairing or the official Cloud API connection." label="Connection mode"><Select value={mode} onChange={e=>{setMode(e.target.value);setAck(false);}}>
                 <option value={linked}>Linked device</option><option value={cloud} disabled={local}>Official Cloud API</option></Select></Field>
-            <ExternalSetupGuide title={mode===linked?'Pair a dedicated WhatsApp number':'Connect WhatsApp Cloud through Evolution'}/>
+            <ExternalSetupGuide title={mode===linked?'Pair a dedicated WhatsApp number':'Connect WhatsApp Cloud through Evolution'} expanded={unset}/>
             {mode===linked ? <p className="text-sm">Linked-device pairing is unofficial. The number can be banned. Use a dedicated WhatsApp number.</p> :
             <div className="space-y-1 text-sm"><p>Official Cloud API mode follows Meta and Evolution documentation and has not been exercised against a live Meta account by the AVA project.</p>
                 <p>Expose and secure Meta’s webhook on your Evolution server. AVA connects outbound to Evolution.</p>

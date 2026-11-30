@@ -78,7 +78,8 @@ it('opens both configured channel cards from the normal Channels tab',async()=>{
 it('places the numbered extension and verification guide by the installation license field',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:{generation:1,enabled:false,channel_state:'offline',install_id:'fixture',core_version:'fixture'}});
     render(<AvaBotPage named/>);
-    const steps=(await screen.findByText('Enter an AVA Bot license',{selector:'summary'})).closest('details')!;
+    const steps=(await screen.findByText('How to get a key',{selector:'summary'})).closest('details')!;
+    expect(steps).not.toHaveAttribute('open');
     expect(steps.querySelectorAll('ol > li')).toHaveLength(7);
     expect(steps).toHaveTextContent('Save license key');
 });
@@ -334,4 +335,19 @@ it('refuses a hash-driven tab change while a settings save is active',async()=>{
         expect(screen.getByRole('dialog',{name:'Make calls'})).toBeVisible();
         expect(confirmLeave).not.toHaveBeenCalled();
     }finally{unregister();}
+});
+
+it('keeps the licence block to a status line, the key field and actions, with the guide closed',async()=>{
+    window.history.replaceState(null,'','/ava-bot');
+    const summary={...actualSummary.not_installed,license:{state:'trial',expires_at:'2026-12-29T00:00:00Z'}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}
+        :{generation:1,channel_state:'ready',license_state:'trial',days_remaining:30,install_id:'fixture',core_version:'fixture'}}));
+    render(<AvaBotPage named/>);
+    const block=await screen.findByRole('region',{name:'Trial and license'});
+    expect(await within(block).findByText('Trial · 30 days left · ends '+formatDateHuman('2026-12-29T00:00:00Z'))).toBeVisible();
+    expect(within(block).getByLabelText('License key')).toBeVisible();
+    expect(within(block).getByRole('button',{name:'Save license key'})).toBeVisible();
+    expect(within(block).getByRole('link',{name:'Request extension'})).toBeVisible();
+    expect(within(block).getByText('How to get a key',{selector:'summary'}).closest('details')).not.toHaveAttribute('open');
+    expect(within(block).queryByText('Enter an AVA Bot license',{selector:'summary'})).toBeNull();
 });
