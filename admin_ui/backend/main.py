@@ -346,7 +346,7 @@ if _enable_api_docs:
 from api import (
     assistant, assistant_activity, call_ava, chat, chat_actions, chat_alerts, chat_calling,
     chat_gateway, chat_phone_lines, engine_pairing, frogman, knowledge, pbx, pbx_audio,
-    pbx_catalog, proposals, users, v1, chat_whatsapp,
+    pbx_catalog, proposals, users, v1, chat_whatsapp, host_network,
 )
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
@@ -355,6 +355,7 @@ include_admin_router(pbx_catalog.router, prefix="/api/pbx", tags=["Asterisk diag
 include_admin_router(frogman.router, prefix="/api/frogman", tags=["Frogman discovery"])
 include_admin_router(pbx.router, prefix="/api/pbx", tags=["Asterisk setup"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
+include_admin_router(host_network.router, prefix="/api/system", tags=["system"])
 include_admin_router(chat_gateway.router, tags=["chat"])
 include_admin_router(proposals.chat_router,tags=["chat"])
 include_admin_router(chat.router, prefix="/api/chat", tags=["chat"])
