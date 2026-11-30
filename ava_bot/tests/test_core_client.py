@@ -101,3 +101,36 @@ async def test_slow_business_requests_reserve_one_signed_slot_for_control():
     finally:
         release.set()
         await asyncio.gather(*business, *((control,) if control else ()), return_exceptions=True)
+
+
+async def test_large_core_reply_is_requested_uncompressed():
+    import gzip
+    import json
+
+    from aiohttp import web
+
+    body = {"kind": "card", "card": {"fields": [["Call feed", "x" * 2048]]}}
+
+    async def message(request):
+        # Core compresses any response over 1 KiB when the client offers gzip.
+        raw = json.dumps(body).encode()
+        if "gzip" in request.headers.get("Accept-Encoding", ""):
+            return web.Response(body=gzip.compress(raw), headers={"Content-Encoding": "gzip"},
+                                content_type="application/json")
+        return web.Response(body=raw, content_type="application/json")
+
+    app = web.Application()
+    app.router.add_post("/internal/chat/message", message)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    signer = Mock(signed_json=Mock(return_value=(b"{}", {"X-AVA-Content-SHA256": "fixture"})))
+    client = core_client.CoreClient(signer, host="172.31.248.1")
+    client._origin = f"http://127.0.0.1:{port}"
+    try:
+        assert await client.post("/internal/chat/message", {}) == body
+    finally:
+        await client.close()
+        await runner.cleanup()

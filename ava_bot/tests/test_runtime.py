@@ -567,3 +567,108 @@ async def test_unconfirmed_native_audio_gets_an_actionable_fallback():
         assert "Open the call in AVA Call History" in channel.sent[-1][1]
     finally:
         await runtime.close()
+
+
+def _feed_welcome_card():
+    """The exact /feed welcome response Core's gateway returns for a newly linked admin."""
+    import hashlib
+
+    def button(action, label):
+        digest = hashlib.sha256(f"{action}:{'0' * 32}".encode()).hexdigest()
+        return {"action": action, "label": label, "item_id": "0" * 32, "version": 1, "hash": digest}
+
+    intro = (
+        "Hi Frontdesk, I’m AVA, your assistant. Your AVA account is linked. This chat will receive "
+        "a card when each new call finishes. AVA records the call outcome, and AI writes the summary "
+        "from the conversation.\n1. Show call counts. Try Calls today or Live calls.\n2. Check the phone "
+        "system. Ask for System status. Your chat provider receives the Asterisk measurements you "
+        "request here.\n3. Save a personal note when you say “remember that …” or review a "
+        "pending change on its approval card.\nAlerts follow your notification settings. Choose a feed "
+        "level below or set quiet hours."
+    )
+    memory = (
+        "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
+        "Core stores personal notes until you delete them or unlink your last chat. For model-assisted "
+        "answers, AVA sends relevant history to the configured model and includes your saved notes in "
+        "direct chats. 1. Send “list notes” in your direct chat to see saved notes. 2. Send "
+        "“forget note” and its number to delete one. 3. Send “forget this conversation” "
+        "to clear recent messages."
+    )
+    return {
+        "kind": "card",
+        "card": {
+            "kind": "feed_settings",
+            "fields": [["Call feed", intro], ["Conversation memory", memory]],
+            "buttons": [
+                button("feed_every", "Every call"),
+                button("feed_missed", "Only missed and failed"),
+                button("feed_digest", "Digest only"),
+                button("feed_quiet", "Quiet hours"),
+            ],
+        },
+        "receipt": "byEZFy3AUwd2FNQHIZeUe3RSsTpcV7TC",
+    }
+
+
+@pytest.mark.asyncio
+async def test_telegram_start_link_redeems_then_delivers_the_feed_welcome_card():
+    from ava_bot.channels.telegram import TelegramChannel
+    from ava_bot.tests.telegram_contract import NativeAPI
+
+    core = Core()
+    core.enabled = True
+    post = core.post
+
+    async def gateway(path, body):
+        result = await post(path, body)
+        if path.endswith("/control") and body["op"] == "handshake":
+            result["features"] = ["call_boot_id", "operator_alert_buttons_v1", "operator_alert_buttons_v2"]
+        if path.endswith("/redeem"):
+            return {"linked": True, "memory_welcome": True, "feed_welcome": True}
+        if path.endswith("/message") and body.get("text") == "/feed welcome":
+            return _feed_welcome_card()
+        return result
+
+    core.post = gateway
+    peer = NativeAPI()
+    runtime = Runtime(
+        core,
+        make_channel=lambda token, on_connected: TelegramChannel(
+            api=peer, clock=lambda: 100, on_connected=on_connected
+        ),
+        clock=lambda: 100,
+    )
+    await runtime.refresh()
+    try:
+        peer.offer("native", 100, False, Message("77", "77", None, "/start avl_" + "a" * 22))
+        async with asyncio.timeout(0.5):
+            while not peer.sent and runtime.channel.health().state != "degraded":
+                await asyncio.sleep(0.002)
+        assert runtime.channel.health().state == "ready", runtime.channel.health()
+        assert peer.sent and peer.sent[0][1].startswith("Call feed: Hi Frontdesk")
+        keyboard = peer.messages[0]["reply_markup"]["inline_keyboard"]
+        assert [row[0]["text"] for row in keyboard] == [
+            "Every call", "Only missed and failed", "Digest only", "Quiet hours"
+        ]
+        assert [body["kind"] for _, body in core.calls if body.get("kind")] == [
+            "check_delivery", "delivered"
+        ]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_core_receives_the_bare_handler_failure_code():
+    from ava_bot.channels.base import ChannelHealth
+
+    core = Core()
+    core.enabled = True
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    try:
+        runtime.channel.health = lambda: ChannelHealth("degraded", "handler_failed:KeyError")
+        await runtime.refresh()
+        health = [body for _, body in core.calls if body.get("op") == "health"][-1]
+        assert health["state"] == "degraded" and health["last_error"] == "handler_failed"
+    finally:
+        await runtime.close()
