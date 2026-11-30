@@ -10,6 +10,11 @@ import { externalLink, Foot, Line, StepTitle } from './parts';
 
 type Profile = {profile: Record<string, string>; version: string};
 const APPS: Record<Channel, string> = {telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp'};
+const UNLOCK: Record<Channel, string> = {
+    telegram: 'Continue unlocks after you press Start in Telegram.',
+    slack: 'Continue unlocks after you send the code in AVA’s Messages tab.',
+    whatsapp: 'Continue unlocks after you send the code to the number.',
+};
 
 function openUrl(channel: Channel, code: LinkCode, status: BotStatus | null) {
     if (channel === 'telegram') return code.start_url && /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=[A-Za-z0-9_-]+$/.test(code.start_url) ? code.start_url : null;
@@ -121,13 +126,15 @@ export default function StepLink({channel, wamode, status, named, botName, bizNa
             <div className="mt-4 flex flex-wrap items-center gap-3">
                 <Button loading={busy} disabled={!!code} onClick={() => void link()}>{label}</Button>
                 {code && url && <a className={externalLink} href={url} target="_blank" rel="noreferrer">Open again</a>}
-                {code && !showCode && <button type="button" className="text-sm underline" onClick={() => setShowCode(true)}>{channel === 'whatsapp' ? 'Show the code instead' : 'Link didn’t open?'}</button>}
+                {code && !showCode && <button type="button" className="text-sm underline" onClick={() => setShowCode(true)}>Link didn’t open? Copy the code</button>}
             </div>
-            {channel === 'slack' && code && <p className="mt-2 text-xs text-muted-foreground">Paste the code in AVA’s Messages tab.</p>}
+            <p className="mt-2 text-xs text-muted-foreground">{UNLOCK[channel]}</p>
             {code && showCode && <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
                 <span>Send this code to AVA in {APPS[channel]}:</span>
                 <code className="select-all rounded border bg-muted px-3 py-1.5">{code.code}</code>
                 <Button size="sm" variant="secondary" onClick={() => void copyTextToClipboard(code.code).then(ok => setCopied(ok ? 'Code copied.' : 'Select the code and copy it.'))}>Copy code</Button>
+                <span className="text-xs text-muted-foreground">Expires at <time dateTime={new Date(code.expires_at * 1000).toISOString()}>
+                    {new Date(code.expires_at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</time></span>
                 {copied && <span role="status" className="text-xs">{copied}</span>}
             </div>}
             {code && <Line tone="wait">Waiting for you to send the code in {APPS[channel]}…</Line>}

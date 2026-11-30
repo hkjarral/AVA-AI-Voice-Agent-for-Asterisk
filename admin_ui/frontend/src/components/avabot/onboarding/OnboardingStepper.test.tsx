@@ -140,7 +140,7 @@ it('connects Slack with two tokens and opens the app from the derived IDs', asyn
     fireEvent.click(await screen.findByRole('button', {name: 'Open AVA in Slack'}));
     expect(api.sent('PUT', '/api/chat/bot/channels/slack')).toEqual([{expected: 4, enabled: true, app_token: 'xapp-1-fixture', bot_token: 'xoxb-fixture'}]);
     await waitFor(() => expect(open).toHaveBeenCalledWith('slack://app?team=T01&id=A01', '_blank', 'noopener,noreferrer'));
-    expect(await screen.findByText(/Paste the code in AVA’s Messages tab/)).toBeVisible();
+    expect(await screen.findByText('Continue unlocks after you send the code in AVA’s Messages tab.')).toBeVisible();
 });
 
 it.each([
@@ -360,4 +360,25 @@ it('does not skip ahead when the channel was already ready on arrival', async ()
     expect(await screen.findByText('@frontdesk_bot is connected and ready.')).toBeVisible();
     await tick(3100);
     expect(screen.getByRole('heading', {name: 'Create your Telegram bot'})).toBeVisible();
+});
+
+it.each([
+    ['telegram', 'Open in Telegram', 'Continue unlocks after you press Start in Telegram.'],
+    ['whatsapp', 'Open chat', 'Continue unlocks after you send the code to the number.'],
+] as const)('explains why Continue waits on %s and offers the code when the link does not open', async (channel, button, hint) => {
+    base();
+    bot = freshStatus({channels: {slack: nativeStatus, whatsapp: {...nativeStatus, sending_number: '15550100'}}});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel}));
+    page();
+    expect(await screen.findByText(hint)).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', {name: button}));
+    fireEvent.click(await screen.findByRole('button', {name: 'Link didn’t open? Copy the code'}));
+    expect(screen.getByText('AVA-4K7Q')).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Copy code'})).toBeVisible();
+    expect(screen.getByText(/Expires at/).querySelector('time')).toHaveAttribute('datetime');
+    expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+    links = [{id: 'link-1', channel}];
+    await tick(2100);
+    await waitFor(() => expect(screen.getByRole('button', {name: 'Continue'})).toBeEnabled());
 });
