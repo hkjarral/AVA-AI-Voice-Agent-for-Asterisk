@@ -69,7 +69,7 @@ def test_install_state_reports_installing_while_locked_then_the_last_error(site,
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (1, "private output"))
     assert client.post("/api/chat/bot/retry", json={}).status_code == 503
     assert summary() == {"channel": None, "status": "not_installed", "last_report_at": None, "install_error": "failed",
-                         "install_error_detail": "private output"}
+                         "install_error_detail": "private output", "bot_reporting": False}
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (0, "AVA Bot disabled."))
     assert client.post("/api/chat/bot/retry", json={}).json() == {"status": "disabled"}
     assert summary()["install_error"] == "disabled" and summary()["install_error_detail"] is None
@@ -329,3 +329,20 @@ def test_install_failure_detail_is_classified_sanitised_and_returned(site, monke
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (0, "ok"))
     client.post("/api/chat/bot/retry", json={})
     assert client.get("/api/ava-bot/summary").json()["connection"]["install_error_detail"] is None
+
+
+def test_a_reporting_service_without_chat_apps_is_installed_and_retry_does_not_rerun(site, monkeypatch):
+    from api import system
+    client, *_ = site
+    runs = []
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: runs.append(1) or (0, "ok"))
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/synthetic")
+    connection = lambda: client.get("/api/ava-bot/summary").json()["connection"]
+    assert connection()["status"] == "not_installed" and connection()["bot_reporting"] is False
+    bot_control.control({"op": "handshake", "api_version": 2})
+    assert connection()["status"] == "installed" and connection()["bot_reporting"] is True
+    res = client.post("/api/chat/bot/retry", json={})
+    assert res.status_code == 200 and res.json() == {"status": "running"} and runs == []
+    now = bot_control._now()
+    monkeypatch.setattr(bot_control, "_now", lambda: now + 120)
+    assert connection()["status"] == "not_installed" and connection()["bot_reporting"] is False

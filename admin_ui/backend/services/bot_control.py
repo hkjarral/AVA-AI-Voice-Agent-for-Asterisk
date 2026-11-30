@@ -242,6 +242,9 @@ def summary():
         setup = chat_links.setup_state(db)
     views = [("telegram", status)] + list(status["channels"].items())
     channel, view = next(((c, v) for c, v in views if v["installation_epoch"] is not None), (None, None))
+    # The service heartbeats before any chat app is set up; that is installed, not missing.
+    seen = status["last_seen_at"]
+    reporting = seen is not None and now - seen <= 60
     license_state = _LICENSE.get(status["license_state"], "awaiting")
     expires = None
     if license_state in ("trial", "licensed", "grace") and status["days_remaining"] is not None and status["last_seen_at"]:
@@ -249,8 +252,9 @@ def summary():
     return {
         "generated_at": _iso(now), "day": day.isoformat(), "day_basis": "UTC",
         "connection": {"channel": channel,
-                       "status": "installing" if _installing() else "not_installed" if view is None
-                       else "online" if view["channel_state"] == "ready" else "offline",
+                       "status": "installing" if _installing() else ("installed" if reporting else "not_installed")
+                       if view is None else "online" if view["channel_state"] == "ready" else "offline",
+                       "bot_reporting": reporting,
                        "last_report_at": _iso(view["last_seen_at"]) if view else None,
                        "install_error": setup["install_error"],
                        "install_error_detail": install_reading(json.loads(setup["install_failure"] or "null"))
@@ -621,7 +625,8 @@ def retry_install():
         with closing(chat_links._store()._connect()) as db:
             seen = db.execute("SELECT last_seen_at FROM bot_install WHERE id=1").fetchone()[0]
         if seen is not None and _now() - seen <= 60:
-            raise Stale
+            # Already installed and reporting: nothing to start.
+            return {"status": "running"}
         try:
             host = system._project_host_root_from_admin_ui_container()
             runner_env = {"PROJECT_ROOT": host}
