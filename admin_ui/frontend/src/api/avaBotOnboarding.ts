@@ -38,7 +38,7 @@ export type LinkCode = { code: string; expires_at: number; expected_link_id?: st
 export type ChatLink = { id: string; channel: Channel; account_id?: string; external_id?: string };
 export type FeedLevel = 'every_call' | 'missed_failed' | 'digest_only';
 export type Summary = {
-    connection?: { channel: string | null; status: string; install_error?: 'disabled' | 'failed' | null; last_report_at?: string | null };
+    connection?: { channel: string | null; status: string; install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null };
     license?: { state: string | null; expires_at: string | null };
     onboarding?: { last_step: number | null; completed_at: string | null };
 };

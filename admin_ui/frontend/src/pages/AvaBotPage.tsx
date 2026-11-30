@@ -31,7 +31,9 @@ const channelLabel = (channel:string|null) => channel === null ? 'No channel con
 const licenseExtension = (status:BotStatus) => 'mailto:support@jugaar.llc?subject='+encodeURIComponent('AVA Bot license extension')+'&body='+encodeURIComponent('Installation ID: '+status.install_id+'\nCore version: '+status.core_version);
 
 type BotSummary = {
-    connection:{channel:string|null;status:string;last_report_at:string|null};
+    connection:{channel:string|null;status:string;last_report_at:string|null;
+        /** Optional-service install outcome; absent on older Admin builds. */
+        install_error?:'disabled'|'failed'|null;install_error_detail?:string|null};
     today:{requests:number|null;replies_delivered:number|null};
     /** Replies delivered since midnight UTC (B9); absent on older Admin builds. */
     replies_delivered_today?:number|null;
@@ -173,6 +175,10 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                                 {status?.last_error && <StatusBadge tone="failed">{sentence(status.last_error.replace(/_/g,' '))}</StatusBadge>}
                             </div>
                             {installResult && <p role="status" className="mt-2 text-xs">{installResult}</p>}
+                            {summary?.connection.install_error && <div role="alert" className="mt-2 text-xs text-danger">
+                                <p>{summary.connection.install_error==='disabled' ? 'The chat service is turned off on this server.' : 'The chat service could not be installed.'}</p>
+                                {summary.connection.install_error_detail && <p>{summary.connection.install_error_detail}</p>}
+                            </div>}
                             {status?.channel_state === 'version_mismatch' && <p className="mt-2 text-xs">Update Core and the bot to compatible versions.</p>}
                         </SummaryCard>
                         <SummaryCard title="Chat today" meta="UTC day" footnote="Each chat service stores the messages you send to it.">
