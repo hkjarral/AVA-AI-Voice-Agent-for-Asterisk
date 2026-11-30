@@ -159,3 +159,25 @@ async def test_no_unverified_rewrite_needed_after_executed(harness):
     harness.fake.completions = [answer("", [tool_call("system_health", {}, "v1")])]
     await run_resume(harness, resume())
     assert not any(e["kind"] == "error" and e["payload"]["code"] == "unverified_claim" for e in harness.events())
+
+
+async def test_verification_has_its_own_three_rounds_after_a_full_turn(harness):
+    rounds = [answer("", [tool_call("system_health", {"n": i}, f"p{i}")]) for i in range(5)]
+    harness.fake.completions = rounds + [ACTION_ROUND]
+    await harness.turn("Check, then restart")
+    assert len(harness.fake.bodies("complete")) == 6 and harness.store.turn("t1")["state"] == "awaiting"
+    harness.fake.completions = [answer("", [tool_call("system_health", {"v": i}, f"v{i}")]) for i in range(5)]
+    await run_resume(harness, resume())
+    assert len(harness.fake.bodies("complete")) == 6 + 3
+
+
+async def test_verification_rounds_still_count_toward_investigation_ceiling(harness):
+    await awaiting(harness)
+    from ava_agent.tests.conftest import context_block
+    ctx = context_block()
+    ctx["turn"]["budgets_remaining"]["rounds"] = 1
+    harness.fake.context = ctx
+    harness.fake.completions = [answer("", [tool_call("system_health", {"v": i}, f"v{i}")]) for i in range(5)]
+    await run_resume(harness, resume())
+    assert len(harness.fake.bodies("complete")) == 1 + 1
+    assert harness.fake.replies()[-1]["text"].startswith(loop.VERDICT["inconclusive"])

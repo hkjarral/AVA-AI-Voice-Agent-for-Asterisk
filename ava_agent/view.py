@@ -128,6 +128,8 @@ def render_unit(unit, overlay=None):
     if kind == "verification":
         return [{"role": "system", "content": "Verification result from Core: " + json.dumps(
             {k: payload.get(k) for k in ("result", "observed")}, ensure_ascii=False)}]
+    if kind == "carryover":
+        return [{"role": "system", "content": "Carried over from the previous investigation:\n" + str(payload.get("text", ""))}]
     if kind in ("tool_result", "tool_result_ref"):
         # An orphan result (its assistant event was summarised) is shown as a note.
         return [{"role": "system", "content": "Earlier tool result: " + _result_text(head, overlay)}]

@@ -163,7 +163,6 @@ class Work:
         self.overlay = {}
         self.refs = []
         self.notes = []
-        self.fresh_from = None
         self.postcondition = None
         self.reads = []
         self.started = time.monotonic()
@@ -282,6 +281,10 @@ class Runner:
         if reason == "turn_rounds":
             await self._final(work, TURN_STEPS, rewrite=False)
         else:
+            try:
+                await self._switch(work, "budget")
+            except CoreUnavailable:
+                await self._event(work, "error", {"code": "investigation_switch_failed", "reason": "budget"})
             await self._final(work, limits.EXHAUSTED, rewrite=False)
 
     # -- normal turn ------------------------------------------------------------------
@@ -301,7 +304,7 @@ class Runner:
             earlier = [e["at"] for e in events if e["seq"] < user["seq"]]
             if earlier and self.wall() - max(earlier) > SUBJECT_IDLE_S:
                 if await self._subject_is_new(work, summary, user["payload"].get("text", "")):
-                    work.fresh_from = user["seq"]
+                    await self._switch(work, "new_subject", user=user["payload"])
         await self._rounds(work, verify=False)
 
     async def _subject_is_new(self, work, summary, text):
@@ -316,18 +319,38 @@ class Runner:
         await self._event(work, "budget", {"limit": "subject_check", "round": True, "answer": "new" if new else "same"})
         return new
 
+    async def _switch(self, work, reason, *, user=None):
+        """Close the investigation in Core and continue the turn in the new one (L1.2).
+
+        Only a budget close carries the last summary over, as a `carryover` event.
+        """
+        response = await self.core.investigation(work.env, reason)
+        new, epoch = response.get("investigation"), response.get("conversation_epoch")
+        if response.get("error") or not isinstance(new, str) or not new or type(epoch) is not int:
+            await self._event(work, "error", {"code": "investigation_switch_failed", "reason": reason})
+            return False
+        old = work.investigation
+        summary = await self.store.latest_summary(old) if reason == "budget" else None
+        await self.store.rebind_turn(work.turn_id, new, epoch)
+        work.turn = await self.store.turn(work.turn_id)
+        work.env.investigation = new
+        work.env.conversation_epoch = epoch
+        if summary is not None:
+            await self._event(work, "carryover", {"from": old, "seq_upto": summary["seq_upto"],
+                                                  "text": summary["body"].get("text", "")})
+        if user is not None:
+            await self._event(work, "user", user)
+        return True
+
     async def _view(self, work):
         events = await self.store.events(work.investigation)
         summary = await self.store.latest_summary(work.investigation)
-        if work.fresh_from is not None:
-            events = [e for e in events if e["seq"] >= work.fresh_from]
-            summary = None
         return events, summary, view.build(work.context, summary, events, overlay=work.overlay, notes=work.notes)
 
     async def _rounds(self, work, *, verify, note=None, max_rounds=None):
         if note:
             work.notes.append(note)
-        offered = tools.offered(verify_only=verify or bool((work.context.get("turn") or {}).get("verify_only")))
+        offered = tools.offered(work.context, verify_only=verify or bool((work.context.get("turn") or {}).get("verify_only")))
         rounds = 0
         compactions = 0
         while True:
@@ -537,6 +560,9 @@ class Runner:
             f"{json.dumps(resume.get('observe'), ensure_ascii=False)}. Use reads only. Do not judge whether it worked; "
             "AVA evaluates the check."
         )
+        # A separate allowance of 3 read-only rounds: the originating turn's 6 rounds are not
+        # consumed, while the investigation ceilings from Core still are (L1.5).
+        work.budget.rounds_used = 0
         await self._rounds(work, verify=True, note=note, max_rounds=VERIFY_ROUNDS)
         result = verdict(work.postcondition)
         observed = work.postcondition.get("observed") if isinstance(work.postcondition, dict) else None

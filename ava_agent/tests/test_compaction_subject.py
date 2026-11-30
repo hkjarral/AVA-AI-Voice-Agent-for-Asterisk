@@ -160,3 +160,60 @@ async def test_subject_check_charged_to_rounds(harness):
     harness.fake.completions = [answer("same")] + [answer("", [tool_call("system_health", {"n": i}, f"c{i}")]) for i in range(9)]
     await harness.turn()
     assert len(harness.fake.bodies("complete")) == 6
+
+
+# -- L1: investigation switch and tools from context ---------------------------------------
+
+
+async def test_new_subject_closes_and_opens_via_core(harness):
+    seed_summary(harness, time.time() - 31 * 60)
+    harness.fake.completions = [answer("new"), answer("ok")]
+    await harness.turn("Unrelated question")
+    (switch,) = harness.fake.bodies("investigation")
+    assert switch["action"] == "close_and_open" and switch["reason"] == "new_subject" and switch["investigation"] == "inv1"
+    turn = harness.store.turn("t1")
+    assert turn["investigation"] == "inv1-n1"
+    later = [b for b in harness.fake.bodies("complete")[1:]] + harness.fake.replies()
+    assert all(b["investigation"] == "inv1-n1" for b in later)
+    new_events = harness.store.events("inv1-n1")
+    assert [e["kind"] for e in new_events][:1] == ["user"] and not any(e["kind"] == "carryover" for e in new_events)
+
+
+async def test_budget_close_carries_summary_over(harness):
+    seed_summary(harness, time.time())
+    ctx = context_block()
+    ctx["turn"]["budgets_remaining"]["rounds"] = 0
+    harness.fake.context = ctx
+    await harness.turn()
+    (switch,) = harness.fake.bodies("investigation")
+    assert switch["reason"] == "budget"
+    carry = [e for e in harness.store.events("inv1-n1") if e["kind"] == "carryover"]
+    assert carry and carry[0]["payload"]["text"] == "OLD SUMMARY"
+    assert harness.fake.replies()[-1]["investigation"] == "inv1-n1"
+
+
+async def test_failed_switch_still_finalises(harness):
+    harness.fake.investigation_result = {"error": "bad_request"}
+    ctx = context_block()
+    ctx["turn"]["budgets_remaining"]["rounds"] = 0
+    harness.fake.context = ctx
+    await harness.turn()
+    from ava_agent import budget
+    assert harness.fake.replies()[-1]["text"] == budget.EXHAUSTED
+    assert harness.store.turn("t1")["investigation"] == "inv1"
+
+
+async def test_tools_come_only_from_context(harness):
+    harness.fake.completions = [answer("ok"), answer("ok")]
+    await harness.turn()
+    assert harness.fake.bodies("complete")[0]["tools"] == context_block()["tools"]
+    harness.fake.context = {k: v for k, v in context_block(turn_id="t2").items() if k != "tools"}
+    await harness.turn("again", turn_id="t2")
+    assert harness.fake.bodies("complete")[1]["tools"] == []
+
+
+def test_verify_only_filters_writes_from_core_list():
+    from ava_agent import tools
+    names = [tools.name(t) for t in tools.offered(context_block(), verify_only=True)]
+    assert "request_action" not in names and "propose_setting_change" not in names and "system_health" in names
+    assert tools.offered({"tools": "bad"}) == [] and tools.offered(None) == []

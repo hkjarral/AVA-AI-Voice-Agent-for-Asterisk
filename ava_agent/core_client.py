@@ -146,6 +146,10 @@ class CoreClient:
         }
         return await self._post("reply", body)
 
+    async def investigation(self, envelope, reason):
+        """Ask Core to close this investigation and open a new one bound to the turn (L1.2)."""
+        return await self._post("investigation", {**await envelope.next(), "action": "close_and_open", "reason": reason})
+
     async def ack(self, envelope, resume_id):
         return await self._post("ack", {**await envelope.next(), "resume_id": resume_id})
 

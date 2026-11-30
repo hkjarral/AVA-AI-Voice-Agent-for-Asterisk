@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Elastic-2.0
 """Signed transport: the agent's own key, Core-signed verification, replay, skew and rotation."""
 
+import base64
 import hashlib
+import json
 import os
 import stat
 
@@ -12,7 +14,8 @@ from ava_agent.signing import (
     AGENT_PATHS, AgentKey, AgentKeyError, MAX_BODY, Rejected, RequestVerifier, SERVER_PATHS,
     TrustStore, encode, key_id, sign_bytes, wire,
 )
-from ava_agent.tests.conftest import CoreSigner, make_dirs
+from ava_agent.signing import key_document, parse_keys
+from ava_agent.tests.conftest import CoreSigner, make_dirs, write_trust
 
 SEED = bytes(range(32))
 TS = "1700000000.000000000"
@@ -39,7 +42,7 @@ def test_sign_bytes_headers_and_signature_verify():
 
 
 def test_agent_path_set_is_exactly_the_contract():
-    assert AGENT_PATHS == {f"/internal/agent/{n}" for n in ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack")}
+    assert AGENT_PATHS == {f"/internal/agent/{n}" for n in ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack", "investigation")}
     assert SERVER_PATHS == {"/turn", "/resume", "/cancel", "/revoke", "/health"}
 
 
@@ -64,16 +67,21 @@ def test_key_created_once_with_modes_and_reopened(tmp_path):
     first = key.ensure()
     assert key.ensure() == first == key.fingerprint()
     assert stat.S_IMODE((state / "agent.key").stat().st_mode) == 0o600
-    assert stat.S_IMODE((public / "agent.pub").stat().st_mode) == 0o644
-    assert first == hashlib.sha256((public / "agent.pub").read_bytes()).hexdigest()
-    assert {p.name for p in public.iterdir()} == {"agent.pub"}
+    assert stat.S_IMODE((public / "agent.json").stat().st_mode) == 0o644
+    doc = json.loads((public / "agent.json").read_bytes())
+    (entry,) = doc["keys"]
+    raw = base64.b64decode(entry["public_key"])
+    assert set(entry) == {"key_id", "public_key", "created_at"} and entry["key_id"] == key_id(raw)
+    assert len(entry["key_id"]) == 16 and type(entry["created_at"]) is int
+    assert first == hashlib.sha256(raw).hexdigest()
+    assert {p.name for p in public.iterdir()} == {"agent.json"}
 
 
 def test_public_key_restored_from_private_key(tmp_path):
     state, public, _ = make_dirs(tmp_path)
     key = AgentKey(state=state, public=public)
     first = key.ensure()
-    (public / "agent.pub").unlink()
+    (public / "agent.json").unlink()
     assert key.ensure() == first
 
 
@@ -90,8 +98,11 @@ def test_mismatched_public_key_refuses_to_sign(tmp_path):
     state, public, _ = make_dirs(tmp_path)
     key = AgentKey(state=state, public=public)
     key.ensure()
-    path = public / "agent.pub"
-    path.write_bytes(bytes(32))
+    path = public / "agent.json"
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    other = Ed25519PrivateKey.generate().public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    path.write_text(json.dumps(key_document(other, 1)))
     os.chmod(path, 0o644)
     with pytest.raises(AgentKeyError):
         key.signed_json("POST", "/internal/agent/health", {})
@@ -120,7 +131,8 @@ def test_signed_json_verifies_with_published_key(tmp_path):
     key.ensure()
     raw, headers = key.signed_json("POST", "/internal/agent/reply", {"text": "héllo"})
     assert raw == '{"text":"héllo"}'.encode()
-    pub = Ed25519PublicKey.from_public_bytes((public / "agent.pub").read_bytes())
+    (raw_pub,) = parse_keys((public / "agent.json").read_bytes()).values()
+    pub = Ed25519PublicKey.from_public_bytes(raw_pub)
     pub.verify(bytes.fromhex(headers["X-AVA-Signature"]),
                wire("POST", "/internal/agent/reply", raw, headers["X-AVA-Timestamp"], headers["X-AVA-Nonce"]))
 
@@ -279,24 +291,27 @@ def test_empty_trust_rejects_everything(trust, tmp_path):
         _call(_verifier(trust), CoreSigner(other))
 
 
-def test_rotation_overlap_accepts_both_keys_then_only_new(trust):
+def test_key_id_is_first_16_hex_of_sha256():
+    raw = bytes(range(32))
+    assert key_id(raw) == hashlib.sha256(raw).hexdigest()[:16]
+
+
+def test_rotation_both_keys_accepted_until_not_after(trust, tmp_path):
     clock = Clock(10_000_000.0)
-    old = CoreSigner(trust, "old.pub")
-    os.utime(old.path, (9_000_000, 9_000_000))
-    new = CoreSigner(trust, "new.pub")
-    os.utime(new.path, (10_000_000, 10_000_000))
+    old = CoreSigner(trust, publish=False)
+    new = CoreSigner(trust, publish=False)
+    write_trust(trust, [(old, 10_000_600), (new, None)])
     store = TrustStore(trust, clock=clock)
     assert set(store.keys()) == {key_id(old.public), key_id(new.public)}
-    clock.now += 601
+    clock.now = 10_000_600
     assert set(store.keys()) == {key_id(new.public)}
 
 
-def test_rotation_old_key_rejected_after_overlap_via_verifier(trust):
+def test_rotation_old_key_rejected_after_not_after_via_verifier(trust):
     clock = Clock(10_000_000.0)
-    old = CoreSigner(trust, "old.pub")
-    os.utime(old.path, (9_000_000, 9_000_000))
-    new = CoreSigner(trust, "new.pub")
-    os.utime(new.path, (10_000_000, 10_000_000))
+    old = CoreSigner(trust, publish=False)
+    new = CoreSigner(trust, publish=False)
+    write_trust(trust, [(old, 10_000_600), (new, None)])
     verifier = RequestVerifier(TrustStore(trust, clock=clock), clock=clock)
     _call(verifier, old, timestamp="10000000.000000000")
     _call(verifier, new, timestamp="10000000.000000000")
@@ -307,27 +322,54 @@ def test_rotation_old_key_rejected_after_overlap_via_verifier(trust):
     _call(verifier, new, timestamp=ts)
 
 
-def test_single_old_key_stays_trusted(trust):
+def test_expired_only_key_trusts_nothing(trust):
     clock = Clock(10_000_000.0)
-    only = CoreSigner(trust)
-    os.utime(only.path, (1, 1))
-    assert set(TrustStore(trust, clock=clock).keys()) == {key_id(only.public)}
+    only = CoreSigner(trust, publish=False)
+    write_trust(trust, [(only, 9_999_999)])
+    assert TrustStore(trust, clock=clock).keys() == {}
 
 
-def test_trust_ignores_symlinks_writable_and_wrong_size_files(trust, tmp_path):
-    good = CoreSigner(trust)
+def test_atomic_rewrite_is_picked_up(trust):
+    first = CoreSigner(trust)
+    store = TrustStore(trust)
+    assert set(store.keys()) == {key_id(first.public)}
+    second = CoreSigner(trust)
+    assert set(store.keys()) == {key_id(second.public)}
+    assert not (trust / ".keys.json.tmp").exists()
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda e: e.update(key_id="0" * 16),
+    lambda e: e.update(public_key="not base64!"),
+    lambda e: e.update(public_key=base64.b64encode(b"x" * 10).decode()),
+    lambda e: e.pop("created_at"),
+    lambda e: e.update(not_after="later"),
+])
+def test_malformed_trust_entries_skipped(trust, mutate):
+    signer = CoreSigner(trust)
+    doc = json.loads((trust / "keys.json").read_text())
+    mutate(doc["keys"][0])
+    (trust / "keys.json").write_text(json.dumps(doc))
+    assert TrustStore(trust).keys() == {}
+
+
+def test_trust_file_symlink_or_writable_is_refused(trust, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
-    linked = CoreSigner(outside)
-    os.symlink(linked.path, trust / "linked.pub")
-    loose = CoreSigner(trust, "loose.pub")
-    os.chmod(loose.path, 0o666)
-    (trust / "short.pub").write_bytes(b"x" * 10)
-    (trust / "note.txt").write_bytes(bytes(32))
-    for p in (loose.path,):
-        os.utime(p, (1, 1))
-    os.utime(good.path, (1, 1))
-    assert set(TrustStore(trust).keys()) == {key_id(good.public)}
+    CoreSigner(outside)
+    os.symlink(outside / "keys.json", trust / "keys.json")
+    assert TrustStore(trust).keys() == {}
+    (trust / "keys.json").unlink()
+    CoreSigner(trust)
+    os.chmod(trust / "keys.json", 0o666)
+    assert TrustStore(trust).keys() == {}
+
+
+def test_trust_garbage_and_oversize_refused(trust):
+    (trust / "keys.json").write_text("{not json")
+    assert TrustStore(trust).keys() == {}
+    (trust / "keys.json").write_text(json.dumps({"keys": [], "pad": "x" * 5000}))
+    assert TrustStore(trust).keys() == {}
 
 
 def test_world_writable_trust_dir_is_untrusted(trust):
@@ -340,8 +382,9 @@ def test_world_writable_trust_dir_is_untrusted(trust):
 
 
 def test_nonce_cache_is_per_key(trust):
-    a = CoreSigner(trust, "a.pub")
-    b = CoreSigner(trust, "b.pub")
+    a = CoreSigner(trust, publish=False)
+    b = CoreSigner(trust, publish=False)
+    write_trust(trust, [(a, None), (b, None)])
     verifier = _verifier(trust)
     _call(verifier, a, nonce="b" * 32)
     _call(verifier, b, nonce="b" * 32)

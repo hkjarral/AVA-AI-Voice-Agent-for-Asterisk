@@ -160,7 +160,7 @@ async def test_revoke_cancels_running_turn(harness):
     response = await harness.post(client, "/revoke", {"investigations": ["inv5"], "purge": []})
     assert response.status == 200
     assert task.cancelled()
-    assert harness.store.turn("t5")["state"] == "revoked"
+    assert harness.store.turn("t5") is None
 
 
 async def test_cancel_stops_turn(harness):
@@ -212,3 +212,16 @@ async def test_nonces_are_random_per_request(harness):
     client = await harness.client()
     for _ in range(3):
         assert (await harness.post(client, "/health", {}, nonce=secrets.token_hex(16))).status == 200
+
+
+async def test_revoke_clears_awaiting_turn_and_later_resume_is_unknown(harness):
+    harness.fake.completions = [answer("", [tool_call("request_action", {"name": "service.restart"}, "c1")])]
+    await harness.turn()
+    client = await harness.client()
+    await harness.post(client, "/revoke", {"investigations": ["inv1"], "purge": []})
+    assert harness.store.turn("t1") is None
+    body = {"resume_id": "r1", "turn_id": "t1", "investigation": "inv1", "kind": "action", "ref_id": "a1",
+            "outcome": "executed", "outcome_seq": 1}
+    assert (await harness.post(client, "/resume", body)).status == 404
+    health = await (await harness.post(client, "/health", {})).json()
+    assert health["turns"] == []

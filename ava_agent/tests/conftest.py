@@ -17,14 +17,26 @@ import pytest
 from ava_agent.agent import Agent
 from ava_agent.core_client import CoreClient
 from ava_agent.server import TurnBody, make_app
-from ava_agent.signing import AGENT_PATHS, AgentKey, RequestVerifier, TrustStore, key_id, now_timestamp, wire
+from ava_agent.signing import (
+    AGENT_PATHS, AgentKey, RequestVerifier, TrustStore, key_document, key_id, now_timestamp, parse_keys, wire,
+)
 from ava_agent.store import Store
 
 ENVELOPE = ("turn_id", "investigation", "conversation_epoch", "seq")
 
 
+def _fn(name, params=None):
+    return {"type": "function", "function": {"name": name, "description": name,
+                                             "parameters": params or {"type": "object", "properties": {}}}}
+
+
+CORE_TOOLS = [_fn(n) for n in ("discover", "ava_read", "query_calls", "search_logs", "query_metrics",
+                               "system_health", "list_calls", "propose_setting_change")] + [_fn("request_action")]
+
+
 def context_block(turn_id="t1", investigation="inv1", **overrides):
     block = {
+        "tools": CORE_TOOLS,
         "rules": "Be accurate.",
         "character": "You are AVA.",
         "reply_language": "en",
@@ -61,6 +73,8 @@ class FakeCore:
         self.bootstrap_result = {"agent_id": "agent-1", "core_api_version": 1, "revoked": [], "purge": [],
                                  "entitlement": {"state": "trial", "days_left": 20, "expiring": False}}
         self.signature_failures = 0
+        self.switches = 0
+        self.investigation_result = None
 
     def bodies(self, name):
         return [b for p, b, _ in self.requests if p == "/internal/agent/" + name]
@@ -70,7 +84,7 @@ class FakeCore:
         return self.delivered
 
     def _verify(self, request, raw):
-        pub = (self.public_dir / "agent.pub").read_bytes()
+        (pub,) = parse_keys((self.public_dir / "agent.json").read_bytes()).values()
         h = request.headers
         assert request.method == "POST" and request.path in AGENT_PATHS and not request.query_string
         assert h["Content-Type"] == "application/json"
@@ -132,6 +146,13 @@ class FakeCore:
             if not any(d["reply_seq"] == body["reply_seq"] and d["turn_id"] == body["turn_id"] for d in self.delivered):
                 self.delivered.append(body)
             return web.json_response({"ok": True, "turn_state": "finished" if body["kind"] == "final" else "running"})
+        if name == "investigation":
+            if body.get("action") != "close_and_open":
+                return web.json_response({"error": "bad_request"}, status=400)
+            self.switches += 1
+            return web.json_response(self.investigation_result or
+                                     {"investigation": f"{body['investigation']}-n{self.switches}",
+                                      "conversation_epoch": body["conversation_epoch"]})
         if name == "ack":
             return web.json_response({"ok": True})
         return web.json_response({"error": "unknown"}, status=404)
@@ -147,16 +168,23 @@ def make_dirs(tmp_path):
     return state, public, trust
 
 
-class CoreSigner:
-    """Core's agent-command key: writes its public key to the trust dir and signs requests."""
+def write_trust(trust, signers):
+    """Write `keys.json` atomically: signers are (CoreSigner, not_after or None)."""
+    entries = [key_document(s.public, 1_700_000_000, not_after)["keys"][0] for s, not_after in signers]
+    tmp = trust / ".keys.json.tmp"
+    tmp.write_text(json.dumps({"keys": entries}))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, trust / "keys.json")
+    return trust / "keys.json"
 
-    def __init__(self, trust, name="core.pub"):
+
+class CoreSigner:
+    """Core's agent-command key: publishes its public key to the trust dir and signs requests."""
+
+    def __init__(self, trust, *, publish=True):
         self.key = Ed25519PrivateKey.generate()
         self.public = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        path = trust / name
-        path.write_bytes(self.public)
-        os.chmod(path, 0o644)
-        self.path = path
+        self.path = write_trust(trust, [(self, None)]) if publish else None
 
     def headers(self, path, raw, *, timestamp=None, nonce=None, method="POST"):
         timestamp = timestamp or now_timestamp()

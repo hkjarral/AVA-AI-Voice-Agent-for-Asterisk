@@ -17,7 +17,7 @@ import time
 
 EVENT_KINDS = frozenset({
     "user", "assistant", "tool_call", "tool_result", "tool_result_ref", "approval_requested",
-    "resume", "verification", "condensation", "budget", "stuck", "error",
+    "resume", "verification", "condensation", "budget", "stuck", "error", "carryover",
 })
 LIVE_STATES = ("accepted", "running", "awaiting")
 BLOB_TTL_S = 7 * 86400
@@ -180,12 +180,8 @@ class Store:
                 counts["events"] += db.execute("DELETE FROM events WHERE investigation=?", (inv,)).rowcount
                 counts["summaries"] += db.execute("DELETE FROM summaries WHERE investigation=?", (inv,)).rowcount
                 counts["blobs"] += db.execute("DELETE FROM blobs WHERE investigation=?", (inv,)).rowcount
-                # Keep the turn id so a re-sent /turn is not accepted again, but drop pending text.
-                for row in db.execute("SELECT turn_id, outbox_json FROM turn_state WHERE investigation=?", (inv,)).fetchall():
-                    meta = json.loads(row["outbox_json"])
-                    meta["pending"] = []
-                    db.execute("UPDATE turn_state SET state='revoked', outbox_json=? WHERE turn_id=?",
-                               (_dumps(meta), row["turn_id"]))
+                # Turn rows go too, with any pending reply text and stored resume payload (L1.5).
+                db.execute("DELETE FROM turn_state WHERE investigation=?", (inv,))
             return counts
         return self._tx(delete)
 
@@ -244,6 +240,15 @@ class Store:
         if row is None:
             raise LookupError("unknown_turn")
         return json.loads(row[0])
+
+    def rebind_turn(self, turn_id, investigation, conversation_epoch):
+        """Core re-bound the turn to a new investigation (contract L1.2)."""
+        def write(db):
+            meta = self._meta(db, turn_id)
+            meta["conversation_epoch"] = conversation_epoch
+            db.execute("UPDATE turn_state SET investigation=?, outbox_json=? WHERE turn_id=?",
+                       (investigation, _dumps(meta), turn_id))
+        self._tx(write)
 
     def set_state(self, turn_id, state):
         self._tx(lambda db: db.execute("UPDATE turn_state SET state=? WHERE turn_id=?", (state, turn_id)))

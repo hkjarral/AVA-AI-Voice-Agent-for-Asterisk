@@ -113,8 +113,16 @@ def test_delete_investigations_counts_and_spares_others(store):
     assert counts == {"events": 4, "summaries": 1, "blobs": 1}
     assert store.events("a") == [] and store.latest_summary("a") is None
     assert len(store.events("b")) == 1
-    revoked = store.turn("t1")
-    assert revoked["state"] == "revoked" and revoked["meta"]["pending"] == []
+    assert store.turn("t1") is None and store.turn("t2") is not None
+
+
+def test_delete_investigations_clears_turn_rows_and_resume_payload(store, tmp_path):
+    store.accept_turn("t1", "a", {}, {"text": "x"})
+    store.update_meta("t1", state="running", resume={"resume_id": "r1", "observe": "private detail"})
+    store.delete_investigations(["a"])
+    assert store.turn("t1") is None and store.turns() == []
+    db = sqlite3.connect(tmp_path / "agent.db")
+    assert "private detail" not in "\n".join(db.iterdump())
 
 
 def test_sweep_applies_ttls(store, clock):

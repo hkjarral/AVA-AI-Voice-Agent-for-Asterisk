@@ -7,6 +7,7 @@ use the same wire: METHOD LF PATH LF SHA256(body) LF TIMESTAMP LF NONCE.
 """
 
 from contextlib import ExitStack, contextmanager
+import base64
 import fcntl
 import hashlib
 import json
@@ -27,16 +28,16 @@ PUBLIC = Path("/run/ava-agent-public")
 TRUST = Path("/run/ava-agent-trust")
 AGENT_PATHS = frozenset(
     "/internal/agent/" + name
-    for name in ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack")
+    for name in ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack", "investigation")
 )
 SERVER_PATHS = frozenset({"/turn", "/resume", "/cancel", "/revoke", "/health"})
 MAX_BODY = 131072
 SKEW_S = 60
 NONCE_TTL_S = 600
-ROTATION_OVERLAP_S = 600
 NONCE_CACHE_MAX = 100_000
 _TS = re.compile(r"[0-9]{1,12}\.[0-9]{9}")
 _HEX32 = re.compile(r"[a-f0-9]{32}")
+_HEX16 = re.compile(r"[a-f0-9]{16}")
 _SIG = re.compile(r"[a-f0-9]{128}")
 
 
@@ -55,7 +56,7 @@ class Rejected(Exception):
 
 
 def key_id(public_raw):
-    return hashlib.sha256(public_raw).hexdigest()[:32]
+    return hashlib.sha256(public_raw).hexdigest()[:16]
 
 
 def fingerprint(public_raw):
@@ -158,12 +159,73 @@ def _public(seed):
     )
 
 
-class AgentKey:
-    """The agent's own identity: `agent.key` (0600) private, `agent.pub` (0644) public."""
+PUBLIC_FILE = "agent.json"
+TRUST_FILE = "keys.json"
+KEY_DOC_MAX = 4096
 
-    def __init__(self, *, state=STATE, public=PUBLIC):
+
+def key_document(public_raw, created_at, not_after=None):
+    entry = {"key_id": key_id(public_raw), "public_key": base64.b64encode(public_raw).decode("ascii"), "created_at": created_at}
+    if not_after is not None:
+        entry["not_after"] = not_after
+    return {"keys": [entry]}
+
+
+def parse_keys(raw, now=None):
+    """Keys of a `{"keys":[{key_id, public_key, created_at, not_after?}]}` document.
+
+    An entry is skipped when malformed, when its key id does not match its key, or when
+    `not_after` is set and not in the future.
+    """
+    try:
+        doc = json.loads(raw)
+    except (ValueError, RecursionError, UnicodeError):
+        return {}
+    entries = doc.get("keys") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        return {}
+    keys = {}
+    for entry in entries[:4]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("public_key"), str):
+            continue
+        try:
+            public = base64.b64decode(entry["public_key"], validate=True)
+        except ValueError:
+            continue
+        not_after = entry.get("not_after")
+        if (len(public) != 32 or entry.get("key_id") != key_id(public)
+                or type(entry.get("created_at")) not in (int, float)
+                or (not_after is not None and (type(not_after) not in (int, float) or (now is not None and not_after <= now)))):
+            continue
+        keys[entry["key_id"]] = public
+    return keys
+
+
+def _read_doc(directory, name, mode):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_nlink != 1
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != mode
+            or st.st_size > KEY_DOC_MAX
+        ):
+            raise AgentKeyError()
+        return stream.read(KEY_DOC_MAX + 1)
+
+
+class AgentKey:
+    """The agent's own identity: `agent.key` (0600) private, `agent.json` (0644) public."""
+
+    def __init__(self, *, state=STATE, public=PUBLIC, clock=time.time):
         self.state = Path(state)
         self.public = Path(public)
+        self._clock = clock
 
     @contextmanager
     def _open(self, exclusive):
@@ -194,11 +256,21 @@ class AgentKey:
         except OSError:
             raise AgentKeyError() from None
 
+    @staticmethod
+    def _published(public):
+        raw = _read_doc(public, PUBLIC_FILE, 0o644)
+        if raw is None:
+            return None
+        keys = parse_keys(raw)
+        if len(keys) != 1:
+            raise AgentKeyError()
+        return next(iter(keys.values()))
+
     def ensure(self):
         """Create the key on first start; reopen it afterwards. A mismatched pair is refused."""
         with self._open(True) as (state, public):
             live = _read_exact(state, "agent.key", 0o600, 32)
-            exposed = _read_exact(public, "agent.pub", 0o644, 32)
+            exposed = self._published(public)
             if live is not None and exposed == _public(live):
                 return fingerprint(exposed)
             if live is None and exposed is None:
@@ -209,22 +281,24 @@ class AgentKey:
             elif live is None:
                 # A public key without its private half cannot be trusted or reused.
                 raise AgentKeyError()
-            _write(public, "agent.pub", _public(live), 0o644)
+            doc = key_document(_public(live), int(self._clock()))
+            _write(public, PUBLIC_FILE, json.dumps(doc, separators=(",", ":")).encode("ascii"), 0o644)
             return fingerprint(_public(live))
+
+    def _seed(self, state, public):
+        seed = _read_exact(state, "agent.key", 0o600, 32)
+        if seed is None or _public(seed) != self._published(public):
+            raise AgentKeyError()
+        return seed
 
     def fingerprint(self):
         with self._open(False) as (state, public):
-            seed = _read_exact(state, "agent.key", 0o600, 32)
-            if seed is None or _public(seed) != _read_exact(public, "agent.pub", 0o644, 32):
-                raise AgentKeyError()
-            return fingerprint(_public(seed))
+            return fingerprint(_public(self._seed(state, public)))
 
     def signed_json(self, method, path, payload, *, nonce=None, timestamp=None):
         raw = encode(payload)
         with self._open(False) as (state, public):
-            seed = _read_exact(state, "agent.key", 0o600, 32)
-            if seed is None or _public(seed) != _read_exact(public, "agent.pub", 0o644, 32):
-                raise AgentKeyError()
+            seed = self._seed(state, public)
             headers = sign_bytes(
                 seed, method, path, raw, timestamp or now_timestamp(), nonce or secrets.token_hex(16)
             )
@@ -232,53 +306,36 @@ class AgentKey:
 
 
 class TrustStore:
-    """Core's agent-command public keys: every `*.pub` file (32 raw bytes) in the trust mount.
+    """Core's agent-command public keys from `keys.json` in the read-only trust mount.
 
-    Core rotates by writing a second key, then removing the old one. The agent accepts an
-    older key only while the newest key is younger than the overlap window, so a stale
-    file that Core failed to remove stops being trusted after ten minutes.
+    Core writes one key, or two during rotation, and rewrites the file atomically. A key
+    is accepted only while its `not_after` is absent or in the future.
     """
 
-    def __init__(self, directory=TRUST, *, clock=time.time, overlap=ROTATION_OVERLAP_S):
+    def __init__(self, directory=TRUST, *, clock=time.time):
         self.directory = Path(directory)
         self._clock = clock
-        self._overlap = overlap
 
     def keys(self):
-        found = []
         try:
             fd = os.open(self.directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         except OSError:
             return {}
         try:
-            info = os.fstat(fd)
-            if info.st_mode & 0o002:
+            if os.fstat(fd).st_mode & 0o002:
                 return {}
-            for name in sorted(os.listdir(fd)):
-                if not name.endswith(".pub") or name.startswith("."):
-                    continue
-                try:
-                    kfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-                except OSError:
-                    continue
-                with os.fdopen(kfd, "rb") as stream:
-                    st = os.fstat(stream.fileno())
-                    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o022 or st.st_size != 32:
-                        continue
-                    raw = stream.read(33)
-                if len(raw) == 32:
-                    found.append((st.st_mtime, raw))
+            try:
+                kfd = os.open(TRUST_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            except OSError:
+                return {}
+            with os.fdopen(kfd, "rb") as stream:
+                st = os.fstat(stream.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o022 or st.st_size > KEY_DOC_MAX:
+                    return {}
+                raw = stream.read(KEY_DOC_MAX + 1)
         finally:
             os.close(fd)
-        if not found:
-            return {}
-        newest = max(mtime for mtime, _ in found)
-        within_overlap = self._clock() - newest < self._overlap
-        return {
-            key_id(raw): Ed25519PublicKey.from_public_bytes(raw)
-            for mtime, raw in found
-            if mtime == newest or within_overlap
-        }
+        return {kid: Ed25519PublicKey.from_public_bytes(pub) for kid, pub in parse_keys(raw, self._clock()).items()}
 
 
 class RequestVerifier:
@@ -306,7 +363,7 @@ class RequestVerifier:
         kid = headers.get("X-AVA-Key-Id") or ""
         timestamp = headers.get("X-AVA-Timestamp") or ""
         nonce = headers.get("X-AVA-Nonce") or ""
-        if not (_SIG.fullmatch(signature) and _HEX32.fullmatch(kid) and _TS.fullmatch(timestamp) and _HEX32.fullmatch(nonce)):
+        if not (_SIG.fullmatch(signature) and _HEX16.fullmatch(kid) and _TS.fullmatch(timestamp) and _HEX32.fullmatch(nonce)):
             raise Rejected("headers")
         now = self._clock()
         if abs(now - float(timestamp)) > SKEW_S:
