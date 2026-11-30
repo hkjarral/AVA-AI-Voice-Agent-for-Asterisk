@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '../../ui';
 import { useAuth } from '../../../auth/AuthContext';
 import { useBotStatus } from '../BotSetup';
-import { detail, getSummary, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
+import { detail, getSummary, ownLinks, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
 import { useOnboardingState, type OnboardingState } from './useOnboardingState';
 import StepModel from './StepModel';
 import StepChannel, { InstallState } from './StepChannel';
@@ -64,6 +64,21 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props 
         installAsked.current = true;
         void install();
     }, [step, summary, install]);
+
+    // A stored flow can outlive the server state (for example after a bot reset): never resume past what exists.
+    const channelEpoch = channel === 'telegram' ? status?.installation_epoch : status?.channels?.[channel]?.installation_epoch;
+    useEffect(() => {
+        if (step < 4 || !status || !summary) return;
+        // Step 3 creates the bot, so only linking and Done need an installed channel. A null epoch is authoritative;
+        // "not installed" in the summary counts only when the status cannot say (a stale summary must not undo a fresh connect).
+        if (channelEpoch === null || (channelEpoch === undefined && summary.connection?.status === 'not_installed')) update({step: 2});
+    }, [step, status, summary, channelEpoch, update]);
+    useEffect(() => {
+        if (step !== 5) return;
+        let live = true;
+        ownLinks().then(rows => { if (live && !rows.some(row => row.channel === channel)) update({step: 4}); }).catch(() => undefined);
+        return () => { live = false; };
+    }, [step, channel, update]);
 
     const go = (next: OnboardingState['step']) => {
         if (next > step) reportStep(step, 'completed', step >= 2 ? channel : null);

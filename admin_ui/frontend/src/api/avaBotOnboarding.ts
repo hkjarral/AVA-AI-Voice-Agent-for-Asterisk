@@ -132,6 +132,12 @@ export async function welcomePreview(): Promise<string | null> {
     return typeof data?.text === 'string' && data.text.trim() ? data.text : null;
 }
 export const issueCode = async (channel: Channel) => (await axios.post<LinkCode>('/api/chat/me/codes', {channel})).data;
+/** The signed-in account's own links. */
+export async function ownLinks(): Promise<ChatLink[]> {
+    const {data} = await axios.get<ChatLink[] | {links?: ChatLink[]}>('/api/chat/me/links');
+    const rows = Array.isArray(data) ? data : data?.links;
+    return Array.isArray(rows) ? rows : [];
+}
 export async function listLinks(): Promise<ChatLink[]> {
     const {data} = await axios.get<ChatLink[] | {links?: ChatLink[]}>('/api/chat/links');
     const rows = Array.isArray(data) ? data : data?.links;

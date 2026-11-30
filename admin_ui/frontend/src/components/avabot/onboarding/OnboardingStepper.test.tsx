@@ -37,6 +37,7 @@ function base(extra: Table = {}) {
         'PUT /api/chat/business-profile': (body: unknown) => ({...profile, profile: (body as {profile: unknown}).profile}),
         'POST /api/chat/me/codes': () => ({code: 'AVA-4K7Q', expires_at: now() + 600, expected_link_id: 'link-1', start_url: 'https://t.me/frontdesk_bot?start=avl_fixture'}),
         'GET /api/chat/links': () => links,
+        'GET /api/chat/me/links': () => links,
         'GET /api/chat/me/welcome-preview': {text: 'Hi Sam, I’m Max, your assistant for Tahoe Tram.'},
         'PUT /api/chat/me/feed': {level: 'every_call', digest_at: '18:00'},
         'GET /api/chat/alert-settings': alerts,
@@ -45,6 +46,11 @@ function base(extra: Table = {}) {
         ...extra,
     });
 }
+/** A bot status with `channel` installed and ready. */
+const installed = (channel: 'telegram' | 'slack' | 'whatsapp') => channel === 'telegram'
+    ? freshStatus({enabled: true, channel_state: 'ready', installation_epoch: 1, telegram_username: 'frontdesk_bot'})
+    : freshStatus({channels: {slack: nativeStatus, whatsapp: nativeStatus, [channel]: {...nativeStatus, enabled: true, channel_state: 'ready', installation_epoch: 2,
+        sending_number: '15550100'}}});
 const page = (props: Partial<Parameters<typeof OnboardingStepper>[0]> = {}) =>
     render(<MemoryRouter><OnboardingStepper named {...props}/></MemoryRouter>);
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -270,6 +276,7 @@ it('shows the preparing line on step 3 while the chat service installs, polling 
 
 it('asks a recovery sign-in to use a named account before issuing any code', async () => {
     const api = base();
+    bot = installed('telegram');
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel: 'telegram'}));
     page({named: false});
     expect(await screen.findByText(/Linking needs your named AVA account/)).toBeVisible();
@@ -279,6 +286,7 @@ it('asks a recovery sign-in to use a named account before issuing any code', asy
 
 it('lets the operator get a new code when the link code expires', async () => {
     const api = base({'POST /api/chat/me/codes': () => ({code: 'AVA-4K7Q', expires_at: now() + 5, expected_link_id: 'link-1'})});
+    bot = installed('telegram');
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel: 'telegram'}));
     page();
     fireEvent.click(await screen.findByRole('button', {name: 'Open in Telegram'}));
@@ -292,6 +300,8 @@ it('lets the operator get a new code when the link code expires', async () => {
 it('keeps the Done choices when saving fails and lets the operator try again', async () => {
     let attempts = 0;
     const api = base({'PUT /api/chat/me/feed': () => (++attempts === 1 ? fail(503) : {level: 'digest_only'})});
+    bot = installed('slack');
+    links = [{id: 'link-9', channel: 'slack'}];
     const onFinish = vi.fn();
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'slack', botName: 'Max'}));
     page({onFinish});
@@ -367,7 +377,7 @@ it.each([
     ['whatsapp', 'Open chat', 'Continue unlocks after you send the code to the number.'],
 ] as const)('explains why Continue waits on %s and offers the code when the link does not open', async (channel, button, hint) => {
     base();
-    bot = freshStatus({channels: {slack: nativeStatus, whatsapp: {...nativeStatus, sending_number: '15550100'}}});
+    bot = installed(channel);
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 4, channel}));
     page();
     expect(await screen.findByText(hint)).toBeVisible();
@@ -381,4 +391,37 @@ it.each([
     links = [{id: 'link-1', channel}];
     await tick(2100);
     await waitFor(() => expect(screen.getByRole('button', {name: 'Continue'})).toBeEnabled());
+});
+
+it('falls back to step 2 when a stored Done no longer has an installed channel, keeping the stored choices', async () => {
+    base();
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe'}));
+    page();
+    expect(await screen.findByRole('heading', {name: 'Where should AVA reach you?'})).toBeVisible();
+    expect(screen.queryByRole('heading', {name: 'Max is live'})).toBeNull();
+    expect(screen.getByRole('button', {name: /Slack/})).toHaveAttribute('aria-pressed', 'true');
+    expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({step: 2, channel: 'slack', wamode: 'own', botName: 'Max', bizName: 'Tahoe'});
+});
+
+it('falls back to linking when a stored Done has no link for this account on that channel', async () => {
+    base({'GET /api/ava-bot/summary': summary('online')});
+    bot = installed('telegram');
+    links = [{id: 'other', channel: 'slack'}];
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'telegram', botName: 'Max'}));
+    page();
+    expect(await screen.findByRole('button', {name: 'Open in Telegram'})).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+    expect(screen.queryByText('Linked · AVA sent you a first message.')).toBeNull();
+});
+
+it('stays on Done when the channel is installed and this account is linked', async () => {
+    base({'GET /api/ava-bot/summary': summary('online')});
+    bot = installed('telegram');
+    links = [{id: 'link-1', channel: 'telegram'}];
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 5, channel: 'telegram', botName: 'Max'}));
+    page({onClose: vi.fn()});
+    expect(await screen.findByRole('heading', {name: 'Max is live'})).toBeVisible();
+    await tick(3100);
+    expect(screen.getByRole('heading', {name: 'Max is live'})).toBeVisible();
+    expect(screen.getByRole('button', {name: 'Close setup'})).toBeVisible();
 });
