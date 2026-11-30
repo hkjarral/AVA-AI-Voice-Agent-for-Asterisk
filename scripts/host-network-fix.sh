@@ -104,7 +104,11 @@ external_containerd() {
 }
 
 freepbx() { command -v fwconsole >/dev/null 2>&1; }
-trusted() { fwconsole firewall list trusted 2>/dev/null | grep -qwF "$1"; }
+# `fwconsole firewall list trusted` prints a header, then one indented CIDR per line.
+trusted() {
+    fwconsole firewall list trusted 2>/dev/null \
+        | awk -v want="$1" '{ gsub(/^[ \t]+|[ \t\r]+$/, "") } $0 == want { found = 1 } END { exit !found }'
+}
 
 subnets=$(optional_subnets)
 needs=()

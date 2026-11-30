@@ -39,7 +39,7 @@ exit 0
 echo "fwconsole $*" >> "$TEST_LOG"
 touch "$TEST_STATE/trusted"
 case "$2" in
-  list) cat "$TEST_STATE/trusted" ;;
+  list) echo "All entries in zone 'trusted':"; sed 's/^/\t/' "$TEST_STATE/trusted" ;;
   trust) echo "$3" >> "$TEST_STATE/trusted" ;;
   restart) touch "$TEST_STATE/chains_missing" ;;  # the real firewall flushes Docker's chains
 esac
@@ -173,3 +173,28 @@ def test_installer_offers_the_same_fix_before_optional_containers(tmp_path, chec
     assert calls.read_text().splitlines() == ["--check"] + ([""] if applied else [])
     if check == 10:
         assert "Needed: restart Docker" in result.stdout
+
+
+FREEPBX_LIST = "All entries in zone 'trusted':\n\t172.31.248.0/29\n  10.0.0.0/8\n"
+
+
+@pytest.mark.parametrize("listing,subnet,trusted", [
+    (FREEPBX_LIST, "172.31.248.0/29", True),   # literal box output: header, tab-indented CIDR
+    (FREEPBX_LIST, "10.0.0.0/8", True),        # spaces instead of a tab
+    (FREEPBX_LIST, "172.31.248.0/2", False),   # never a prefix match
+    ("All entries in zone 'trusted':\n", "172.31.248.0/29", False),  # empty zone: header only
+    ("", "172.31.248.0/29", False),            # empty zone: no lines
+    ("All entries in zone 'trusted':\n\t10.172.31.248.0/29\n", "172.31.248.0/29", False),
+])
+def test_trusted_parser_accepts_the_fwconsole_list_shape(tmp_path, listing, subnet, trusted):
+    source = (ROOT / "scripts/host-network-fix.sh").read_text()
+    start = source.index("trusted() {")
+    end = source.index("\n}\n", start) + 3
+    (tmp_path / "listing").write_text(listing)
+    fwconsole = tmp_path / "fwconsole"
+    fwconsole.write_text(f'#!/bin/bash\ncat {tmp_path / "listing"}\n')
+    fwconsole.chmod(0o755)
+    script = tmp_path / "t.sh"
+    script.write_text(source[start:end] + f'trusted "{subnet}"\n')
+    result = subprocess.run(["bash", str(script)], env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"})
+    assert (result.returncode == 0) == trusted
