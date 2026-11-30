@@ -126,6 +126,21 @@ class Sampler:
 SAMPLER = Sampler()
 
 
+def read(names, window_s=None, sampler=None):
+    """query_metrics' view: [{metric, labels, current, delta, samples, stale}]; unknown names raise ValueError."""
+    sampler = sampler or SAMPLER
+    answer = sampler.query(list(names), window_s)
+    if "error" in answer:
+        raise ValueError("unknown_metric: " + ", ".join(answer["unknown"]))
+    rows = []
+    for entry in answer["series"]:
+        name, _, rest = entry["series"].partition("{")
+        labels = dict(part.split("=", 1) for part in rest.rstrip("}").split(",") if "=" in part)
+        rows.append({"metric": name, "labels": labels, "current": entry["value"], "delta": entry.get("delta"),
+                     "samples": answer.get("samples", 0), "stale": answer["stale"]})
+    return rows
+
+
 async def scrape_once(sampler=SAMPLER):
     from api.system import _ai_engine_health_urls
     urls = await asyncio.to_thread(_ai_engine_health_urls, "/metrics")

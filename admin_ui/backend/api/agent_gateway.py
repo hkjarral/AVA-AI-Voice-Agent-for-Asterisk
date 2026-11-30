@@ -340,8 +340,15 @@ async def tool(request: Request):
     except agent_turns.Stale:
         return _stale()
     started = time.monotonic()
+    from assistant import dispatcher
+    envelope = getattr(dispatcher, "call_tool_envelope", None)
     try:
-        result = await call_tool(actor, body.name, body.arguments, turn=turn)
+        if envelope is not None:
+            # The catalog slice's envelope: agent tools offered, and Core-detected taint reported.
+            wrapped = await envelope(actor, body.name, body.arguments, turn=turn, agent_tools=True)
+            result, detected = wrapped["result"], bool(wrapped.get("taint_added"))
+        else:
+            result, detected = await call_tool(actor, body.name, body.arguments, turn=turn), False
     except Denied as exc:
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"deny:{exc.reason}", turn=turn)
         return _stale() if exc.reason == "stale_turn" else {"error": f"denied({exc.reason})"}
@@ -349,7 +356,7 @@ async def tool(request: Request):
         code = exc.code if exc.code in {"unknown_tool", "forbidden", "bad_args", "too_large"} else "denied(unavailable)"
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"error:{exc.code}", turn=turn)
         return {"error": code}
-    taint = body.name in TAINT_TOOLS
+    taint = detected or body.name in TAINT_TOOLS
     if taint and not turn.taint:
         await asyncio.to_thread(agent_turns.set_investigation, turn.investigation, taint=1)
     await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, "allow", turn=turn,

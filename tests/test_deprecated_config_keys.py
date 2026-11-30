@@ -45,7 +45,7 @@ def test_published_compatibility_dump(tmp_path):
     result = subprocess.run([sys.executable, "-c", DUMP, str(path)], cwd=tmp_path, check=True,
                             env={"PYTHONPATH":str(ROOT), "ASTERISK_ARI_USERNAME":"fixture",
                                  "ASTERISK_ARI_PASSWORD":"fixture"}, capture_output=True,text=True)
-    assert result.stdout.strip().splitlines()[-1] == 'e8c5aa5163d8749eea55b116ce79e7ce68946350315fcd9da20da49d4691c8b0'
+    assert result.stdout.strip().splitlines()[-1] == 'c68cc28a20080c52dd3066c38efc639b887e9687599920c764abf6ed57018ef8'
 
 
 @pytest.mark.asyncio

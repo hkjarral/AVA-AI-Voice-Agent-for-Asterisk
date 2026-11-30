@@ -42,3 +42,14 @@ def test_ring_deltas_resets_staleness_and_refusals():
     assert len(sampler.ring) == RING
     now[0] += metrics_sampler.STALE_SECONDS + 1
     assert sampler.query(["ai_agent_streaming_active"])["stale"] is True
+
+
+def test_read_returns_the_query_metrics_rows():
+    import pytest
+    sampler = Sampler(clock=lambda: 1000.0)
+    sampler.add(TEXT % (5, 1))
+    rows = metrics_sampler.read(["ai_agent_streaming_active"], 60, sampler=sampler)
+    assert rows == [{"metric": "ai_agent_streaming_active", "labels": {}, "current": 1.0, "delta": None,
+                     "samples": 1, "stale": False}]
+    with pytest.raises(ValueError):
+        metrics_sampler.read(["unknown"], 60, sampler=sampler)
