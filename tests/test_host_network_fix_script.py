@@ -60,19 +60,23 @@ def host(tmp_path):
     log = tmp_path / "log"
     log.write_text("")
 
-    def run(*args, freepbx=False, chains_missing=False, **env):
+    def run(*args, freepbx=False, chains_missing=False, no_asterisk=False, engine='{"active_calls": 0}', **env):
         for name, body in SHIMS.items():
-            if name == "fwconsole" and not freepbx:
+            if (name == "fwconsole" and not freepbx) or (name == "asterisk" and no_asterisk):
                 (bin_dir / name).unlink(missing_ok=True)
-                continue
-            if name == "asterisk" and env.pop("no_asterisk", False):
                 continue
             (bin_dir / name).write_text(body)
             (bin_dir / name).chmod(0o755)
         if chains_missing:
             (state / "chains_missing").touch()
         environ = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TEST_LOG": str(log),
-                   "TEST_STATE": str(state), "COMPOSE_PROJECT_NAME": "fixture", **env}
+                   "TEST_STATE": str(state), "COMPOSE_PROJECT_NAME": "fixture",
+                   # A file URL stands in for the engine's GET /health; None means unreachable.
+                   "AAVA_ENGINE_HEALTH_URL": (tmp_path / "health.json").as_uri(), **env}
+        health = tmp_path / "health.json"
+        health.unlink(missing_ok=True)
+        if engine is not None:
+            health.write_text(engine)
         result = subprocess.run(["bash", str(project / "scripts/host-network-fix.sh"), *args],
                                 env=environ, capture_output=True, text=True, timeout=60)
         return result, log.read_text().splitlines()
@@ -117,7 +121,7 @@ def test_missing_chains_without_live_restore_are_refused(host):
 
 def test_docker_restart_waits_for_no_active_calls(host):
     result, calls = host(chains_missing=True, TEST_CALLS="2")
-    assert result.returncode == 3 and "2 calls are in progress" in result.stdout
+    assert result.returncode == 3 and "Asterisk reports 2 active calls" in result.stdout
     assert "systemctl restart docker" not in calls
 
 
@@ -213,4 +217,29 @@ def test_unconfirmed_idle_state_refuses_the_docker_restart(host, output, code):
 
 def test_one_active_call_is_counted(host):
     result, calls = host(chains_missing=True, TEST_ASTERISK_OUT="1 active call\\n2 calls processed\\n")
-    assert result.returncode == 3 and "1 calls are in progress" in result.stdout
+    assert result.returncode == 3 and "Asterisk reports 1 active calls" in result.stdout
+
+
+def test_no_local_asterisk_with_idle_engine_proceeds(host):
+    result, calls = host(chains_missing=True, no_asterisk=True)
+    assert result.returncode == 0, result.stdout
+    assert "systemctl restart docker" in calls
+
+
+@pytest.mark.parametrize("engine", [None, "not json", '{"status": "ok"}', '{"active_calls": "0"}'])
+def test_no_local_asterisk_and_unconfirmed_engine_refuses(host, engine):
+    result, calls = host(chains_missing=True, no_asterisk=True, engine=engine)
+    assert result.returncode == 3 and "AVA engine health check did not answer" in result.stdout
+    assert "systemctl restart docker" not in calls
+
+
+def test_idle_asterisk_but_busy_engine_refuses(host):
+    result, calls = host(chains_missing=True, engine='{"active_calls": 1, "status": "healthy"}')
+    assert result.returncode == 3 and "The AVA engine reports 1 active calls" in result.stdout
+    assert "systemctl restart docker" not in calls
+
+
+def test_idle_asterisk_but_unreachable_engine_refuses(host):
+    result, calls = host(chains_missing=True, engine=None)
+    assert result.returncode == 3 and "AVA engine health check did not answer" in result.stdout
+    assert "systemctl restart docker" not in calls

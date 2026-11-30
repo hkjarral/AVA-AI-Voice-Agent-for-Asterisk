@@ -91,12 +91,36 @@ for item in ((json.loads(sys.argv[1]).get("networks") or {}).get(sys.argv[2]) or
     done | tr ' ' '\n' | grep -E '^[0-9.]+/[0-9]+$' | sort -u
 }
 
-# Prints the active call count; prints nothing when it cannot be confirmed.
-active_calls() {
-    command -v asterisk >/dev/null 2>&1 || { echo 0; return; }  # no local phone system on this host
+# Each source prints its active call count, or nothing when it cannot be confirmed.
+asterisk_calls() {
     local out
     out=$(asterisk -rx "core show channels count" 2>/dev/null) || return 0
     sed -nE 's/^([0-9]+) active calls?[[:space:]]*$/\1/p' <<<"$out" | head -1
+}
+engine_calls() {
+    python3 - "${AAVA_ENGINE_HEALTH_URL:-http://127.0.0.1:15000/health}" <<'PY' 2>/dev/null
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=3) as response:
+        calls = json.load(response)["active_calls"]
+    if type(calls) is int and calls >= 0:
+        print(calls)
+except Exception:
+    pass
+PY
+}
+
+# Refuses unless every available source confirms zero calls. The engine must always
+# answer (it may be mid-call); Asterisk must also agree when it runs on this host.
+require_idle() {
+    local engine pbx
+    engine=$(engine_calls)
+    [ -n "$engine" ] || refuse "AVA could not confirm the phone system is idle (the AVA engine health check did not answer), so Docker was not restarted. Run this again when no calls are active."
+    [ "$engine" -eq 0 ] || refuse "The AVA engine reports $engine active calls. Run this again when no calls are active."
+    command -v asterisk >/dev/null 2>&1 || return 0
+    pbx=$(asterisk_calls)
+    [ -n "$pbx" ] || refuse "AVA could not confirm the phone system is idle (Asterisk did not report its calls), so Docker was not restarted. Run this again when no calls are active."
+    [ "$pbx" -eq 0 ] || refuse "Asterisk reports $pbx active calls. Run this again when no calls are active."
 }
 
 live_restore() { [ "$(docker info --format '{{json .LiveRestoreEnabled}}' 2>/dev/null)" = true ]; }
@@ -155,9 +179,7 @@ if ! chains_missing; then
     log "  present."
 else
     live_restore || refuse "Docker live-restore is off, so restarting Docker would stop AVA and drop calls. Restart Docker when no calls are active: sudo systemctl restart docker"
-    calls=$(active_calls)
-    [ -n "$calls" ] || refuse "AVA could not confirm the phone system is idle, so Docker was not restarted. Run this again when no calls are active."
-    [ "$calls" -eq 0 ] || refuse "$calls calls are in progress. Run this again when no calls are active."
+    require_idle
     log "  missing; restarting Docker (live-restore keeps containers running)."
     systemctl restart docker || { log "  Docker did not restart."; finish 1; }
     for _ in $(seq 1 45); do docker_ready && break; sleep 2; done
