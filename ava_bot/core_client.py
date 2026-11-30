@@ -57,8 +57,12 @@ class CoreClient:
                 timeout=aiohttp.ClientTimeout(total=60, connect=3),
             )
         try:
+            # Core compresses large responses for browsers; this client never decompresses.
             async with self._session.post(
-                self._origin + path, data=raw, headers=headers, allow_redirects=False
+                self._origin + path,
+                data=raw,
+                headers={**headers, "Accept-Encoding": "identity"},
+                allow_redirects=False,
             ) as response:
                 if response.status == 409:
                     raise StaleConfiguration()
