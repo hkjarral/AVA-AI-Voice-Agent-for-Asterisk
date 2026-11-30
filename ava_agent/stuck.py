@@ -51,6 +51,14 @@ def detect(events):
             if call is not None:
                 outcomes.append((call, payload))
 
+    # A/B alternation for at least three cycles.
+    signatures = [(c["name"], c.get("args_hash")) for c in order]
+    if len(signatures) >= 2 * REPEAT:
+        tail = signatures[-2 * REPEAT:]
+        a, b = tail[0], tail[1]
+        if a != b and all(sig == (a if i % 2 == 0 else b) for i, sig in enumerate(tail)):
+            return Stuck("alternation", f"{a[0]} and {b[0]} in turn", "no progress between them")
+
     # Identical call -> identical result, or identical call -> error, three times.
     by_signature = {}
     for call, result in outcomes:
@@ -67,14 +75,6 @@ def detect(events):
         if any(count >= REPEAT for count in hashes.values()):
             refs = sorted({ref for _, r in items for ref in r.get("evidence_refs", [])})
             return Stuck("repeated_result", f"{name} {_short(items[0][0].get('arguments', {}))}", "the same result each time", refs)
-
-    # A/B alternation for at least three cycles.
-    signatures = [(c["name"], c.get("args_hash")) for c in order]
-    if len(signatures) >= 2 * REPEAT:
-        tail = signatures[-2 * REPEAT:]
-        a, b = tail[0], tail[1]
-        if a != b and all(sig == (a if i % 2 == 0 else b) for i, sig in enumerate(tail)):
-            return Stuck("alternation", f"{a[0]} and {b[0]} in turn", "no progress between them")
 
     # Three consecutive assistant events without a tool call or a question.
     run = 0
