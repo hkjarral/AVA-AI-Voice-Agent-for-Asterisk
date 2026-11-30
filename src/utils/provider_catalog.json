@@ -3451,23 +3451,45 @@
         "https://aistudio.google.com/docs/openai",
         "https://aistudio.google.com/docs/models"
       ],
-      "defaults": {},
+      "defaults": {
+        "chat_model": "gemini-3.1-flash-lite"
+      },
       "models": {
         "llm": [
           {
-            "id": "gemini-4-hydrogen",
-            "label": "gemini-4-hydrogen",
-            "assistant_note": "Everyday Gemini model. Tool calls not yet checked with AVA."
+            "id": "gemini-3.1-flash-lite",
+            "label": "gemini-3.1-flash-lite",
+            "assistant_note": "Verified tool calls. Fast."
           },
           {
-            "id": "gemini-3.5-flash-lite",
-            "label": "gemini-3.5-flash-lite",
-            "assistant_note": "Fastest, lowest cost Gemini model."
+            "id": "gemini-3.5-flash",
+            "label": "gemini-3.5-flash",
+            "assistant_note": "Gemini Flash model. Run the quick check before using it."
+          },
+          {
+            "id": "gemini-3.6-flash",
+            "label": "gemini-3.6-flash",
+            "assistant_note": "Gemini Flash model. Run the quick check before using it."
+          },
+          {
+            "id": "gemini-3.7-flash",
+            "label": "gemini-3.7-flash",
+            "assistant_note": "Gemini Flash model. Run the quick check before using it."
           },
           {
             "id": "gemini-3.8-flash",
             "label": "gemini-3.8-flash",
-            "assistant_note": "Stable Gemini Flash model."
+            "assistant_note": "Can be slow to answer"
+          },
+          {
+            "id": "gemini-pro-latest",
+            "label": "gemini-pro-latest",
+            "assistant_note": "Latest Gemini Pro model. Run the quick check before using it."
+          },
+          {
+            "id": "gemini-flash-latest",
+            "label": "gemini-flash-latest",
+            "assistant_note": "Latest Gemini Flash model. Run the quick check before using it."
           }
         ]
       }

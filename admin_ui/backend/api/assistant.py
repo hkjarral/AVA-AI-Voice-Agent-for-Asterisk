@@ -122,7 +122,8 @@ class Selection(BaseModel):
 class NewKey(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     vendor: Literal["openai", "groq", "deepseek", "openrouter", "xai", "gemini", "other"]
-    api_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
+    api_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)] | None = None
+    reuse_from: str | None = Field(default=None, min_length=1, max_length=96, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,95}$")
     base_url: str | None = Field(default=None, max_length=2048)
     label: str | None = Field(default=None, max_length=64)
 
@@ -139,7 +140,7 @@ def _saved_entry(provider):
 async def list_models(provider: str = Query(min_length=1, max_length=96, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,95}$")):
     entry, key = await asyncio.to_thread(assistant_models.saved_entry, provider)
     if entry is None:
-        return {"provider": provider, "source": "static", "models": [],
+        return {"provider": provider, "source": "static", "models": [], "hidden_count": 0,
                 "error": {"code": "invalid", "message": "This provider is not configured"}}
     return await assistant_models.list_models(provider, entry, key)
 
@@ -206,8 +207,13 @@ async def restart_state():
 async def add_key(body: NewKey):
     if (body.vendor == "other") != bool(body.base_url):
         raise HTTPException(422, "base_url is required for other vendors only")
+    if (body.api_key is None) == (body.reuse_from is None) or (body.reuse_from and body.vendor != "gemini"):
+        raise HTTPException(422, "Send api_key, or reuse_from with vendor gemini")
     try:
-        result = await assistant_models.add_key(body.vendor, body.api_key, body.base_url, body.label)
+        if body.reuse_from:
+            result = await assistant_models.reuse_google_key(body.reuse_from)
+        else:
+            result = await assistant_models.add_key(body.vendor, body.api_key, body.base_url, body.label)
     except assistant_models.ModelsError as exc:
         if exc.code == "rejected":
             raise HTTPException(409, "key_rejected") from None

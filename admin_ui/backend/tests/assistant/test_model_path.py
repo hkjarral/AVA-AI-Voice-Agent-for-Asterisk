@@ -66,7 +66,7 @@ def test_status_model_matches_engine_effective_model(monkeypatch, assistant_sect
     assert KEY not in json.dumps(status)
 
 
-def test_status_lists_ineligible_text_entries_with_first_reason(monkeypatch):
+def test_status_lists_ineligible_text_entries_with_first_reason(monkeypatch, tmp_path):
     providers = {
         "openai_llm": dict(OPENAI),
         "google_llm": {"type": "google", "use_realtime": True, "llm_model": "gemini-3.8-flash"},
@@ -74,17 +74,26 @@ def test_status_lists_ineligible_text_entries_with_first_reason(monkeypatch):
         "groq_llm": {**OPENAI, "tools_enabled": False},
         "empty_llm": {**OPENAI, "chat_model": ""},
         "telnyx_llm": {**OPENAI, "type": "telnyx"},
-        "off_llm": {**OPENAI, "enabled": False, "tools_enabled": False},
+        "off_llm": {"type": "openai", "enabled": False, "chat_model": "fixture"},
+        "spare_llm": {"type": "google", "enabled": False, "api_key": "${SPARE_GOOGLE_KEY}", "llm_model": "fixture"},
+        "used_llm": {**OPENAI, "enabled": False, "tools_enabled": False},
         "openai_tts": {"type": "openai", "capabilities": ["tts"]},
     }
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"providers": providers})
+    monkeypatch.setattr(config.settings, "ENV_PATH", str(tmp_path / ".env"))
+    (tmp_path / ".env").write_text("SPARE_GOOGLE_KEY=fixture-google-env\n")
+    monkeypatch.delenv("OFF_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr("services.pairing_checks.model_loopback_targets", lambda path: True)
     status = client().get("/api/assistant/status").json()
     assert status["providers"] == ["openai_llm"]
     assert status["ineligible"] == [
         {"provider": "google_llm", "reason": "google"}, {"provider": "live_llm", "reason": "realtime"},
         {"provider": "groq_llm", "reason": "no_tools"}, {"provider": "empty_llm", "reason": "no_model"},
-        {"provider": "telnyx_llm", "reason": "unsupported_type"}]
+        {"provider": "telnyx_llm", "reason": "unsupported_type"},
+        {"provider": "spare_llm", "reason": "google", "reuse_as": "gemini", "reuse_from": "spare_llm"},
+        {"provider": "used_llm", "reason": "no_tools"}]
+    assert "fixture-google-env" not in json.dumps(status)
 
 
 def test_status_hides_model_from_non_admin(monkeypatch):
@@ -96,15 +105,50 @@ def test_status_hides_model_from_non_admin(monkeypatch):
     assert "model" not in body and "model_override" not in body and "ineligible" not in body
 
 
+OPENAI_IDS = [
+    "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-4.1", "gpt-4.1-2025-04-14", "gpt-4.1-mini", "gpt-4o",
+    "gpt-4o-2024-08-06", "gpt-4o-mini", "gpt-4-0613", "gpt-4", "chatgpt-4o-latest", "o3", "o4-mini",
+    "o4-mini-2025-04-16", "gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-transcribe", "gpt-4o-transcribe",
+    "gpt-4o-mini-tts", "whisper-1", "tts-1", "tts-1-hd", "text-embedding-3-small", "text-embedding-3-large",
+    "gpt-image-1", "dall-e-3", "omni-moderation-latest", "sora-2", "gpt-4o-search-preview", "computer-use-preview",
+    "babbage-002", "gpt-audio",
+]
+
+
+def test_openai_listing_keeps_chat_models_and_puts_snapshots_and_retired_last(monkeypatch):
+    assert len(OPENAI_IDS) == 33
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"providers": {"openai_llm": dict(OPENAI)}})
+    vendor(monkeypatch, listing(*OPENAI_IDS))
+    body = client().get("/api/assistant/models", params={"provider": "openai_llm"}).json()
+    rows = {m["id"]: m for m in body["models"]}
+    assert [m["id"] for m in body["models"]] == [
+        "gpt-6-luna", "gpt-6.2-astra", "gpt-6.2-sol", "chatgpt-4o-latest", "gpt-4", "gpt-4.1", "gpt-4.1-mini",
+        "o3", "o4-mini",
+        "gpt-4o-mini", "gpt-4o", "gpt-4o-2024-08-06", "gpt-4-0613", "gpt-4.1-2025-04-14", "o4-mini-2025-04-16"]
+    assert body["hidden_count"] == 6
+    assert rows["gpt-4.1-2025-04-14"]["snapshot"] is True and rows["gpt-4.1"]["snapshot"] is False
+    assert rows["gpt-4o"]["retired"] is True and rows["gpt-4o"]["snapshot"] is False
+    assert rows["gpt-4o-2024-08-06"] == {**rows["gpt-4o-2024-08-06"], "retired": True, "snapshot": True}
+    assert rows["gpt-6-luna"]["note"] and not rows["gpt-6-luna"]["snapshot"]
+
+
+def test_other_vendors_apply_only_the_non_chat_denylist():
+    ids = ["llama-3.3-70b", "whisper-large-v3", "nomic-embed-text", "qwen3-tts", "my-model-2025-01-01", "my-model"]
+    rows, hidden = assistant_models.ordered_rows(ids, None)
+    assert [r["id"] for r in rows] == ["llama-3.3-70b", "my-model", "my-model-2025-01-01"] and hidden == 1
+    lone, hidden = assistant_models.ordered_rows(["solo-2025-01-01"], None)
+    assert lone[0]["snapshot"] is False and hidden == 0
+
+
 def test_models_lists_catalog_first_then_alphabetical(monkeypatch):
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"providers": {"openai_llm": dict(OPENAI)}})
-    seen = vendor(monkeypatch, listing("zeta-model", "gpt-6.2-sol", "alpha-model", "gpt-6-luna"))
+    seen = vendor(monkeypatch, listing("gpt-zeta", "gpt-6.2-sol", "gpt-alpha", "gpt-6-luna"))
     body = client().get("/api/assistant/models", params={"provider": "openai_llm"}).json()
     assert body["source"] == "vendor" and body["error"] is None
-    assert [m["id"] for m in body["models"]] == ["gpt-6-luna", "gpt-6.2-sol", "alpha-model", "zeta-model"]
+    assert [m["id"] for m in body["models"]] == ["gpt-6-luna", "gpt-6.2-sol", "gpt-alpha", "gpt-zeta"]
     luna, sol, alpha = body["models"][:3]
     assert luna["tools"] is True and luna["note"] and sol["tools"] is False and alpha == {
-        "id": "alpha-model", "note": None, "tools": None, "deprecated": False}
+        "id": "gpt-alpha", "note": None, "tools": None, "deprecated": False, "retired": False, "snapshot": False}
     assert seen[0].headers["Authorization"] == f"Bearer {KEY}" and KEY not in json.dumps(body)
 
 
@@ -416,5 +460,64 @@ def test_other_vendor_requires_base_url_and_names_by_label(files, monkeypatch):
 
 def test_catalog_marks_unconfirmed_tool_support_and_has_no_static_openrouter_models():
     assert assistant_models.catalog_models("openrouter") == []
-    rows = assistant_models.ordered_rows(["grok-4.7"], "xai")
+    rows, _ = assistant_models.ordered_rows(["grok-4.7"], "xai")
     assert rows[0]["tools"] is None and rows[0]["note"]
+
+
+def test_gemini_reuses_the_google_key_reference_without_reading_or_moving_it(files, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    secret = "fixture-google-env-key"
+    (files.root / ".env").write_text(f"GOOGLE_API_KEY={secret}\n")
+    write_local(files, {"providers": {"google_llm": {"type": "google", "enabled": False,
+                                                     "api_key": "${GOOGLE_API_KEY}", "llm_model": "gemini-3.8-flash"}}})
+    seen = vendor(monkeypatch, listing("gemini-3.8-flash", "gemini-3.1-flash-lite"))
+    status = client().get("/api/assistant/status")
+    assert {"provider": "google_llm", "reason": "google", "reuse_as": "gemini",
+            "reuse_from": "google_llm"} in status.json()["ineligible"]
+    response = client().post("/api/assistant/keys", json={"vendor": "gemini", "reuse_from": "google_llm"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"provider": "gemini_llm",
+                               "chat_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                               "chat_model": "gemini-3.1-flash-lite",
+                               "restart": {"required": True, "started": True, "waiting_for_calls": 0, "reason": None}}
+    assert seen[-1].url == "https://generativelanguage.googleapis.com/v1beta/openai/models"
+    assert seen[-1].headers["Authorization"] == f"Bearer {secret}"
+    saved = yaml.safe_load(files.local.read_text())["providers"]["gemini_llm"]
+    assert saved == {"type": "openai", "capabilities": ["llm"], "enabled": True, "tools_enabled": True,
+                     "chat_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                     "chat_model": "gemini-3.1-flash-lite", "api_key": "${GOOGLE_API_KEY}"}
+    assert not (files.root / "secrets").exists()
+    assert secret not in status.text + response.text + caplog.text
+    for path in files.root.rglob("*"):
+        if path.is_file() and path.name != ".env":
+            assert secret.encode() not in path.read_bytes(), path
+
+
+@pytest.mark.parametrize("body", [
+    {"vendor": "gemini", "reuse_from": "google_llm", "api_key": KEY},
+    {"vendor": "openai", "reuse_from": "google_llm"},
+    {"vendor": "gemini"},
+])
+def test_reuse_request_shape(files, body):
+    assert client().post("/api/assistant/keys", json=body).status_code == 422
+
+
+def test_reuse_needs_a_google_key_reference(files, monkeypatch):
+    (files.root / ".env").write_text("GOOGLE_API_KEY=fixture-google-env-key\n")
+    write_local(files, {"providers": {"spare_llm": {"type": "google", "enabled": False, "llm_model": "gemini-3.8-flash"},
+                                      "openai_llm": {**OPENAI, "api_key": "${GOOGLE_API_KEY}"}}})
+    seen = vendor(monkeypatch, listing("gemini-3.8-flash"))
+    for source in ("spare_llm", "openai_llm", "missing_llm"):
+        response = client().post("/api/assistant/keys", json={"vendor": "gemini", "reuse_from": source})
+        assert response.status_code == 422, source
+    assert not seen
+
+
+def test_gemini_listing_drops_audio_image_live_and_robotics_models():
+    ids = ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-native-audio-preview", "gemini-3-flash-tts",
+           "gemini-3-flash-image", "nano-banana-pro-preview", "gemini-robotics-er-1.5-preview",
+           "gemini-2.5-computer-use-preview", "gemini-3.8-live", "omni-voice-preview", "gemini-transcribe",
+           "gemini-embedding-001", "gemini-pro-latest", "gemma-4-27b-it"]
+    rows, hidden = assistant_models.ordered_rows(ids, "gemini")
+    assert [r["id"] for r in rows] == ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-pro-latest", "gemma-4-27b-it"]
+    assert rows[0]["note"] == "Verified tool calls. Fast." and hidden == 0
