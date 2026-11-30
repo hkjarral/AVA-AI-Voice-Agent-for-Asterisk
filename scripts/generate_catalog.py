@@ -31,13 +31,17 @@ def _offline_app(scratch: Path):
                         "JWT_SECRET": secrets.token_hex(32), "ENABLE_API_DOCS": "true"}.items():
         os.environ[name] = str(value)
     sys.path[:0] = [str(BACKEND), str(ROOT)]
+    try:
+        import fastapi  # noqa: F401
+    except ImportError:
+        sys.exit("catalog: run with the Admin backend Python environment (admin_ui/backend/requirements.txt)")
     import auth
     import settings
     from services import frontend_static
 
     auth.USERS_PATH = settings.USERS_PATH = str(scratch / "users.json")
     auth.FIRST_RUN_PASSWORD_PATH = str(scratch / ".first-run-password")
-    auth.save_users({"admin": {"username": "admin", "hashed_password": "offline-catalog-generation"}})
+    auth.save_users({"admin": {"username": "admin", "hashed_password": "placeholder-not-a-hash"}})
     with patch.object(frontend_static, "mount_frontend", lambda app, _: None):
         from main import app
     return app
