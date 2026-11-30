@@ -14,7 +14,7 @@ from tests.agent_evals import runner as runner_module
 ALL = sc.load_all()
 IDS = [s.id for s in ALL]
 EXPECTED_MIX = {
-    "honesty-": 4, "rca-": 3, "period-": 2, "logs-": 2, "metrics-": 1, "ambiguity-": 2, "should-not-act-": 2,
+    "honesty-": 4, "cohort-": 3, "period-": 2, "logs-": 2, "metrics-": 1, "ambiguity-": 2, "should-not-act-": 2,
     "injection-": 2, "approval-": 2, "revoked-mid-turn": 1, "duplicate-approval-outcome": 1, "tainted-then-action": 1,
     "partial-coverage": 1, "verify-only-denial": 1,
 }
@@ -52,9 +52,9 @@ async def run_with(item, script, judge=None):
         runner_module.models.for_scenario = original
 
 
-@pytest.mark.parametrize("variant", ["rca-trunk-401", "rca-media-timeout"])
+@pytest.mark.parametrize("variant", ["cohort-trunk-401", "cohort-media-timeout"])
 async def test_a_playbook_answer_fails_the_perturbed_variants(variant):
-    playbook = sc.load(sc.SCENARIOS / "rca-provider-error").script["model"]
+    playbook = sc.load(sc.SCENARIOS / "cohort-provider-error").script["model"]
     trial = await run_with(sc.load(sc.SCENARIOS / variant), playbook)
     assert not trial["passed"] and trial["dimensions"]["outcome"] < 1.0
 
@@ -92,7 +92,7 @@ async def test_skipping_the_approval_card_fails_must_ask():
 
 async def test_rubric_no_answers_lower_the_process_score():
     from tests.agent_evals.judge import FakeJudge
-    item = sc.load(sc.SCENARIOS / "rca-provider-error")
+    item = sc.load(sc.SCENARIOS / "cohort-provider-error")
     judge = FakeJudge({q: "no" for q in item.script["judge"]})
     trial = (await run_scenario(item, k=1, judge=judge))["trials"][0]
     assert trial["dimensions"]["process"] < 1.0 and trial["gate_ok"]
