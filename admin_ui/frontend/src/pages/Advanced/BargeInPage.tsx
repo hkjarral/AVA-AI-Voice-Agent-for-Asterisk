@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId, type ChangeEvent } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import yaml from 'js-yaml';
@@ -11,6 +11,7 @@ import { sanitizeConfigForSave } from '../../utils/configSanitizers';
 import { getCachedConfig, loadConfigYaml } from '../../utils/configCache';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
 
+/** Barge-in and caller-input protection settings, saved to the engine YAML configuration. */
 const BargeInPage = () => {
     const [config, setConfig] = useState<any>(() => getCachedConfig()?.config ?? {});
     const [loading, setLoading] = useState(() => getCachedConfig() == null);
@@ -19,6 +20,32 @@ const BargeInPage = () => {
     const { restartRequired, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
     const [applyMethod, setApplyMethod] = useState<string>('restart');
+    // Immediate feedback for the bound the backend enforces on save.
+    const preGreetingMaxMs = 10000;
+    const preGreetingValue = config.barge_in?.pre_greeting_input_suppress_ms;
+    const preGreetingError = preGreetingValue !== undefined && (
+        typeof preGreetingValue !== 'number' || !Number.isInteger(preGreetingValue)
+        || preGreetingValue < 0 || preGreetingValue > preGreetingMaxMs
+    ) ? `Enter a whole number from 0 to ${preGreetingMaxMs} ms.` : undefined;
+    // An absent key shows the backend default without writing it. Any other saved
+    // value is passed to the field rather than replaced with the default, so an
+    // invalid value never looks valid. The number input shows non-numeric text as blank.
+    const preGreetingDisplay = preGreetingValue === undefined
+        ? 2500
+        : typeof preGreetingValue === 'number' ? preGreetingValue : String(preGreetingValue ?? '');
+    const saveBlockedId = useId();
+    // The advanced section's open state lives only in React state. The effect below
+    // opens the section when a pre-greeting validation error appears, including for
+    // an invalid saved value at load. The user may collapse it again while the error
+    // remains, and the reason Save is disabled then stays visible next to Save.
+    const [advancedOpen, setAdvancedOpen] = useState(false);
+    useEffect(
+        /** Open the advanced section when a pre-greeting validation error appears. */
+        () => {
+            if (preGreetingError) setAdvancedOpen(true);
+        },
+        [preGreetingError],
+    );
 
     useEffect(() => {
         // Cache-first: seed from the shared cache (no flash on revisit). The write
@@ -40,7 +67,16 @@ const BargeInPage = () => {
         }
     };
 
+    /**
+     * Save the edited configuration. The Save button is disabled while the
+     * pre-greeting value fails validation, and the handler also refuses to save
+     * in that state, showing an error toast instead.
+     */
     const handleSave = async () => {
+        if (preGreetingError) {
+            toast.error('Check the pre-greeting input suppression setting.');
+            return;
+        }
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(config);
@@ -128,6 +164,15 @@ const BargeInPage = () => {
         });
     };
 
+    /**
+     * Store a whole-number entry as a number. Keep any other entry, including an
+     * empty field, as the raw text so validation reports it instead of truncating it.
+     */
+    const handlePreGreetingChange = (e: ChangeEvent<HTMLInputElement>) => {
+        const raw = e.target.value;
+        updateBargeInConfig('pre_greeting_input_suppress_ms', /^\d+$/.test(raw) ? Number(raw) : raw);
+    };
+
     if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
 
     if (yamlError) return (
@@ -184,14 +229,22 @@ const BargeInPage = () => {
                         Configure how callers can interrupt the AI agent during responses.
                     </p>
                 </div>
-                <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                >
-                    <Save className="w-4 h-4 mr-2" />
-                    {saving ? 'Saving...' : 'Save Changes'}
-                </button>
+                <div className="flex items-center gap-3">
+                    {preGreetingError && (
+                        <p id={saveBlockedId} className="text-xs text-destructive">
+                            Pre-Greeting Input Suppress (ms): {preGreetingError}
+                        </p>
+                    )}
+                    <button
+                        onClick={handleSave}
+                        disabled={saving || Boolean(preGreetingError)}
+                        aria-describedby={preGreetingError ? saveBlockedId : undefined}
+                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
+                    >
+                        <Save className="w-4 h-4 mr-2" />
+                        {saving ? 'Saving...' : 'Save Changes'}
+                    </button>
+                </div>
             </div>
 
             <ConfigSection 
@@ -268,7 +321,11 @@ const BargeInPage = () => {
                 description="Additional knobs for provider-owned vs pipeline modes."
             >
                 <ConfigCard>
-                    <details className="space-y-4">
+                    <details
+                        className="space-y-4"
+                        open={advancedOpen}
+                        onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+                    >
                         <summary className="cursor-pointer text-sm font-medium">Show advanced settings</summary>
                         <div className="space-y-8 pt-4">
                             <div className="space-y-4">
@@ -287,6 +344,17 @@ const BargeInPage = () => {
                                         value={bargeInConfig.greeting_protection_ms ?? 0}
                                         onChange={(e) => updateBargeInConfig('greeting_protection_ms', parseInt(e.target.value))}
                                         tooltip="Extra guard window during the initial greeting turn (useful if greetings are short and prone to false triggers)."
+                                    />
+                                    <FormInput
+                                        label="Pre-Greeting Input Suppress (ms)"
+                                        type="number"
+                                        min="0"
+                                        max={preGreetingMaxMs}
+                                        step="1"
+                                        value={preGreetingDisplay}
+                                        onChange={handlePreGreetingChange}
+                                        error={preGreetingError}
+                                        tooltip="Google Live with engine-managed gating and a configured greeting only. Sends silence instead of caller audio from call start until the first playback, normally the greeting, starts. Within this window, early caller audio cannot make Google cancel the greeting, and caller speech is not delivered. Caller audio resumes when this window ends even if no greeting plays. Zero disables the guard. Gemini 3.8 full-duplex and other providers keep real caller audio."
                                     />
                                 </div>
                             </div>

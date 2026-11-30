@@ -1766,6 +1766,151 @@ class Engine:
         diag["frames"] = int(diag.get("frames", 0)) + 1
         diag["duration_ms"] = float(diag.get("duration_ms", 0)) + len(pcm) * 1000.0 / (2 * max(1, rate))
 
+    def _pre_greeting_input_window_ms(self) -> int:
+        """Return the configured pre-greeting window in ms.
+
+        An absent value, or one that ``int()`` cannot convert, counts as 0, and a
+        negative value is clamped to 0.
+        """
+        cfg = getattr(getattr(self, "config", None), "barge_in", None)
+        try:
+            return max(0, int(getattr(cfg, "pre_greeting_input_suppress_ms", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _ms_since_session_start(session: CallSession) -> Optional[float]:
+        """Return monotonic milliseconds since the session's call start, or None without one.
+
+        A call start that ``float()`` cannot convert raises, and callers handle it.
+        """
+        started = float(getattr(session, "start_monotonic", 0.0) or 0.0)
+        if started <= 0.0:
+            return None
+        return (time.monotonic() - started) * 1000.0
+
+    def _google_pre_greeting_decision(self, session: CallSession) -> Tuple[bool, str]:
+        """Decide whether to withhold caller input from engine-gated Google before the greeting.
+
+        Engine gating engages on the first playback token, so caller audio received
+        between call start and the first playback otherwise reaches Google without
+        gating. Google's server VAD can treat that audio as an interruption and
+        discard the in-progress greeting generation, which no local guard can
+        recover. Protection applies only to engine-gated Google sessions with a
+        configured greeting, only while no playback has started, and only within
+        ``barge_in.pre_greeting_input_suppress_ms`` of the monotonic call start, so a
+        greeting that never arrives cannot leave the call deaf.
+
+        Returns ``(protected, reason)``. When ``protected`` is False, ``reason`` comes
+        from the first of these checks that applies, in this order: a release reason
+        already recorded for the call, ``greeting_started`` when any playback has
+        started, ``not_applicable`` when the session does not use engine-gated
+        Google, ``not_applicable`` when the window is 0, no greeting is configured,
+        or the call start is unknown or later than now, and ``window_expired`` when
+        the window has elapsed. A check that raises also returns ``not_applicable``
+        and is logged at most once per call.
+
+        After the guard has engaged, the frame classifier records the reason
+        returned for the first frame after the guard stops applying as the release
+        reason, and the first check then returns it for every later frame, so a
+        released guard never re-engages for the same call. If the first playback
+        has started by that frame, the release reason is ``greeting_started`` even
+        when the window has also elapsed or the session no longer uses engine-gated
+        Google.
+        """
+        try:
+            diag = session.audio_diagnostics.get("google_pre_greeting_protection") or {}
+            if diag.get("released"):
+                return False, str(diag["released"])
+            if float(getattr(session, "tts_started_ts", 0.0) or 0.0) > 0.0:
+                return False, "greeting_started"
+            if not self._google_owns_input_gating(session):
+                return False, "not_applicable"
+            window_ms = self._pre_greeting_input_window_ms()
+            if window_ms <= 0:
+                return False, "not_applicable"
+            # Setup uses the same rule: without a configured greeting the provider
+            # is already listening, so the caller's first words must reach it.
+            provider = getattr(self, "_call_providers", {}).get(session.call_id)
+            greeting = getattr(getattr(provider, "config", None), "greeting", "")
+            if not str(greeting or "").strip():
+                return False, "not_applicable"
+            elapsed_ms = self._ms_since_session_start(session)
+            if elapsed_ms is None or elapsed_ms < 0.0:
+                return False, "not_applicable"
+            if elapsed_ms >= window_ms:
+                return False, "window_expired"
+            return True, ""
+        except Exception:
+            # Malformed session state declines protection rather than failing ingress.
+            self._log_pre_greeting_check_failure(session)
+            return False, "not_applicable"
+
+    @staticmethod
+    def _log_pre_greeting_check_failure(session: CallSession) -> None:
+        """Log a failed pre-greeting check at debug level, at most once per call.
+
+        Call only from the handler of the failed check, so ``exc_info`` carries its
+        exception. The check runs on every caller frame, so a session whose state
+        keeps failing would otherwise log about 50 lines per second. The logged flag
+        is kept in the session's ``audio_diagnostics`` under
+        ``google_pre_greeting_check_failed``, which ends with the session and is not
+        part of ``RCA_CALL_END``. If the flag cannot be read or recorded, nothing is
+        logged and nothing is raised, so caller ingress continues.
+        """
+        try:
+            diagnostics = session.audio_diagnostics
+            if diagnostics.get("google_pre_greeting_check_failed"):
+                return
+            diagnostics["google_pre_greeting_check_failed"] = True
+        except Exception:
+            return
+        logger.debug(
+            "Google pre-greeting protection check failed",
+            call_id=getattr(session, "call_id", None),
+            exc_info=True,
+        )
+
+    def _google_pre_greeting_frame_protected(self, session: CallSession, pcm: bytes, rate: int) -> bool:
+        """Classify one caller frame and keep the per-call pre-greeting diagnostics.
+
+        Counts each protected frame, logs engagement on the first protected frame,
+        and, once the guard has engaged, records and logs the release reason on the
+        first frame after it stops applying. Each line is logged at most once per
+        call. Returns whether this frame is protected.
+        """
+        protected, reason = self._google_pre_greeting_decision(session)
+        diag = session.audio_diagnostics.get("google_pre_greeting_protection")
+        if protected:
+            if diag is None:
+                diag = {"frames": 0, "duration_ms": 0.0}
+                session.audio_diagnostics["google_pre_greeting_protection"] = diag
+                logger.info(
+                    "Google pre-greeting input protection engaged",
+                    call_id=session.call_id,
+                    window_ms=self._pre_greeting_input_window_ms(),
+                    elapsed_ms=int(round(self._ms_since_session_start(session) or 0.0)),
+                )
+            diag["frames"] = int(diag.get("frames", 0)) + 1
+            diag["duration_ms"] = float(diag.get("duration_ms", 0)) + len(pcm) * 1000.0 / (2 * max(1, rate))
+            return True
+        if diag is None or diag.get("released"):
+            return False
+        try:
+            elapsed_ms = self._ms_since_session_start(session)
+        except (TypeError, ValueError):
+            elapsed_ms = None
+        diag["released"] = reason
+        logger.info(
+            "Google pre-greeting input protection released",
+            call_id=session.call_id,
+            reason=reason,
+            elapsed_ms=int(round(elapsed_ms)) if elapsed_ms is not None else None,
+            frames=int(diag.get("frames", 0)),
+            duration_ms=int(round(float(diag.get("duration_ms", 0)))),
+        )
+        return False
+
     async def _note_provider_output_start(self, call_id: str, session: Optional[CallSession] = None) -> None:
         """Observe real caller-facing provider audio without changing AEC gating."""
         operations = getattr(self, "_provider_output_operations", {})
@@ -7043,7 +7188,8 @@ class Engine:
                 provider_kind=self._get_provider_kind(self.config.default_provider) or self.config.default_provider,
                 audio_capture_enabled=True,  # FIX #1: Start with capture enabled, only disable when TTS actually starts
                 status="connected",
-                start_time=datetime.now(timezone.utc)  # Track call start time (UTC for consistent storage)
+                start_time=datetime.now(timezone.utc),  # Track call start time (UTC for consistent storage)
+                start_monotonic=time.monotonic(),
             )
             # Every AI conversation has an independent durable History key,
             # including first entry. Do not rely on a best-effort PBX variable.
@@ -7192,7 +7338,6 @@ class Engine:
                     logger.debug("Failed to read outbound channel vars", call_id=caller_channel_id, exc_info=True)
             
             # Record call start time for duration tracking
-            import time
             _call_start_times[caller_channel_id] = time.time()
             logger.debug("Recorded call start time", call_id=caller_channel_id)
             
@@ -11998,6 +12143,7 @@ class Engine:
                     upstream_squelch_frames=int(((getattr(session, "vad_state", {}) or {}).get("upstream_squelch", {}) or {}).get("frames", 0)),
                     upstream_squelch_suppressed_frames=int(((getattr(session, "vad_state", {}) or {}).get("upstream_squelch", {}) or {}).get("suppressed_frames", 0)),
                     google_post_tts_protection=dict(session.audio_diagnostics.get("google_post_tts_protection", {})),
+                    google_pre_greeting_protection=dict(session.audio_diagnostics.get("google_pre_greeting_protection", {})),
                     websocket_input_rejections=dict(getattr(session, "websocket_input_rejections", {})),
                 )
             except Exception:
@@ -12727,14 +12873,20 @@ class Engine:
                     session.barge_in_candidate_ms = 0
                     session.barge_start_ts = 0.0
                     self._note_google_protected_frame(session, pcm_bytes, pcm_rate)
-                if needs_gating and (not session.audio_capture_enabled or post_tts_protected):
+                pre_greeting_protected = self._google_pre_greeting_frame_protected(session, pcm_bytes, pcm_rate)
+                input_protected = post_tts_protected or pre_greeting_protected
+                if needs_gating and (not session.audio_capture_enabled or input_protected):
                     # Send silence instead of blocking so Google Live's continuous
                     # input timing and VAD state remain stable.
                     logger.debug(
                         "🔇 GATING ACTIVE - Sending silence frame for Google Live (TTS playing)",
                         call_id=caller_channel_id,
                         audio_capture_enabled=session.audio_capture_enabled,
-                        protection_reason="post_tts" if post_tts_protected else "tts_playback",
+                        protection_reason=(
+                            "post_tts" if post_tts_protected
+                            else "pre_greeting" if pre_greeting_protected
+                            else "tts_playback"
+                        ),
                     )
                     pcm_bytes = b'\x00' * len(pcm_bytes)
 
@@ -12867,8 +13019,8 @@ class Engine:
                         frame_num=frame_num,
                         frame_bytes=len(audio_bytes),
                         pcm_bytes=len(pcm_bytes),
-                        gating_active=needs_gating and (not session.audio_capture_enabled or post_tts_protected),
-                        is_silence=needs_gating and (not session.audio_capture_enabled or post_tts_protected),
+                        gating_active=needs_gating and (not session.audio_capture_enabled or input_protected),
+                        is_silence=needs_gating and (not session.audio_capture_enabled or input_protected),
                         squelch_applicable=squelch_applicable,
                         squelch_suppressed=squelch_suppressed,
                         squelch_speech_evidence=squelch_speech_evidence,
@@ -12942,7 +13094,7 @@ class Engine:
                 # Provider-owned mode: local VAD fallback may flush local output (never cancels provider).
                 # Keep the frame's classification across send_audio's await;
                 # expiry must not admit protected echo to the local detector.
-                if not post_tts_protected and not full_duplex_barge_in:
+                if not input_protected and not full_duplex_barge_in:
                     try:
                         await self._maybe_provider_barge_in_fallback(
                             session,
@@ -14802,6 +14954,16 @@ class Engine:
                     session.barge_start_ts = 0.0
                     gating_mode = "silence"
                     self._note_google_protected_frame(session, pcm_16k, pcm_sample_rate)
+                # Classify only frames that can reach the provider. Frames that arrive
+                # before the provider session is active are dropped below and must not
+                # count as protected or log engagement, matching AudioSocket.
+                pre_greeting_protected = False
+                if getattr(session, "provider_session_active", False):
+                    pre_greeting_protected = self._google_pre_greeting_frame_protected(
+                        session, pcm_16k, pcm_sample_rate
+                    )
+                if pre_greeting_protected:
+                    gating_mode = "silence"
 
                 if gating_mode == "silence":
                     # Send SILENCE instead of dropping to maintain Google Live's stream
@@ -14809,7 +14971,11 @@ class Engine:
                         "🔇 GATING ACTIVE - Sending silence frame for Google Live (TTS playing)",
                         call_id=caller_channel_id,
                         provider=provider_name,
-                        protection_reason="post_tts" if post_tts_protected else "tts_playback",
+                        protection_reason=(
+                            "post_tts" if post_tts_protected
+                            else "pre_greeting" if pre_greeting_protected
+                            else "tts_playback"
+                        ),
                     )
                     # Replace audio with silence (zero-filled PCM16)
                     pcm_16k = b'\x00' * len(pcm_16k)
@@ -14873,7 +15039,8 @@ class Engine:
                     logger.debug("Continuous-input transport forward error", call_id=caller_channel_id, source=source, error=str(exc))
 
                 # Provider-owned mode: local VAD fallback may flush local output (never cancels provider).
-                if not post_tts_protected and not self._google_live_full_duplex_barge_in(provider_name, provider):
+                if (not post_tts_protected and not pre_greeting_protected
+                        and not self._google_live_full_duplex_barge_in(provider_name, provider)):
                     try:
                         await self._maybe_provider_barge_in_fallback(
                             session,

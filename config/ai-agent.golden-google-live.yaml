@@ -60,6 +60,7 @@ barge_in:
   initial_protection_ms: 100
   min_ms: 150
   post_tts_end_protection_ms: 100
+  pre_greeting_input_suppress_ms: 2500
 
 # VAD (kept for consistency; provider has native duplex/VAD)
 vad:

@@ -1218,6 +1218,13 @@ class BargeInConfig(BaseModel):
     post_tts_end_protection_ms: int = Field(default=250)
     # Extra protection during the first greeting turn
     greeting_protection_ms: int = Field(default=0)
+    # Engine-gated Google Live sessions with a configured greeting only: substitute
+    # silence for caller input from call start until the first playback, normally the
+    # greeting, begins, for at most this many ms. Caller audio in that interval can
+    # let Google's server VAD cancel the in-progress greeting generation. The bound
+    # keeps a greeting that never arrives from leaving the call deaf to the caller.
+    # 0 disables the guard.
+    pre_greeting_input_suppress_ms: int = Field(default=2500, strict=True, ge=0, le=10000)
     # Provider-owned mode: local VAD fallback for providers whose server-side
     # interruption event may be disabled or unavailable for a given agent.
     provider_fallback_enabled: bool = Field(default=True)

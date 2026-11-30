@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Google Live sessions with engine-managed input gating and a configured greeting now send silence in place of caller audio from call start until the first playback, normally the greeting, begins, for at most the new `barge_in.pre_greeting_input_suppress_ms` (default 2500, range 0 to 10000, 0 disables, Admin **Advanced → Barge-in**). Caller audio in that interval could let Google's server VAD cancel and discard the in-progress greeting generation, leaving the caller in silence. Caller audio resumes when the window elapses even if no greeting plays. Gemini 3.8 native full-duplex, sessions without a greeting, and other providers are unchanged (#914).
 - Grok caller speech preserves a completed response's buffered blind-transfer handoff until playback drains; cancellation and transfer failure still release the pending action and restore normal interruption (#909).
 - Deferred blind transfers fail closed when initial or final admission is rejected, including ownership changes during predial preparation (#908).
 - Google Live sends raw MCP tool schemas through `parametersJsonSchema`, preserving `$schema`, nested `additionalProperties`, and the original execution schema while allowing session setup to succeed (#906).

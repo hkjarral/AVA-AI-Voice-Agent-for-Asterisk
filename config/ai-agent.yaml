@@ -24,6 +24,7 @@ barge_in:
   pipeline_talk_detect_talking_threshold: 256
   post_tts_end_protection_ms: 250
   greeting_protection_ms: 5000
+  pre_greeting_input_suppress_ms: 2500
   provider_fallback_enabled: true
   provider_fallback_providers:
     - google_live
