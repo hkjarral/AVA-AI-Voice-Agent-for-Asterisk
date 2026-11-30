@@ -25,6 +25,7 @@ Welcome to Asterisk AI Voice Agent development! This directory contains everythi
 - **[Provider Development](provider-development.md)** - Add full-agent providers and STT/LLM/TTS adapters
 - **[Pipeline Development](pipeline-development.md)** - Build custom audio processing pipelines
 - **[AVA Agent Read Catalog](agent-catalog.md)** - Add a reviewed read resource for the AVA agent and classify its fields
+- **[AVA Agent Evaluations](agent-evals.md)** - Add an agent scenario, capture replay fixtures, run offline or live and read pass^k
 
 ### Testing & Quality
 
