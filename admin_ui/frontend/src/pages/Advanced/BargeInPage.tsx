@@ -17,11 +17,16 @@ const BargeInPage = () => {
     const [loading, setLoading] = useState(() => getCachedConfig() == null);
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
     const [saving, setSaving] = useState(false);
-    const { restartRequired, applyRequired, recommendedApplyMethod, refetch } = useRestartRequired();
+    const { restartRequired, applyRequired, recommendedApplyMethod, stateStale, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
     // The pending action comes from the engine apply state, as on the Tools page.
     // A save, an earlier unapplied save, or a partial hot reload all show there.
-    const hotReload = !restartRequired && applyRequired && recommendedApplyMethod === 'hot_reload';
+    // A partial hot reload leaves a restart pending in the engine. If the status
+    // refresh after it fails, the hook keeps its last state, so keep offering a
+    // restart until a refresh succeeds or the restart is done.
+    const [partialReloadRestart, setPartialReloadRestart] = useState(false);
+    const hotReload = !restartRequired && !(partialReloadRestart && stateStale)
+        && applyRequired && recommendedApplyMethod === 'hot_reload';
     // Immediate feedback for the bound the backend enforces on save.
     const preGreetingMaxMs = 10000;
     const preGreetingValue = config.barge_in?.pre_greeting_input_suppress_ms;
@@ -101,7 +106,8 @@ const BargeInPage = () => {
      * Apply saved changes to the AI Engine. Hot reload when the engine reports
      * that it suffices, so no calls drop. Otherwise restart, asking before a
      * forced restart when active calls block it. A partial hot reload leaves a
-     * deferred restart in the engine state, so the refetch then offers Restart AI Engine.
+     * deferred restart, so the page then offers Restart AI Engine, from the
+     * refreshed engine state or, when that refresh fails, from the reload response.
      */
     const handleApplyAIEngine = async (force: boolean = false) => {
         setRestartingEngine(true);
@@ -111,6 +117,7 @@ const BargeInPage = () => {
                 const response = await axios.post('/api/system/containers/ai_engine/reload');
 
                 if (response.data?.restart_required) {
+                    setPartialReloadRestart(true);
                     await refetch();
                     toast.warning('Hot reload applied partially', { description: response.data.message || 'Restart AI Engine to fully apply changes' });
                     return;
@@ -148,6 +155,7 @@ const BargeInPage = () => {
             }
 
             if (response.data.status === 'success') {
+                setPartialReloadRestart(false);
                 await refetch();
                 toast.success('AI Engine restarted! Changes are now active.');
             }
@@ -198,9 +206,10 @@ const BargeInPage = () => {
             ? bargeInConfig.provider_fallback_min_ms_by_provider
             : {};
 
-    const bannerMessage = hotReload
+    const bannerMessage = (hotReload
         ? 'Changes saved. Apply Changes to hot reload AI Engine without dropping active calls.'
-        : 'Some saved configuration changes require an AI Engine restart to take effect.';
+        : 'Some saved configuration changes require an AI Engine restart to take effect.')
+        + (stateStale ? ' Status refresh failed; showing the last known action.' : '');
 
     return (
         <div className="space-y-6">

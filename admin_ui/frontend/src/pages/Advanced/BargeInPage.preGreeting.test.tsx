@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
     method: 'none' as ApplyMethod,
     server: { restart: false, apply: false, method: 'none' as ApplyMethod },
     reloadPartial: false,
+    stale: false,
     post: vi.fn(),
     refetch: vi.fn(),
 }));
@@ -30,6 +31,7 @@ vi.mock('../../hooks/useRestartRequired', () => ({
         restartRequired: state.restart,
         applyRequired: state.apply,
         recommendedApplyMethod: state.method,
+        stateStale: state.stale,
         refetch: state.refetch,
     }),
 }));
@@ -71,6 +73,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     pending(false, false, 'none');
     state.reloadPartial = false;
+    state.stale = false;
     state.disk = {
         barge_in: { enabled: true, post_tts_end_protection_ms: 250, custom_yaml_setting: 'preserve' },
         providers: { named: { type: 'google_live', enabled: true } },
@@ -80,6 +83,7 @@ beforeEach(() => {
         state.restart = state.server.restart;
         state.apply = state.server.apply;
         state.method = state.server.method;
+        state.stale = false;
     });
 });
 
@@ -246,5 +250,31 @@ describe('apply after a Barge-in save', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
         fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
         await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml', RELOAD_URL, RESTART_URL]));
+    });
+
+    it('keeps offering Restart AI Engine after a partial hot reload whose status refresh fails', async () => {
+        state.reloadPartial = true;
+        await open();
+        fireEvent.change(preGreeting(), { target: { value: '1200' } });
+        fireEvent.click(save());
+        const apply = await screen.findByRole('button', { name: 'Apply Changes' });
+        // The refresh after the partial reload fails, so the hook keeps its last state and marks it stale.
+        state.refetch.mockImplementationOnce(async () => {
+            state.stale = true;
+        });
+        fireEvent.click(apply);
+        const restart = await screen.findByRole('button', { name: 'Restart AI Engine' });
+        expect(screen.getByText(/Status refresh failed; showing the last known action\./)).toBeInTheDocument();
+        fireEvent.click(restart);
+        await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml', RELOAD_URL, RESTART_URL]));
+    });
+
+    it('still offers Apply Changes for a pending hot reload when the status is stale', async () => {
+        pending(false, true, 'hot_reload');
+        state.stale = true;
+        await open();
+        expect(screen.getByText(/Status refresh failed; showing the last known action\./)).toBeInTheDocument();
+        fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
+        await waitFor(() => expect(postedUrls()).toEqual([RELOAD_URL]));
     });
 });
