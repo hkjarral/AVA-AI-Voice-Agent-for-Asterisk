@@ -5,14 +5,14 @@ import { SecretInput } from '../../ui/SecretInput';
 import { focusRing } from '../../ui/fieldControl';
 import {
     addKey, checkModel, defaultAgentTextProvider, detail, getAssistantStatus, httpStatus, listModels, restartOf, saveSelection,
-    type Ineligible, type ModelCheckResult, type ModelList, type Restart,
+    type Ineligible, type ModelCheckResult, type ModelList, type ModelRow, type Restart,
 } from '../../../api/avaBotOnboarding';
 import { Choice, Foot, Line, StepTitle } from './parts';
 import EngineRestart from '../../assistant/EngineRestart';
 
 const VENDORS: [string, string, boolean][] = [
     ['openai', 'OpenAI', true], ['groq', 'Groq', true], ['deepseek', 'DeepSeek', true], ['openrouter', 'OpenRouter', true],
-    ['xai', 'xAI', true], ['gemini', 'Gemini (checking soon)', false], ['other', 'Other (OpenAI-compatible URL)', true],
+    ['xai', 'xAI', true], ['gemini', 'Gemini', true], ['other', 'Other (OpenAI-compatible URL)', true],
 ];
 const NAMES: Record<string, string> = {openai: 'OpenAI', groq: 'Groq', deepseek: 'DeepSeek', openrouter: 'OpenRouter', xai: 'xAI',
     gemini: 'Gemini', minimax: 'MiniMax', ollama: 'this server', local: 'this server'};
@@ -20,6 +20,10 @@ const vendorOf = (provider: string) => NAMES[provider.split('_')[0]] ?? provider
 const cardTitle = (provider: string) => vendorOf(provider) === 'this server' ? 'Local model on this server' : `Your ${vendorOf(provider)} key`;
 const REASONS: Record<string, string> = {google: 'Not available for the assistant yet', realtime: 'Voice only', no_tools: 'Needs tool calls',
     unsupported_type: 'Not a text model', no_model: 'No model set for this key'};
+/** Ids that are not chat models; hidden even when an older server still lists them. */
+const NOT_CHAT = /transcribe|tts|whisper|embedding|realtime|audio|image|dall-e|moderation|sora/i;
+const NOT_CHAT_NOTE = 'Not a chat model';
+const isHidden = (row: ModelRow) => !!row.snapshot || !!row.retired || !!row.deprecated || NOT_CHAT.test(row.id);
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}$/;
 
 
@@ -36,6 +40,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
     const [listFailed, setListFailed] = useState(false);
     const [model, setModel] = useState('');
     const [custom, setCustom] = useState(false);
+    const [showHidden, setShowHidden] = useState(false);
     const [customText, setCustomText] = useState('');
     const [check, setCheck] = useState<Check>({state: 'idle'});
     const [saving, setSaving] = useState(false);
@@ -72,7 +77,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
     useEffect(() => {
         if (!provider) return;
         const abort = new AbortController();
-        setModel(''); setCustom(false); setCheck({state: 'idle'}); setSaveError('');
+        setModel(''); setCustom(false); setShowHidden(false); setCheck({state: 'idle'}); setSaveError('');
         void loadModels(provider, abort.signal);
         return () => abort.abort();
     }, [provider, loadModels]);
@@ -115,6 +120,8 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
     }
 
     const vendorName = provider ? vendorOf(provider) : '';
+    const visible = list?.models.filter(row => !isHidden(row)) ?? [];
+    const hidden = list?.models.filter(isHidden) ?? [];
     // A Groq key without tool calls can still be picked: saving it turns tool calls on (see the note under its models).
     const toolless = ineligible.filter(row => row.reason === 'no_tools' && row.provider === 'groq_llm').map(row => row.provider);
     const ready = !!provider && !adding && check.state === 'ok' && !!model;
@@ -128,7 +135,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
             {ineligible.filter(row => !toolless.includes(row.provider)).map(row => <Choice key={row.provider} disabled selected={false} onSelect={() => undefined} title={cardTitle(row.provider)}
                 note={REASONS[row.reason] ?? 'Not available for the assistant'}>Saved under Providers · {row.provider}</Choice>)}
             <Choice selected={adding} title="+ Add a key" onSelect={() => { setAdding(true); setSkipped(false); }}>
-                OpenAI · Groq · DeepSeek · OpenRouter · xAI · any OpenAI-compatible endpoint</Choice>
+                OpenAI · Groq · DeepSeek · OpenRouter · xAI · Gemini · any OpenAI-compatible endpoint</Choice>
         </div>}
         {providers?.length === 0 && !adding && <p className="mt-3 text-sm text-muted-foreground">No saved key can be used yet. Add one, or skip for now.</p>}
         {adding && <div className="mt-4 space-y-3 rounded-lg border bg-surface-1 p-4">
@@ -149,21 +156,24 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
             {!list && !listFailed && <Line tone="wait">Asking {vendorName} which models this key can use…</Line>}
             {listFailed && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void loadModels(provider)}>Try again</Button>}>Could not list the models for this key.</Line>}
             {list && <>
-                <p className="text-sm font-medium">{cardTitle(provider)}: {list.models.length} models <span className="font-normal text-muted-foreground">· pick one</span></p>
+                <p className="text-sm font-medium">{cardTitle(provider)}: {visible.length} model{visible.length === 1 ? '' : 's'} <span className="font-normal text-muted-foreground">· pick one</span></p>
                 {list.source === 'static' && <p className="mt-1 text-xs text-muted-foreground">Could not reach {vendorName}; showing known models.</p>}
                 {provider.startsWith('groq') && <p className="mt-1 text-xs text-muted-foreground">Turns on tool calls for this key, also on calls; AVA restarts its engine.</p>}
                 <div role="radiogroup" aria-label="Model" className="mt-2 space-y-1.5">
-                    {list.models.map(row => {
-                        const reason = row.deprecated ? 'Retired by the vendor' : row.tools === false ? 'Cannot use tools' : '';
+                    {(showHidden ? [...visible, ...hidden] : visible).map(row => {
+                        const reason = row.retired || row.deprecated ? 'Retired by the vendor' : NOT_CHAT.test(row.id) ? NOT_CHAT_NOTE : row.tools === false ? 'Cannot use tools' : '';
+                        const older = isHidden(row);
                         const chosen = !custom && model === row.id;
                         return <button key={row.id} type="button" role="radio" aria-checked={chosen} disabled={!!reason}
                             onClick={() => { setCustom(false); void pick(row.id); }}
                             className={'flex w-full flex-wrap items-center gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-55 ' + focusRing + ' ' +
                                 (chosen ? 'border-brand-text bg-brand-muted' : 'border-border bg-background hover:bg-surface-2')}>
-                            <span className="min-w-[12rem] font-mono text-xs">{row.id}</span>
-                            <span className="text-xs text-muted-foreground">{reason || row.note || ''}</span>
+                            <span className={'min-w-[12rem] font-mono text-xs' + (older ? ' text-muted-foreground' : '')}>{row.id}</span>
+                            <span className="text-xs text-muted-foreground">{reason || row.note || (row.snapshot ? 'Dated version' : '')}</span>
                         </button>;
                     })}
+                    {hidden.length > 0 && !showHidden && <button type="button" className={'text-xs underline ' + focusRing} onClick={() => setShowHidden(true)}>
+                        Show {hidden.length} more (older and dated versions)</button>}
                     <button type="button" role="radio" aria-checked={custom} onClick={() => { another(); setCustom(true); }}
                         className={'flex w-full items-center gap-4 rounded-md border px-3 py-2 text-left ' + focusRing + ' ' + (custom ? 'border-brand-text bg-brand-muted' : 'border-border bg-background hover:bg-surface-2')}>
                         <span className="min-w-[12rem] text-xs">Another model</span><span className="text-xs text-muted-foreground">Type a model name the list does not show</span>

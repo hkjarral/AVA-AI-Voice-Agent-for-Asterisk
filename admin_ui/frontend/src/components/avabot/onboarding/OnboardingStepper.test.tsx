@@ -62,7 +62,10 @@ it('walks the Telegram flow from model to Done and never stores the token', asyn
     page({onFinish});
     expect(await screen.findByRole('button', {name: /Your OpenAI key/})).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText(/Recommended/)).toBeNull();
-    expect(await screen.findByRole('radio', {name: /old-model.*Retired/})).toBeDisabled();
+    expect(await screen.findByText(/Your OpenAI key: 1 model\b/)).toBeVisible();
+    expect(screen.queryByRole('radio', {name: /old-model/})).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'Show 1 more (older and dated versions)'}));
+    expect(screen.getByRole('radio', {name: /old-model.*Retired/})).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', {name: /gpt-6-luna/}));
     expect(await screen.findByText(/gpt-6-luna is ready · answered in 0.8 s/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', {name: 'Continue'}));

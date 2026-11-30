@@ -5,7 +5,7 @@ import { loadConfigYaml } from '../utils/configCache';
 
 export type Channel = 'telegram' | 'slack' | 'whatsapp';
 
-export type ModelRow = { id: string; note?: string | null; tools?: boolean | null; deprecated?: boolean };
+export type ModelRow = { id: string; note?: string | null; tools?: boolean | null; deprecated?: boolean; snapshot?: boolean; retired?: boolean };
 export type ModelList = {
     provider: string; source: 'vendor' | 'local' | 'static'; models: ModelRow[];
     error: { code: string; message: string } | null;
