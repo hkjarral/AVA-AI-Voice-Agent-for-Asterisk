@@ -151,3 +151,25 @@ def test_network_list_matches_the_admin_profiles():
     script = (ROOT / "scripts/host-network-fix.sh").read_text()
     listed = re.search(r'OPTIONAL_NETWORKS="([^"]+)"', script).group(1).split()
     assert listed == [name for names in module.PROFILES.values() for name in names]
+
+
+@pytest.mark.parametrize("check,answer,noninteractive,applied", [
+    (0, "", "0", False), (10, "", "0", True), (10, "n", "0", False), (10, "", "1", False),
+])
+def test_installer_offers_the_same_fix_before_optional_containers(tmp_path, check, answer, noninteractive, applied):
+    source = (ROOT / "install.sh").read_text()
+    start = source.index("prepare_host_network() {")
+    end = source.index("\n}\n", start) + 3
+    (tmp_path / "scripts").mkdir()
+    calls = tmp_path / "calls"
+    (tmp_path / "scripts/host-network-fix.sh").write_text(
+        f'echo "$*" >> {calls}\n[ "$1" = --check ] && {{ echo "[host-network] Needed: restart Docker"; exit {check}; }}\nexit 0\n')
+    installer = tmp_path / "install.sh"
+    installer.write_text('print_warning() { echo "WARN $1"; }\nprint_info() { echo "INFO $1"; }\nSUDO=""\n'
+                         f'cd {tmp_path}\n' + source[start:end] + "prepare_host_network\n")
+    result = subprocess.run(["bash", str(installer)], input=answer + "\n", capture_output=True, text=True,
+                            env={**os.environ, "INSTALL_NONINTERACTIVE": noninteractive})
+    assert result.returncode == 0
+    assert calls.read_text().splitlines() == ["--check"] + ([""] if applied else [])
+    if check == 10:
+        assert "Needed: restart Docker" in result.stdout

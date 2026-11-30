@@ -26,7 +26,27 @@ build_and_start_service() (
     $COMPOSE up -d --no-build --pull never "$service"
 )
 
+# Optional containers need host networking that some PBX firewalls break (FreePBX).
+prepare_host_network() {
+    local report code ans
+    report="$($SUDO bash ./scripts/host-network-fix.sh --check 2>&1)"; code=$?
+    [ "$code" -eq 10 ] || return 0
+    print_warning "This server needs a networking change before AVA's optional services can connect:"
+    echo "$report"
+    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
+        print_info "Apply it later with: sudo bash scripts/host-network-fix.sh"
+        return 0
+    fi
+    read -r -p "Apply it now? [Y/n] " ans
+    if [[ "$ans" =~ ^[Yy]$|^$ ]]; then
+        $SUDO bash ./scripts/host-network-fix.sh || print_warning "The host network fix did not finish. Retry with: sudo bash scripts/host-network-fix.sh"
+    else
+        print_info "Skipped. Apply it later with: sudo bash scripts/host-network-fix.sh"
+    fi
+}
+
 start_optional_bot() {
+    prepare_host_network
     if ! AAVA_COMPOSE_BIN="${COMPOSE_BIN:-}" bash ./scripts/optional-bot.sh; then
         print_warning "AVA Bot unavailable. Retry with ./scripts/optional-bot.sh."
     fi
