@@ -50,7 +50,8 @@ def test_profile_roundtrip_undo_and_stale_writer(site):
     assert saved.json()["greeting"] == "Hi! I’m Pip, your phone-system assistant for Elm Clinic."
     assert saved.json()["greeting"] == business_profile.current_greeting()
     assert client.put(URL, json=edit).status_code == 409
-    assert client.get(URL).json()["profile"] == values
+    # A recognised language name is stored as its code; Auto is the default reply-language mode.
+    assert client.get(URL).json()["profile"] == {**values, "language": "en", "language_mode": "auto"}
     journal = RevisionStore()
     revision = journal.last_committed("yaml")
     assert revision.actor_principal_id == ADMIN.id

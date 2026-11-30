@@ -49,6 +49,10 @@ class FeedLevel(CodeInput):
     level: Literal["every_call", "missed_failed", "digest_only"]
 
 
+class LanguageChoice(CodeInput):
+    language: str | None = Field(pattern=r"^[a-z]{2,3}(-[a-z0-9]{2,8})*$")
+
+
 class TelegramCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     token: str = Field(pattern=r"^[0-9]{5,16}:[A-Za-z0-9_-]{20,128}$")
@@ -303,6 +307,16 @@ def set_my_feed(body: FeedLevel, owner: str = Depends(own)):
             return chat_call_feed.set_level(actor, body.level)
         except chat_call_feed.Unavailable:
             raise HTTPException(409, "This chat cannot receive call cards now.") from None
+
+
+@router.put("/me/language")
+@policy(AUTHENTICATED)
+def set_my_language(body: LanguageChoice, owner: str = Depends(own)):
+    with storage():
+        row = chat_links.set_language(owner, body.channel, body.language)
+    if row is None:
+        raise HTTPException(404, "Chat link unavailable.")
+    return row
 
 
 @router.get("/me/welcome-preview")

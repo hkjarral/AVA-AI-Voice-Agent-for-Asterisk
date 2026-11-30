@@ -185,8 +185,9 @@ def test_retry_uses_only_the_fixed_optional_installer_and_withholds_its_output(s
     with pytest.raises(bot_control.PackageUnavailable):
         bot_control.retry_install()
     bot_control.control({'op':'handshake','api_version':2})
-    with pytest.raises(bot_control.Stale):
-        bot_control.retry_install()
+    # A heartbeating service is already installed; only a held lock is a conflict.
+    calls = run.call_count
+    assert bot_control.retry_install() == {'status':'running'} and run.call_count == calls
 
 
 def test_handshake_time_never_rewinds_after_control_or_store_restart(site, monkeypatch):
