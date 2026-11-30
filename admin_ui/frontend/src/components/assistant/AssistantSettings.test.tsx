@@ -153,3 +153,29 @@ it('explains the loopback requirement before sending a question on a split-host 
     expect(await screen.findByText(/same host.*loopback/i)).toBeVisible();
     expect(axios.post).not.toHaveBeenCalled();
 });
+
+it('offers the provider’s models and saves the choice through the selection route', async () => {
+    vi.mocked(axios.get).mockImplementation(async path => ({data: path === '/api/assistant/models'
+        ? {provider:'office_llm',source:'vendor',error:null,models:[{id:'gpt-6-luna',note:'Good default.',tools:true},{id:'text-only',tools:false}]}
+        : path === '/api/assistant/gate' ? {open:false,provider:'office_llm',model:'gpt-5',qualification:'b'.repeat(64),last_run:null}
+        : {enabled:true,provider:'office_llm',providers:['office_llm'],model:'gpt-5',model_override:false}}));
+    vi.mocked(axios.put).mockResolvedValue({data:{enabled:true,provider:'office_llm',model:'gpt-6-luna',apply:{hot_reload:true,restart_required:false}}});
+    const save = vi.fn();
+    render(<MemoryRouter><ConfirmDialogProvider><AssistantSettings onClose={vi.fn()} onSave={save}/></ConfirmDialogProvider></MemoryRouter>);
+    const select = await screen.findByRole('combobox', {name: /^model/i});
+    expect(screen.getByRole('option', {name: 'Provider default (gpt-5)'})).toBeVisible();
+    expect(await screen.findByRole('option', {name: 'gpt-6-luna · Good default.'})).toBeEnabled();
+    expect(screen.getByRole('option', {name: 'text-only · cannot use tools'})).toBeDisabled();
+    fireEvent.change(select, {target: {value: 'gpt-6-luna'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'Allow provider'}));
+    await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/assistant/selection', {enabled:true,provider:'office_llm',model:'gpt-6-luna'}));
+    expect(save).not.toHaveBeenCalled();
+});
+
+it('keeps the model field hidden on a server without model selection', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{enabled:false,provider:null,providers:['office_llm']}});
+    render(<MemoryRouter><ConfirmDialogProvider><AssistantSettings onClose={vi.fn()} onSave={vi.fn()}/></ConfirmDialogProvider></MemoryRouter>);
+    await screen.findByRole('combobox', {name: /text provider/i});
+    expect(screen.queryByRole('combobox', {name: /^model/i})).toBeNull();
+});
