@@ -44,6 +44,8 @@ PROGRESS_CHARS = 80
 WORKING = ("admitted", "running")
 _now = time.time
 _waiters = {}
+_questions = {}  # turn_id -> (text, at): the question behind an answer the poll may deliver
+QUESTION_SECONDS = 900
 _engine = {"version": None, "at": 0.0}
 
 
@@ -162,12 +164,28 @@ def progress_shown(turn_id):
     return bool(rows) and rows[0]["delivery"] in ("attempted", "sent", "uncertain")
 
 
+def remember_question(turn_id, text):
+    """Keep a turn's question in memory until its answer is delivered (the turn lasts at most 220 s)."""
+    now = _now()
+    for stale in [k for k, (_, at) in _questions.items() if at < now - QUESTION_SECONDS]:
+        _questions.pop(stale, None)
+    _questions[turn_id] = (text, now)
+
+
+def remember_answer(turn, actor, text):
+    """An answer the poll delivers joins the chat's conversation memory, as the message request does for its own."""
+    from services import chat_memory
+    question, _ = _questions.pop(turn.turn_id, ("", 0))
+    return chat_memory.append(actor, turn.room, turn.conversation, question, text)
+
+
 def deliver(turn_id, reply_seq, item):
     """Hand a reply to the waiting message request, or queue it for the delivery poll."""
     waiter = _waiters.get(turn_id)
     if waiter is not None and not waiter.done():
         waiter.set_result(item)
         mode = "sync"
+        _questions.pop(turn_id, None)  # The message request records this exchange itself.
     else:
         mode = "due"
     with agent_store.store().transaction() as db:
@@ -219,6 +237,7 @@ async def _post_turn(turn, text, language):
     from services import agent_client
     payload = {"turn_id": turn.turn_id, "investigation": turn.investigation, "conversation": turn.conversation,
                "conversation_epoch": turn.conversation_epoch, "text": text, "attachments": [], "reply_language": language}
+    remember_question(turn.turn_id, text)
     for _ in range(2):
         try:
             status, data = await agent_client.post("/turn", payload)

@@ -465,7 +465,9 @@ async def reply(request: Request):
     if body.kind == "final":
         await asyncio.to_thread(agent_routing.withhold_progress, turn.turn_id)
     if await asyncio.to_thread(agent_routing.store_reply, turn.turn_id, body.reply_seq, body.kind, text, body.evidence_refs):
-        agent_routing.deliver(turn.turn_id, body.reply_seq, agent_routing.Item("text", text))
+        mode = agent_routing.deliver(turn.turn_id, body.reply_seq, agent_routing.Item("text", text))
+        if body.kind == "final" and mode == "due":
+            await asyncio.to_thread(agent_routing.remember_answer, turn, actor, text)
         if body.kind == "final":
             await asyncio.to_thread(agent_turns.set_state, turn.turn_id, "finished")
             if body.subject_closed:

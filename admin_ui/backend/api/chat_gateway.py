@@ -471,6 +471,9 @@ async def handle_message(payload):
                         text = ""
                     else:
                         text = redact_for(principal, routed.text)
+                        if routed.text in {agent_routing.STILL_WORKING, agent_routing.QUEUED}:
+                            # The answer follows by the poll, which records the exchange with it.
+                            conversation = None
                         # A reply that points to the feed command alone brings its menu, to tap instead of typing.
                         named = await asyncio.to_thread(chat_intro.named_command, principal, text)
                         if named is not None and named == chat_intro.feed_command(principal.channel):
