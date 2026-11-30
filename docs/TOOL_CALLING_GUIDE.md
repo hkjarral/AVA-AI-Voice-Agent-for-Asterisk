@@ -1478,6 +1478,15 @@ phrase can still match ordinary speech, so choose custom markers carefully.
 
 ### Optional transfer announcement waiting (#743)
 
+With Grok, caller speech does not flush a completed response's buffered handoff
+while its blind transfer remains pending (#909). This applies with announcement
+waiting enabled or disabled and includes platform VAD/TalkDetect interruptions.
+Audio still drains under the existing bounded transfer deadline. Explicit
+`cancel_transfer`, transfer failure, and call cleanup release this protection;
+normal barge-in resumes when the pending action is cleared. Speech still being
+generated retains xAI server-VAD interruption behavior. This protection does not
+prove that the caller heard the announcement.
+
 Under **Tools → Transfer**, enable **Wait for transfer announcement** and enter
 an announcement. Destinations and Live Agents can inherit that sentence, disable
 waiting, or use a custom sentence. The setting supports Google Live, OpenAI

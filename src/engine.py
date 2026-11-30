@@ -14098,6 +14098,19 @@ class Engine:
                 return
 
             provider = (getattr(self, "_call_providers", {}) or {}).get(call_id)
+            # Grok may have finished generating while its transfer handoff is
+            # still queued locally. Local VAD/TalkDetect and delayed provider
+            # events must preserve the same tail as Grok's speech-start path.
+            # Cancellation and failure recovery clear the pending action and
+            # use their own explicit output cleanup, so they remain effective.
+            if isinstance(provider, GrokProvider) and await provider.should_preserve_transfer_playback(session):
+                logger.info(
+                    "Preserving buffered Grok transfer handoff during platform barge-in",
+                    call_id=call_id,
+                    source=source,
+                    action_id=session.pending_deferred_transfer.get("id"),
+                )
+                return
             local_provider_notified = False
             local_turn_interrupted = bool(
                 getattr(session, "tts_playing", False)
