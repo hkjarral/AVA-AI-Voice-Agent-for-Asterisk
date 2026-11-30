@@ -158,10 +158,13 @@ def admit(actor, kind, name, args, turn=None, *, permitted=False):
     if kind not in KINDS:
         raise ValueError("unknown admission kind")
     policy = POLICY.ensure()
+    if policy.error and kind in {"tool", "action"} and getattr(actor, "kind", None) != "phone":
+        # Fail closed: an unreadable rules file refuses assistant tools and actions until fixed.
+        # Live-call (phone) tools are never affected by assistant policy.
+        logging.getLogger(__name__).warning("Assistant admission refused: agent-policy.yaml is invalid")
+        return Decision("deny", "policy_invalid")
     if turn is not None:
         from services import agent_turns
-        if policy.error:
-            return Decision("deny", "policy_invalid")
         try:
             turn = agent_turns.recheck(turn)
         except agent_turns.Stale:

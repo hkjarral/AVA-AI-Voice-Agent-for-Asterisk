@@ -279,12 +279,31 @@ async def _timeouts():
                 pass
 
 
+def _skip_resume(resume_id):
+    """A resume for a turn Core no longer admits is never sent; -1 marks it skipped."""
+    with agent_store.store().transaction() as db:
+        db.execute("UPDATE agent_resumes SET delivered_at=-1 WHERE resume_id=?", (resume_id,))
+
+
+def _admit_resume(row):
+    from services.agent_admission import admit
+    try:
+        turn, actor = agent_turns.resolve(row["turn_id"], row["investigation"], row["conversation_epoch"])
+    except agent_turns.Stale:
+        return False
+    return admit(actor, "resume", "resume", {}, turn).allowed
+
+
 async def _resumes():
     from services import agent_client
-    rows = await asyncio.to_thread(agent_store.read, """SELECT r.*, t.investigation, a.name, a.inputs_json
+    rows = await asyncio.to_thread(agent_store.read, """SELECT r.*, t.investigation, t.conversation_epoch, a.name, a.inputs_json
         FROM agent_resumes r JOIN agent_turns t ON t.turn_id=r.turn_id
         LEFT JOIN agent_action_refs a ON a.ref_id=r.ref_id WHERE r.delivered_at IS NULL ORDER BY r.outcome_seq LIMIT 16""")
     for row in rows:
+        # The same admission as every other agent call site: a stale or revoked turn gets nothing.
+        if not await asyncio.to_thread(_admit_resume, row):
+            await asyncio.to_thread(_skip_resume, row["resume_id"])
+            continue
         await asyncio.to_thread(_settle_outcome, row)
         payload = {"resume_id": row["resume_id"], "turn_id": row["turn_id"], "investigation": row["investigation"],
                    "kind": row["kind"], "ref_id": row["ref_id"], "outcome": row["outcome"], "outcome_seq": row["outcome_seq"],

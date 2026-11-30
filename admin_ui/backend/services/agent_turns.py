@@ -21,12 +21,23 @@ QUEUE_SECONDS = 600
 IDLE_SECONDS = 6 * 3600
 TURN_ROUNDS = 6
 TURN_TOOL_CALLS = 12
+VERIFY_ROUNDS = 3
+VERIFY_TOOL_CALLS = 6
+NEW_TOPIC = "new topic"
 OPEN = ("active", "awaiting_approval", "awaiting_dispatch")
 LIVE = agent_store.LIVE_TURN
 
 
 class Stale(Exception):
     pass
+
+
+class Locked(Exception):
+    """The investigation is verifying or awaiting a card; it cannot be replaced."""
+
+
+class ReasonRefused(Exception):
+    """Core's own records do not support the stated reason for a new investigation."""
 
 
 class Exhausted(Exception):
@@ -123,10 +134,12 @@ def admit_turn(principal, conversation, request_id, request=None):
             return Queued(waiting + 1)
         investigation = _open_investigation(db, conversation, now)
         turn_id = secrets.token_hex(16)
+        text = " ".join(str((request or {}).get("text", "")).casefold().split()).rstrip(" ?.!")
         db.execute("""INSERT INTO agent_turns(turn_id,investigation,conversation,sender_link_id,audience,capabilities_hash,
-            conversation_epoch,state,request_id,admitted_at) VALUES(?,?,?,?,?,?,?,'admitted',?,?)""",
+            conversation_epoch,state,request_id,admitted_at,user_command) VALUES(?,?,?,?,?,?,?,'admitted',?,?,?)""",
                    (turn_id, investigation["id"], conversation, principal.link_id, principal.audience,
-                    authority_hash(principal), investigation["conversation_epoch"], request_id, now))
+                    authority_hash(principal), investigation["conversation_epoch"], request_id, now,
+                    "new_topic" if text == NEW_TOPIC else None))
         db.execute("UPDATE agent_investigations SET last_turn_at=? WHERE id=?", (now, investigation["id"]))
         row = db.execute("SELECT * FROM agent_turns WHERE turn_id=?", (turn_id,)).fetchone()
         return Admitted(_turn(row, investigation, room["room"]))
@@ -192,16 +205,35 @@ def set_investigation(investigation, **fields):
                    (*fields.values(), investigation))
 
 
+def _verification(db, investigation):
+    """The latest executed resume of this investigation, while it is verifying."""
+    return db.execute("""SELECT r.resume_id, r.turn_id FROM agent_resumes r JOIN agent_turns t ON t.turn_id=r.turn_id
+        WHERE t.investigation=? AND r.outcome='executed' ORDER BY r.rowid DESC LIMIT 1""", (investigation,)).fetchone()
+
+
 def charge(turn, *, rounds=0, tool_calls=0, budget=None):
-    """Count one model round or tool execution against the turn and investigation ceilings."""
+    """Count one model round or tool execution against the turn and investigation ceilings.
+
+    While verifying an executed action, the turn's own 6/12 caps give way to a separate
+    allowance of 3 read-only rounds and 6 read-only executions (contract L1.5).
+    """
     budget = budget or {}
     with agent_store.store().transaction() as db:
         row = db.execute("SELECT rounds,tool_calls FROM agent_turns WHERE turn_id=?", (turn.turn_id,)).fetchone()
         if row is None:
             raise Stale()
-        if rounds and row["rounds"] + rounds > TURN_ROUNDS:
+        verifying = _verification(db, turn.investigation) if turn.verify_only else None
+        if verifying is not None:
+            db.execute("INSERT OR IGNORE INTO agent_verification(resume_id,turn_id,investigation) VALUES(?,?,?)",
+                       (verifying["resume_id"], turn.turn_id, turn.investigation))
+            row = db.execute("SELECT rounds,tool_calls FROM agent_verification WHERE resume_id=?",
+                             (verifying["resume_id"],)).fetchone()
+            limits = (VERIFY_ROUNDS, VERIFY_TOOL_CALLS)
+        else:
+            limits = (TURN_ROUNDS, TURN_TOOL_CALLS)
+        if rounds and row["rounds"] + rounds > limits[0]:
             raise Exhausted("rounds")
-        if tool_calls and row["tool_calls"] + tool_calls > TURN_TOOL_CALLS:
+        if tool_calls and row["tool_calls"] + tool_calls > limits[1]:
             raise Exhausted("tool_calls")
         used = _used(db, turn.investigation)
         if rounds and used["rounds"] + rounds > budget.get("rounds", 40):
@@ -211,13 +243,19 @@ def charge(turn, *, rounds=0, tool_calls=0, budget=None):
         if rounds and (used["prompt_tokens"] >= budget.get("prompt_tokens", 400000)
                        or used["model_wall_s"] >= budget.get("model_wall_s", 1800)):
             raise Exhausted("investigation_model")
-        db.execute("UPDATE agent_turns SET rounds=rounds+?,tool_calls=tool_calls+? WHERE turn_id=?",
-                   (rounds, tool_calls, turn.turn_id))
+        if verifying is not None:
+            db.execute("UPDATE agent_verification SET rounds=rounds+?,tool_calls=tool_calls+? WHERE resume_id=?",
+                       (rounds, tool_calls, verifying["resume_id"]))
+        else:
+            db.execute("UPDATE agent_turns SET rounds=rounds+?,tool_calls=tool_calls+? WHERE turn_id=?",
+                       (rounds, tool_calls, turn.turn_id))
 
 
 def _used(db, investigation):
-    rounds, calls = db.execute("SELECT coalesce(sum(rounds),0),coalesce(sum(tool_calls),0) FROM agent_turns WHERE investigation=?",
-                               (investigation,)).fetchone()
+    rounds, calls = db.execute("""SELECT coalesce(sum(rounds),0),coalesce(sum(tool_calls),0) FROM
+        (SELECT rounds,tool_calls FROM agent_turns WHERE investigation=?
+         UNION ALL SELECT rounds,tool_calls FROM agent_verification WHERE investigation=?)""",
+                               (investigation, investigation)).fetchone()
     tokens, wall = db.execute("""SELECT coalesce(sum(json_extract(args_redacted_json,'$.prompt_tokens')),0),
         coalesce(sum(latency_ms),0) FROM agent_audit WHERE investigation=? AND kind='complete'""", (investigation,)).fetchone()
     return {"rounds": rounds, "tool_calls": calls, "prompt_tokens": tokens, "model_wall_s": wall / 1000}
@@ -226,13 +264,52 @@ def _used(db, investigation):
 def remaining(turn, budget):
     with closing(agent_store.store()._connect()) as db:
         row = db.execute("SELECT rounds,tool_calls FROM agent_turns WHERE turn_id=?", (turn.turn_id,)).fetchone()
+        limits = (TURN_ROUNDS, TURN_TOOL_CALLS)
+        verifying = _verification(db, turn.investigation) if turn.verify_only else None
+        if verifying is not None:
+            limits = (VERIFY_ROUNDS, VERIFY_TOOL_CALLS)
+            row = db.execute("SELECT rounds,tool_calls FROM agent_verification WHERE resume_id=?",
+                             (verifying["resume_id"],)).fetchone() or {"rounds": 0, "tool_calls": 0}
         used = _used(db, turn.investigation)
     return {
-        "rounds": max(0, min(TURN_ROUNDS - row["rounds"], budget["rounds"] - used["rounds"])),
-        "tool_calls": max(0, min(TURN_TOOL_CALLS - row["tool_calls"], budget["tool_calls"] - used["tool_calls"])),
+        "rounds": max(0, min(limits[0] - row["rounds"], budget["rounds"] - used["rounds"])),
+        "tool_calls": max(0, min(limits[1] - row["tool_calls"], budget["tool_calls"] - used["tool_calls"])),
         "prompt_tokens": max(0, budget["prompt_tokens"] - used["prompt_tokens"]),
         "model_wall_s": max(0, int(budget["model_wall_s"] - used["model_wall_s"])),
     }
+
+
+def close_and_open(turn, reason, budget):
+    """Replace the turn's investigation, only where Core's own records support the reason."""
+    now = _now()
+    with agent_store.store().transaction() as db:
+        found = db.execute("SELECT * FROM agent_investigations WHERE id=?", (turn.investigation,)).fetchone()
+        if found is None or found["state"] not in OPEN:
+            raise Stale()
+        if found["verify_only"] or found["state"] in {"awaiting_approval", "awaiting_dispatch"}:
+            raise Locked()
+        if reason == "budget":
+            used = _used(db, turn.investigation)
+            if not any(used[key] >= 0.8 * budget[key] for key in ("rounds", "tool_calls", "prompt_tokens", "model_wall_s")):
+                raise ReasonRefused()
+        elif reason == "new_subject":
+            if db.execute("""SELECT 1 FROM agent_investigations WHERE closed_by_turn=? AND close_reason='new_subject'""",
+                          (turn.turn_id,)).fetchone():
+                raise ReasonRefused()
+        elif reason == "user":
+            command = db.execute("SELECT user_command FROM agent_turns WHERE turn_id=?", (turn.turn_id,)).fetchone()
+            if command is None or command[0] != "new_topic":
+                raise ReasonRefused()
+        else:
+            raise ReasonRefused()
+        db.execute("""UPDATE agent_investigations SET state='closed',closed_at=?,close_reason=?,closed_by_turn=?
+            WHERE id=?""", (now, reason, turn.turn_id, turn.investigation))
+        ident = secrets.token_hex(16)
+        # Taint follows the conversation's evidence into the new investigation.
+        db.execute("""INSERT INTO agent_investigations(id,conversation,conversation_epoch,state,taint,opened_at,last_turn_at)
+            VALUES(?,?,?,'active',?,?,?)""", (ident, turn.conversation, turn.conversation_epoch, found["taint"], now, now))
+        db.execute("UPDATE agent_turns SET investigation=? WHERE turn_id=?", (ident, turn.turn_id))
+        return ident
 
 
 def next_queued(conversation):

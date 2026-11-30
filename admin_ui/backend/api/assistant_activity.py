@@ -36,3 +36,25 @@ async def capture(body: Capture, principal=Depends(get_principal)):
         return await asyncio.to_thread(assistant_actions.set_capture, body.capture_text,expected=body.expected,actor=principal.name)
     except assistant_actions.SettingChanged:
         raise HTTPException(409,'Activity settings changed. Refresh before saving.') from None
+
+
+class EvalCapture(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    enabled: StrictBool
+
+
+@router.get('/activity/eval-capture')
+@policy(SESSION_APPROVAL)
+async def eval_capture_setting():
+    from services import agent_store
+    rows = await asyncio.to_thread(agent_store.read, "SELECT eval_capture FROM agent_settings WHERE id=1")
+    return {'enabled': bool(rows and rows[0][0])}
+
+
+@router.put('/activity/eval-capture')
+@policy(SESSION_APPROVAL)
+async def eval_capture(body: EvalCapture, principal=Depends(get_principal)):
+    """Keep redacted assistant tool results for seven days, for building evaluation fixtures."""
+    from services import agent_audit
+    await asyncio.to_thread(agent_audit.set_eval_capture, principal, body.enabled)
+    return {'enabled': body.enabled}

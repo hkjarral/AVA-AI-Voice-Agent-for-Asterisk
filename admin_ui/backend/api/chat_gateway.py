@@ -16,6 +16,7 @@ from assistant.runtime import ASK_DISABLED, ask
 from services import business_profile, call_feed_actions, chat_call_feed, chat_conversation, chat_intro, chat_memory, chat_report_commands, chat_operator_notices
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.chat_operator_cards import Supported as OperatorButtons
+from services import agent_routing
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -224,7 +225,6 @@ async def _ask(principal, text):
 
 async def _agent_answer(principal, conversation, body):
     """The assistant container's answer when it is ready; None keeps today's runtime."""
-    from services import agent_routing
     if not await asyncio.to_thread(agent_routing.available, principal):
         return None
     language = await asyncio.to_thread(chat_links.reply_language, principal)
@@ -468,7 +468,10 @@ async def handle_message(payload):
                     else:
                         text = redact_for(principal, routed.text)
                     outcome = "completed"
-                    setup_test = question == SETUP_TEST and body.channel == "telegram" and not body.is_group
+                    # A progress or queue notice is not an answer, so it never counts as the setup test.
+                    setup_test = (question == SETUP_TEST and body.channel == "telegram" and not body.is_group
+                                  and routed.text not in {agent_routing.STILL_WORKING, agent_routing.QUEUED,
+                                                          agent_routing.QUEUE_FULL})
                 else:
                     with chat_conversation.bind(conversation):
                         answer = await _ask(principal, body.text)

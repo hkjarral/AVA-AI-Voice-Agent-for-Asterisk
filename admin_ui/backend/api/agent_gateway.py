@@ -307,16 +307,15 @@ async def complete(request: Request):
 
 def _postcondition_result(turn, name, result):
     from services import chat_actions
-    from services.agent_postconditions import evaluate
+    from services.agent_postconditions import dispatch_record, evaluate
     rows = agent_store.read("""SELECT r.ref_id,a.name,a.inputs_json FROM agent_resumes r
         JOIN agent_action_refs a ON a.ref_id=r.ref_id WHERE r.outcome='executed' AND r.turn_id IN
         (SELECT turn_id FROM agent_turns WHERE investigation=?) ORDER BY r.rowid DESC LIMIT 1""", (turn.investigation,))
     if not rows:
         return None
     action = chat_actions.ACTIONS.get(rows[0]["name"])
-    intent = agent_store.read("SELECT result FROM chat_action_intents WHERE id=?", (rows[0]["ref_id"],))
     verdict = evaluate(getattr(action, "postcondition", None), json.loads(rows[0]["inputs_json"]),
-                       {"result": intent[0]["result"] if intent else None}, name, result)
+                       dispatch_record(rows[0]["ref_id"], rows[0]["name"]), name, result)
     return {"ok": verdict == "verified", "observed": verdict}
 
 
@@ -477,13 +476,13 @@ async def investigation(request: Request):
     if resolved is None:
         return _stale()
     turn, _ = resolved
-    import secrets
-    now = time.time()
-    with agent_store.store().transaction() as db:
-        db.execute("UPDATE agent_investigations SET state='closed',closed_at=? WHERE id=? AND state!='revoked'",
-                   (now, turn.investigation))
-        ident = secrets.token_hex(16)
-        db.execute("""INSERT INTO agent_investigations(id,conversation,conversation_epoch,state,opened_at,last_turn_at)
-            VALUES(?,?,?,'active',?,?)""", (ident, turn.conversation, turn.conversation_epoch, now, now))
-        db.execute("UPDATE agent_turns SET investigation=? WHERE turn_id=?", (ident, turn.turn_id))
+    budget = (await asyncio.to_thread(agent_routing.agent_config))["budget"]
+    try:
+        ident = await asyncio.to_thread(agent_turns.close_and_open, turn, body.reason, budget)
+    except agent_turns.Locked:
+        return JSONResponse({"error": "investigation_locked"}, 409)
+    except agent_turns.ReasonRefused:
+        return JSONResponse({"error": "reason_refused"}, 409)
+    except agent_turns.Stale:
+        return _stale()
     return {"investigation": ident, "conversation_epoch": turn.conversation_epoch}

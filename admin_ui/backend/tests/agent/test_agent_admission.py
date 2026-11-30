@@ -73,9 +73,10 @@ def test_permission_then_verify_only_then_taint(chat_site, monkeypatch):
     assert admit(person, "tool", "system_health", {}, turn).allowed, "reads stay available while verifying"
 
 
-def test_broken_rules_stop_agent_turns_only(chat_site, rules):
+def test_broken_rules_fail_closed(chat_site, rules):
     _, _, person, room = chat_site
     turn = agent_turns.admit_turn(person, room, "a").turn
     rules("deny: [{pattern: 'x', reason: r, match: ['y']}]")
     assert admit(person, "tool", "call_stats", {}, turn) == Decision("deny", "policy_invalid")
-    assert admit(person, "tool", "call_stats", {}).allowed
+    assert admit(person, "tool", "call_stats", {}) == Decision("deny", "policy_invalid")
+    assert admit(person, "complete", "complete", {}, turn).allowed

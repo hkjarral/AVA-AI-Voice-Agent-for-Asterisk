@@ -20,12 +20,20 @@ def migrate(db):
         CHECK(state IN ('active','awaiting_approval','awaiting_dispatch','closed','revoked')),
         taint INTEGER NOT NULL DEFAULT 0, verify_only INTEGER NOT NULL DEFAULT 0,
         opened_at REAL NOT NULL, last_turn_at REAL, closed_at REAL, purge_after REAL)""")
+    # Core-internal additions: why and by which turn an investigation closed, and the
+    # deterministic command a turn was admitted for.
+    _columns(db, "agent_investigations", {"close_reason": "TEXT", "closed_by_turn": "TEXT"})
     db.execute("CREATE INDEX IF NOT EXISTS agent_investigations_conversation ON agent_investigations(conversation,state)")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_turns(
         turn_id TEXT PRIMARY KEY, investigation TEXT NOT NULL, conversation TEXT NOT NULL, sender_link_id TEXT NOT NULL,
         audience TEXT NOT NULL, capabilities_hash TEXT NOT NULL, conversation_epoch INTEGER NOT NULL, state TEXT NOT NULL
         CHECK(state IN ('admitted','running','awaiting','finished','failed','revoked')), request_id TEXT UNIQUE,
         admitted_at REAL NOT NULL, finished_at REAL, reply_seq INTEGER NOT NULL DEFAULT 0,
+        rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)""")
+    _columns(db, "agent_turns", {"user_command": "TEXT"})
+    # Verification after an executed resume has its own allowance (contract L1.5).
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_verification(
+        resume_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, investigation TEXT NOT NULL,
         rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)""")
     db.execute("CREATE INDEX IF NOT EXISTS agent_turns_conversation ON agent_turns(conversation,state)")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_resumes(
@@ -92,6 +100,13 @@ def migrate(db):
                         WHEN 'expired' THEN 'expired' WHEN 'deferred' THEN 'deferred' ELSE 'failed' END,
                    (SELECT count(*) + 1 FROM agent_resumes WHERE kind='action' AND ref_id=NEW.id)
             FROM agent_action_refs r WHERE r.ref_id=NEW.id; END""")
+
+
+def _columns(db, table, columns):
+    present = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+    for name, kind in columns.items():
+        if name not in present:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 def store():

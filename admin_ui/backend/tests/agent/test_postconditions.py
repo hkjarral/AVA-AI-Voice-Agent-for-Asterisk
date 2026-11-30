@@ -28,7 +28,6 @@ def test_counts_and_missing_targets_are_never_verified():
     assert evaluate(condition("pbx.channel_hangup"), {"channel": "PJSIP/1-1"}, {}, "pbx_live_calls",
                     {"live_channels": [{"channel": "PJSIP/2-1"}]}) == VERIFIED
     assert evaluate(condition("engine.switch"), {}, {}, "effective_settings", {"settings": {}}) == INCONCLUSIVE
-    assert evaluate(condition("call.place"), {}, {"call_id": "c1"}, "list_calls", {"calls": [{"call_id": "c2"}]}) == INCONCLUSIVE
-    assert evaluate(condition("call.place"), {}, {"call_id": "c1"}, "list_active_calls", {"sessions": [{"call_id": "c1"}]}) == VERIFIED
+    # Dispatch records come from Core's stores; see test_agent_review_fixes for the real shapes.
     assert evaluate(condition("agent.set_enabled"), {"slug": "a", "enabled": False}, {}, "get_agent",
                     {"found": True, "agent": {"slug": "a", "is_active": True}}) == NOT_VERIFIED
