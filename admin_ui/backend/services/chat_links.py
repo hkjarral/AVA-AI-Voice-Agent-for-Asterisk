@@ -332,13 +332,18 @@ def group_joined(channel, group_id, *, title, added_by, generation, installation
             (channel, added_by, installation_binding)).fetchone()
         owner = link["account_id"] if link and _enabled(db, link["account_id"]) else None
         quiet = paused(db)
-        if row and row["state"] == "active":
-            return {"state": "active", "reply": None}
         if channel == "whatsapp" and json.loads(db.execute(
                 "SELECT settings FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()[0]).get("self_mode"):
             # The owner's own number has no auto-activation; groups come from the picker.
             return {"state": "ignored", "reply": None}
-        if owner:
+        if row and row["state"] == "active":
+            if owner:
+                return {"state": "active", "reply": None}
+            # A lost leave report must not let an unknown person revive a group: an admin re-allows it.
+            db.execute("UPDATE chat_groups SET state='pending' WHERE channel=? AND group_id=? AND installation_binding=?",
+                       (channel, group_id, installation_binding))
+            result = {"state": "pending", "reply": None if quiet else PENDING_REPLY}
+        elif owner:
             _activate(db, install, channel, group_id, owner, "counts", title)
             # A title can name a person or carry a number. History records only the event.
             enqueue(db, actor=owner, target="ava_bot", summary="Group activated",
@@ -362,6 +367,19 @@ def group_left(channel, group_id, *, generation, installation_binding):
         db.execute("DELETE FROM chat_groups WHERE channel=? AND group_id=? AND installation_binding=?",
                    (channel, group_id, installation_binding))
         return {"state": "removed", "reply": None}
+
+
+def membership_sync(channel, group_ids, *, generation, installation_binding):
+    """The bot's current group list after a reconnect: rows for groups it has left are removed."""
+    with _store().transaction() as db:
+        if not active(db, channel, generation=generation, installation_binding=installation_binding):
+            return None
+        known = set(group_ids)
+        stale = [r[0] for r in db.execute("SELECT group_id FROM chat_groups WHERE channel=? AND installation_binding=?",
+                                          (channel, installation_binding)) if r[0] not in known]
+        db.executemany("DELETE FROM chat_groups WHERE channel=? AND group_id=? AND installation_binding=?",
+                       [(channel, group_id, installation_binding) for group_id in stale])
+        return {"removed": len(stale)}
 
 
 def remove_group(channel, group_id, *, expected_epoch=None):

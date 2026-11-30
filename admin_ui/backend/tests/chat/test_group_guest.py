@@ -196,3 +196,28 @@ def test_other_resolvers_never_see_a_guest(site):
         row = chat_links.active(db, "telegram")
         assert chat_authority._resolve(db, chat_links._store(), "telegram", "stranger", "team",
                                        row["generation"], row["binding"]) is None
+
+
+def test_rejoin_after_a_lost_leave_needs_a_linked_adder_to_stay_active(site):
+    joined()
+    chat_links.change_group("telegram", "team", audience="call_content")
+    # The leave report was lost; a linked person re-adding AVA changes nothing.
+    assert joined() == {"state": "active", "reply": None}
+    assert chat_links.groups()[0]["audience"] == "call_content"
+    # An unlinked or unknown adder demotes it once; the admin's audience is kept for re-allowing.
+    assert joined(added_by="stranger") == {"state": "pending", "reply": chat_links.PENDING_REPLY}
+    assert joined(added_by=None) == {"state": "pending", "reply": None}
+    [row] = chat_links.groups()
+    assert row["state"] == "pending" and row["audience"] == "call_content"
+    assert chat_authority.resolve("telegram", "stranger", "team", guest=True, **source()) is None
+
+
+def test_membership_sync_removes_groups_the_bot_has_left(site):
+    for group in ("team", "other", "third"):
+        joined(group)
+    joined("pending", added_by="stranger")
+    sync = {"op": "membership_sync", "channel": "telegram", "groups": ["other"], **source()}
+    assert bot_control.control(sync) == {"removed": 3}
+    assert [g["group_id"] for g in chat_links.groups()] == ["other"]
+    with pytest.raises(bot_control.Stale):
+        bot_control.control({**sync, "installation_binding": "0" * 32})
