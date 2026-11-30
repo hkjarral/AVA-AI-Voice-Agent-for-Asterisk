@@ -20,7 +20,18 @@ import yaml
 from src.core.assistant_model import READ_TOOLS
 
 KINDS = frozenset({"tool", "action", "complete", "reply", "resume"})
-_REPO = Path(__file__).resolve().parents[3] / "config" / "agent-policy.yaml"
+
+
+def _repo_policy_path(here):
+    """The checkout's config/agent-policy.yaml. Inside the Admin image this module sits at
+    /app/services, three levels deep, so the repository path is only meaningful from a checkout;
+    the image reads the file through settings.PROJECT_ROOT (see _default_path)."""
+    parents = Path(here).resolve().parents
+    root = parents[3] if len(parents) > 3 else parents[-1]
+    return root / "config" / "agent-policy.yaml"
+
+
+_REPO = _repo_policy_path(__file__)
 
 
 @dataclass(frozen=True)

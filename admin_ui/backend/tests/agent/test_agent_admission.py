@@ -25,6 +25,12 @@ def test_shipped_rules_file_validates():
     assert deny == () and ask == ()
 
 
+def test_repo_policy_path_survives_the_admin_image_layout():
+    # In the image the module is /app/services/agent_admission.py: three parents, no checkout.
+    assert agent_admission._repo_policy_path("/app/services/agent_admission.py") == Path("/config/agent-policy.yaml")
+    assert agent_admission._repo_policy_path(agent_admission.__file__) == REPO_POLICY
+
+
 @pytest.mark.parametrize("text, fragment", [
     ("deny: [{pattern: 'pbx\\\\..*', reason: r, match: ['system_health']}]", "own examples"),
     ("deny: [{pattern: 'a', reason: r, match: ['a'], not_match: ['a']}]", "own examples"),
