@@ -46,8 +46,8 @@ const configureClass='shrink-0 rounded-md px-2 py-1 text-sm font-medium text-bra
 export default function AlertSettings({cards,trunks}:{
     /** The signed-in person's own call-card row, drawn first. */
     cards?:ReactNode;
-    /** Draws the Trunks card around the trunk-check switch; `alertsOn` is the saved Trunk down state when known. */
-    trunks?:(toggle:ReactNode,alertsOn:boolean|null)=>ReactNode;
+    /** Draws the Trunks card around the trunk-check switch. */
+    trunks?:(toggle:ReactNode)=>ReactNode;
 }={}){
     // Inline settings start collapsed; one open at a time.
     const [open,setOpen]=useState<string|null>(null);
@@ -100,7 +100,6 @@ export default function AlertSettings({cards,trunks}:{
         <div><div className="flex items-center gap-1 text-sm font-medium">Check outgoing trunks<HelpTooltip ariaLabel="About outgoing trunk checks" content="Every minute, from this server, AVA checks whether the outgoing trunks are registered. Authorized operators can ask for the result in chat. Needed for the Trunk down alert and the daily check. This does not test incoming calls. Default off unless installation setup enabled it."/></div>
             <p className="text-xs text-muted-foreground">Saved with the alert rules above.</p></div>
     </div>;
-    const alertsOn=value?value.registration_reads===true&&value.enabled.phone_line_down===true:null;
     return <section className="space-y-4" aria-labelledby="operator-alert-settings">
         <div className="space-y-3 rounded-lg border bg-card p-4">
             <h2 id="operator-alert-settings" className="text-base font-semibold">What AVA tells you</h2>
@@ -158,7 +157,7 @@ export default function AlertSettings({cards,trunks}:{
                 {value&&<a className="text-sm underline" href="/changes">Open Change History</a>}
             </div>
         </div>
-        {trunks ? trunks(toggle,alertsOn) : <section aria-label="Trunks" className="space-y-3 rounded-lg border bg-card p-4">
+        {trunks ? trunks(toggle) : <section aria-label="Trunks" className="space-y-3 rounded-lg border bg-card p-4">
             <h2 className="text-base font-semibold">Trunks</h2>{toggle}
         </section>}
     </section>;

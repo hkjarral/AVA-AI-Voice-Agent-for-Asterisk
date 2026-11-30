@@ -51,14 +51,13 @@ it('describes registration separately from incoming call reachability',async()=>
     expect(screen.getByText(/make a test call to check incoming calls/i)).toBeVisible();
 });
 
-it('lists trunks in a Trunk · Name · State · Alerts table with the trunk-check switch under the heading',async()=>{
+it('lists trunks in a Trunk · Name · State table with the trunk-check switch under the heading',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,lines:[row,{...row,id:'b'.repeat(24),name:'Backup',default_name:'trunk-backup',status:'unregistered'}]}});
-    render(<MemoryRouter><PhoneLines canName={false} toggle={<p>Trunk check switch</p>} alertsOn/></MemoryRouter>);
+    render(<MemoryRouter><PhoneLines canName={false} toggle={<p>Trunk check switch</p>}/></MemoryRouter>);
     expect(await screen.findByRole('heading',{name:'Trunks'})).toBeVisible();
     expect(screen.getByText('Trunk check switch')).toBeVisible();
-    expect(screen.getAllByRole('columnheader').map(cell=>cell.textContent)).toEqual(['Trunk','Name','State','Alerts']);
+    expect(screen.getAllByRole('columnheader').map(cell=>cell.textContent)).toEqual(['Trunk','Name','State']);
     expect(screen.getAllByRole('row')).toHaveLength(3);
     expect(screen.getByText('trunk-backup')).toBeVisible();
-    expect(screen.getAllByText('Trunk down on')).toHaveLength(2);
     expect(screen.queryByText(/phone line/i)).toBeNull();
 });

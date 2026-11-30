@@ -23,11 +23,9 @@ function draft(value:Inventory):Draft {
     return {inventory:value,edit:null};
 }
 
-export default function PhoneLines({canName, toggle, alertsOn}:{canName:boolean;
+export default function PhoneLines({canName, toggle}:{canName:boolean;
     /** The trunk-check switch, drawn under the heading. */
-    toggle?:ReactNode;
-    /** Saved Trunk down alert state for every trunk; null when unknown. */
-    alertsOn?:boolean|null}) {
+    toggle?:ReactNode}) {
     const heading=useRef<HTMLHeadingElement>(null);
     useEffect(()=>{
         if (window.location.hash.toLowerCase()==='#phone-lines') heading.current?.focus();
@@ -78,7 +76,7 @@ export default function PhoneLines({canName, toggle, alertsOn}:{canName:boolean;
             <div className="overflow-x-auto rounded-lg border border-border"><table className="w-full text-sm">
                 <thead className="bg-surface-2 text-left text-xs text-muted-foreground"><tr>
                     <th scope="col" className={cell}>Trunk</th><th scope="col" className={cell}>Name</th>
-                    <th scope="col" className={cell}>State</th><th scope="col" className={cell}>Alerts</th>
+                    <th scope="col" className={cell}>State</th>
                 </tr></thead>
                 <tbody className="divide-y divide-border">{inventory.lines.map(line=>{
                     const editing=edit?.id===line.id;
@@ -94,7 +92,6 @@ export default function PhoneLines({canName, toggle, alertsOn}:{canName:boolean;
                                 onClick={()=>change(line,null)}>Use default name ({line.default_name})</Button>}
                         </div> : <strong className="font-medium">{line.name}</strong>}</td>
                         <td className={cell}><StatusBadge tone={tones[line.status] ?? 'neutral'}>{states[line.status] || 'Status unknown'}</StatusBadge></td>
-                        <td className={cell+' text-xs text-muted-foreground'}>{alertsOn==null ? '—' : alertsOn ? 'Trunk down on' : 'Off'}</td>
                     </tr>;
                 })}</tbody>
             </table></div>

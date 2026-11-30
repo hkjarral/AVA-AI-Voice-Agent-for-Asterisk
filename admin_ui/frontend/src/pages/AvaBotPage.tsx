@@ -358,7 +358,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                     {tool==='Actions' ? <ChatOperations targets={targets} refreshKey={actionsRevision} drawer={drawer}
                         onDrawer={next=>void go({tab:'Tools',tool:'Actions',drawer:next})} guard={leaveOk} onChanged={actionsChanged}/>
                     : <AlertSettings cards={named ? <CallCardsRow/> : undefined}
-                        trunks={named && canReadConfig ? (toggle,alertsOn)=><PhoneLines canName={capabilities.includes('config.approve')} toggle={toggle} alertsOn={alertsOn}/> : undefined}/>}
+                        trunks={named && canReadConfig ? toggle=><PhoneLines canName={capabilities.includes('config.approve')} toggle={toggle}/> : undefined}/>}
                 </div>}
                 {tab === 'Profile' && <BusinessProfile/>}
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
