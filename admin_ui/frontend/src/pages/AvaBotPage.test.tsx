@@ -351,3 +351,36 @@ it('keeps the licence block to a status line, the key field and actions, with th
     expect(within(block).getByText('How to get a key',{selector:'summary'}).closest('details')).not.toHaveAttribute('open');
     expect(within(block).queryByText('Enter an AVA Bot license',{selector:'summary'})).toBeNull();
 });
+
+it('shows the agent beside the bot and offers retry when only the agent did not install',async()=>{
+    window.history.replaceState(null,'','/ava-bot');
+    vi.mocked(axios.post).mockReset();
+    const summary={connection:{channel:'telegram',status:'online',last_report_at:null},today:{requests:0,replies_delivered:null},lifetime:{requests:null,replies_delivered:0},
+        approvals:{enabled:false,used_today:0,limit:5,undo_available:false,undo_expires_at:null},license:{state:'trial',expires_at:null},
+        agent:{status:'not_installed',install_error:'failed',install_error_detail:'The assistant image could not be built on this server.',last_report_at:null}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path==='/api/assistant/agent'?{enabled:false}
+        :path.endsWith('approval-settings')?{enabled:false,version:1}:path.startsWith('/api/system/host-network')?null:{generation:1,channel_state:'ready',installation_epoch:1}}));
+    vi.mocked(axios.post).mockResolvedValue({data:{status:'running',agent:{status:'installing'}}});
+    render(<AvaBotPage named/>);
+    expect(await within(card('Connection')).findByText('Agent: not installed')).toBeVisible();
+    expect(card('Connection')).toHaveTextContent('AVA Bot is on; the assistant upgrade did not install.');
+    expect(card('Connection')).toHaveTextContent('The assistant image could not be built on this server.');
+    fireEvent.click(screen.getByRole('button',{name:'Retry optional installation'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/chat/bot/retry',{}));
+    expect(await screen.findByText(/The assistant upgrade installs in the background/)).toBeVisible();
+});
+
+it('offers the agent switch under Tools only where the agent exists',async()=>{
+    window.history.replaceState(null,'','/ava-bot#operations');
+    const summary=(status:string)=>({connection:{channel:'telegram',status:'online',last_report_at:null},today:{requests:0,replies_delivered:null},lifetime:{requests:null,replies_delivered:0},
+        approvals:{enabled:false,used_today:0,limit:5,undo_available:false,undo_expires_at:null},license:{state:'trial',expires_at:null},agent:{status}});
+    for (const [status,shown] of [['online',true],['unavailable',false]] as const) {
+        vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary(status):path==='/api/assistant/agent'?{enabled:false}
+            :path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'ready'}}));
+        render(<AvaBotPage named capabilities={['config.read']}/>);
+        await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/ava-bot/summary'));
+        if(shown) expect(await screen.findByLabelText('Use the AVA agent')).not.toBeChecked();
+        else { await screen.findByRole('radio',{name:'Actions'}); expect(screen.queryByLabelText('Use the AVA agent')).toBeNull(); }
+        cleanup();
+    }
+});

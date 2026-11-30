@@ -1,6 +1,6 @@
 # AVA Bot operator guide
 
-An administrator starts the guided setup from **AVA Bot**, the Dashboard card or **Put AVA in your chat app** in the setup wizard. Choose the assistant’s model, choose a chat service, connect it and link your own named AVA account. The chat service installs during the flow. Each operator links their own chat account; **AVA Bot → Channels** holds advanced connection settings. Chat services store the messages that pass through them. Use a direct conversation when linking an account.
+An administrator starts the guided setup from **AVA Bot**, the Dashboard card or **Put AVA in your chat app** in the setup wizard. Choose the assistant’s model, choose a chat service, connect it and link your own named AVA account. The chat service installs during the flow, followed by the AVA agent, an optional assistant that answers chat questions once it is installed and healthy. The setup finishes as soon as the chat service works; until the agent is ready, AVA answers chat itself. The **Done** step and **AVA Bot → Overview** show both: **AVA Bot** and **Agent: online**, **installing** or **offline**. If only the agent did not install, AVA says so in one line with the cause and **Retry optional installation**, which retries whichever service is not running. To use the agent for chat answers, turn on **AVA agent** under **AVA Bot → Tools**; it is off by default. Each operator links their own chat account; **AVA Bot → Channels** holds advanced connection settings. Chat services store the messages that pass through them. Use a direct conversation when linking an account.
 
 In **How AVA thinks**, choose an eligible saved API key and model, then run the quick check before **Continue**. **Skip for now** keeps the built-in findings available. Adding a key or enabling tools on a shared Groq provider may need an engine restart; AVA waits for calls to finish. The proposals check remains a separate, explicit action and can make up to 72 requests.
 
@@ -183,7 +183,7 @@ Checked on November 24, 2026 against Meta's template documentation and AVA's del
 
 ## If the chat service can't be installed or stays offline
 
-On some servers, most often FreePBX, the server's own firewall stops AVA's optional services (AVA Bot and the WhatsApp service) from being installed or from reaching AVA. AVA checks for this and names the cause under **The chat service could not be installed**, or on the **Connection** card in **AVA Bot → Overview**.
+On some servers, most often FreePBX, the server's own firewall stops AVA's optional services (AVA Bot, the AVA agent and the WhatsApp service) from being installed or from reaching AVA. AVA checks for this and names the cause under **The chat service could not be installed**, or on the **Connection** card in **AVA Bot → Overview**.
 
 1. Open **AVA Bot → Overview**, or stay on the guided setup step that shows the problem.
 2. Read the one-line cause. Hover the help icon for more detail.

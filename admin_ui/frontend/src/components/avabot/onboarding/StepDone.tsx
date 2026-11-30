@@ -6,6 +6,7 @@ import HelpTooltip from '../../ui/HelpTooltip';
 import { formatDateHuman } from '../../../utils/formatDate';
 import { setFeed, type Channel, type Summary } from '../../../api/avaBotOnboarding';
 import { Foot, Line, ProfileLink, StepTitle } from './parts';
+import AgentInstallState from '../AgentInstallState';
 
 type Alerts = {version: number; enabled: Record<string, boolean>; daily_time?: string | null; registration_reads: boolean;
     selected_extensions: string[]; thresholds: Record<string, number>; kinds: {id: string; available: boolean}[]};
@@ -20,9 +21,11 @@ async function applyAlerts(on: boolean) {
         registration_reads: data.registration_reads, selected_extensions: data.selected_extensions, thresholds: data.thresholds, expected: data.version});
 }
 
-export default function StepDone({channel, botName, bizName, language, summary, onFinish, onOpenProfile}: {
+export default function StepDone({channel, botName, bizName, language, summary, onFinish, onOpenProfile, onRetryInstall, onRefresh}: {
     channel: Channel; botName: string; bizName: string; language: string; summary: Summary | null; onFinish: () => void;
     onOpenProfile: () => void;
+    /** Retry optional installation: whichever of the bot and the agent is not running. */
+    onRetryInstall?: () => void; onRefresh?: () => void;
 }) {
     const [businessDefault, setBusinessDefault] = useState('');
     useEffect(() => {
@@ -61,6 +64,9 @@ export default function StepDone({channel, botName, bizName, language, summary, 
             : <p className="mt-3 text-xs"><ProfileLink onOpen={onOpenProfile}>Add your business name under Profile</ProfileLink></p>}
         <p className="text-xs text-muted-foreground">Language: {language ? languageName(language) : `Auto · business default ${businessDefault || 'English'}`}</p>
         {license?.state === 'trial' && <p className="text-xs text-muted-foreground">Trial running{ends ? ` · ends ${ends}` : ''} · no card needed now.</p>}
+        {summary?.connection && summary.agent && summary.agent.status !== 'unavailable' &&
+            <p className="mt-3 text-xs text-muted-foreground">AVA Bot: {summary.connection.status.replace(/_/g, ' ')}</p>}
+        <AgentInstallState agent={summary?.agent} onRetry={onRetryInstall} onFixed={onRefresh}/>
         {error && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void finish()}>Try again</Button>}>{error}</Line>}
         <Foot status="Teammates, groups and alerts are on the next screen.">
             <Button loading={busy} onClick={() => void finish()}>Go to AVA Bot</Button>
