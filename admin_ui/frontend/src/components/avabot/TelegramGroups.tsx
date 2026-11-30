@@ -1,4 +1,5 @@
 import ExternalSetupGuide from './ExternalSetupGuide';
+import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Field, Select, TextInput } from '../ui';
@@ -84,6 +85,7 @@ export default function TelegramGroups({epoch,channel="telegram",username}: {epo
                 <Select aria-label={'Replies in '+(g.title||g.group_id)} className="w-auto" value={g.reply_mode ?? 'always'} disabled={busy}
                     onChange={e=>void edit(g,()=>updateGroup(g,{reply_mode:e.target.value as 'always'|'addressed'}))}>
                     <option value="always">Answers every message</option><option value="addressed">Only when mentioned</option></Select>
+                <HelpTooltip ariaLabel={'Help for '+(g.title||g.group_id)+' settings'} content="Audience sets what AVA may share with everyone in the group. Only when mentioned keeps AVA quiet unless someone addresses it."/>
             </>}
             {channel!=='whatsapp' && <Button variant="ghost" onClick={()=>{setId(g.group_id);setAudience(g.audience);}}>Edit {g.group_id}</Button>}
             {removal===g.group_id ? <><Button variant="secondary" disabled={busy} onClick={()=>void change(g.group_id)}>Confirm removal</Button>

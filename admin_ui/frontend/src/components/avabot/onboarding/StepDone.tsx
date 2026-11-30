@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useState } from 'react';
 import { Button, Toggle } from '../../ui';
+import HelpTooltip from '../../ui/HelpTooltip';
 import { formatDateHuman } from '../../../utils/formatDate';
 import { setFeed, type Channel, type Summary } from '../../../api/avaBotOnboarding';
 import { Foot, Line, StepTitle } from './parts';
@@ -41,11 +42,11 @@ export default function StepDone({channel, botName, bizName, summary, onFinish}:
         <div className="mt-4 space-y-3">
             <div className="flex items-start gap-3 rounded-lg border bg-surface-1 p-3">
                 <Toggle aria-label="Call cards" checked={cards} onChange={e => setCards(e.target.checked)}/>
-                <div><p className="text-sm font-medium">Call cards</p><p className="text-xs text-muted-foreground">A card after each call: caller, agent, what was discussed, outcome. Off means a daily digest only.</p></div>
+                <div><p className="flex items-center gap-1 text-sm font-medium">Call cards<HelpTooltip ariaLabel="Help for Call cards" content="Sent to your own linked chat. Turn off to get one digest a day instead."/></p><p className="text-xs text-muted-foreground">A card after each call: caller, agent, what was discussed, outcome. Off means a daily digest only.</p></div>
             </div>
             <div className="flex items-start gap-3 rounded-lg border bg-surface-1 p-3">
                 <Toggle aria-label="Alerts" checked={alerts} onChange={e => setAlerts(e.target.checked)}/>
-                <div><p className="text-sm font-medium">Alerts</p><p className="text-xs text-muted-foreground">Line down, calls failing, unanswered transfer, extension offline, call-back requests.</p></div>
+                <div><p className="flex items-center gap-1 text-sm font-medium">Alerts<HelpTooltip ariaLabel="Help for Alerts" content="Turns on every available alert with a daily summary at 09:00. Fine-tune them under the Alerts tab."/></p><p className="text-xs text-muted-foreground">Line down, calls failing, unanswered transfer, extension offline, call-back requests.</p></div>
             </div>
         </div>
         <p className="mt-3 text-xs text-muted-foreground">Assistant {name}{bizName.trim() ? ` · business ${bizName.trim()}` : ''} · change under Profile.</p>

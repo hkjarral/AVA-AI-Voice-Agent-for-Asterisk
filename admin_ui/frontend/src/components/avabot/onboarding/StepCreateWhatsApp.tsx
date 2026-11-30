@@ -2,6 +2,7 @@ import axios from 'axios';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, Field, TextInput, Toggle } from '../../ui';
 import ExternalSetupGuide from '../ExternalSetupGuide';
+import HelpTooltip from '../../ui/HelpTooltip';
 import type { BotStatus } from '../BotSetup';
 import { PairingImage } from '../NativeChannelSettings';
 import { serviceProblem, useWhatsAppService } from '../whatsappService';
@@ -71,6 +72,7 @@ export default function StepCreateWhatsApp({status, refresh, wamode, onMode, bot
                     <Toggle role="checkbox" aria-label="I understand the WhatsApp risk" checked={ack} onChange={e => setAck(e.target.checked)}/>
                     <p>{own ? 'WhatsApp does not officially support this and may restrict the account, even at low volume. A restriction would affect this number.'
                         : 'I understand WhatsApp does not officially support this and may restrict the number.'}</p>
+                    <HelpTooltip ariaLabel="Help for the WhatsApp risk" content="AVA pairs as a linked device, which WhatsApp does not officially support. Tick to confirm you accept that risk."/>
                 </div>
                 {own && <p className="mt-2 text-xs text-muted-foreground">AVA ignores every other chat on this phone. Messages still pass through the Evolution service on this server.</p>}
                 <div className="mt-3"><Button disabled={!ack || digits.length < 8 || digits.length > 15 || requested || !whatsapp} onClick={start}>Start WhatsApp</Button></div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, Toggle } from '../ui';
 import { notify } from '../ui/notify';
+import HelpTooltip from '../ui/HelpTooltip';
 import { focusRing } from '../ui/fieldControl';
 import { ModelCheck } from '../assistant/ModelCheck';
 import { getAssistantStatus, pauseGroups } from '../../api/avaBotOnboarding';
@@ -42,7 +43,7 @@ export default function MakeItYours({onTab, onSetup, groupsPaused}: {
             : <p className="text-sm text-muted-foreground">Pick a model for AVA first. <Button size="sm" variant="secondary" onClick={() => onSetup(1)}>Open setup</Button></p>)}
         <div className="flex items-start gap-3 border-t pt-3">
             <Toggle aria-label="Pause group replies" checked={paused} disabled={pausing} onChange={e => void pause(e.target.checked)}/>
-            <div><p className="text-sm font-medium">Pause group replies</p>
+            <div><p className="flex items-center gap-1 text-sm font-medium">Pause group replies<HelpTooltip ariaLabel="Help for Pause group replies" content="Takes effect on the next message in every group. Turn off to let AVA answer in groups again."/></p>
                 <p className="text-xs text-muted-foreground">AVA stops answering in every group at once. Direct chats are not affected.</p></div>
         </div>
     </section>;
