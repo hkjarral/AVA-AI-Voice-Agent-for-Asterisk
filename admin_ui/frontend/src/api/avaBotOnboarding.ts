@@ -14,7 +14,7 @@ export type ModelCheckResult = {
     ok: boolean; listed?: boolean; tool_call?: boolean | null; latency_ms?: number | null;
     error?: { code: string; message: string } | null;
 };
-export type Restart = { required: boolean; started?: boolean; waiting_for_calls?: number };
+export type Restart = { required: boolean; started?: boolean; waiting_for_calls?: number; reason?: 'active_calls' | 'unavailable' | string | null };
 export type SelectionResult = {
     enabled: boolean; provider: string | null; model: string | null;
     apply?: { hot_reload?: boolean; restart_required?: boolean }; restart?: Restart;
@@ -56,12 +56,17 @@ export async function listModels(provider: string, signal?: AbortSignal): Promis
 /** One line for a pending engine restart, or '' when none is needed. */
 export function restartLine(restart: Restart | undefined) {
     if (!restart?.required) return '';
+    if (restart.started === false && restart.reason === 'unavailable') return 'Engine status unavailable.';
     const waiting = restart.waiting_for_calls ?? 0;
-    return waiting > 0 ? `AVA restarts its engine · waiting for ${waiting} call${waiting === 1 ? '' : 's'} to finish.`
+    return restart.started === false || waiting > 0 ? `Waiting for ${waiting} call${waiting === 1 ? '' : 's'} to finish before AVA restarts its engine.`
         : 'AVA restarts its engine · no calls in progress.';
 }
-export const selectionRestart = (result: SelectionResult | undefined) =>
-    restartLine(result?.restart ?? (result?.apply?.restart_required ? {required: true} : undefined));
+/** The restart a selection save needs, if any. */
+export const restartOf = (result: SelectionResult | undefined): Restart | undefined =>
+    result?.restart ?? (result?.apply?.restart_required ? {required: true} : undefined);
+/** Retry a queued engine restart (idempotent). */
+export const retryRestart = async () => (await axios.post<Restart>('/api/assistant/restart', {})).data;
+export const restartStatus = async () => (await axios.get<{pending?: boolean; last?: Restart | null}>('/api/assistant/restart')).data;
 
 /** The default agent's text provider: its pipeline's LLM, else its own provider. Null when unknown. */
 export async function defaultAgentTextProvider(): Promise<string | null> {

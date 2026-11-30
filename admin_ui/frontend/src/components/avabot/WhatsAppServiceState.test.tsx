@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import WhatsAppServiceState from './WhatsAppServiceState';
-import { routes } from './onboarding/testRoutes';
+import { fail, routes } from './onboarding/testRoutes';
 
 vi.mock('axios');
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -26,4 +26,11 @@ it('tolerates an older server without the service route', async () => {
     routes({});
     render(<WhatsAppServiceState/>);
     expect(await screen.findByText(/WhatsApp service · Checking…/)).toBeVisible();
+});
+
+it('stays hidden on a server without the guided WhatsApp service', async () => {
+    const api = routes({'GET /api/chat/bot/channels/whatsapp/service': fail(404)});
+    const {container} = render(<WhatsAppServiceState/>);
+    await waitFor(() => expect(api.sent('GET', '/api/chat/bot/channels/whatsapp/service')).toHaveLength(1));
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
 });

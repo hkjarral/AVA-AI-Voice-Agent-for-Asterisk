@@ -309,11 +309,29 @@ it('keeps the Done choices when saving fails and lets the operator try again', a
 });
 
 it('polls the bot every 3 s during the flow', async () => {
-    const api = base();
+    // An installed service: no install request (and its extra status read) races the interval count.
+    const api = base({'GET /api/ava-bot/summary': summary('offline')});
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'telegram'}));
     page();
     await screen.findByLabelText('Bot token');
+    await waitFor(() => expect(api.sent('GET', '/api/chat/bot').length).toBeGreaterThan(0));
     const before = api.sent('GET', '/api/chat/bot').length;
     await tick(3100);
     expect(api.sent('GET', '/api/chat/bot').length).toBe(before + 1);
+});
+
+it('points to the Channels form when this server has no guided WhatsApp service yet', async () => {
+    const api = base({'GET /api/chat/bot/channels/whatsapp/service': fail(404)});
+    const onOpenChannels = vi.fn();
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 2, channel: 'whatsapp'}));
+    page({onOpenChannels});
+    expect(await screen.findByRole('button', {name: /WhatsApp/})).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
+    expect(await screen.findByText('Guided WhatsApp setup arrives in the next update.')).toBeVisible();
+    expect(screen.queryByLabelText('Phone number')).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'Set up under Channels → WhatsApp'}));
+    expect(onOpenChannels).toHaveBeenCalled();
+    expect(api.sent('POST', '/api/chat/bot/channels/whatsapp/service')).toHaveLength(0);
+    expect(api.calls.some(call => call.url === '/api/chat/bot/channels/whatsapp/groups')).toBe(false);
+    expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
 });

@@ -26,7 +26,7 @@ export default function StepCreateWhatsApp({status, refresh, wamode, onMode, bot
     const [requested, setRequested] = useState(false);
     const [saveError, setSaveError] = useState('');
     const saving = useRef(false);
-    const {service, failed, control} = useWhatsAppService();
+    const {service, failed, missing, control} = useWhatsAppService();
     const ready = whatsappReady(status);
     const paired = !!whatsapp?.enabled && whatsapp.mode === LINKED && !!whatsapp.risk_acknowledged && (whatsapp.self_mode ?? false) === own;
     const digits = number.replace(/\D/g, '');
@@ -48,6 +48,16 @@ export default function StepCreateWhatsApp({status, refresh, wamode, onMode, bot
         if (service?.state !== 'running') void control('start');
     }
     const starting = requested && (!service || service.state === 'starting' || service.state === 'absent');
+    if (missing === null && !failed) return <div><StepTitle title="Connect WhatsApp" lead="AVA speaks through a phone number."/><Line tone="wait">Checking this server…</Line></div>;
+    if (missing) return <div>
+        <StepTitle title="Connect WhatsApp" lead="AVA speaks through a phone number."/>
+        <div className="mt-4 space-y-3 rounded-lg border bg-surface-1 p-4 text-sm">
+            <p>Guided WhatsApp setup arrives in the next update.</p>
+            <Button variant="secondary" onClick={onOpenChannels}>Set up under Channels → WhatsApp</Button>
+        </div>
+        {children}
+        <Foot onBack={onBack}><Button disabled>Continue</Button></Foot>
+    </div>;
     return <div>
         <StepTitle title="Connect WhatsApp" lead="AVA speaks through a phone number. Pick which one."/>
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
