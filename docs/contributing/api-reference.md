@@ -147,7 +147,7 @@ over HTTP here; see also [`docs/AGENTS.md`](../AGENTS.md).
 | GET | `/api/agents` | List all agents |
 | GET | `/api/agents/{slug}` | Get a single agent by slug |
 | POST | `/api/agents` | Create an agent (requires a provider **or** a pipeline) |
-| PATCH | `/api/agents/{slug}` | Update an agent (partial; `is_active` can promote default) |
+| PATCH | `/api/agents/{slug}` | Update an agent (partial; `is_active` can promote default; unknown fields return 422) |
 | DELETE | `/api/agents/{slug}` | Delete an agent (promotes a new default if needed) |
 | POST | `/api/agents/{slug}/default` | Make this agent the default |
 | GET | `/api/agents/{slug}/stats` | Per-agent stats (calls in last 30d, last call) |
@@ -160,6 +160,19 @@ over HTTP here; see also [`docs/AGENTS.md`](../AGENTS.md).
 | GET | `/api/agents-migration/status` | YAML→DB migration result and drift state |
 | POST | `/api/agents-migration/reconcile` | Re-import YAML context changes into the DB |
 | POST | `/api/agents-migration/acknowledge` | Keep the DB as-is and clear the drift flag |
+
+> **PATCH accepts only declared fields.** `PATCH /api/agents/{slug}` takes a partial body
+> of the writable fields that `POST /api/agents` accepts (except `slug`, which is fixed at
+> creation), plus `is_active`. Each value is still validated. A body that includes any
+> other key is rejected as a whole with HTTP 422 and nothing is written, even when the
+> same body also carries valid fields. That covers an unsupported field name and each
+> column that `GET` returns and `PATCH` does not declare: `id`, `slug`, `created_at`,
+> `updated_at`, `is_default`, `is_operator_managed`, and `source_file`. The `detail`
+> array names each unknown key (`type` is `extra_forbidden`). Request-body validation
+> errors on this route keep `loc` and `type`, omit `input` and `ctx`, and replace `msg`
+> with "Invalid field value" except for `extra_forbidden`, `missing`, and basic type
+> errors such as `string_type`. Errors that the handler raises itself keep their string
+> `detail`.
 
 > **`AI_AGENT` is a dialplan/runtime channel variable, not an HTTP parameter.** Set
 > `AI_AGENT=<slug>` (or the legacy `AI_CONTEXT=<slug>`) in your Asterisk dialplan to
