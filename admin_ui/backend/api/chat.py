@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import business_profile, bot_control, chat_channels, chat_links, chat_subscriptions, telegram_admin, whatsapp_service
+from services import business_profile, bot_control, chat_channels, chat_intro, chat_links, chat_subscriptions, telegram_admin, whatsapp_service
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -325,9 +325,9 @@ def set_my_language(body: LanguageChoice, owner: str = Depends(own)):
 
 @router.get("/me/welcome-preview")
 @policy(AUTHENTICATED)
-def welcome_preview(principal: Principal = Depends(get_principal)):
+async def welcome_preview(principal: Principal = Depends(get_principal)):
     own(principal)
-    return {"text": business_profile.welcome_greeting(business_profile.for_assistant(), principal.name)}
+    return {"text": await chat_intro.preview(principal)}
 
 
 @router.get("/me/reports")
