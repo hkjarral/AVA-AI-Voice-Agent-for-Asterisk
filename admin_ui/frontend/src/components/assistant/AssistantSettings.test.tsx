@@ -179,3 +179,18 @@ it('keeps the model field hidden on a server without model selection', async () 
     await screen.findByRole('combobox', {name: /text provider/i});
     expect(screen.queryByRole('combobox', {name: /^model/i})).toBeNull();
 });
+
+it('says when the saved model needs an engine restart that waits for calls', async () => {
+    vi.mocked(axios.get).mockImplementation(async path => ({data: path === '/api/assistant/models'
+        ? {provider:'groq_llm',source:'vendor',error:null,models:[{id:'llama-4',tools:true}]}
+        : path === '/api/assistant/gate' ? {open:false,provider:'groq_llm',model:'x',qualification:'c'.repeat(64),last_run:null}
+        : {enabled:true,provider:'groq_llm',providers:['groq_llm'],model:'x',model_override:false}}));
+    vi.mocked(axios.put).mockResolvedValue({data:{enabled:true,provider:'groq_llm',model:'llama-4',apply:{hot_reload:false,restart_required:true},
+        restart:{required:true,started:false,waiting_for_calls:1}}});
+    render(<MemoryRouter><ConfirmDialogProvider><AssistantSettings onClose={vi.fn()} onSave={vi.fn()}/></ConfirmDialogProvider></MemoryRouter>);
+    await screen.findByRole('option', {name: 'llama-4'});
+    fireEvent.change(screen.getByRole('combobox', {name: /^model/i}), {target: {value: 'llama-4'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'Allow provider'}));
+    expect(await screen.findByText('AVA restarts its engine · waiting for 1 call to finish.')).toBeVisible();
+});

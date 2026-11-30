@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { loadConfigYaml } from '../utils/configCache';
 
 /** Typed client for the AVA Bot guided setup. Every reader tolerates absent fields from older builds. */
 
@@ -19,9 +20,10 @@ export type SelectionResult = {
     apply?: { hot_reload?: boolean; restart_required?: boolean }; restart?: Restart;
 };
 export type AddedKey = { provider: string; chat_base_url?: string; chat_model?: string; restart?: Restart };
+export type Ineligible = { provider: string; reason: 'no_tools' | 'realtime' | 'unsupported_type' | 'no_model' | 'google' | string };
 export type AssistantStatus = {
     enabled: boolean; provider: string | null; providers: string[];
-    model?: string | null; model_override?: boolean;
+    model?: string | null; model_override?: boolean; ineligible?: Ineligible[];
 };
 export type TelegramCheck = { ok: true; name?: string; username?: string } | { ok: false; error?: 'rejected' | 'unreachable' };
 export type WhatsAppService = { state: 'absent' | 'starting' | 'running' | 'failed' | 'stopping'; instance?: string | null; error?: string | null };
@@ -50,6 +52,29 @@ export async function listModels(provider: string, signal?: AbortSignal): Promis
     const {data} = await axios.get<ModelList>('/api/assistant/models', {params: {provider}, signal});
     return {provider, source: data?.source ?? 'static', models: Array.isArray(data?.models) ? data.models.filter(row => typeof row?.id === 'string') : [],
         error: data?.error ?? null};
+}
+/** One line for a pending engine restart, or '' when none is needed. */
+export function restartLine(restart: Restart | undefined) {
+    if (!restart?.required) return '';
+    const waiting = restart.waiting_for_calls ?? 0;
+    return waiting > 0 ? `AVA restarts its engine · waiting for ${waiting} call${waiting === 1 ? '' : 's'} to finish.`
+        : 'AVA restarts its engine · no calls in progress.';
+}
+export const selectionRestart = (result: SelectionResult | undefined) =>
+    restartLine(result?.restart ?? (result?.apply?.restart_required ? {required: true} : undefined));
+
+/** The default agent's text provider: its pipeline's LLM, else its own provider. Null when unknown. */
+export async function defaultAgentTextProvider(): Promise<string | null> {
+    const {data} = await axios.get<{is_default?: number; provider?: string; extra_json?: unknown}[]>('/api/agents');
+    const agent = Array.isArray(data) ? data.find(row => row?.is_default === 1) : undefined;
+    if (!agent) return null;
+    let pipeline: unknown;
+    try { pipeline = (typeof agent.extra_json === 'string' ? JSON.parse(agent.extra_json) : agent.extra_json as {pipeline?: unknown})?.pipeline; }
+    catch { pipeline = undefined; }
+    const name = typeof pipeline === 'string' ? pipeline : agent.provider;
+    const {config} = await loadConfigYaml();
+    const llm = name ? (config as {pipelines?: Record<string, {llm?: unknown}>})?.pipelines?.[name]?.llm : undefined;
+    return typeof llm === 'string' ? llm : typeof agent.provider === 'string' ? agent.provider : null;
 }
 export const checkModel = async (provider: string, model: string) =>
     (await axios.post<ModelCheckResult>('/api/assistant/models/check', {provider, model})).data;
