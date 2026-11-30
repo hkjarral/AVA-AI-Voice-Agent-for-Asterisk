@@ -39,6 +39,7 @@ async def assistant_status(principal=Depends(get_principal)):
     if admin:
         status["model"] = result.get("model")
         status["model_override"] = bool(result.get("model_override"))
+        status["ineligible"] = result.get("ineligible", [])
     if not await asyncio.to_thread(model_loopback_targets, "/assistant/complete"):
         status["model_unavailable"] = "loopback_required"
     return status

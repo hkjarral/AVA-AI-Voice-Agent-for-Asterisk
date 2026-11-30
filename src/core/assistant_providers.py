@@ -117,6 +117,20 @@ def _choices(config):
     return [item[-1] for item in sorted(result)]
 
 
+def rejection_reason(settings):
+    """First reason an enabled "_llm" entry that _choices rejected is not offered to the assistant."""
+    if settings.get("type") == "google":
+        return "google"
+    if settings.get("use_realtime"):
+        return "realtime"
+    if settings.get("tools_enabled") is False:
+        return "no_tools"
+    model = settings.get("chat_model") or settings.get("model")
+    if not isinstance(model, str) or not model.strip():
+        return "no_model"
+    return "unsupported_type"
+
+
 def select_provider(config, *, available=None):
     """Select the first eligible configured model, optionally restricted to observed availability."""
     return next((c for c in _choices(config) if available is None or c.provider in available), None)

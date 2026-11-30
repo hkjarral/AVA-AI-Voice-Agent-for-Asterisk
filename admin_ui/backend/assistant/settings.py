@@ -5,7 +5,7 @@ import re
 from services.credential_spans import credential_spans
 from services.yaml_secrets import credential_literals
 
-from src.core.assistant_providers import _choices, _override, opted_in_provider, qualification_id
+from src.core.assistant_providers import _choices, _override, opted_in_provider, qualification_id, rejection_reason
 
 
 def settings(*, include_model=False):
@@ -21,6 +21,12 @@ def settings(*, include_model=False):
         result = {"enabled": bool(selected and selected in providers),
                   "provider": chosen if chosen in providers else None, "providers": providers}
         if include_model:
+            # Enabled text entries the assistant cannot use, for greyed cards in the Admin UI.
+            result["ineligible"] = [
+                {"provider": key, "reason": rejection_reason(entry)}
+                for key, entry in (config.get("providers") or {}).items()
+                if isinstance(key, str) and key.endswith("_llm") and isinstance(entry, dict)
+                and entry.get("enabled") is not False and key not in providers]
             # The gate also requires "enabled"; status reports the saved provider's model either way.
             choice = next((c for c in choices if c.provider == chosen), None)
             model = choice.model if choice else None

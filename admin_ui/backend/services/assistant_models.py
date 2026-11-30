@@ -296,7 +296,7 @@ def _first_model(vendor, ids):
     catalog = provider_catalog()["providers"].get(vendor, {})
     preferred = (catalog.get("defaults") or {}).get("chat_model")
     usable = [m["id"] for m in catalog_models(vendor)
-              if m.get("chat_tools", True) and m.get("status") != "deprecated" and m["id"] in ids]
+              if m.get("chat_tools", True) is not False and m.get("status") != "deprecated" and m["id"] in ids]
     if preferred in usable:
         return preferred
     return usable[0] if usable else (sorted(ids)[0] if ids else None)

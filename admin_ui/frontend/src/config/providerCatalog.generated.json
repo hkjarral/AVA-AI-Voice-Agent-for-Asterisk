@@ -3458,18 +3458,7 @@
       ],
       "defaults": {},
       "models": {
-        "llm": [
-          {
-            "id": "openai/gpt-6-luna",
-            "label": "openai/gpt-6-luna",
-            "assistant_note": "OpenAI model through OpenRouter. Handles tool calls."
-          },
-          {
-            "id": "deepseek/deepseek-v4-pro",
-            "label": "deepseek/deepseek-v4-pro",
-            "assistant_note": "DeepSeek model through OpenRouter."
-          }
-        ]
+        "llm": []
       }
     },
     "xai": {
@@ -3482,11 +3471,13 @@
           {
             "id": "grok-4.7",
             "label": "grok-4.7",
+            "chat_tools": null,
             "assistant_note": "Latest Grok chat model."
           },
           {
             "id": "grok-4.6",
             "label": "grok-4.6",
+            "chat_tools": null,
             "assistant_note": "Previous Grok chat model."
           }
         ]

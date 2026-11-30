@@ -66,13 +66,34 @@ def test_status_model_matches_engine_effective_model(monkeypatch, assistant_sect
     assert KEY not in json.dumps(status)
 
 
+def test_status_lists_ineligible_text_entries_with_first_reason(monkeypatch):
+    providers = {
+        "openai_llm": dict(OPENAI),
+        "google_llm": {"type": "google", "use_realtime": True, "llm_model": "gemini-3.8-flash"},
+        "live_llm": {**OPENAI, "use_realtime": True, "tools_enabled": False},
+        "groq_llm": {**OPENAI, "tools_enabled": False},
+        "empty_llm": {**OPENAI, "chat_model": ""},
+        "telnyx_llm": {**OPENAI, "type": "telnyx"},
+        "off_llm": {**OPENAI, "enabled": False, "tools_enabled": False},
+        "openai_tts": {"type": "openai", "capabilities": ["tts"]},
+    }
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"providers": providers})
+    monkeypatch.setattr("services.pairing_checks.model_loopback_targets", lambda path: True)
+    status = client().get("/api/assistant/status").json()
+    assert status["providers"] == ["openai_llm"]
+    assert status["ineligible"] == [
+        {"provider": "google_llm", "reason": "google"}, {"provider": "live_llm", "reason": "realtime"},
+        {"provider": "groq_llm", "reason": "no_tools"}, {"provider": "empty_llm", "reason": "no_model"},
+        {"provider": "telnyx_llm", "reason": "unsupported_type"}]
+
+
 def test_status_hides_model_from_non_admin(monkeypatch):
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"providers": {"openai_llm": dict(OPENAI)}})
     app = FastAPI()
     app.include_router(assistant.ask_router)
     app.dependency_overrides[get_principal] = lambda: SimpleNamespace(kind="user", is_admin=False)
     body = TestClient(app).get("/api/assistant/status").json()
-    assert "model" not in body and "model_override" not in body
+    assert "model" not in body and "model_override" not in body and "ineligible" not in body
 
 
 def test_models_lists_catalog_first_then_alphabetical(monkeypatch):
@@ -307,3 +328,9 @@ def test_other_vendor_requires_base_url_and_names_by_label(files, monkeypatch):
                                                           "base_url": "https://llm.example.test/v1", "label": "My Lab"})
     assert response.status_code == 200, response.text
     assert response.json()["provider"] == "my_lab_llm" and response.json()["chat_model"] == "model-a"
+
+
+def test_catalog_marks_unconfirmed_tool_support_and_has_no_static_openrouter_models():
+    assert assistant_models.catalog_models("openrouter") == []
+    rows = assistant_models.ordered_rows(["grok-4.7"], "xai")
+    assert rows[0]["tools"] is None and rows[0]["note"]
