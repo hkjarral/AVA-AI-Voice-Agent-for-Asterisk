@@ -99,13 +99,16 @@ class Health(Active):
     warn: bool
 
 
-class GroupEvent(Strict):
+class GroupScope(Strict):
     api_version: Count | None = None
     install_id: Install | None = None
     channel: Literal["telegram","slack","whatsapp"]
-    group_id: str = Field(pattern=r"^[!-~]{1,200}$")
     generation: Count
     installation_binding: Install
+
+
+class GroupEvent(GroupScope):
+    group_id: str = Field(pattern=r"^[!-~]{1,200}$")
 
 
 class GroupJoined(GroupEvent):
@@ -118,8 +121,13 @@ class GroupLeft(GroupEvent):
     op: Literal["group_left"]
 
 
+class MembershipSync(GroupScope):
+    op: Literal["membership_sync"]
+    groups: list[Annotated[str, Field(pattern=r"^[!-~]{1,200}$")]] = Field(max_length=10_000)
+
+
 Connection = Annotated[Connected | SlackConnected | EvolutionConnected, Field(discriminator="channel")]
-_COMMAND = TypeAdapter(Annotated[Handshake | Connection | Health | GroupJoined | GroupLeft, Field(discriminator="op")])
+_COMMAND = TypeAdapter(Annotated[Handshake | Connection | Health | GroupJoined | GroupLeft | MembershipSync, Field(discriminator="op")])
 
 
 def _public(row, total, mine, tests, today, install):
@@ -300,7 +308,7 @@ def configure(payload, *, actor, account_id=None):
 
 def control(payload):
     cmd = _COMMAND.validate_python(payload)
-    if isinstance(cmd, GroupEvent):
+    if isinstance(cmd, GroupScope):
         return _group_event(cmd)
     try:
         return _control(cmd)
@@ -317,7 +325,9 @@ def _group_event(cmd):
     if (cmd.api_version not in (None, API_VERSION)) or cmd.install_id not in (None, row["install_id"]):
         raise Stale
     scope = {"generation": cmd.generation, "installation_binding": cmd.installation_binding}
-    if isinstance(cmd, GroupJoined):
+    if isinstance(cmd, MembershipSync):
+        result = chat_links.membership_sync(cmd.channel, cmd.groups, **scope)
+    elif isinstance(cmd, GroupJoined):
         result = chat_links.group_joined(cmd.channel, cmd.group_id, title=cmd.title,
                                          added_by=cmd.added_by_external_id, **scope)
     else:
