@@ -68,10 +68,11 @@ def test_install_state_reports_installing_while_locked_then_the_last_error(site,
     monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/synthetic")
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (1, "private output"))
     assert client.post("/api/chat/bot/retry", json={}).status_code == 503
-    assert summary() == {"channel": None, "status": "not_installed", "last_report_at": None, "install_error": "failed"}
+    assert summary() == {"channel": None, "status": "not_installed", "last_report_at": None, "install_error": "failed",
+                         "install_error_detail": "private output"}
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (0, "AVA Bot disabled."))
     assert client.post("/api/chat/bot/retry", json={}).json() == {"status": "disabled"}
-    assert summary()["install_error"] == "disabled"
+    assert summary()["install_error"] == "disabled" and summary()["install_error_detail"] is None
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (0, "ok"))
     client.post("/api/chat/bot/retry", json={})
     assert summary()["install_error"] is None
@@ -288,3 +289,43 @@ def test_groups_routes_allow_patch_and_pause(site):
     assert client.put("/api/chat/groups/pause", json={"paused": True}).json() == {"paused": True}
     assert client.get("/api/chat/bot").json()["groups_paused"] is True
     assert client.put("/api/chat/groups/pause", json={"paused": False}).json() == {"paused": False}
+
+
+IPTABLES = """Network ava_bot_default  Creating
+failed to create network ava_bot_default: Error response from daemon: Failed to Setup IP tables: Unable to enable
+SKIP DNAT rule:  (iptables failed: iptables --wait -t nat -I DOCKER-FORWARD: iptables: No chain/target/match by that name.
+ (exit status 1))"""
+
+
+def test_install_failure_detail_is_classified_sanitised_and_returned(site, monkeypatch, caplog):
+    from api import system
+    client, store, _, _ = site
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/synthetic")
+    secret = "xoxb-" + "synthetic-private-fixture-value"
+    output = "\n".join([f"line {n}" for n in range(30)] + [f"BOT_TOKEN={TOKEN}", secret, IPTABLES])
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (17, output))
+    res = client.post("/api/chat/bot/retry", json={})
+    network = bot_control._READINGS[0][1]
+    assert res.status_code == 503 and res.json() == {"detail": network}
+    assert client.get("/api/ava-bot/summary").json()["connection"]["install_error_detail"] == network
+    with closing(store._connect()) as db:
+        record = __import__("json").loads(db.execute("SELECT install_failure FROM bot_setup_state").fetchone()[0])
+    assert record["code"] == 17 and record["at"] and len(record["detail"]) <= 1500
+    assert "line 17" not in record["detail"] and "DOCKER-FORWARD" in record["detail"]
+    for private in (TOKEN, TOKEN.split(":")[1], secret):
+        assert private not in record["detail"] and private not in caplog.text and private not in res.text
+    assert network in caplog.text
+
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (1, "#5 ERROR: failed to solve: exit 2"))
+    assert client.post("/api/chat/bot/retry", json={}).json()["detail"] == "The bot image could not be built on this server."
+
+    def missing(*a, **k):
+        raise RuntimeError("runner /private/path unavailable")
+
+    monkeypatch.setattr(system, "_run_updater_ephemeral", missing)
+    assert client.post("/api/chat/bot/retry", json={}).json()["detail"] == "The update helper could not start."
+    with closing(store._connect()) as db:
+        assert "private/path" not in db.execute("SELECT install_failure FROM bot_setup_state").fetchone()[0]
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: (0, "ok"))
+    client.post("/api/chat/bot/retry", json={})
+    assert client.get("/api/ava-bot/summary").json()["connection"]["install_error_detail"] is None
