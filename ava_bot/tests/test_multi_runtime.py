@@ -328,3 +328,38 @@ async def test_unpinned_slack_reports_derived_identity_and_refuses_other_pins(pi
         ]
     finally:
         await r.close()
+
+
+async def test_join_reply_is_sent_only_when_core_words_one_and_silence_sends_nothing():
+    class Replies(Core):
+        async def post(self, path, payload):
+            op = payload.get("op")
+            if op in {"group_joined", "group_left"}:
+                self.posts.append((path, payload))
+                return {
+                    ("group_joined", "C1"): {"state": "pending", "reply": "Ask an AVA admin to allow this group."},
+                    ("group_joined", "C2"): {"state": "active", "reply": None},
+                    ("group_left", "C1"): {"state": "removed", "reply": None},
+                }[(op, payload["group_id"])]
+            if "text" in payload:
+                self.posts.append((path, payload))
+                return {"kind": "none"}
+            return await super().post(path, payload)
+
+    core = Replies()
+    b = Builder()
+    core.channels = {"slack": SLACK}
+    r = Runtime(core, make_channel=b.telegram, make_slack=b.slack, clock=lambda: 100)
+    await r.refresh()
+    try:
+        s = b.adapters["slack"]
+        await s.connect()
+        await s.on_group(True, "C1", "ops", "U222")
+        await s.on_group(True, "C2", "front", "U222")
+        await s.on_group(False, "C1", None, None)
+        assert s.sent == [("C1", "Ask an AVA admin to allow this group.", None)]
+        await s.handler(Message("U222", "C2", "C2", "lunch?", thread_ts="100.000001"))
+        assert len(s.sent) == 1
+        assert [p["text"] for _, p in core.posts if "text" in p] == ["lunch?"]
+    finally:
+        await r.close()

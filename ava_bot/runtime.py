@@ -249,7 +249,16 @@ class ChannelSession:
         if joined:
             body.update(title=title, added_by_external_id=added_by)
         try:
-            await self.runtime.core.post(CONTROL, body)
+            result = await self.runtime.core.post(CONTROL, body)
+            reply = result.get("reply")
+            # Core words the one greeting or "ask an admin" line; leaving has none.
+            if (
+                joined
+                and isinstance(reply, str)
+                and 0 < len(reply) <= 4096
+                and self.current(authority)
+            ):
+                await channel.send_text(group_id, reply)
         except Exception:
             # Best effort: Core may predate these ops, and one lost report must not
             # hold the channel's native queue. Rejoining the group reports it again.
@@ -463,6 +472,9 @@ class ChannelSession:
         # Only fixed, non-account-specific refusal text may be sent without a receipt.
         receipt = result.get("receipt")
         if not isinstance(receipt, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{32}", receipt):
+            if result.get("kind") == "none":
+                # Core chose not to answer, e.g. a group message that is not for AVA.
+                return
             reason = result.get("text")
             safe_refusals = (
                 NO_ACCESS,
