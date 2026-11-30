@@ -1,0 +1,431 @@
+"""Call history reads: the same store calls and projections as the Call History routes."""
+import asyncio
+from dataclasses import asdict
+from datetime import timezone
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, Field
+
+from api import calls as api
+from catalog import adapter
+from catalog.adapters import NoParams, Params, is_admin
+from services.viewer_projection import call_reference, display_id
+
+Label = str
+_LABEL = Field(None, min_length=1, max_length=160)
+
+
+class Filters(Params):
+    start_date: AwareDatetime | None = None
+    end_date: AwareDatetime | None = None
+    provider_name: Label | None = _LABEL
+    pipeline_name: Label | None = _LABEL
+    context_name: Label | None = _LABEL
+    outcome: str | None = Field(None, max_length=512, description="Keep only these outcomes (comma-separated).")
+    exclude_outcome: str | None = Field(None, max_length=512)
+    has_tool_calls: bool | None = None
+    min_duration: float | None = Field(None, ge=0)
+    max_duration: float | None = Field(None, ge=0)
+    caller_number: str | None = Field(None, min_length=1, max_length=40, description="Requires calls.content.")
+    caller_name: str | None = Field(None, min_length=1, max_length=128, description="Requires calls.content.")
+    transcript_search: str | None = Field(None, min_length=1, max_length=256, description="Requires calls.content.")
+
+
+def _filters(params: Filters) -> dict:
+    """Keyword arguments in the exact shape `api.calls.call_history_filters` returns."""
+    def utc(value):
+        return value.astimezone(timezone.utc) if value is not None else None
+
+    values = params.model_dump(include=set(Filters.model_fields))
+    values.update(start_date=utc(params.start_date), end_date=utc(params.end_date),
+                  call_metadata_key=None, call_metadata_value=None)
+    return values
+
+
+async def _store():
+    return await asyncio.to_thread(api._get_call_history_store)
+
+
+# ---- calls.list ----
+
+class ListParams(Filters):
+    cursor: str | None = Field(None, pattern=r"^[1-9][0-9]{0,6}$", description="Page number from next_cursor.")
+    page_size: int = Field(20, ge=1, le=50)
+
+
+class CallPage(api.CallListResponse):
+    next_cursor: str | None = None
+
+
+_SUMMARY_FIELDS = {
+    "id": "business", "call_id": "business", "start_time": "business", "end_time": "business",
+    "duration_seconds": "business", "provider_name": "business", "pipeline_name": "business",
+    "context_name": "business", "routing_method": "business", "agent_slug": "business", "agent_name": "business",
+    "outcome": "business", "avg_turn_latency_ms": "business", "total_turns": "business",
+    "barge_in_count": "business", "created_at": "business", "ended_by": "business",
+    "median_latency_ms": "business", "turns": "business", "interruptions": "business",
+    "has_transcript": "business", "has_recording": "business", "match_in[]": "business",
+    "caller_number": "caller_pii", "caller_name": "caller_pii", "called_number": "caller_pii",
+    "error_message": "caller_pii",
+    # External platform identifiers and dispositions belong to integrations, not the agent.
+    "external_platform": "drop", "external_call_id": "drop", "external_direction": "drop",
+    "external_disposition": "drop",
+}
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=ListParams, result=CallPage,
+         fields={**{f"calls[].{k}": v for k, v in _SUMMARY_FIELDS.items()},
+                 "total": "business", "page": "business", "page_size": "business", "total_pages": "business",
+                 "next_cursor": "business"})
+async def list_calls(actor, params: ListParams):
+    filters = api._call_window(_filters(params))
+    api._require_filter_grants(_GrantView(actor), filters)
+    page = int(params.cursor or 1)
+    store = await _store()
+    total = await store.count(**filters)
+    records = await store.list(limit=params.page_size, offset=(page - 1) * params.page_size,
+                               order_by="start_time", order_dir="DESC", include_details=False, **filters)
+    pages = (total + params.page_size - 1) // params.page_size if total > 0 else 1
+    additions = await api._row_additions(store, records, filters.get("transcript_search"))
+    if is_admin(actor):
+        names = await asyncio.to_thread(api._agent_name_map)
+        rows = [api._record_to_summary_response(r, names).model_copy(update=additions[r.id]).model_dump() for r in records]
+    else:
+        rows = [{**api._public_call(actor, r, {}), **additions[r.id]} for r in records]
+    return CallPage(calls=rows, total=total, page=page, page_size=params.page_size, total_pages=pages,
+                    next_cursor=str(page + 1) if page < pages else None)
+
+
+class _GrantView:
+    """`_require_filter_grants` reads `is_admin`; only a direct administrator keeps it."""
+
+    def __init__(self, actor):
+        self._actor, self.is_admin = actor, is_admin(actor)
+
+    def has(self, name):
+        return self._actor.has(name)
+
+
+# ---- calls.stats ----
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=Filters, result=api.CallStatsResponse,
+         fields={"total_calls": "business", "avg_duration_seconds": "business", "max_duration_seconds": "business",
+                 "min_duration_seconds": "business", "total_duration_seconds": "business",
+                 "avg_latency_ms": "business", "total_turns": "business", "total_barge_ins": "business",
+                 "outcomes": "business", "providers": "business", "pipelines": "business", "contexts": "business",
+                 "calls_per_day[]": "business", "top_callers[]": "caller_pii", "calls_with_tools": "business",
+                 "top_tools": "business", "active_calls": "business"})
+async def call_stats(actor, params: Filters):
+    from api.system import _fetch_ai_engine_sessions_stats
+    from assistant.redaction import redact_for
+
+    filters = _filters(params)
+    api._require_filter_grants(_GrantView(actor), filters)
+    stats = dict(await (await _store()).get_stats(**filters))
+    live = await _fetch_ai_engine_sessions_stats()
+    stats["active_calls"] = live["active_calls"] if isinstance(live, dict) and type(live.get("active_calls")) is int else 0
+    if not is_admin(actor):
+        for key in ("providers", "pipelines", "contexts", "outcomes", "top_tools"):
+            counts = {}
+            for label, count in stats.get(key, {}).items():
+                counts[display_id(label)] = counts.get(display_id(label), 0) + count
+            stats[key] = counts
+        stats["top_callers"] = [
+            {"number": redact_for(actor, {"caller_number": item["number"]})["caller_number"], "count": item["count"]}
+            for item in stats.get("top_callers", []) if isinstance(item, dict) and {"number", "count"} <= set(item)]
+    return api.CallStatsResponse(**stats)
+
+
+# ---- calls.summary, calls.by_agent, calls.by_provider ----
+
+Period = Literal["24h", "7d", "15d", "30d", "all"]
+
+
+class PeriodParams(Filters):
+    period: Period = "all"
+
+
+class SummaryParams(PeriodParams):
+    agent: str | None = Field(None, max_length=256, description="Agent (context) name, or 'all'.")
+
+
+class Bucket(BaseModel):
+    start: str
+    count: int
+
+
+class Total(BaseModel):
+    count: int
+    bucket: str
+    buckets: list[Bucket]
+
+
+class Quality(BaseModel):
+    agent_hangups: int
+    caller_hangups: int
+    unknown_hangups: int
+    median_turns: float | None
+    median_latency_ms: float | None
+    median_interruptions: float | None
+    measured_calls: int
+
+
+class ToolCount(BaseModel):
+    name: str
+    count: int
+    ok: int
+    failed: int
+
+
+class Tools(BaseModel):
+    top: list[ToolCount]
+    calls_with_tools: int
+    excluded: list[str]
+
+
+class Summary(BaseModel):
+    period: str
+    generated_at: str
+    total: Total
+    outcomes: dict[str, int]
+    quality: Quality
+    tools: Tools
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=SummaryParams, result=Summary,
+         fields={"period": "business", "generated_at": "business", "total.count": "business",
+                 "total.bucket": "business", "total.buckets[].start": "business", "total.buckets[].count": "business",
+                 "outcomes{}": "business", **{f"quality.{k}": "business" for k in Quality.model_fields},
+                 **{f"tools.top[].{k}": "business" for k in ToolCount.model_fields},
+                 "tools.calls_with_tools": "business", "tools.excluded[]": "business"})
+async def call_summary(actor, params: SummaryParams):
+    from services.call_history_summary import summarize
+
+    filters = _filters(params)
+    if params.agent and params.agent != "all":
+        filters["context_name"] = params.agent
+    api._require_filter_grants(_GrantView(actor), filters)
+    now = api._utcnow()
+    filters = api._call_window(filters, params.period, now)
+    rows = await (await _store()).call_measures(include_tools=True, **filters)
+    result = await asyncio.to_thread(summarize, rows, params.period, now)
+    if not is_admin(actor):
+        for tool in result["tools"]["top"]:
+            tool["name"] = display_id(tool["name"])
+    return Summary.model_validate(result)
+
+
+class AgentRow(BaseModel):
+    agent: str
+    calls: int
+    transfers: int
+    abandoned: int
+    median_duration_s: float | None
+    median_latency_ms: float | None
+    measured_calls: int
+    issues: int | None
+
+
+class AgentTotals(BaseModel):
+    calls: int
+    transfers: int
+    median_duration_s: float | None
+    median_latency_ms: float | None
+
+
+class ByAgent(BaseModel):
+    period: str
+    agents: list[AgentRow]
+    totals: AgentTotals
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=PeriodParams, result=ByAgent,
+         fields={"period": "business", **{f"agents[].{k}": "business" for k in AgentRow.model_fields},
+                 **{f"totals.{k}": "business" for k in AgentTotals.model_fields}})
+async def by_agent(actor, params: PeriodParams):
+    import sqlite3
+    from services.call_history_summary import by_agent as summarize
+
+    filters = _filters(params)
+    api._require_filter_grants(_GrantView(actor), filters)
+    filters = api._call_window(filters, params.period, api._utcnow())
+    rows = await (await _store()).call_measures(**filters)
+    try:
+        agents = await asyncio.to_thread(api._agent_issue_rows)
+    except (OSError, sqlite3.Error):
+        agents = []
+    result = summarize(rows, agents, params.period)
+    if not is_admin(actor):
+        for row in result["agents"]:
+            row["agent"] = display_id(row["agent"])
+    return ByAgent.model_validate(result)
+
+
+class FullAgent(BaseModel):
+    provider: str
+    calls: int
+    median_first_reply_ms: float | None
+    measured_calls: int
+    failed_calls: int
+    last_error: str | None
+
+
+class Modular(BaseModel):
+    provider: str
+    kind: str
+    calls: int
+    median_stage_ms: float | None
+    measured_calls: int
+
+
+class ByProvider(BaseModel):
+    period: str
+    full_agents: list[FullAgent]
+    modular: list[Modular]
+    stages: dict[str, str]
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=PeriodParams, result=ByProvider,
+         fields={"period": "business", **{f"full_agents[].{k}": "business" for k in FullAgent.model_fields},
+                 "full_agents[].last_error": "caller_pii",
+                 **{f"modular[].{k}": "business" for k in Modular.model_fields}, "stages{}": "business"})
+async def by_provider(actor, params: PeriodParams):
+    from assistant.redaction import redact_for
+    from services.call_history_summary import by_provider as summarize
+
+    filters = _filters(params)
+    api._require_filter_grants(_GrantView(actor), filters)
+    filters = api._call_window(filters, params.period, api._utcnow())
+    result = summarize(await (await _store()).call_measures(include_providers=True, **filters), params.period)
+    for row in result["full_agents"]:
+        if row["last_error"] is not None:
+            row["last_error"] = redact_for(actor, {"error": row["last_error"]})["error"]
+    if not is_admin(actor):
+        for row in result["full_agents"] + result["modular"]:
+            row["provider"] = display_id(row["provider"])
+    return ByProvider.model_validate(result)
+
+
+# ---- calls.latency, calls.filters, calls.stages ----
+
+class LatencyParams(Params):
+    hours: int = Field(24, ge=1, le=24 * 365)
+
+
+class Stack(BaseModel):
+    stack: str
+    samples: int
+    median_ms: float
+    p95_ms: float
+
+
+class Latency(BaseModel):
+    window_hours: int
+    stacks: list[Stack]
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=LatencyParams, result=Latency,
+         fields={"window_hours": "business", **{f"stacks[].{k}": "business" for k in Stack.model_fields}})
+async def latency(actor, params: LatencyParams):
+    from datetime import datetime, timedelta
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=params.hours)
+    stacks = await (await _store()).latency_by_stack(since_ts=cutoff.timestamp())
+    if not is_admin(actor):
+        stacks = [{**row, "stack": display_id(row["stack"])} for row in stacks]
+    return Latency(window_hours=params.hours, stacks=stacks)
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=NoParams,
+         result=api.FilterOptionsResponse,
+         fields={"providers[]": "business", "pipelines[]": "business", "contexts[]": "business",
+                 "outcomes[]": "business"})
+async def filters(actor, params: NoParams):
+    store = await _store()
+    result = {key: await store.get_distinct_values(column) for key, column in (
+        ("providers", "provider_name"), ("pipelines", "pipeline_name"),
+        ("contexts", "context_name"), ("outcomes", "outcome"))}
+    if not is_admin(actor):
+        result = {key: sorted({display_id(label) for label in labels}) for key, labels in result.items()}
+    return api.FilterOptionsResponse(**result)
+
+
+class StageParams(Params):
+    call_id: str = Field(min_length=1, max_length=160, pattern=r"^[^\s\x00-\x1f\x7f]+$")
+
+
+class StageRow(BaseModel):
+    name: str
+    status: str
+    source: str | None
+    detail: str
+    at_ms: int | None
+
+
+class Explanation(BaseModel):
+    failing_stage: str | None
+    evidence: list[str]
+    not_observed: list[str]
+    next_step: str
+    legacy: bool
+
+
+class Stages(BaseModel):
+    found: bool
+    stages: list[StageRow] = []
+    explain: Explanation | None = None
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=StageParams, result=Stages,
+         fields={"found": "business", **{f"stages[].{k}": "business" for k in StageRow.model_fields},
+                 **{f"explain.{k}": "business" for k in ("failing_stage", "next_step", "legacy")},
+                 "explain.evidence[]": "business", "explain.not_observed[]": "business"})
+async def stages(actor, params: StageParams):
+    from src.core.call_stages import compute_stages, explain
+
+    # The assistant's stage read accepts only public call references for non-administrators.
+    if not is_admin(actor) and params.call_id != call_reference(params.call_id):
+        return Stages(found=False)
+    record = await (await _store()).get_by_call_id(params.call_id)
+    if record is None:
+        return Stages(found=False)
+    data = vars(record)
+    return Stages(found=True, stages=[asdict(stage) for stage in compute_stages(data)], explain=explain(data))
+
+
+class Difference(BaseModel):
+    field: str
+    other: str | None
+    this: str | None
+
+
+class RevisionRef(BaseModel):
+    rev: int
+    ts: str
+    summary: str | None = None
+
+
+class Comparison(BaseModel):
+    found: bool
+    other_call_id: str | None = None
+    basis: str | None = None
+    differences: list[Difference] = []
+    revisions_between: list[RevisionRef] = []
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=StageParams, result=Comparison,
+         fields={"found": "business", "other_call_id": "business", "basis": "business",
+                 **{f"differences[].{k}": "business" for k in Difference.model_fields},
+                 **{f"revisions_between[].{k}": "business" for k in RevisionRef.model_fields}})
+async def compare(actor, params: StageParams):
+    from fastapi import HTTPException
+
+    if not is_admin(actor) and params.call_id != call_reference(params.call_id):
+        return Comparison(found=False)
+    try:
+        result = await api.compare_call(params.call_id, "last_good", viewer=None if is_admin(actor) else actor)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return Comparison(found=False)
+        raise
+    return Comparison(found=True, **result)
