@@ -154,7 +154,8 @@ def test_network_list_matches_the_admin_profiles():
     spec.loader.exec_module(module)
     script = (ROOT / "scripts/host-network-fix.sh").read_text()
     listed = re.search(r'OPTIONAL_NETWORKS="([^"]+)"', script).group(1).split()
-    assert listed == [name for names in module.PROFILES.values() for name in names]
+    # Profiles may share a network (the agent joins the bot bridge); the script lists each network once.
+    assert listed == list(dict.fromkeys(name for names in module.PROFILES.values() for name in names))
 
 
 @pytest.mark.parametrize("check,answer,noninteractive,applied", [
