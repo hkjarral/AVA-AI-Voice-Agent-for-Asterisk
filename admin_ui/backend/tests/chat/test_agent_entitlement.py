@@ -66,11 +66,11 @@ def test_states_match_the_bot_summary_names():
     assert entitlement.STATES == bot_control._LICENSE
 
 
-def test_shared_evaluator_is_self_contained_and_packaged_for_admin():
-    tree = ast.parse((ROOT / "ava_bot/license.py").read_text())
-    roots = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-    roots |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level == 0}
-    assert not any(node.level for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
-    assert roots <= {"base64", "collections", "dataclasses", "json", "re", "typing", "cryptography"}
-    assert "COPY ava_bot/license.py ./ava_license.py" in (ROOT / "admin_ui/Dockerfile").read_text()
-    assert entitlement.evaluator().license_status.__module__.endswith("license")
+def test_core_evaluator_is_its_own_and_the_admin_image_has_no_bot_code():
+    source = (ROOT / "admin_ui/backend/services/entitlement.py").read_text()
+    tree = ast.parse(source)
+    names = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    names |= {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    assert not any(name.split(".")[0] in ("ava_bot", "ava_license") for name in names)
+    assert "Elastic" not in source
+    assert "ava_bot" not in (ROOT / "admin_ui/Dockerfile").read_text()

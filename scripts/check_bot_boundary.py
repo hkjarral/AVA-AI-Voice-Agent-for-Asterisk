@@ -10,9 +10,6 @@ import subprocess
 
 HEADER = "SPDX-License-Identifier: Elastic-2.0"
 BOT = "ava_bot"
-# The licence evaluator is the only bot module Core may import (AG1 §10: Core computes
-# the agent's entitlement from the one trial). Only this exact dotted name is allowed.
-SHARED_WITH_CORE = {"ava_bot.license"}
 
 
 def core_modules(paths):
@@ -107,7 +104,7 @@ def check(root, paths):
                 invalid = bot
             else:
                 first = name.partition(".")[0]
-                invalid = first in modules if bot else first == BOT and name not in SHARED_WITH_CORE
+                invalid = first in modules if bot else first == BOT
             if invalid:
                 errors.append(
                     f"{path}:{node.lineno}: import outside the component's license boundary"
