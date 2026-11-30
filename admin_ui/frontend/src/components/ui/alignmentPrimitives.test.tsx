@@ -49,6 +49,14 @@ it('lets a card supply its own chip set and allows no chip to be checked', () =>
     expect(screen.getByRole('radio', { name: '30m' })).toHaveAttribute('tabindex', '0');
 });
 
+it('draws an optional adornment before a chip label without changing its accessible name', () => {
+    render(<ChipGroup label="Channel" value="a" options={[{ value: 'a', label: 'Alpha', adornment: <i aria-hidden="true" data-testid="dot" /> }, { value: 'b', label: 'Beta' }]} onChange={() => {}} />);
+    const chip = screen.getByRole('radio', { name: 'Alpha' });
+    expect(chip).toContainElement(screen.getByTestId('dot'));
+    expect(chip.firstElementChild).toBe(screen.getByTestId('dot'));
+    expect(screen.getByRole('radio', { name: 'Beta' }).querySelector('i')).toBeNull();
+});
+
 it('remembers a chosen period per account under its storage key and reads it back', async () => {
     function Card() {
         const stored = useStoredPeriod('agents.calls');

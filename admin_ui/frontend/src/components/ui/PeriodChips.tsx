@@ -1,9 +1,13 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useUiPreferences, type DashboardPeriod } from '../../lib/uiPreferences';
 import { focusRing } from './fieldControl';
 
 export type Period = DashboardPeriod;
-export interface ChipOption<T extends string> { value: T; label: string }
+export interface ChipOption<T extends string> {
+    value: T; label: string;
+    /** Optional decoration before the label, such as a status dot; keep it aria-hidden and repeat its meaning elsewhere. */
+    adornment?: ReactNode;
+}
 export const PERIOD_OPTIONS: readonly ChipOption<Period>[] = [
     { value: '24h', label: '24h' },
     { value: '7d', label: '7d' },
@@ -35,8 +39,8 @@ export function ChipGroup<T extends string>({ label, value, options, onChange, d
             return <button key={option.value} ref={node => { refs.current[index] = node; }} type="button" role="radio"
                 aria-checked={checked} tabIndex={index === focusable ? 0 : -1} disabled={disabled}
                 onClick={() => onChange(option.value)} onBlur={event => { if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setFocused(null); }} onKeyDown={event => move(event, index)}
-                className={`rounded px-2 py-1 text-xs tabular-nums disabled:opacity-50 ${focusRing} ${checked ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
-                {option.label}
+                className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs tabular-nums disabled:opacity-50 ${focusRing} ${checked ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
+                {option.adornment}{option.label}
             </button>;
         })}
     </div>;
