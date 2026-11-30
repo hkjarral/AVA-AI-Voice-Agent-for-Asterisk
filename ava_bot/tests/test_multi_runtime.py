@@ -61,6 +61,7 @@ class Native:
     def __init__(self):
         self.stopped = False
         self.sent = []
+        self.updates = []
 
     async def start(self, handler):
         self.handler = handler
@@ -79,6 +80,9 @@ class Native:
         self.sent.append((room, value, None))
         return SentRef(room, "one")
 
+    def update(self, **settings):
+        self.updates.append(settings)
+
 
 class Builder:
     def __init__(self):
@@ -96,6 +100,7 @@ class Builder:
 
     def whatsapp(self, *, on_verified, on_qr, **kwargs):
         n = self.adapters["whatsapp"] = Native()
+        n.config = kwargs
         identity = SimpleNamespace(
             origin=kwargs["url"],
             instance=kwargs["instance"],
@@ -453,6 +458,53 @@ async def test_queued_membership_keeps_the_latest_op_per_group_and_syncs():
             "install_id": "9" * 32, "generation": 7, "channel": "slack", "api_version": 2,
             "installation_binding": "b" * 32, "op": "membership_sync", "groups": ["C2", "G3"],
         }
+    finally:
+        await r.close()
+
+
+async def test_whatsapp_receives_self_mode_name_and_groups_and_reports_membership():
+    core = Core()
+    b = Builder()
+    linked = {**EVOLUTION, "mode": "WHATSAPP-BAILEYS", "self_mode": True,
+              "bot_name": "Max", "groups": ["120363000000000101@g.us"]}
+    core.channels = {"whatsapp": linked}
+    r = Runtime(core, make_evolution=b.whatsapp, clock=lambda: 100)
+    await r.refresh()
+    try:
+        w = b.adapters["whatsapp"]
+        assert {k: w.config[k] for k in ("self_mode", "bot_name", "groups")} == {
+            "self_mode": True, "bot_name": "Max", "groups": ["120363000000000101@g.us"]}
+        await w.connect()
+        await w.on_group(True, "120363000000000102@g.us", "Front desk", "15550101002@s.whatsapp.net")
+        await w.on_group(False, "120363000000000102@g.us", None, None)
+        await w.on_membership_sync(["120363000000000101@g.us"])
+        ops = [p for _, p in core.posts if p.get("op") in {"group_joined", "group_left", "membership_sync"}]
+        scope = {"install_id": "9" * 32, "generation": 8, "channel": "whatsapp", "api_version": 2,
+                 "installation_binding": "c" * 32}
+        assert ops == [
+            {**scope, "op": "group_joined", "group_id": "120363000000000102@g.us",
+             "title": "Front desk", "added_by_external_id": "15550101002@s.whatsapp.net"},
+            {**scope, "op": "group_left", "group_id": "120363000000000102@g.us"},
+            {**scope, "op": "membership_sync", "groups": ["120363000000000101@g.us"]},
+        ]
+        # Picking a group or renaming keeps the generation: the live adapter is updated, not restarted.
+        core.channels = {"whatsapp": {**linked, "bot_name": "Mia", "groups": []}}
+        await r.refresh()
+        assert b.adapters["whatsapp"] is w and not w.stopped
+        assert w.updates == [{"groups": [], "bot_name": "Mia"}]
+    finally:
+        await r.close()
+
+
+async def test_whatsapp_defaults_to_dedicated_mode_without_core_settings():
+    core = Core()
+    b = Builder()
+    core.channels = {"whatsapp": EVOLUTION}
+    r = Runtime(core, make_evolution=b.whatsapp, clock=lambda: 100)
+    await r.refresh()
+    try:
+        config = b.adapters["whatsapp"].config
+        assert (config["self_mode"], config["bot_name"], config["groups"]) == (False, None, ())
     finally:
         await r.close()
 

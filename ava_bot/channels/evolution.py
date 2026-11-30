@@ -122,6 +122,7 @@ class EvolutionPeer:
         bot_name=None,
         groups=(),
         on_group=_noop,
+        on_sync=_noop,
     ):
         endpoint = urlsplit(url)
         local = endpoint.hostname in {"localhost", "evolution-api"}
@@ -167,20 +168,23 @@ class EvolutionPeer:
         self.qr_timer = None
         self.self_mode = self_mode
         self.own = sending_number + "@s.whatsapp.net" if mode == BAILEYS else None
-        # Core does not send the business profile's bot name yet; "AVA" is the default.
-        self.signature = _bot_name(bot_name) + ": "
-        # In self mode only the groups the owner picked are read.
-        self.groups = frozenset(g for g in groups or () if isinstance(g, str) and GROUP.fullmatch(g))
-        self._on_group = on_group
+        self.update(groups=groups, bot_name=bot_name)
+        self._on_group, self._on_sync = on_group, on_sync
         self.sent = OrderedDict()
         self.pacer = SendPacer(clock, sleep)
+
+    def update(self, *, groups, bot_name):
+        # Core's handshake carries the business profile's bot name ("AVA" by default) and the
+        # active WhatsApp groups; in self mode only the groups the owner picked are read.
+        self.signature = _bot_name(bot_name) + ": "
+        self.groups = frozenset(g for g in groups or () if isinstance(g, str) and GROUP.fullmatch(g))
 
     def _is_group(self, room):
         return self.mode == BAILEYS and isinstance(room, str) and GROUP.fullmatch(room) is not None
 
     def _can_send(self, room):
         if self._is_group(room):
-            return True
+            return not self.self_mode or room in self.groups
         return self._is_direct(room) and (not self.self_mode or room == self.own)
 
     def _signed(self, room):
@@ -270,6 +274,24 @@ class EvolutionPeer:
             await self._on_verified(self.identity)
             self.verified = self.identity
             self._on_ready(True)
+            if self.mode == BAILEYS:
+                await self._sync_groups()
+
+    async def _sync_groups(self):
+        # Leave events missed while disconnected: Core drops rows for groups not listed.
+        try:
+            rows = await self._request(
+                "GET", "/group/fetchAllGroups/" + self.instance, params={"getParticipants": "false"}
+            )
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                return
+            ids = [row.get("id") for row in rows]
+            if len(ids) > 10000 or not all(self._is_group(group) for group in ids):
+                return
+            await self._on_sync(sorted(set(ids)))
+        except Exception:
+            # A failed listing never removes a group and never stops receiving.
+            pass
 
     def _enqueue(self, kind, value):
         if self.queue is None:
@@ -589,10 +611,13 @@ class EvolutionChannel(ManagedChannel):
     name = "whatsapp"
 
     cloud_live_tested = False
+    on_group = on_membership_sync = None
 
     def __init__(
         self, *, clock=time.time, sleep=asyncio.sleep, on_verified=_noop, on_qr=_noop, **config
     ):
+        config.setdefault("on_group", self._group)
+        config.setdefault("on_sync", self._sync)
         self.capabilities = Capabilities(
             False,
             False,
@@ -610,6 +635,24 @@ class EvolutionChannel(ManagedChannel):
         )
         super().__init__(peer, clock=clock, sleep=sleep)
         self._card_locks = tuple(asyncio.Lock() for _ in range(32))
+
+    async def _group(self, event):
+        # Set by the owner once Core has bound this connection, as for Telegram and Slack.
+        if self.on_group is not None:
+            await self.on_group(
+                event["op"] == "group_joined",
+                event["group_id"],
+                event.get("title"),
+                event.get("added_by_external_id"),
+            )
+
+    async def _sync(self, groups):
+        if self.on_membership_sync is not None:
+            await self.on_membership_sync(groups)
+
+    def update(self, *, groups, bot_name):
+        """Apply a later handshake's bot name and picked groups without reconnecting."""
+        self._peer.update(groups=groups, bot_name=bot_name)
 
     def _set_ready(self, ready):
         self.capabilities = replace(self.capabilities, proactive=ready)

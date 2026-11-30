@@ -17,6 +17,7 @@ from ava_bot.tests.evolution_contract import (
     OWN,
     OWN_LID,
     STRANGER,
+    fetch_all_groups_reply,
     group_message_frame,
     groups_upsert_frame,
     instance_row,
@@ -35,6 +36,9 @@ class Driver:
         self.owner = OWN
         self.sends = []
         self.count = 0
+        # None: the group listing fails, as when Evolution is busy.
+        self.listing = None
+        self.listed = []
 
     async def request(self, method, path, **options):
         if path == "/instance/fetchInstances":
@@ -43,6 +47,12 @@ class Driver:
             if self.mode == CLOUD:
                 row.update(ownerJid=None, number="80000101")
             return [row]
+        if path == "/group/fetchAllGroups/" + GROUP_INSTANCE:
+            assert method == "GET" and options["params"] == {"getParticipants": "false"}
+            self.listed.append(self.clock[0])
+            if self.listing is None:
+                raise ConnectionError("evolution_connection_unavailable")
+            return self.listing
         assert method == "POST" and path == "/message/sendText/" + GROUP_INSTANCE
         self.count += 1
         self.sends.append((self.clock[0], options["json"]))
@@ -334,5 +344,109 @@ async def test_cloud_mode_stays_direct_only_unsigned_and_unpaced():
         assert not sleeps
         with pytest.raises(ValueError):
             await channel.send_text(GROUP, "never")
+    finally:
+        await channel.stop()
+
+
+async def test_verified_connection_reports_the_current_group_list_to_the_owner():
+    clock = [1000.0]
+    driver = Driver(clock)
+    driver.listing = fetch_all_groups_reply()
+    channel = EvolutionChannel(
+        url="http://evolution-api:8080",
+        instance=GROUP_INSTANCE,
+        api_key="test-only",
+        mode=BAILEYS,
+        sending_number="15550101001",
+        clock=lambda: clock[0],
+    )
+    peer = channel._peer
+    joined, synced = [], []
+
+    async def on_group(*change):
+        joined.append(change)
+
+    async def on_sync(groups):
+        synced.append(groups)
+
+    async def connect():
+        peer.queue = driver.queue
+        await peer._connected()
+
+    async def close():
+        peer.verified = None
+
+    peer.connect, peer.close, peer._request = connect, close, driver.request
+    # Set by the runtime after construction, exactly as for Telegram and Slack.
+    channel.on_group, channel.on_membership_sync = on_group, on_sync
+    received = await started(channel)
+    try:
+        assert synced == [[GROUP, OTHER_GROUP]]
+        driver.push(participants_frame("add"))
+        driver.push(participants_frame("remove", members=[participant(OWN)]))
+        driver.push(message_frame("dm", OPERATOR, "sentinel", 1000))
+        await until(lambda: bool(received))
+        assert joined == [(True, GROUP, None, OPERATOR), (False, GROUP, None, None)]
+    finally:
+        await channel.stop()
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [None, {"id": GROUP}, [{"id": GROUP}, {"id": OPERATOR}], [{"id": GROUP}, "row"]],
+)
+async def test_a_failed_or_malformed_group_listing_removes_nothing(listing):
+    clock = [1000.0]
+    driver = Driver(clock)
+    driver.listing = listing
+    synced = []
+
+    async def on_sync(groups):
+        synced.append(groups)
+
+    channel, _, _ = build(clock, driver, on_sync=on_sync)
+    received = await started(channel)
+    try:
+        driver.push(message_frame("dm", OPERATOR, "still receiving", 1000))
+        await until(lambda: bool(received))
+        assert driver.listed and synced == []
+    finally:
+        await channel.stop()
+
+
+async def test_cloud_mode_never_lists_groups():
+    clock = [1000.0]
+    driver = Driver(clock, mode=CLOUD)
+    driver.listing = fetch_all_groups_reply()
+    channel, _, _ = build(clock, driver, mode=CLOUD)
+    await channel.start(lambda event: None)
+    try:
+        await until(lambda: channel._peer.identity is not None)
+        assert driver.listed == []
+    finally:
+        await channel.stop()
+
+
+async def test_self_mode_sends_only_to_picked_groups_and_applies_later_settings_live():
+    clock = [1000.0]
+    driver = Driver(clock)
+    channel, _, _ = build(clock, driver, self_mode=True, groups=[GROUP], bot_name="Max")
+    received = await started(channel)
+    try:
+        with pytest.raises(ValueError):
+            await send_reply(channel, OTHER_GROUP, "not picked", group=OTHER_GROUP)
+        await send_reply(channel, GROUP, "picked", group=GROUP)
+        # A later handshake picks another group and renames the assistant without re-pairing.
+        channel.update(groups=[OTHER_GROUP], bot_name="Mia")
+        with pytest.raises(ValueError):
+            await send_reply(channel, GROUP, "no longer picked", group=GROUP)
+        await send_reply(channel, OTHER_GROUP, "now picked", group=OTHER_GROUP)
+        driver.push(group_message_frame("old", "unpicked now", 1000))
+        driver.push(group_message_frame("new", "picked now", 1000, group=OTHER_GROUP))
+        driver.push(own_echo_frame("sig", OWN, "Mia: renamed echo", 1000))
+        driver.push(self_chat_frame("q", "sentinel", 1000))
+        await until(lambda: len(received) == 2)
+        assert [m.text for m in received] == ["picked now", "sentinel"]
+        assert [body["text"] for _, body in driver.sends] == ["Max: picked", "Mia: now picked"]
     finally:
         await channel.stop()

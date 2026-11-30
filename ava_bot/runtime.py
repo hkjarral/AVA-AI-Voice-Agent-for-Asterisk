@@ -178,13 +178,15 @@ class ChannelSession:
                     key: config[key]
                     for key in ("url", "mode", "instance", "sending_number", "api_key")
                 },
+                self_mode=config.get("self_mode", False),
+                bot_name=config.get("bot_name"),
+                groups=config.get("groups", ()),
                 on_verified=self.evolution_connected,
                 on_qr=self.qr,
             )
         channel = self.channel
-        if self.name in {"telegram", "slack"}:
-            channel.on_group = lambda *change: self.group_changed(channel, *change)
-        if self.name == "slack":
+        channel.on_group = lambda *change: self.group_changed(channel, *change)
+        if self.name in {"slack", "whatsapp"}:
             channel.on_membership_sync = lambda groups: self.membership_sync(channel, groups)
         await channel.start(lambda event: self._handle(channel, event))
 
@@ -757,6 +759,9 @@ class Runtime:
             if session is None:
                 session = self.sessions[name] = ChannelSession(self, name, install, generation)
                 await session.start(config)
+            elif name == "whatsapp" and session.channel is not None:
+                # Picking a group or renaming the assistant does not start a new generation.
+                session.channel.update(groups=config.get("groups", ()), bot_name=config.get("bot_name"))
             await session.health()
             await session.flush_membership()
             session.ensure_worker()
