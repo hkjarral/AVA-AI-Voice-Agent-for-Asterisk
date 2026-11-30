@@ -71,7 +71,7 @@ it('shows explicit operator commands for the local profile and saves only its in
     fireEvent.change(screen.getByLabelText('Evolution hosting'),{target:{value:'local'}});
     const guide=screen.getByText('Prepare a local Evolution instance',{selector:'summary'}).closest('details')!;
     expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(3);
-    expect(guide).toHaveTextContent('Start service');
+    expect(guide).toHaveTextContent('Start WhatsApp');
     expect(guide).toHaveTextContent('data/whatsapp');
     expect(axios.post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));

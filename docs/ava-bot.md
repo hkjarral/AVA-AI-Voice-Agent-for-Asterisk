@@ -29,7 +29,7 @@ Keep the bot token in your password manager. It is the bot’s password; keep it
 
 1. Open the verified [BotFather account](https://t.me/BotFather) in Telegram. Its username is **@BotFather**.
 2. Send `/newbot`. BotFather asks for a display name and a unique username ending in **bot**.
-3. Paste the token from BotFather into **Telegram bot token** in AVA’s guided setup. AVA checks it and shows the bot’s username when accepted.
+3. Paste the token from BotFather into **Bot token** in AVA’s guided setup. AVA checks it and shows the bot’s username when accepted.
 4. Select **Continue**.
 5. Wait for **Ready**. If **Still connecting** appears, use **Retry**; if the optional service is offline, use **Retry optional installation**.
 6. Select **Open in Telegram** on the linking step. Pressing **Start** in the bot’s direct chat links your account; AVA advances when your account is linked.
@@ -70,11 +70,11 @@ Set **Assistant’s name** and **Your business** on the linking step. Then choos
 
 ## Prepare a local Evolution instance
 
-Evolution is the service between AVA and WhatsApp. In guided setup, **Start service** prepares it on this server, starts it and creates AVA’s instance. AVA fills in the connection details privately; you do not need to copy an API key.
+Evolution is the service between AVA and WhatsApp. In guided setup, **Start WhatsApp** prepares it on this server, starts it and creates AVA’s instance. AVA fills in the connection details privately; you do not need to copy an API key.
 
 1. Choose **WhatsApp** in the guided setup.
-2. Choose **Dedicated number** or **Your existing number**.
-3. Select **Start service**. The first start can take a minute or two.
+2. Choose **A dedicated number** or **Your own number**.
+3. Select **Start WhatsApp**. The first start can take a minute or two.
 4. Wait for the service to be running before continuing with the matching pairing guide below.
 
 The service’s private configuration lives in `data/whatsapp` in the installation directory. Include its private keys and environment files in confidential backups; a restore needs them. Keep these files out of chat and public support packages.
@@ -91,8 +91,8 @@ The service’s private configuration lives in `data/whatsapp` in the installati
 
 Use a phone whose only job is AVA, such as a spare phone or a prepaid SIM. Do not use a VoIP number. WhatsApp does not officially support this integration and may restrict the account, even at low volume. A restriction would affect this number.
 
-1. Choose **Dedicated number** in AVA’s WhatsApp setup.
-2. Select **Start service**. Wait for it to be running.
+1. Choose **A dedicated number** in AVA’s WhatsApp setup.
+2. Select **Start WhatsApp**. Wait for it to be running.
 3. Enter the dedicated phone’s number, including its country code, using digits only.
 4. Select the risk acknowledgement after reading it.
 5. Open **Linked devices → Link a device** on the dedicated phone. On Android, Linked devices is in the three-dot menu; on iPhone it is under Settings.
@@ -115,8 +115,8 @@ WhatsApp does not officially support this and may restrict the account, even at 
 
 AVA answers in your chat with yourself and in groups you pick. AVA ignores every other chat on this phone. Messages still pass through the Evolution service on this server. Each reply starts with the assistant’s name, such as **AVA:**.
 
-1. Choose **Your existing number** in AVA’s WhatsApp setup.
-2. Select **Start service**. Wait for it to be running.
+1. Choose **Your own number** in AVA’s WhatsApp setup.
+2. Select **Start WhatsApp**. Wait for it to be running.
 3. Enter your phone’s number, including its country code, using digits only.
 4. Select the risk acknowledgement after reading the warning above.
 5. Open **Linked devices → Link a device** on your phone.
@@ -274,7 +274,7 @@ An administrator can switch a noisy channel to mention-only replies or remove it
 
 ## Pick WhatsApp groups
 
-With **Your existing number**, only groups you select are active; adding the number to a group does not activate AVA. The picker shows group names without listing participants’ numbers. Everyone in a selected group can see its replies, which start with the assistant’s name.
+With **Your own number**, only groups you select are active; adding the number to a group does not activate AVA. The picker shows group names without listing participants’ numbers. Everyone in a selected group can see its replies, which start with the assistant’s name.
 
 1. Open **Add AVA to a group** on the connected WhatsApp page.
 2. Select the groups where you want AVA to answer.
