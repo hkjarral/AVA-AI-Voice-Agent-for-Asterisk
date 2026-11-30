@@ -46,6 +46,7 @@ class FakeCore:
     def __init__(self, public_dir):
         self.public_dir = public_dir
         self.requests = []
+        self.delivered = []
         self.nonces = set()
         self.completions = []
         self.tool_handler = lambda name, args: {"result": {"ok": True, "name": name}, "sensitive": False, "taint_added": False}
@@ -53,6 +54,7 @@ class FakeCore:
         self.context = context_block()
         self.context_handler = None
         self.stale_paths = set()
+        self.unavailable_paths = set()
         self.reply_failures = 0
         self.reply_status = 200
         self.core_states = {}
@@ -64,7 +66,8 @@ class FakeCore:
         return [b for p, b, _ in self.requests if p == "/internal/agent/" + name]
 
     def replies(self):
-        return self.bodies("reply")
+        """Replies Core accepted (failed delivery attempts are in `bodies("reply")`)."""
+        return self.delivered
 
     def _verify(self, request, raw):
         pub = (self.public_dir / "agent.pub").read_bytes()
@@ -93,6 +96,8 @@ class FakeCore:
         self.requests.append((request.path, body, dict(request.headers)))
         if name not in ("bootstrap", "health"):
             assert all(k in body for k in ENVELOPE), body
+        if name in self.unavailable_paths:
+            return web.json_response({"error": "busy"}, status=503)
         if name in self.stale_paths:
             return web.json_response({"error": "stale_turn"}, status=409)
         if name == "bootstrap":
@@ -122,6 +127,8 @@ class FakeCore:
                 return web.json_response({"error": "busy"}, status=503)
             if self.reply_status != 200:
                 return web.json_response({}, status=self.reply_status)
+            if not any(d["reply_seq"] == body["reply_seq"] and d["turn_id"] == body["turn_id"] for d in self.delivered):
+                self.delivered.append(body)
             return web.json_response({"ok": True, "turn_state": "finished" if body["kind"] == "final" else "running"})
         if name == "ack":
             return web.json_response({"ok": True})
