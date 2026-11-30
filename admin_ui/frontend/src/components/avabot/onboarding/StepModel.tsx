@@ -4,8 +4,8 @@ import { Button, Field, Select, TextInput } from '../../ui';
 import { SecretInput } from '../../ui/SecretInput';
 import { focusRing } from '../../ui/fieldControl';
 import {
-    addKey, checkModel, defaultAgentTextProvider, detail, getAssistantStatus, httpStatus, listModels, restartOf, saveSelection,
-    type Ineligible, type ModelCheckResult, type ModelList, type ModelRow, type Restart,
+    addKey, reuseKey, checkModel, defaultAgentTextProvider, detail, getAssistantStatus, httpStatus, listModels, restartOf, saveSelection,
+    type Ineligible, type AddedKey, type ModelCheckResult, type ModelList, type ModelRow, type Restart,
 } from '../../../api/avaBotOnboarding';
 import { Choice, Foot, Line, StepTitle } from './parts';
 import EngineRestart from '../../assistant/EngineRestart';
@@ -15,7 +15,7 @@ const VENDORS: [string, string, boolean][] = [
     ['xai', 'xAI', true], ['gemini', 'Gemini', true], ['other', 'Other (OpenAI-compatible URL)', true],
 ];
 const NAMES: Record<string, string> = {openai: 'OpenAI', groq: 'Groq', deepseek: 'DeepSeek', openrouter: 'OpenRouter', xai: 'xAI',
-    gemini: 'Gemini', minimax: 'MiniMax', ollama: 'this server', local: 'this server'};
+    gemini: 'Gemini', google: 'Google', minimax: 'MiniMax', ollama: 'this server', local: 'this server'};
 const vendorOf = (provider: string) => NAMES[provider.split('_')[0]] ?? provider;
 const cardTitle = (provider: string) => vendorOf(provider) === 'this server' ? 'Local model on this server' : `Your ${vendorOf(provider)} key`;
 const REASONS: Record<string, string> = {google: 'Not available for the assistant yet', realtime: 'Voice only', no_tools: 'Needs tool calls',
@@ -51,6 +51,8 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
     const [baseUrl, setBaseUrl] = useState('');
     const [keyError, setKeyError] = useState('');
     const [keyBusy, setKeyBusy] = useState(false);
+    const [reusing, setReusing] = useState<string | null>(null);
+    const [reuseError, setReuseError] = useState<{row: Ineligible; text: string} | null>(null);
     const checkSeq = useRef(0);
 
     const load = useCallback(async () => {
@@ -106,13 +108,23 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
         } finally { setSaving(false); }
     }
 
+    function added(entry: AddedKey) {
+        setProviders(old => old?.includes(entry.provider) ? old : [...(old ?? []), entry.provider]);
+        setAdding(false); setSkipped(false); setProvider(entry.provider); setRestart(entry.restart?.required ? entry.restart : null);
+    }
+    async function reuse(row: Ineligible) {
+        if (!row.reuse_as || !row.reuse_from) return;
+        setReusing(row.provider); setReuseError(null);
+        try { added(await reuseKey(row.reuse_as, row.reuse_from)); }
+        catch (error) { setReuseError({row, text: detail(error) === 'key_rejected' ? `Key rejected by ${vendorOf(row.reuse_as)}.` : 'AVA could not use this key for the assistant.'}); }
+        finally { setReusing(null); }
+    }
     async function submitKey() {
         setKeyBusy(true); setKeyError('');
         try {
-            const added = await addKey(vendor, apiKey, vendor === 'other' ? baseUrl.trim() : null);
+            const entry = await addKey(vendor, apiKey, vendor === 'other' ? baseUrl.trim() : null);
             setApiKey('');
-            setProviders(old => old?.includes(added.provider) ? old : [...(old ?? []), added.provider]);
-            setAdding(false); setProvider(added.provider); setRestart(added.restart?.required ? added.restart : null);
+            added(entry);
         } catch (error) {
             const label = VENDORS.find(row => row[0] === vendor)?.[1] ?? 'the vendor';
             setKeyError(detail(error) === 'key_rejected' ? `Key rejected by ${label}.` : 'AVA could not save this key.');
@@ -132,11 +144,16 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
         {providers && <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {[...providers, ...toolless].map(key => <Choice key={key} selected={provider === key && !adding && !skipped} title={cardTitle(key)}
                 onSelect={() => { setAdding(false); setSkipped(false); setProvider(key); }}>Saved under Providers · {key}</Choice>)}
-            {ineligible.filter(row => !toolless.includes(row.provider)).map(row => <Choice key={row.provider} disabled selected={false} onSelect={() => undefined} title={cardTitle(row.provider)}
-                note={REASONS[row.reason] ?? 'Not available for the assistant'}>Saved under Providers · {row.provider}</Choice>)}
+            {ineligible.filter(row => !toolless.includes(row.provider)).map(row => <div key={row.provider} className="flex flex-col gap-1.5">
+                <Choice disabled selected={false} onSelect={() => undefined} title={cardTitle(row.provider)}
+                    note={REASONS[row.reason] ?? 'Not available for the assistant'}>Saved under Providers · {row.provider}</Choice>
+                {row.reuse_as && row.reuse_from && <Button size="sm" variant="secondary" className="self-start" loading={reusing === row.provider}
+                    disabled={reusing !== null} aria-label={'Use ' + row.provider + ' for the assistant'} onClick={() => void reuse(row)}>Use for the assistant</Button>}
+            </div>)}
             <Choice selected={adding} title="+ Add a key" onSelect={() => { setAdding(true); setSkipped(false); }}>
                 OpenAI · Groq · DeepSeek · OpenRouter · xAI · Gemini · any OpenAI-compatible endpoint</Choice>
         </div>}
+        {reuseError && <Line tone="err" action={<Button size="sm" variant="secondary" onClick={() => void reuse(reuseError.row)}>Try again</Button>}>{reuseError.text}</Line>}
         {providers?.length === 0 && !adding && <p className="mt-3 text-sm text-muted-foreground">No saved key can be used yet. Add one, or skip for now.</p>}
         {adding && <div className="mt-4 space-y-3 rounded-lg border bg-surface-1 p-4">
             <div className="flex flex-wrap items-end gap-3">

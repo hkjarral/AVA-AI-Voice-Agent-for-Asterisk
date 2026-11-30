@@ -213,3 +213,31 @@ it('offers Gemini when adding a key', async () => {
     expect(await screen.findByRole('button', {name: /Your Gemini key/})).toHaveAttribute('aria-pressed', 'true');
     expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'gemini', api_key: 'synthetic-gemini-key', base_url: null, label: null}]);
 });
+
+it('reuses a saved Google key for the assistant without the key passing through the browser', async () => {
+    const {api} = setup({
+        'GET /api/assistant/status': {enabled: false, provider: null, providers: ['openai_llm'],
+            ineligible: [{provider: 'google_llm', reason: 'google', reuse_as: 'gemini', reuse_from: 'google_llm'}, {provider: 'openai_realtime', reason: 'realtime'}]},
+        'POST /api/assistant/keys': {provider: 'gemini_llm', chat_model: 'gemini-flash', restart: {required: true, started: true, waiting_for_calls: 0}},
+    });
+    expect(await screen.findByRole('button', {name: /Your Google key.*Not available for the assistant yet/})).toBeDisabled();
+    expect(screen.getAllByRole('button', {name: /for the assistant$/})).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', {name: 'Use google_llm for the assistant'}));
+    expect(await screen.findByRole('button', {name: /Your Gemini key.*gemini_llm/})).toHaveAttribute('aria-pressed', 'true');
+    expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'gemini', reuse_from: 'google_llm'}]);
+    await waitFor(() => expect(api.calls.some(call => call.url === '/api/assistant/models')).toBe(true));
+    expect(screen.getByText('AVA is restarting its engine · no calls in progress.')).toBeVisible();
+});
+
+it('offers another try when the saved Google key cannot be reused', async () => {
+    let attempts = 0;
+    const {api} = setup({
+        'GET /api/assistant/status': {enabled: false, provider: null, providers: [], ineligible: [{provider: 'google_llm', reason: 'google', reuse_as: 'gemini', reuse_from: 'google_llm'}]},
+        'POST /api/assistant/keys': () => (++attempts === 1 ? fail(409, 'key_rejected') : {provider: 'gemini_llm'}),
+    });
+    fireEvent.click(await screen.findByRole('button', {name: 'Use google_llm for the assistant'}));
+    expect(await screen.findByText('Key rejected by Gemini.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+    expect(await screen.findByRole('button', {name: /Your Gemini key.*gemini_llm/})).toHaveAttribute('aria-pressed', 'true');
+    expect(api.sent('POST', '/api/assistant/keys')).toHaveLength(2);
+});
