@@ -325,3 +325,29 @@ def test_operator_knowledge_procedures_match_the_text_packaged_in_admin():
     root = Path(__file__).resolve().parents[3]
     for filename in ("knowledge-upload.md", "knowledge-restore.md", "elevenlabs-knowledge.md"):
         assert (root / "docs" / filename).read_bytes() == (root / "admin_ui/frontend/src/content" / filename).read_bytes()
+
+
+def test_confidential_export_carries_the_local_whatsapp_credentials_only_on_request(client, password, tmp_path, monkeypatch):
+    import os
+
+    state = tmp_path / "project" / "data" / "whatsapp"
+    state.mkdir(parents=True, mode=0o700)
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path / "project"))
+    for name, text in (("evolution.env", "AUTHENTICATION_API_KEY=fixture\n"), ("postgres.env", "POSTGRES_PASSWORD=fixture\n"),
+                       ("ava.key", "ab" * 32 + "\n"), ("notes.txt", "not a credential\n")):
+        (state / name).write_text(text)
+        (state / name).chmod(0o600)
+    (tmp_path / "outside.key").write_text("outside\n")
+    os.symlink(tmp_path / "outside.key", state / "linked.key")
+
+    plain = client.post("/api/config/export", json={"password": password})
+    assert not any(name.startswith("whatsapp/") for name in _zip_names(plain))
+    assert "whatsapp" not in zipfile.ZipFile(io.BytesIO(plain.content)).read("EXPORT_README.txt").decode()
+
+    resp = client.post("/api/config/export?include_secrets=true", json={"password": password})
+    assert resp.status_code == 200
+    archive = zipfile.ZipFile(io.BytesIO(resp.content))
+    assert {n for n in archive.namelist() if n.startswith("whatsapp/")} == {
+        "whatsapp/ava.key", "whatsapp/evolution.env", "whatsapp/postgres.env"}
+    assert archive.read("whatsapp/ava.key").decode() == "ab" * 32 + "\n"
+    assert "data/whatsapp" in archive.read("EXPORT_README.txt").decode()

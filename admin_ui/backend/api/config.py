@@ -2958,6 +2958,11 @@ async def export_configuration(
             env_actually_included = include_secrets and os.path.exists(settings.ENV_PATH)
             if env_actually_included:
                 zip_file.write(archive_privacy.allowed_source(settings.ENV_PATH), '.env')
+            # The local WhatsApp service's credentials and instance key are needed for a restore.
+            from services import whatsapp_service
+            whatsapp_files = whatsapp_service.backup_files() if include_secrets else []
+            for name, data in whatsapp_files:
+                zip_file.writestr("whatsapp/" + name, data)
 
             # agents.db snapshot (operator agents config) — via sqlite online backup.
             # Failure is non-fatal: the YAML files are the primary export; the snapshot
@@ -3031,6 +3036,10 @@ async def export_configuration(
                 "AVA configuration export\n"
                 f"Created: {datetime.utcnow().isoformat()}Z\n\n"
                 + env_line + access_line + knowledge_line
+                + ("Included: whatsapp/ (REQUESTED — the local WhatsApp service's credentials and instance key). "
+                   "To restore, copy these files to data/whatsapp (mode 0700, files 0600) before starting the WhatsApp service. "
+                   "The paired session is in the service's Docker volumes; without them, pair the number again.\n"
+                   if whatsapp_files else "")
                 + ("operator/agents.db contains your agent configurations including prompts.\n" if agents_db_included else "")
             )
             zip_file.writestr("EXPORT_README.txt", readme)

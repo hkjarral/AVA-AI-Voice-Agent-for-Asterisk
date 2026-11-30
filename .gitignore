@@ -333,6 +333,8 @@ data/**/*.db-shm
 data/operator/.migration.lock
 data/operator/revision-state.key
 data/revision-state.key
+# Local WhatsApp service credentials and instance keys (confidential)
+data/whatsapp/
 !data/.gitkeep
 
 # Custom (community) model entries — user-specific, persists across upgrades
