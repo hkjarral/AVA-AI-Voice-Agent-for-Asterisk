@@ -59,3 +59,12 @@ it('preserves the distinction between an empty directory and an unavailable one'
     expect(screen.queryByText('No linked accounts.')).toBeNull();
     expect(screen.queryByText(/private diagnostics/)).toBeNull();
 });
+
+it('shows the reply language in effect for a link when the server reports it, and nothing when it does not', async () => {
+    vi.mocked(axios.get).mockImplementation(async url => ({
+        data: url === '/api/users' ? { users: [operator] } : [link, {...link, id: 'second', external_id: 'fixture-two', effective_language: 'pt-BR'}],
+    }));
+    render(<BotPeople named={false} />);
+    expect(await screen.findByText('telegram · fixture-two · replies in Português')).toBeVisible();
+    expect(screen.getByText('telegram · fixture-sender')).toBeVisible();
+});

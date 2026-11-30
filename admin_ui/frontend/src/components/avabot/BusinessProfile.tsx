@@ -14,10 +14,11 @@ const fields = [
     {key:'escalation_contact', label:'Escalation contact', max:100, help:'Name the team or role operators should contact when they need help.'},
     {key:'escalation_method', label:'How to escalate', max:180, help:'Describe how an operator can reach that contact. Saving this information does not contact anyone.'},
     {key:'tone', label:'Tone', help:'Choose how AVA greets operators and writes its replies. The default is neutral.'},
-    {key:'language', label:'Preferred language', max:60, help:'The language used for model-written replies when the operator’s preference is unclear.'},
+    {key:'language', label:'Business default language', max:60, help:'Used for groups, digests and alerts, and for anyone whose chat app language is unknown.'},
 ] as const;
 
-type Profile = Record<typeof fields[number]['key'],string>;
+/** `language_mode` is present on servers that support per-person reply languages. */
+type Profile = Record<typeof fields[number]['key'],string> & {language_mode?: 'auto'|'fixed'};
 type Tone = 'friendly'|'neutral'|'brief';
 type Saved = {profile:Profile; version:string; templates:Record<Tone,[string,string]>; revision?:number};
 
@@ -74,6 +75,12 @@ export default function BusinessProfile() {
                                 onChange={event=>change(field.key,event.target.value)}/>}
                 </Field>)}
             </div>
+            {current.profile.language_mode !== undefined && <Field label="Reply language for each person"
+                help="Auto: each person is answered in their chat app's language; Fixed: everyone gets the business default.">
+                <Select value={current.profile.language_mode} disabled={form.saving}
+                    onChange={event=>form.setValue(old=>({...old,profile:{...old.profile,language_mode:event.target.value as 'auto'|'fixed'}}))}>
+                    <option value="auto">Auto · follows each chat app</option><option value="fixed">Fixed · business default</option>
+                </Select></Field>}
             <div className="rounded-lg border bg-surface-2 p-3">
                 <h3 className="text-sm font-medium">Greeting preview</h3>
                 <p>{preview(current)}</p>

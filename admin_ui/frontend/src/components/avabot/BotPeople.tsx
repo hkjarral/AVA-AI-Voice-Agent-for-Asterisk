@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { languageName } from '../../utils/languages';
 import axios from 'axios';
 import MyChatPanel from '../account/MyChatPanel';
 import { Button } from '../ui';
@@ -16,6 +17,8 @@ type ChatLink = {
     channel: string;
     external_id: string;
     last_used_at: number | null;
+    /** Reply language in effect for this link; absent on servers without per-person languages. */
+    effective_language?: string | null;
 };
 type PersonLink = ChatLink & { account?: Account };
 
@@ -105,7 +108,7 @@ export default function BotPeople({ named }: { named: boolean }) {
                             {row.account?.username ?? 'Unavailable account'}
                         </p>
                         <p>
-                            {row.channel} · {row.external_id}
+                            {row.channel} · {row.external_id}{row.effective_language ? ' · replies in ' + languageName(row.effective_language) : ''}
                         </p>
                         <p className="text-sm">{actions(row.account)}</p>
                         <p className="text-sm text-muted-foreground">

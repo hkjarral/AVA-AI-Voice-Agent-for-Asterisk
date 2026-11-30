@@ -40,3 +40,24 @@ it('keeps the draft when another administrator saves first and offers to load th
     expect(screen.getByLabelText('Bot name')).toHaveValue('Pip');
     expect(screen.getByRole('button',{name:'Load saved profile'})).toBeVisible();
 });
+it('round-trips the Auto or Fixed reply language choice with the business default',async()=>{
+    const withMode={...profile,language:'es',language_mode:'auto'};
+    vi.mocked(axios.get).mockResolvedValue({data:{profile:withMode,version:'first',templates}});
+    vi.mocked(axios.put).mockResolvedValue({data:{profile:{...withMode,language_mode:'fixed'},version:'second',templates}});
+    render(<MemoryRouter><BusinessProfile/></MemoryRouter>);
+    expect(await screen.findByLabelText('Business default language')).toHaveValue('es');
+    const mode=screen.getByLabelText('Reply language for each person');
+    expect(mode).toHaveValue('auto');
+    expect(screen.getByRole('button',{name:'Help for Reply language for each person'})).toBeVisible();
+    fireEvent.change(mode,{target:{value:'fixed'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await screen.findByText(/^Saved( ·|$)/);
+    expect(axios.put).toHaveBeenCalledWith('/api/chat/business-profile',{expected:'first',profile:{...withMode,language_mode:'fixed'}});
+    expect(screen.getByLabelText('Reply language for each person')).toHaveValue('fixed');
+});
+it('hides the Auto or Fixed choice on a server without it',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{profile,version:'first',templates}});
+    render(<MemoryRouter><BusinessProfile/></MemoryRouter>);
+    await screen.findByLabelText('Business default language');
+    expect(screen.queryByLabelText('Reply language for each person')).toBeNull();
+});

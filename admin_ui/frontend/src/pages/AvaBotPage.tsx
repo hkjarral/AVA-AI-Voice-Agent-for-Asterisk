@@ -155,8 +155,11 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const [flowStarted,setFlowStarted]=useState(()=>{try{return sessionStorage.getItem(ONBOARDING_KEY)!==null;}catch{return false;}});
     const firstSetup=!!summary && summary.connection.status!=='online' && neverConnected(status);
     useEffect(()=>{if(firstSetup)setFlowStarted(true);},[firstSetup]);
-    const showSetup=setupStep!==null || flowStarted || firstSetup;
-    const closeSetup=()=>{try{sessionStorage.removeItem(ONBOARDING_KEY);}catch{/* storage unavailable */}setFlowStarted(false);setSetupStep(null);};
+    // Close setup hides the flow for this page visit, also before any channel is connected.
+    const [dismissed,setDismissed]=useState(false);
+    const showSetup=setupStep!==null || (!dismissed && (flowStarted || firstSetup));
+    const endSetup=()=>{try{sessionStorage.removeItem(ONBOARDING_KEY);}catch{/* storage unavailable */}setFlowStarted(false);setSetupStep(null);};
+    const closeSetup=()=>{endSetup();setDismissed(true);};
     const allTime=[...(summary?.lifetime.requests != null ? [`${summary.lifetime.requests} requests`] : []), ...(lifetimeReplies != null ? [`${lifetimeReplies} replies delivered`] : [])];
     return <div className="space-y-5">
         <PageHeader title="AVA Bot" readiness={{label:`${channel} · ${connectionState}`, ready:online ? true : offline ? false : undefined,
@@ -170,8 +173,8 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                 {tab === 'Overview' && <ChatApprovalSettings onPolicyChange={setApprovalEnabled} renderOverview={(_enabled,approvalControls,explanation)=><>
                     {showSetup ? <OnboardingStepper key={setupStep ?? 'first'} named={named} initialStep={setupStep ?? undefined}
                         onOpenChannels={()=>void selectTab('Channels')}
-                        onClose={firstSetup ? undefined : closeSetup}
-                        onFinish={()=>{closeSetup();void Promise.allSettled([refresh(),refreshSummary()]);}}/> : <>
+                        onClose={closeSetup}
+                        onFinish={()=>{endSetup();setDismissed(true);void Promise.allSettled([refresh(),refreshSummary()]);}}/> : <>
                     <div aria-label="AVA Bot overview" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
                         <SummaryCard title="Connection" meta={summary ? channelLabel(summary.connection.channel) : 'Telegram'}
                             footnote={status?.channel_state === 'offline' ? <a className="text-brand-text hover:underline" href="#retry-bot-install">Retry optional installation →</a> : undefined}>

@@ -31,10 +31,24 @@ it('offers optional checks while explaining that a chat request performs its own
     vi.mocked(axios.post).mockResolvedValue({data:{serviceable:true,message:'Session check passed; expires in five minutes.'}});
     render(<ChatEngineBackups/>);
     const check=await screen.findByRole('button',{name:'Check engine backup'});
-    expect(screen.getByText(/You do not need to run a check here first/)).toBeVisible();
-    expect(screen.getByText(/key or account check does not prove/)).toBeVisible();
+    expect(screen.getByText('AVA checks each backup itself when you ask to switch.')).toBeVisible();
+    fireEvent.focus(screen.getByRole('button',{name:'Help for Default backup engine'}));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(/You do not need to run a check here first.*key or account check does not prove/);
     expect(axios.post).not.toHaveBeenCalled();
     fireEvent.click(check);
     expect(await screen.findByText('Session check passed; expires in five minutes.')).toBeVisible();
     expect(axios.post).toHaveBeenCalledWith('/api/chat/actions/engine-check/backup');
+});
+
+it('puts each help trigger in its label row and gives every backup select the same width',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...data,agents:['desk','sales']}});
+    render(<ChatEngineBackups/>);
+    await screen.findByLabelText('Default backup engine');
+    for(const name of ['Default backup engine','Backup engine for desk','Backup engine for sales']){
+        const trigger=screen.getByRole('button',{name:'Help for '+name});
+        expect(screen.getByText(name,{selector:'label'}).parentElement).toContainElement(trigger);
+        expect(screen.getByLabelText(name)).toHaveClass('w-full','max-w-sm');
+    }
+    const intro=screen.getByRole('region',{name:'Backup engines'}).querySelectorAll(':scope > p');
+    expect(Array.from(intro).slice(0,2).map(p=>p.textContent!.length).every(length=>length<=110)).toBe(true);
 });

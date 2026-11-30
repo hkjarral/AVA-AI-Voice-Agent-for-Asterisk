@@ -38,7 +38,7 @@ export type LinkCode = { code: string; expires_at: number; expected_link_id?: st
 export type ChatLink = { id: string; channel: Channel; account_id?: string; external_id?: string };
 export type FeedLevel = 'every_call' | 'missed_failed' | 'digest_only';
 export type Summary = {
-    connection?: { channel: string | null; status: string; install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null };
+    connection?: { channel: string | null; status: string; bot_reporting?: boolean; install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null };
     license?: { state: string | null; expires_at: string | null };
     onboarding?: { last_step: number | null; completed_at: string | null };
 };
@@ -127,11 +127,20 @@ export const pauseGroups = async (paused: boolean) =>
 
 export const setFeed = async (channel: Channel, level: FeedLevel) =>
     (await axios.put<{level: FeedLevel}>('/api/chat/me/feed', {channel, level})).data;
+/** Set the reply language for the caller's own link on `channel`; null returns to Auto. */
+export const setReplyLanguage = async (channel: Channel, language: string | null) =>
+    (await axios.put('/api/chat/me/language', {channel, language})).data;
 export async function welcomePreview(): Promise<string | null> {
     const {data} = await axios.get<{text?: string}>('/api/chat/me/welcome-preview');
     return typeof data?.text === 'string' && data.text.trim() ? data.text : null;
 }
 export const issueCode = async (channel: Channel) => (await axios.post<LinkCode>('/api/chat/me/codes', {channel})).data;
+/** The signed-in account's own links. */
+export async function ownLinks(): Promise<ChatLink[]> {
+    const {data} = await axios.get<ChatLink[] | {links?: ChatLink[]}>('/api/chat/me/links');
+    const rows = Array.isArray(data) ? data : data?.links;
+    return Array.isArray(rows) ? rows : [];
+}
 export async function listLinks(): Promise<ChatLink[]> {
     const {data} = await axios.get<ChatLink[] | {links?: ChatLink[]}>('/api/chat/links');
     const rows = Array.isArray(data) ? data : data?.links;

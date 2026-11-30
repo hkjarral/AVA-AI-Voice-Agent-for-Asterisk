@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '../../ui';
 import { useAuth } from '../../../auth/AuthContext';
 import { useBotStatus } from '../BotSetup';
-import { detail, getSummary, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
+import { detail, getSummary, httpStatus, ownLinks, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
 import { useOnboardingState, type OnboardingState } from './useOnboardingState';
 import StepModel from './StepModel';
 import StepChannel, { InstallState } from './StepChannel';
@@ -55,15 +55,32 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props 
 
     useEffect(() => { reportStep(step, 'entered', step >= 3 ? channel : null); }, [step, channel]);
     const install = useCallback(async () => {
+        // 409 means the bot is already running or an install is under way: not a failure. Only 503 is.
         try { await retryInstall(); setRetryDetail(null); }
-        catch (error) { setRetryDetail(detail(error) ?? null); }
+        catch (error) { setRetryDetail(httpStatus(error) === 503 ? detail(error) ?? '' : null); }
         await Promise.allSettled([readSummary(), refresh()]);
     }, [readSummary, refresh]);
     useEffect(() => {
-        if (step < 2 || installAsked.current || summary?.connection?.status !== 'not_installed' || summary.connection.install_error) return;
+        // `installed` / `bot_reporting`: the bot already runs and only lacks a channel, so there is nothing to install.
+        if (step < 2 || installAsked.current || summary?.connection?.status !== 'not_installed' || summary.connection.install_error || summary.connection.bot_reporting) return;
         installAsked.current = true;
         void install();
     }, [step, summary, install]);
+
+    // A stored flow can outlive the server state (for example after a bot reset): never resume past what exists.
+    const channelEpoch = channel === 'telegram' ? status?.installation_epoch : status?.channels?.[channel]?.installation_epoch;
+    useEffect(() => {
+        if (step < 4 || !status || !summary) return;
+        // Step 3 creates the bot, so only linking and Done need an installed channel. A null epoch is authoritative;
+        // "not installed" in the summary counts only when the status cannot say (a stale summary must not undo a fresh connect).
+        if (channelEpoch === null || (channelEpoch === undefined && summary.connection?.status === 'not_installed')) update({step: 2});
+    }, [step, status, summary, channelEpoch, update]);
+    useEffect(() => {
+        if (step !== 5) return;
+        let live = true;
+        ownLinks().then(rows => { if (live && !rows.some(row => row.channel === channel)) update({step: 4}); }).catch(() => undefined);
+        return () => { live = false; };
+    }, [step, channel, update]);
 
     const go = (next: OnboardingState['step']) => {
         if (next > step) reportStep(step, 'completed', step >= 2 ? channel : null);
@@ -99,8 +116,8 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onClose}: Props 
         {step === 3 && channel === 'slack' && <StepCreateSlack status={status} refresh={refresh} onBack={back} onNext={next} onRetryInstall={() => void install()}>{preparing}</StepCreateSlack>}
         {step === 3 && channel === 'whatsapp' && <StepCreateWhatsApp status={status} refresh={refresh} wamode={state.wamode} onMode={wamode => update({wamode})}
             botName={state.botName} onBack={back} onNext={next} onOpenChannels={openChannels}>{preparing}</StepCreateWhatsApp>}
-        {step === 4 && <StepLink channel={channel} wamode={state.wamode} status={status} named={named} botName={state.botName} bizName={state.bizName}
+        {step === 4 && <StepLink channel={channel} wamode={state.wamode} status={status} named={named} botName={state.botName} bizName={state.bizName} language={state.language}
             onNames={update} onBack={back} onNext={next}/>}
-        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} summary={summary} onFinish={finish}/>}
+        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} language={state.language} summary={summary} onFinish={finish}/>}
     </section>;
 }

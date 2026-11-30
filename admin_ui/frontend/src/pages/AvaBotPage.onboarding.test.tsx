@@ -87,7 +87,7 @@ it('keeps the guided setup on screen when the bot comes online mid-flow, until i
     routes({'GET /api/chat/bot': () => status, 'GET /api/ava-bot/summary': summary('not_installed'), 'GET /api/chat/approval-settings': {enabled: false, version: 1}});
     render(<MemoryRouter initialEntries={['/ava-bot']}><AvaBotPage named/></MemoryRouter>);
     expect(await screen.findByText('Guided setup from step saved')).toBeVisible();
-    expect(screen.queryByRole('button', {name: 'Close setup'})).toBeNull();
+    expect(screen.getByRole('button', {name: 'Close setup'})).toBeVisible();
     status = freshStatus({installation_epoch: 1, enabled: true, channel_state: 'ready'});
     await act(() => vi.advanceTimersByTimeAsync(15_100));
     expect(screen.getByText('Guided setup from step saved')).toBeVisible();
@@ -120,4 +120,11 @@ it('shows one Telegram section on Channels as the bot generation and installatio
     const section = screen.getByRole('region', {name: 'Telegram connection'});
     expect(within(section).getByRole('status')).toHaveTextContent('Telegram is ready');
     expect(within(section).queryByText(/Wait for Telegram to show ready/)).toBeNull();
+});
+
+it('lets the operator close the first setup for this visit', async () => {
+    page(freshStatus(), 'not_installed');
+    fireEvent.click(await screen.findByRole('button', {name: 'Close setup'}));
+    expect(await screen.findByLabelText('AVA Bot overview')).toBeVisible();
+    expect(sessionStorage.getItem('ava.onboarding')).toBeNull();
 });
