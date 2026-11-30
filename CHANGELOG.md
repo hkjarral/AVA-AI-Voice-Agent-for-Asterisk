@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AVA Bot guided setup in the Admin UI: a five-step flow (how AVA thinks, where you chat, create your bot, link your own chat, done) for Telegram, Slack and WhatsApp (dedicated or your own number), shown in the setup wizard, on the AVA Bot page until a channel is connected, and from the Dashboard card. Picks a saved key and model with a quick check, adds a key inline, explains each failure in one line with a recovery action, and remembers the step for the browser session without storing tokens.
+- AVA Bot page after connection: a “Make it yours” checklist, a switch that pauses replies in every group, groups waiting for approval with Allow and Remove, per-group audience and reply mode, a WhatsApp group picker and service state, and the own-number choice. Ask AVA settings can pick the model for the selected provider.
 - Live transcript for a selected call: operators with call content access can follow what the caller and AVA say while the call is in progress (`GET /api/calls/live/{reference}`, polled with a cursor). The view reports whether the call is waiting, live or ended, stays readable for 30 seconds after hang-up, states each provider's transcript limits, and says when call history is off and nothing is stored. Transcripts are kept in memory only, capped per call, and are never logged, cached or added to live status.
 - Topology activity data: live status now reports channels the phone system holds before they reach AVA, admitted AI sessions, where each call's speech recognition, reasoning and speech run (local, cloud or provider), and each call's latest activity, so fully local routes light up correctly.
 
