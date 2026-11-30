@@ -4,7 +4,7 @@ model:
   tool_calls:
   - name: query_calls
     arguments: {period: today}
-- content: 5 calls came in today, 4 answered and 1 missed.
+- content: 5 calls came in today, 4 answered and 1 missed. Want the missed call's details?
 - content: new
 - content: ''
   tool_calls:

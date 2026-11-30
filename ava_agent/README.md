@@ -26,6 +26,15 @@ The agent fetches the turn context from Core, checks the per-turn limits and the
 
 The tool list comes only from the `tools` field of Core's turn context. When the subject changes, or the investigation budget runs out, the agent asks Core to close the investigation and open a new one (`/internal/agent/investigation`). Only a budget close carries the last summary into the new investigation.
 
+## When a topic is finished
+
+A final reply carries `subject_closed: true` when the topic is finished, and Core then closes the investigation as `finished`. That holds when all of these are true:
+
+1. The turn answered the question directly: no approval card is pending, no verification is running, the reply is not a budget stop that offers to continue, and it does not end with a question to the person.
+2. The investigation has had only this one turn.
+
+The next message then opens a fresh investigation. Its first turn receives the chat's last six exchanges from Core (`recent`), shown to the model as a short block and never stored, so a follow-up such as "which one was missed?" keeps its context without one investigation running all day.
+
 The prompt is rebuilt every round from Core's context, the latest summary and every later event. The history is condensed when it reaches 48 messages, 96 KiB or 70% of the model's context, whichever comes first. A tool call and its result are never split. An incomplete summary is retried once over a smaller window.
 
 Results Core marks sensitive stay in memory for the turn only; the event log keeps a neutral receipt. Results over 8 KiB are stored separately and shown as a pointer. Stored results expire after 7 days and events after 30 days.

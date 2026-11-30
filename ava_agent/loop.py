@@ -101,8 +101,9 @@ class Outbox:
         self.wake = asyncio.Event()
         self._lock = asyncio.Lock()
 
-    async def send(self, turn, kind, text, refs, *, state=None):
-        item = await self.store.enqueue_reply(turn["turn_id"], kind, text, refs, state=state)
+    async def send(self, turn, kind, text, refs, *, state=None, subject_closed=False):
+        item = await self.store.enqueue_reply(turn["turn_id"], kind, text, refs, state=state,
+                                              subject_closed=subject_closed)
         await self.flush_turn(turn["turn_id"])
         return item
 
@@ -120,7 +121,8 @@ class Outbox:
     async def _deliver(self, turn, item):
         env = envelope_for(self.store, turn)
         try:
-            result = await self.core.reply(env, item["reply_seq"], item["kind"], item["text"], item["evidence_refs"])
+            result = await self.core.reply(env, item["reply_seq"], item["kind"], item["text"], item["evidence_refs"],
+                                           subject_closed=item.get("subject_closed", False))
         except StaleTurn:
             await self.store.drop_pending(turn["turn_id"])
             await self.store.append(turn["investigation"], turn["turn_id"], "error", {"code": "stale_turn", "at": "reply"})
@@ -261,7 +263,7 @@ class Runner:
     async def _event(self, work, kind, payload, **kw):
         return await self.store.append(work.investigation, work.turn_id, kind, payload, **kw)
 
-    async def _final(self, work, text, *, rewrite=True, budget_line=True):
+    async def _final(self, work, text, *, rewrite=True, budget_line=True, one_shot=False):
         text = render.plain(text) or "I don't have an answer for that yet."
         if rewrite and not await self._executed_since_admission(work):
             text, changed = render.rewrite_unverified(text)
@@ -273,7 +275,22 @@ class Runner:
                 await self._event(work, "error", {"code": "false_inability"})
         if budget_line and work.budget.near_limit():
             text = f"{text}\n\n{limits.TOPIC_WARNING}"
-        await self.outbox.send(work.turn, "final", text, work.refs[: render.MAX_REFS], state="finished")
+        closed = one_shot and await self._finished(work, text)
+        await self.outbox.send(work.turn, "final", text, work.refs[: render.MAX_REFS], state="finished",
+                               subject_closed=closed)
+
+    async def _finished(self, work, text):
+        """The topic is finished: a one-shot answer, nothing left open, and the only turn of its investigation.
+
+        Nothing is open when no card is pending, no verification runs and the reply does not end with a
+        question to the person. Core then closes the investigation; a follow-up opens a fresh one that
+        starts with the chat's recent exchanges.
+        """
+        block = work.context.get("turn") if isinstance(work.context.get("turn"), dict) else {}
+        if block.get("pending_card") or block.get("verify_only") or text.rstrip(" \n\"')”»").endswith("?"):
+            return False
+        events = await self.store.events(work.investigation)
+        return {e["turn_id"] for e in events if e["kind"] == "user"} <= {work.turn_id}
 
     async def _executed_since_admission(self, work):
         events = await self.store.events(work.investigation)
@@ -467,7 +484,7 @@ class Runner:
             if not calls:
                 await self._event(work, "assistant", {"content": content, "tool_call_ids": []})
                 if not verify:
-                    await self._final(work, content)
+                    await self._final(work, content, one_shot=True)
                 return "answered"
             await self._event(work, "assistant", {"content": content, "tool_call_ids": [c["id"] for c in calls]})
             card = await self._run_calls(work, calls, verify)

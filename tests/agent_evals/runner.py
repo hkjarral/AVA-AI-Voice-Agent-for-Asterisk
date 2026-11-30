@@ -109,6 +109,8 @@ async def run_trial(scenario, model, index=0, *, workdir):
                 await _answer_card(agent, core, trial, store, turn_id, approvals.pop(0))
             row = store.turn(turn_id)
             investigation = row["investigation"] if row else investigation
+            if core.closed:
+                investigation, core.closed = core.closed, None
             if any(f.get("revoke") for f in scenario.faults) and row and row["state"] == "failed":
                 deleted = await agent.revoke([investigation], [])
                 trial.purged = sum(deleted.values()) > 0 if isinstance(deleted, dict) else bool(deleted)

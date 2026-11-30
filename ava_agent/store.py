@@ -260,13 +260,15 @@ class Store:
             db.execute("UPDATE turn_state SET outbox_json=? WHERE turn_id=?", (_dumps(meta), turn_id))
         self._tx(write)
 
-    def enqueue_reply(self, turn_id, kind, text, evidence_refs, *, state=None):
+    def enqueue_reply(self, turn_id, kind, text, evidence_refs, *, state=None, subject_closed=False):
         """Allocate the next reply_seq and persist the reply (and the new turn state) before delivery."""
 
         def write(db):
             meta = self._meta(db, turn_id)
             meta["reply_seq"] = meta.get("reply_seq", 0) + 1
             item = {"reply_seq": meta["reply_seq"], "kind": kind, "text": text, "evidence_refs": evidence_refs}
+            if subject_closed:
+                item["subject_closed"] = True
             meta.setdefault("pending", []).append(item)
             db.execute("UPDATE turn_state SET outbox_json=? WHERE turn_id=?", (_dumps(meta), turn_id))
             if state is not None:

@@ -79,6 +79,7 @@ class ReplayCore:
         self.executed = []
         self.turn_id = None
         self.turn_text = ""
+        self.closed = None  # the investigation Core opens after a finished one
         self.switches = 0
         self.exchanges = []  # Core's chat memory: {role, text}, oldest first
         self.investigation_turns = {}
@@ -199,12 +200,18 @@ class ReplayCore:
         self._record("action", started, name=name, inputs=inputs, ref_id=ref_id, tainted=self.taint, error=None)
         return {"card": {"kind": "action", "ref_id": ref_id, "state": "prepared"}}
 
-    async def reply(self, envelope, reply_seq, kind, text, evidence_refs):
+    async def reply(self, envelope, reply_seq, kind, text, evidence_refs, *, subject_closed=False):
         env = await envelope.next()
         self.log.append({"op": "reply", "turn_id": env["turn_id"], "reply_seq": reply_seq, "kind": kind,
                          "text": text, "evidence_refs": list(evidence_refs)})
         if kind == "final":
             self.exchanges += [{"role": "user", "text": self.turn_text}, {"role": "assistant", "text": text}]
+            if subject_closed:
+                # Like Core: the investigation closes as finished and the next message opens a new one.
+                self.switches += 1
+                self.closed = f"{env['investigation']}-n{self.switches}"
+                self.log.append({"op": "investigation", "turn_id": env["turn_id"], "reason": "finished",
+                                 "new": self.closed})
         return {"ok": True, "turn_state": "finished" if kind == "final" else "running"}
 
     async def investigation(self, envelope, reason):

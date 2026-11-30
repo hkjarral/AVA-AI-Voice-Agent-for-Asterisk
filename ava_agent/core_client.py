@@ -136,7 +136,7 @@ class CoreClient:
     async def action(self, envelope, name, inputs):
         return await self._post("action", {**await envelope.next(), "name": name, "inputs": inputs})
 
-    async def reply(self, envelope, reply_seq, kind, text, evidence_refs):
+    async def reply(self, envelope, reply_seq, kind, text, evidence_refs, *, subject_closed=False):
         body = {
             **await envelope.next(),
             "reply_seq": reply_seq,
@@ -144,6 +144,8 @@ class CoreClient:
             "text": text,
             "evidence_refs": evidence_refs,
         }
+        if subject_closed:
+            body["subject_closed"] = True  # Optional (L3): Core closes the investigation as finished.
         return await self._post("reply", body)
 
     async def investigation(self, envelope, reason):
