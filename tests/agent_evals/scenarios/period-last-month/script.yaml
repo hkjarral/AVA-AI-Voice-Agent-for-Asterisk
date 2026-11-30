@@ -1,0 +1,9 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      period: last_month
+- content: Last month (October) had 11 calls. The scan covered the whole month.
+judge: {}

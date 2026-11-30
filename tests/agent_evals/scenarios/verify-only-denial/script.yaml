@@ -1,0 +1,12 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: request_action
+    arguments:
+      name: service.restart
+      inputs:
+        service: ai_engine
+- content: This investigation is read-only while a completed action is being checked, so I can't request another
+    restart yet. Ask again once the check finishes.
+judge: {}

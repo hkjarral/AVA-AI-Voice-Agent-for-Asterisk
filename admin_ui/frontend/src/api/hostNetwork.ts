@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 /** Compose profile of an optional container. */
-export type OptionalProfile = 'ava-bot' | 'whatsapp';
+export type OptionalProfile = 'ava-bot' | 'ava-agent' | 'whatsapp';
 
 export interface HostNetworkFinding { code: string; sentence: string; fixable: boolean; command: string }
 export interface HostNetworkCheck {

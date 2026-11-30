@@ -1,0 +1,9 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      period: all
+- content: 45 calls in total since the call history began. That count covers every stored call.
+judge: {}

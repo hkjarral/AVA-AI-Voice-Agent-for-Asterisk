@@ -48,7 +48,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onOpenProfile, o
     const readSummary = useCallback(async () => {
         try { const data = await getSummary(); setSummary(data?.connection ? data : null); } catch { /* keep the last summary */ }
     }, []);
-    const installing = summary?.connection?.status === 'installing';
+    const installing = summary?.connection?.status === 'installing' || summary?.agent?.status === 'installing';
     useEffect(() => {
         void readSummary();
         const timer = window.setInterval(() => void readSummary(), installing ? 5000 : 15000);
@@ -121,6 +121,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onOpenProfile, o
             botName={state.botName} onBack={back} onNext={next} onOpenChannels={openChannels}>{preparing}</StepCreateWhatsApp>}
         {step === 4 && <StepLink channel={channel} wamode={state.wamode} status={status} named={named} botName={state.botName} bizName={state.bizName} language={state.language}
             onNames={update} onBack={back} onNext={next} onOpenProfile={openProfile}/>}
-        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} language={state.language} summary={summary} onFinish={finish} onOpenProfile={openProfile}/>}
+        {step === 5 && <StepDone channel={channel} botName={state.botName} bizName={state.bizName} language={state.language} summary={summary} onFinish={finish} onOpenProfile={openProfile}
+            onRetryInstall={() => void install()} onRefresh={() => void readSummary()}/>}
     </section>;
 }

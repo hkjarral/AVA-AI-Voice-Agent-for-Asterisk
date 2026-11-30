@@ -43,8 +43,14 @@ export type FeedOptions = { announce_answered?: boolean; card_fields?: CardField
 export type LinkFeed = { level: FeedLevel; quiet_start: string | null; quiet_end: string | null; digest_at: string } & FeedOptions;
 export type ChatLink = { id: string; channel: Channel; account_id?: string; external_id?: string; feed?: LinkFeed | null };
 export type FeedLevel = 'every_call' | 'missed_failed' | 'digest_only';
+/** The optional AVA agent beside the bot; `unavailable` when this deployment does not wire it. Absent on older builds. */
+export type AgentSummary = {
+    status: 'online' | 'installing' | 'offline' | 'not_installed' | 'unavailable' | string;
+    install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null;
+};
 export type Summary = {
     connection?: { channel: string | null; status: string; bot_reporting?: boolean; install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null };
+    agent?: AgentSummary;
     license?: { state: string | null; expires_at: string | null };
     onboarding?: { last_step: number | null; completed_at: string | null };
 };
@@ -100,7 +106,10 @@ export const reuseKey = async (vendor: string, reuse_from: string) =>
     (await axios.post<AddedKey>('/api/assistant/keys', {vendor, reuse_from})).data;
 
 export const getSummary = async () => (await axios.get<Summary>('/api/ava-bot/summary')).data;
-export const retryInstall = async () => (await axios.post<{status?: string}>('/api/chat/bot/retry', {})).data;
+/** Installs or retries whichever optional service is not running: the bot, then the agent in the background. */
+export const retryInstall = async () => (await axios.post<{status?: string; agent?: {status?: string}}>('/api/chat/bot/retry', {})).data;
+export const getAgentSwitch = async () => (await axios.get<{enabled: boolean}>('/api/assistant/agent')).data;
+export const saveAgentSwitch = async (enabled: boolean) => (await axios.put<{enabled: boolean}>('/api/assistant/agent', {enabled})).data;
 /** Progress counters only; failures never interrupt the flow. */
 export function reportStep(step: number, outcome: 'entered' | 'completed' | 'abandoned' | 'error', channel: Channel | null) {
     void axios.post('/api/ava-bot/onboarding', {step, outcome, channel}).catch(() => undefined);

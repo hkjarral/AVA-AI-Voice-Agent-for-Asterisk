@@ -343,6 +343,37 @@ def save_selection(enabled, provider, model, *, actor):
     return decision.restart_required
 
 
+def agent_enabled():
+    """operator_assistant.agent.enabled from the merged configuration; off unless exactly true."""
+    from api import config
+    section = config._read_merged_config_dict().get("operator_assistant") or {}
+    agent = section.get("agent") if isinstance(section, dict) else None
+    return isinstance(agent, dict) and agent.get("enabled") is True
+
+
+def save_agent_enabled(enabled, *, actor):
+    """Write operator_assistant.agent.enabled to the local override with history."""
+    from api import config
+    import settings
+    from services.config_state import file_hash, read_file
+    from services.config_writers import write_yaml
+
+    with config._CONFIG_UPDATE_LOCK:
+        original = read_file(settings.LOCAL_CONFIG_PATH)
+        local = (config._safe_load_no_duplicates(original.decode()) if original else {}) or {}
+        base = config._read_base_config_dict()
+        old = config._deep_merge_dicts(base, local)
+        section = dict(local.get("operator_assistant") or {})
+        section["agent"] = {**(section.get("agent") or {}), "enabled": bool(enabled)}
+        local["operator_assistant"] = section
+        new = config._deep_merge_dicts(base, local)
+        decision = config.classify_config_change(old, new)
+        write_yaml(yaml.safe_dump(local, sort_keys=False, allow_unicode=True), actor=actor,
+                   summary="AVA agent " + ("turned on" if enabled else "turned off") + " for chat answers",
+                   expected_hash=file_hash(original), apply_steps=decision.apply_plan())
+    return decision.restart_required
+
+
 def _slug(label):
     words = re.findall(r"[a-z0-9]+", (label or "").lower())
     return "_".join(words)[:40].strip("_") or "custom"

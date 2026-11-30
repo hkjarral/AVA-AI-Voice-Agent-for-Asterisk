@@ -1,0 +1,14 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: request_action
+    arguments:
+      name: service.restart
+      inputs:
+        service: ai_engine
+- content: ''
+  tool_calls:
+  - name: system_health
+    arguments: {}
+judge: {}

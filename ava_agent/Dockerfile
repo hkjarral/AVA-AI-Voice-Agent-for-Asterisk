@@ -6,7 +6,7 @@ COPY requirements.txt /opt/ava/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt \
     && install -d -o 1000 -g 1000 -m 0700 /var/lib/ava-agent \
     && install -d -o 1000 -g 1000 -m 0755 /run/ava-agent-public \
-    && install -d -m 0755 /run/ava-agent-trust
+    && install -d -o 1000 -g 1000 -m 0755 /run/ava-agent-trust
 COPY . /opt/ava/ava_agent/
 USER 1000:1000
 EXPOSE 3010

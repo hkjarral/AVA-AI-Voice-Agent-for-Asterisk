@@ -8,7 +8,7 @@ from services import host_network_check, host_network_fix
 from services.route_policy import ADMIN, SESSION_APPROVAL, policy
 
 router = APIRouter()
-Profile = Literal["ava-bot", "whatsapp"]
+Profile = Literal["ava-bot", "ava-agent", "whatsapp"]
 
 
 class FixInput(BaseModel):

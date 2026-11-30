@@ -549,13 +549,15 @@ class WriteVisitor(ast.NodeVisitor):
                     problem = "unreviewed chat action lock destination"
             elif destinations and self.file == "services/bot_control.py":
                 directory = self.bindings.get("directory")
+                # One reviewed lock per optional service: the bot and the agent.
+                locks = {"retry_install": "optional-bot-retry.lock", "retry_agent_install": "optional-agent-retry.lock"}
                 if not (
-                    scope == "retry_install"
+                    scope in locks
                     and isinstance(directory, ast.Call)
                     and self.name(directory.func) == "services.admin_state.validate_admin_state"
                     and not directory.args and not directory.keywords
                     and ast.unparse(node) == (
-                        "os.open(directory / 'optional-bot-retry.lock', "
+                        f"os.open(directory / '{locks[scope]}', "
                         "os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 384)"
                     )
                 ):
@@ -763,6 +765,7 @@ def test_private_pbx_journal_rejects_alternate_resource_destinations(tmp_path, s
 
 @pytest.mark.parametrize(("before", "after"), [
     ("retry_install", "other_owner"),
+    ("optional-bot-retry.lock", "optional-agent-retry.lock"),
     ("validate_admin_state()", "configured_state_dir()"),
     ("validate_admin_state()", "validate_admin_state(other_directory)"),
     ("    os.open", "    directory = other_directory\n    os.open"),
@@ -779,6 +782,27 @@ def test_bot_retry_lock_only_opens_the_reviewed_private_state_file(tmp_path, bef
         "def retry_install():\n"
         "    directory = validate_admin_state()\n"
         "    os.open(directory / 'optional-bot-retry.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)\n"
+    )
+    path.write_text(source)
+    assert inspect_writes(path, tmp_path) == []
+    path.write_text(source.replace(before, after))
+    assert len(inspect_writes(path, tmp_path)) == 1
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("retry_agent_install", "other_owner"),
+    ("optional-agent-retry.lock", "optional-bot-retry.lock"),
+    ("os.O_NOFOLLOW | ", ""),
+    ("0o600", "0o644"),
+])
+def test_agent_retry_lock_only_opens_the_reviewed_private_state_file(tmp_path, before, after):
+    path = tmp_path / "services" / "bot_control.py"
+    path.parent.mkdir()
+    source = (
+        "import os\nfrom services.admin_state import validate_admin_state\n"
+        "def retry_agent_install():\n"
+        "    directory = validate_admin_state()\n"
+        "    os.open(directory / 'optional-agent-retry.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)\n"
     )
     path.write_text(source)
     assert inspect_writes(path, tmp_path) == []

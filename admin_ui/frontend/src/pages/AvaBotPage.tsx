@@ -28,6 +28,9 @@ import OnboardingStepper from '../components/avabot/onboarding/OnboardingStepper
 import { STORAGE_KEY as ONBOARDING_KEY } from '../components/avabot/onboarding/useOnboardingState';
 import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../components/avabot/BotSetup';
 import HostNetworkCause from '../components/avabot/HostNetworkCause';
+import AgentInstallState, { agentNeedsRetry } from '../components/avabot/AgentInstallState';
+import AgentSwitch from '../components/avabot/AgentSwitch';
+import type { AgentSummary } from '../api/avaBotOnboarding';
 import { Button, ChipGroup, PageHeader, StatusBadge, Tabs, type BadgeTone } from '../components/ui';
 import { Figure, SummaryCard } from '../components/ui/SummaryCard';
 import { SecretInput } from '../components/ui/SecretInput';
@@ -40,6 +43,8 @@ type BotSummary = {
     connection:{channel:string|null;status:string;last_report_at:string|null;
         /** Optional-service install outcome; absent on older Admin builds. */
         install_error?:'disabled'|'failed'|null;install_error_detail?:string|null};
+    /** The optional agent beside the bot; absent on older Admin builds. */
+    agent?:AgentSummary;
     today:{requests:number|null;replies_delivered:number|null};
     /** Replies delivered since midnight UTC (B9); absent on older Admin builds. */
     replies_delivered_today?:number|null;
@@ -197,6 +202,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
         try {
             const {data}=await axios.post('/api/chat/bot/retry',{});
             setInstallResult(data.status === 'disabled' ? 'The optional service is disabled on this installation.' :
+                data.agent?.status === 'installing' ? 'Installation retry started. The assistant upgrade installs in the background; its state shows here.' :
                 'Installation retry completed. Waiting for the bot to report its status.');
             await Promise.allSettled([refresh(),refreshSummary()]);
         } catch {setInstallResult('AVA could not confirm the optional service started. Select Refresh bot status. If it stays offline, ask the host operator to check the ava_bot service before retrying.');}
@@ -211,6 +217,8 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const offline=summary ? summary.connection.status==='offline' : status?.channel_state==='offline';
     const lastReport=summary?.connection.last_report_at || (status?.last_seen_at != null ? new Date(status.last_seen_at*1000).toISOString() : null);
     const lifetimeReplies=summary?.lifetime.replies_delivered ?? status?.exchange_count;
+    // Retry optional installation covers both services: shown when either one is not running.
+    const canRetry=status?.channel_state === 'offline' || (online && agentNeedsRetry(summary?.agent));
     const [setupStep,setSetupStep]=useState<1|2|null>(null);
     // A started flow stays on screen until Done or Close, even after the bot comes online mid-flow.
     const [flowStarted,setFlowStarted]=useState(()=>{try{return sessionStorage.getItem(ONBOARDING_KEY)!==null;}catch{return false;}});
@@ -287,7 +295,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
         <PageHeader title="AVA Bot" readiness={{label:`${channel} · ${connectionState}`, ready:online ? true : offline ? false : undefined,
             facts:[`Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}`, ...(summary?.today.requests != null ? [`${summary.today.requests} requests today (UTC)`] : [])]}} actions={<>
             <Button size="sm" variant="secondary" onClick={()=>void Promise.allSettled([refresh(),refreshSummary()])}>Refresh bot status</Button>
-            {status?.channel_state === 'offline' && <Button size="sm" id="retry-bot-install" disabled={retrying} variant="secondary" onClick={()=>void retryPackage()}>Retry optional installation</Button>}
+            {canRetry && <Button size="sm" id="retry-bot-install" disabled={retrying} variant="secondary" onClick={()=>void retryPackage()}>Retry optional installation</Button>}
         </>}/>
         <Tabs tabs={tabs} value={tab} onChange={next=>void selectTab(next)} label="AVA Bot">
             <div className="space-y-4 pt-4">
@@ -303,7 +311,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                         onFinish={()=>{endSetup();setDismissed(true);void Promise.allSettled([refresh(),refreshSummary()]);}}/> : <>
                     <div aria-label="AVA Bot overview" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
                         <SummaryCard title="Connection" meta={summary ? channelLabel(summary.connection.channel) : 'Telegram'}
-                            footnote={status?.channel_state === 'offline' ? <a className="text-brand-text hover:underline" href="#retry-bot-install">Retry optional installation →</a> : undefined}>
+                            footnote={canRetry ? <a className="text-brand-text hover:underline" href="#retry-bot-install">Retry optional installation →</a> : undefined}>
                             <Figure className="mt-3" value={<span className={offline ? 'text-danger' : online ? 'text-success' : undefined}>{sentence(connectionState)}</span>} caption="Status"/>
                             <div className="mt-3 flex flex-wrap gap-1.5">
                                 {lastReport && <StatusBadge>{`Last report ${formatAgo(lastReport) || human(lastReport)}`}</StatusBadge>}
@@ -318,6 +326,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                             {(summary?.connection.install_error === 'failed' || offline) &&
                                 <HostNetworkCause profile="ava-bot" onFixed={()=>void Promise.allSettled([refresh(),refreshSummary()])}/>}
                             {status?.channel_state === 'version_mismatch' && <p className="mt-2 text-xs">Update Core and the bot to compatible versions.</p>}
+                            <AgentInstallState agent={summary?.agent} onFixed={()=>void refreshSummary()}/>
                         </SummaryCard>
                         <SummaryCard title="Chat today" meta="UTC day" footnote="Each chat service stores the messages you send to it.">
                             {summary ? <div className="mt-3 flex gap-6">
@@ -368,6 +377,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                     {channelPanel(channelChip)}
                 </div>}
                 {tab === 'Tools' && <div className="space-y-4">
+                    {canReadConfig && summary?.agent && summary.agent.status !== 'unavailable' && <AgentSwitch/>}
                     <ChipGroup label="Tools" value={tool} options={toolChips} onChange={next=>void go({tab:'Tools',tool:next,drawer:null})}/>
                     {tool==='Actions' ? <ChatOperations targets={targets} refreshKey={actionsRevision} drawer={drawer}
                         onDrawer={next=>void go({tab:'Tools',tool:'Actions',drawer:next})} guard={leaveOk} onChanged={actionsChanged}/>
