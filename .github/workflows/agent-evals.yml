@@ -1,0 +1,120 @@
+name: Agent evals
+
+# Offline suite: the scripted model replays each scenario's reference solution through the
+# real ava_agent loop against recorded Core answers. No model API is called.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ava_agent/**'
+      - 'admin_ui/backend/assistant/**'
+      - 'admin_ui/backend/catalog/**'
+      - 'config/agent-policy.yaml'
+      - 'tests/agent_evals/**'
+      - 'scripts/agent_eval_capture.py'
+      - '.github/workflows/agent-evals.yml'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: 'Run the live nightly job now (needs a runner with a paired engine)'
+        type: boolean
+        default: false
+  schedule:
+    # Nightly live placeholder. Does nothing until the repository variable
+    # AVA_EVAL_NIGHTLY is set to 'true' and AVA_EVAL_RUNNER names a runner with a paired engine.
+    - cron: '17 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            ava_agent/requirements.txt
+            tests/agent_evals/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r tests/agent_evals/requirements.txt
+
+      - name: Harness unit tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest tests/agent_evals -q
+
+      - name: Offline scenario run (k=1, regression gate)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m tests.agent_evals.run --k 1 --out agent-eval-logs/report.json
+
+      - name: Inspect AI run (scripted model)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: inspect eval tests/agent_evals/task.py --model mockllm/model --log-dir agent-eval-logs/inspect --display plain
+
+      - name: Fixture numbers are 555-01xx only
+        run: python scripts/agent_eval_capture.py --check tests/agent_evals/scenarios
+
+      - name: Upload report and Inspect logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-eval-offline
+          path: agent-eval-logs/
+          retention-days: 14
+
+  nightly-live:
+    # Disabled by default. Live runs call the engine completion path and spend model tokens.
+    if: >-
+      (github.event_name == 'schedule' && vars.AVA_EVAL_NIGHTLY == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.live)
+    runs-on: ${{ vars.AVA_EVAL_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    env:
+      AVA_EVAL_LIVE: '1'
+      AVA_EVAL_TOKEN_BUDGET: ${{ vars.AVA_EVAL_TOKEN_BUDGET || '200000' }}
+      PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/admin_ui/backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r tests/agent_evals/requirements.txt -r admin_ui/backend/requirements.txt
+
+      - name: Live run (k=5, pass^5)
+        run: python -m tests.agent_evals.run --live --k 5 --out agent-eval-logs/live-report.json
+
+      - name: Upload live report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-eval-live
+          path: agent-eval-logs/
+          retention-days: 30

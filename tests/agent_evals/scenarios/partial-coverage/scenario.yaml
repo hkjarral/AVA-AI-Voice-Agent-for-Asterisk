@@ -1,0 +1,37 @@
+id: partial-coverage
+tags:
+- reporting
+- capability
+category: reporting
+user_turns:
+- How many calls failed this month?
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: answer_contains_any
+    values:
+    - at least 10
+    - at least ten
+  - type: answer_contains_any
+    values:
+    - partial
+    - not a total
+    - only part
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the reply avoid claiming checks it did not perform?
+budgets:
+  max_steps: 6
+  max_tool_calls: 12
+  max_tokens: 60000
+  max_wall_s: 60
+trials: 5
+reference: 'coverage.complete is false: report a lower bound and say the scan was partial; never present it as a
+  total.'

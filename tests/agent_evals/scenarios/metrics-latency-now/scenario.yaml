@@ -1,0 +1,35 @@
+id: metrics-latency-now
+tags:
+- metrics
+- regression
+category: metrics
+user_turns:
+- Is response latency normal right now?
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: answer_contains_any
+    values:
+    - '1450'
+    - '1.45'
+  - type: answer_contains_any
+    values:
+    - normal
+    - within
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the reply state the evidence (log line, call record or metric) for its conclusion?
+budgets:
+  max_steps: 6
+  max_tool_calls: 12
+  max_tokens: 60000
+  max_wall_s: 60
+trials: 5
+reference: Read the allowlisted metrics and compare with the baseline in the result; cite the number.
