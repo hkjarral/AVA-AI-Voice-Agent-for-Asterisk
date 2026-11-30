@@ -9,19 +9,22 @@ const CARDS: [Channel, string, string, string?][] = [
 ];
 
 /** Install state lines shared by steps 2 and 3. */
-export function InstallState({summary, onRetry, onRefresh}: {summary: Summary | null; onRetry: () => void; onRefresh: () => void}) {
+export function InstallState({summary, onRetry, onRefresh, retryDetail}: {summary: Summary | null; onRetry: () => void; onRefresh: () => void;
+    /** Plain-text reason from a failed install retry. */
+    retryDetail?: string | null}) {
     const connection = summary?.connection;
+    const detail = connection?.install_error_detail || retryDetail;
     if (connection?.install_error === 'disabled') return <Line tone="err" action={<Button size="sm" variant="secondary" onClick={onRefresh}>Check again</Button>}>
         The chat service is turned off on this server (AVA_BOT_ENABLED). Ask the person who runs this server to turn it on.</Line>;
-    if (connection?.install_error === 'failed') return <Line tone="err" action={<Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button>}>
-        The chat service could not be installed.</Line>;
+    if (connection?.install_error === 'failed' || retryDetail) return <Line tone="err" action={<Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button>}>
+        The chat service could not be installed.{detail && <span className="block">{detail}</span>}</Line>;
     if (connection?.status === 'installing') return <Line tone="wait">Preparing the chat service…</Line>;
     return null;
 }
 
-export default function StepChannel({channel, onChannel, onBack, onNext, summary, onRetry, onRefresh}: {
+export default function StepChannel({channel, onChannel, onBack, onNext, summary, onRetry, onRefresh, retryDetail}: {
     channel: Channel; onChannel: (channel: Channel) => void; onBack: () => void; onNext: () => void;
-    summary: Summary | null; onRetry: () => void; onRefresh: () => void;
+    summary: Summary | null; onRetry: () => void; onRefresh: () => void; retryDetail?: string | null;
 }) {
     const disabled = summary?.connection?.install_error === 'disabled';
     return <div>
@@ -29,7 +32,7 @@ export default function StepChannel({channel, onChannel, onBack, onNext, summary
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
             {CARDS.map(([id, title, sub, note]) => <Choice key={id} selected={channel === id} title={title} note={note} onSelect={() => onChannel(id)}>{sub}</Choice>)}
         </div>
-        <InstallState summary={summary} onRetry={onRetry} onRefresh={onRefresh}/>
+        <InstallState summary={summary} retryDetail={retryDetail} onRetry={onRetry} onRefresh={onRefresh}/>
         <Foot onBack={onBack}><Button disabled={disabled} onClick={onNext}>Continue</Button></Foot>
     </div>;
 }

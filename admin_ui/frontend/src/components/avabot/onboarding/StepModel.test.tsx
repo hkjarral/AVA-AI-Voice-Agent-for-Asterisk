@@ -98,7 +98,7 @@ it('adds a key inline, selects its card and lists its models', async () => {
         restart: {required: true, started: true, waiting_for_calls: 0}}});
     await choose(/\+ Add a key/);
     fireEvent.change(screen.getByLabelText('Vendor'), {target: {value: 'deepseek'}});
-    expect(screen.getByRole('option', {name: 'Gemini (checking soon)'})).toBeDisabled();
+    expect(screen.getByRole('option', {name: 'Gemini'})).toBeEnabled();
     fireEvent.change(screen.getByLabelText('API key'), {target: {value: 'sk-synthetic-test-key'}});
     fireEvent.click(screen.getByRole('button', {name: 'Check key'}));
     expect(await screen.findByRole('button', {name: /Your DeepSeek key/})).toHaveAttribute('aria-pressed', 'true');
@@ -181,4 +181,63 @@ it('lets the operator pick a Groq key without tool calls and says saving turns t
     fireEvent.click(await screen.findByRole('radio', {name: /gpt-6-luna/}));
     fireEvent.click(await screen.findByRole('button', {name: 'Continue'}));
     await waitFor(() => expect(api.sent('PUT', '/api/assistant/selection')).toEqual([{enabled: true, provider: 'groq_llm', model: 'gpt-6-luna'}]));
+});
+
+it('hides retired, dated and non-chat models behind one link and counts only the visible rows', async () => {
+    setup({'GET /api/assistant/models': {provider: 'openai_llm', source: 'vendor', error: null, hidden_count: 4, models: [
+        {id: 'gpt-4.1', note: 'Reliable with tools.', tools: true},
+        {id: 'gpt-4.1-2025-04-14', note: 'Dated version of gpt-4.1', tools: true, snapshot: true},
+        {id: 'gpt-3.5-turbo', tools: true, retired: true},
+        {id: 'gpt-4o-transcribe', tools: null},
+        {id: 'text-embedding-3-small', tools: null},
+    ]}});
+    await choose();
+    expect(await screen.findByText(/Your OpenAI key: 1 model\b/)).toBeVisible();
+    expect(screen.getAllByRole('radio').map(row => row.textContent)).toEqual([expect.stringContaining('gpt-4.1'), expect.stringContaining('Another model')]);
+    fireEvent.click(screen.getByRole('button', {name: 'Show 4 more (older and dated versions)'}));
+    expect(screen.getByRole('radio', {name: /gpt-4.1-2025-04-14.*Dated version of gpt-4.1/})).toBeEnabled();
+    expect(screen.getByRole('radio', {name: /gpt-3.5-turbo.*Retired by the vendor/})).toBeDisabled();
+    expect(screen.getByRole('radio', {name: /gpt-4o-transcribe.*Not a chat model/})).toBeDisabled();
+    expect(screen.getByRole('radio', {name: /text-embedding-3-small.*Not a chat model/})).toBeDisabled();
+    expect(screen.queryByRole('button', {name: /Show .* more/})).toBeNull();
+    expect(screen.getByText(/Your OpenAI key: 1 model\b/)).toBeVisible();
+});
+
+it('offers Gemini when adding a key', async () => {
+    const {api} = setup({'POST /api/assistant/keys': {provider: 'gemini_llm', restart: {required: false}}});
+    expect(await screen.findByRole('button', {name: /\+ Add a key.*Gemini/})).toBeVisible();
+    await choose(/\+ Add a key/);
+    fireEvent.change(screen.getByLabelText('Vendor'), {target: {value: 'gemini'}});
+    fireEvent.change(screen.getByLabelText('API key'), {target: {value: 'synthetic-gemini-key'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Check key'}));
+    expect(await screen.findByRole('button', {name: /Your Gemini key/})).toHaveAttribute('aria-pressed', 'true');
+    expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'gemini', api_key: 'synthetic-gemini-key', base_url: null, label: null}]);
+});
+
+it('reuses a saved Google key for the assistant without the key passing through the browser', async () => {
+    const {api} = setup({
+        'GET /api/assistant/status': {enabled: false, provider: null, providers: ['openai_llm'],
+            ineligible: [{provider: 'google_llm', reason: 'google', reuse_as: 'gemini', reuse_from: 'google_llm'}, {provider: 'openai_realtime', reason: 'realtime'}]},
+        'POST /api/assistant/keys': {provider: 'gemini_llm', chat_model: 'gemini-flash', restart: {required: true, started: true, waiting_for_calls: 0}},
+    });
+    expect(await screen.findByRole('button', {name: /Your Google key.*Not available for the assistant yet/})).toBeDisabled();
+    expect(screen.getAllByRole('button', {name: /for the assistant$/})).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', {name: 'Use google_llm for the assistant'}));
+    expect(await screen.findByRole('button', {name: /Your Gemini key.*gemini_llm/})).toHaveAttribute('aria-pressed', 'true');
+    expect(api.sent('POST', '/api/assistant/keys')).toEqual([{vendor: 'gemini', reuse_from: 'google_llm'}]);
+    await waitFor(() => expect(api.calls.some(call => call.url === '/api/assistant/models')).toBe(true));
+    expect(screen.getByText('AVA is restarting its engine · no calls in progress.')).toBeVisible();
+});
+
+it('offers another try when the saved Google key cannot be reused', async () => {
+    let attempts = 0;
+    const {api} = setup({
+        'GET /api/assistant/status': {enabled: false, provider: null, providers: [], ineligible: [{provider: 'google_llm', reason: 'google', reuse_as: 'gemini', reuse_from: 'google_llm'}]},
+        'POST /api/assistant/keys': () => (++attempts === 1 ? fail(409, 'key_rejected') : {provider: 'gemini_llm'}),
+    });
+    fireEvent.click(await screen.findByRole('button', {name: 'Use google_llm for the assistant'}));
+    expect(await screen.findByText('Key rejected by Gemini.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+    expect(await screen.findByRole('button', {name: /Your Gemini key.*gemini_llm/})).toHaveAttribute('aria-pressed', 'true');
+    expect(api.sent('POST', '/api/assistant/keys')).toHaveLength(2);
 });

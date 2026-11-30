@@ -62,7 +62,10 @@ it('walks the Telegram flow from model to Done and never stores the token', asyn
     page({onFinish});
     expect(await screen.findByRole('button', {name: /Your OpenAI key/})).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText(/Recommended/)).toBeNull();
-    expect(await screen.findByRole('radio', {name: /old-model.*Retired/})).toBeDisabled();
+    expect(await screen.findByText(/Your OpenAI key: 1 model\b/)).toBeVisible();
+    expect(screen.queryByRole('radio', {name: /old-model/})).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'Show 1 more (older and dated versions)'}));
+    expect(screen.getByRole('radio', {name: /old-model.*Retired/})).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', {name: /gpt-6-luna/}));
     expect(await screen.findByText(/gpt-6-luna is ready · answered in 0.8 s/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', {name: 'Continue'}));
@@ -334,4 +337,24 @@ it('points to the Channels form when this server has no guided WhatsApp service 
     expect(api.sent('POST', '/api/chat/bot/channels/whatsapp/service')).toHaveLength(0);
     expect(api.calls.some(call => call.url === '/api/chat/bot/channels/whatsapp/groups')).toBe(false);
     expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+});
+
+it('adds the install failure detail under the one-line message on step 3 and keeps Try again', async () => {
+    const api = base({'GET /api/ava-bot/summary': {...summary('not_installed', 'failed'),
+        connection: {channel: null, status: 'not_installed', install_error: 'failed', install_error_detail: 'Image download failed: network unreachable'}}});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 3, channel: 'telegram'}));
+    page();
+    const alert = (await screen.findByText('Image download failed: network unreachable')).closest('[role="alert"]')!;
+    expect(alert).toHaveTextContent('The chat service could not be installed.');
+    fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+    await waitFor(() => expect(api.sent('POST', '/api/chat/bot/retry')).toHaveLength(1));
+});
+
+it('shows the detail from a failed install request', async () => {
+    base({'POST /api/chat/bot/retry': fail(503, 'Docker is not running on this server.')});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 2}));
+    page();
+    const alert = (await screen.findByText('Docker is not running on this server.')).closest('[role="alert"]')!;
+    expect(alert).toHaveTextContent('The chat service could not be installed.');
+    expect(screen.getByRole('button', {name: 'Try again'})).toBeVisible();
 });

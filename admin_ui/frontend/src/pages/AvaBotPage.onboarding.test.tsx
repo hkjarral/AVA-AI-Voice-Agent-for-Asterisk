@@ -64,3 +64,14 @@ it('opens the Channels tab from a #channels link', async () => {
     expect(screen.getByRole('tab', {name: 'Channels'})).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByRole('group', {name: 'WhatsApp service'})).toBeVisible();
 });
+
+it('shows the install failure and its detail on the Connection card', async () => {
+    routes({'GET /api/chat/bot': freshStatus({installation_epoch: 1, enabled: true, channel_state: 'offline'}),
+        'GET /api/ava-bot/summary': {...summary('offline'), connection: {channel: 'telegram', status: 'offline', last_report_at: null,
+            install_error: 'failed', install_error_detail: 'Image download failed: network unreachable'}},
+        'GET /api/chat/approval-settings': {enabled: false, version: 1}});
+    render(<MemoryRouter initialEntries={['/ava-bot']}><AvaBotPage named/></MemoryRouter>);
+    const card = (await screen.findByText('Image download failed: network unreachable')).closest('[role="alert"]')!;
+    expect(card).toHaveTextContent('The chat service could not be installed.');
+    expect(screen.getByLabelText('AVA Bot overview')).toContainElement(card as HTMLElement);
+});

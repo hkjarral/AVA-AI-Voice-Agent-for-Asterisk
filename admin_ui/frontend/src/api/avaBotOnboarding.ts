@@ -5,7 +5,7 @@ import { loadConfigYaml } from '../utils/configCache';
 
 export type Channel = 'telegram' | 'slack' | 'whatsapp';
 
-export type ModelRow = { id: string; note?: string | null; tools?: boolean | null; deprecated?: boolean };
+export type ModelRow = { id: string; note?: string | null; tools?: boolean | null; deprecated?: boolean; snapshot?: boolean; retired?: boolean };
 export type ModelList = {
     provider: string; source: 'vendor' | 'local' | 'static'; models: ModelRow[];
     error: { code: string; message: string } | null;
@@ -20,7 +20,9 @@ export type SelectionResult = {
     apply?: { hot_reload?: boolean; restart_required?: boolean }; restart?: Restart;
 };
 export type AddedKey = { provider: string; chat_base_url?: string; chat_model?: string; restart?: Restart };
-export type Ineligible = { provider: string; reason: 'no_tools' | 'realtime' | 'unsupported_type' | 'no_model' | 'google' | string };
+export type Ineligible = { provider: string; reason: 'no_tools' | 'realtime' | 'unsupported_type' | 'no_model' | 'google' | string;
+    /** A saved key that can be copied into an assistant entry for this vendor. */
+    reuse_as?: string; reuse_from?: string };
 export type AssistantStatus = {
     enabled: boolean; provider: string | null; providers: string[];
     model?: string | null; model_override?: boolean; ineligible?: Ineligible[];
@@ -36,7 +38,7 @@ export type LinkCode = { code: string; expires_at: number; expected_link_id?: st
 export type ChatLink = { id: string; channel: Channel; account_id?: string; external_id?: string };
 export type FeedLevel = 'every_call' | 'missed_failed' | 'digest_only';
 export type Summary = {
-    connection?: { channel: string | null; status: string; install_error?: 'disabled' | 'failed' | null; last_report_at?: string | null };
+    connection?: { channel: string | null; status: string; install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null };
     license?: { state: string | null; expires_at: string | null };
     onboarding?: { last_step: number | null; completed_at: string | null };
 };
@@ -87,6 +89,9 @@ export const saveSelection = async (enabled: boolean, provider: string | null, m
     (await axios.put<SelectionResult>('/api/assistant/selection', {enabled, provider, model})).data;
 export const addKey = async (vendor: string, api_key: string, base_url: string | null) =>
     (await axios.post<AddedKey>('/api/assistant/keys', {vendor, api_key, base_url, label: null})).data;
+/** Create an assistant entry from a key already saved under another provider; the key never reaches the browser. */
+export const reuseKey = async (vendor: string, reuse_from: string) =>
+    (await axios.post<AddedKey>('/api/assistant/keys', {vendor, reuse_from})).data;
 
 export const getSummary = async () => (await axios.get<Summary>('/api/ava-bot/summary')).data;
 export const retryInstall = async () => (await axios.post<{status?: string}>('/api/chat/bot/retry', {})).data;

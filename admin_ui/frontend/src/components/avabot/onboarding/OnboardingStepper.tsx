@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../../auth/AuthContext';
 import { useBotStatus } from '../BotSetup';
-import { getSummary, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
+import { detail, getSummary, reportStep, retryInstall, type Summary } from '../../../api/avaBotOnboarding';
 import { useOnboardingState, type OnboardingState } from './useOnboardingState';
 import StepModel from './StepModel';
 import StepChannel, { InstallState } from './StepChannel';
@@ -36,6 +36,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels}: Props & {named:
     const {status, error, saved, refresh} = useBotStatus(3000);
     const [summary, setSummary] = useState<Summary | null>(null);
     const installAsked = useRef(false);
+    const [retryDetail, setRetryDetail] = useState<string | null>(null);
     const top = useRef<HTMLElement>(null);
     const {step, channel} = state;
 
@@ -51,7 +52,8 @@ function Stepper({named, initialStep, onFinish, onOpenChannels}: Props & {named:
 
     useEffect(() => { reportStep(step, 'entered', step >= 3 ? channel : null); }, [step, channel]);
     const install = useCallback(async () => {
-        try { await retryInstall(); } catch { /* the summary reports the outcome */ }
+        try { await retryInstall(); setRetryDetail(null); }
+        catch (error) { setRetryDetail(detail(error) ?? null); }
         await Promise.allSettled([readSummary(), refresh()]);
     }, [readSummary, refresh]);
     useEffect(() => {
@@ -71,7 +73,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels}: Props & {named:
         if (onFinish) onFinish(); else navigate('/ava-bot');
     };
     const openChannels = onOpenChannels ?? (() => navigate('/ava-bot#channels'));
-    const preparing = <InstallState summary={summary} onRetry={() => void install()} onRefresh={() => void readSummary()}/>;
+    const preparing = <InstallState summary={summary} retryDetail={retryDetail} onRetry={() => void install()} onRefresh={() => void readSummary()}/>;
     const back = () => go((step - 1) as OnboardingState['step']);
     const next = () => go((step + 1) as OnboardingState['step']);
 
@@ -88,7 +90,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels}: Props & {named:
         {error && step >= 3 && <p role="alert" className="mb-3 text-sm text-danger">{error}</p>}
         {step === 1 && <StepModel onDone={() => go(2)}/>}
         {step === 2 && <StepChannel channel={channel} onChannel={value => update({channel: value})} onBack={back} onNext={next}
-            summary={summary} onRetry={() => void install()} onRefresh={() => void readSummary()}/>}
+            summary={summary} retryDetail={retryDetail} onRetry={() => void install()} onRefresh={() => void readSummary()}/>}
         {step === 3 && channel === 'telegram' && <StepCreateTelegram status={status} saved={saved} onBack={back} onNext={next} onRetryInstall={() => void install()}>{preparing}</StepCreateTelegram>}
         {step === 3 && channel === 'slack' && <StepCreateSlack status={status} refresh={refresh} onBack={back} onNext={next} onRetryInstall={() => void install()}>{preparing}</StepCreateSlack>}
         {step === 3 && channel === 'whatsapp' && <StepCreateWhatsApp status={status} refresh={refresh} wamode={state.wamode} onMode={wamode => update({wamode})}
