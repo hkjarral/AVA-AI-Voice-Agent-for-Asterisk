@@ -189,9 +189,30 @@ Each operator uses their own named AVA sign-in. Only a verified channel installa
 2. Choose the service you use under **Chat app**.
 3. Wait for **Create linking code** to become available, then select it. My Chat checks the selected connection again automatically. Use **Check again** to refresh immediately. The displayed code is private, works once and expires in ten minutes.
 4. For Telegram, select **Link in Telegram** and press **Start** in the bot's direct conversation. You can also select **Copy code** and paste it into that chat. For Slack, open the installed app's **Messages** tab. For WhatsApp with a dedicated number, open its direct chat; with your existing number, open your chat with yourself. Use **Copy code** and send the code in that conversation before the displayed expiry time.
-5. Look for **Your AVA account is linked.**
+5. Look for AVA’s first message. It starts with “Hi” and your first name, then says who it looks after the phones for.
 6. Return to **My Chat**. When your new chat account appears in the list, its code box closes automatically. You can also select **Done** below the code to close it and refresh the list.
 7. Ask **How many calls today?** in the same direct conversation. AVA replies with the count if your account can read call history.
+
+### What the first message says
+
+The first message is a short plain-text note with no buttons:
+
+1. A greeting with your first name, the assistant’s name and your business name from the profile.
+2. Today’s calls so far, with how many were answered, missed and failed. This line appears only if your account can read call history. On a quiet day it says no calls have arrived yet.
+3. What AVA will send you: a note when each call ends, notes about missed and failed calls, or a daily digest, depending on your feed level.
+4. An invitation to ask about calls, trunks, settings or anything else in your own words.
+
+The last step of the guided setup shows the same message.
+
+### Chat commands
+
+Send these in your linked direct chat:
+
+- `hello` (or `hi`, `hey`) repeats the first message.
+- `privacy` shows what AVA keeps from your conversation and how to delete it. Telegram and WhatsApp also accept `/privacy`.
+- `feed` (`/feed` on Telegram and WhatsApp) changes what AVA sends you about calls.
+- `/help` lists what AVA can do with your access.
+- `list notes`, `forget note 3` and `forget this conversation` manage your notes and recent messages.
 
 **If it doesn't work**
 
