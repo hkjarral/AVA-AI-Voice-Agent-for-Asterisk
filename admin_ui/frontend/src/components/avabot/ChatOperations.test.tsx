@@ -23,7 +23,7 @@ const backups = {default:null,overrides:{},version:1,engines:['backup'],agents:[
 const calling = {settings:{id:1,timezone:'UTC',window_start:'09:00',window_end:'17:00',daily_cap:5,ring_timeout_seconds:25,connected_cap_seconds:180,version:1,outbound_agent_slug:null},
     suppressed:[],accounts:[{id:'one',name:'Operator',daily_cap:3}]};
 /** Every chat action the current Admin build registers, in API order, with the `family` field the newer build adds. */
-const action = (name:string,title:string,family:string|null,extra={}) => ({name,title,family,risk:'Risk of '+title+'.',approve_capability:'config.approve',
+const action = (name:string,title:string,family:string|null,extra={}) => ({name,title,family,risk:'Risk of '+title+'. Second sentence stays in the tooltip.',approve_capability:'config.approve',
     enabled:false,version:1,editable:true,used_today:0,daily_ceiling:5,...extra});
 const full = {master:{enabled:true,version:1},actions:[
     action('service.restart','Restart an AVA service','service'),
@@ -93,9 +93,11 @@ it('renders every API action as a row, grouped by family, with settings on the r
     window.history.replaceState(null, '', '/ava-bot#operations');
     setup(full, ['config.read']);
     await screen.findByRole('switch', {name: 'Restart an AVA service'});
-    expect(rows()).toEqual(['All chat actions', 'Restart an AVA service', 'Reload the dialplan', 'Reload SIP phone connections', 'Ask one phone or device to respond',
-        'Hang up one named PBX channel', 'Place an outbound call', 'Switch to configured backup engine', 'Switch back an engine change', 'Enable or disable an agent',
-        'Apply a proposed change', 'Undo your own applied change', 'Check trunks and the PBX', 'Full FreePBX control']);
+    // Fixed family order (proposal, service, engine, agent, call, pbx, pbx_member), API order within a family.
+    expect(rows()).toEqual(['All chat actions', 'Apply a proposed change', 'Undo your own applied change', 'Restart an AVA service',
+        'Switch to configured backup engine', 'Switch back an engine change', 'Enable or disable an agent', 'Place an outbound call',
+        'Reload the dialplan', 'Reload SIP phone connections', 'Ask one phone or device to respond', 'Hang up one named PBX channel',
+        'Check trunks and the PBX', 'Full FreePBX control']);
     for (const title of ['Apply proposed changes', 'Switch engines', 'Check trunks and the PBX']) expect(screen.getByRole('button', {name: 'Configure ' + title})).toHaveAttribute('aria-expanded', 'false');
     for (const title of ['Make calls', 'Full FreePBX control']) expect(screen.getByRole('button', {name: 'Configure ' + title})).toHaveAttribute('aria-haspopup', 'dialog');
     expect(await tip('About Place an outbound call')).toMatch(/Risk of Place an outbound call\..*Needs: outbound call/);
@@ -106,11 +108,13 @@ it('falls back to name prefixes when the API sends no family and stays usable wi
     window.history.replaceState(null, '', '/ava-bot#operations');
     setup({...full, actions: full.actions.map(({family: _family, ...row}) => row)});
     await screen.findByRole('switch', {name: 'Restart an AVA service'});
-    // Without `family`, the pbx and pbx_member rows share the "pbx" prefix.
-    expect(rows().slice(1, 7)).toEqual(['Restart an AVA service', 'Reload the dialplan', 'Reload SIP phone connections', 'Hang up one named PBX channel',
-        'Ask one phone or device to respond', 'Place an outbound call']);
+    // Without `family`, rows group by name prefix, so the pbx and pbx_member rows share "pbx" (API order within it).
+    expect(rows()).toEqual(['All chat actions', 'Apply a proposed change', 'Undo your own applied change', 'Restart an AVA service',
+        'Switch to configured backup engine', 'Switch back an engine change', 'Enable or disable an agent', 'Place an outbound call',
+        'Reload the dialplan', 'Reload SIP phone connections', 'Hang up one named PBX channel', 'Ask one phone or device to respond',
+        'Check trunks and the PBX']);
     expect(screen.getByRole('button', {name: 'Configure Switch engines'})).toBeVisible();
-    expect(document.querySelector('[data-tool-row="Restart an AVA service"]')).not.toHaveTextContent('Risk of');
+    expect(document.querySelector('[data-tool-row="Restart an AVA service"]')).toHaveTextContent('Risk of Restart an AVA service.');
 });
 
 it('opens one inline section at a time, collapsed on every visit', async () => {
@@ -150,4 +154,14 @@ it('opens Make calls in a drawer that repeats the switch, closes on Escape and r
     fireEvent.keyDown(document, {key: 'Escape'});
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(configure).toHaveFocus();
+});
+
+it('shows the first sentence of the risk as the row line and keeps the full risk and capability in the tooltip', async () => {
+    window.history.replaceState(null, '', '/ava-bot#operations');
+    setup(full);
+    await screen.findByRole('switch', {name: 'Restart an AVA service'});
+    const row = document.querySelector('[data-tool-row="Restart an AVA service"]') as HTMLElement;
+    expect(within(row).getByText('Risk of Restart an AVA service.')).toBeVisible();
+    expect(row).not.toHaveTextContent('Second sentence');
+    expect(await tip('About Restart an AVA service')).toMatch(/Risk of Restart an AVA service\. Second sentence stays in the tooltip\..*Needs: config approve/);
 });

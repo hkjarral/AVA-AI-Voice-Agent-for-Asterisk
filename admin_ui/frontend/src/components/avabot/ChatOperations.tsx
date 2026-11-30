@@ -9,7 +9,7 @@ type Switch = {enabled: boolean; version: number};
 export type ChatAction = Switch & {
     name: string; title: string; risk: string; approve_capability: string;
     daily_ceiling: number | null; used_today: number; editable: boolean;
-    /** Optional one-line description; the current API sends none, so rows fall back to the tooltip. */
+    /** Optional one-line description; the current API sends none, so rows show the first sentence of `risk`. */
     description?: string | null;
     /** proposal | service | engine | agent | call | pbx | pbx_member; absent on older Admin builds (name prefix is used). */
     family?: string | null;
@@ -31,6 +31,8 @@ export type ActionTarget = {
 
 /** "config.approve" → "Needs: config approve". */
 const needs = (capability: string) => 'Needs: ' + capability.replace(/[._]/g, ' ');
+/** The visible one-liner when the API sends no description: the first sentence of the operator-facing risk. */
+const firstSentence = (text: string) => text.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? text;
 const familyOf = (action: ChatAction) => action.family || action.name.split('.')[0];
 const notes: Record<string, string> = {
     'proposal.apply': 'Turning this off or reaching the daily limit leaves an issued Undo available while All chat actions is on.',
@@ -39,9 +41,10 @@ const notes: Record<string, string> = {
 function usage(action: ChatAction) {
     return action.daily_ceiling === null ? action.used_today + ' used today (UTC)' : action.used_today + ' of ' + action.daily_ceiling + ' used today (UTC)';
 }
-/** Keep API order, but pull each family's later rows up beside its first row. */
+/** Families in a fixed order (unknown ones after, in API order); API order within a family. */
+const FAMILIES = ['proposal', 'service', 'engine', 'agent', 'call', 'pbx', 'pbx_member'];
 function grouped(actions: ChatAction[]) {
-    const order: string[] = [];
+    const order = [...FAMILIES];
     for (const action of actions) if (!order.includes(familyOf(action))) order.push(familyOf(action));
     return order.flatMap(family => actions.filter(action => familyOf(action) === family));
 }
@@ -153,7 +156,7 @@ export default function ChatOperations({targets = [], refreshKey = 0, drawer = n
                     const target = hosts.get(action.name);
                     const tip = <><span className="block">{[action.risk, notes[action.name]].filter(Boolean).join(' ')}</span>
                         <span className="mt-1 block text-muted-foreground">{needs(action.approve_capability)}</span></>;
-                    return <Row key={action.name} title={action.title} tip={tip} line={action.description || undefined}
+                    return <Row key={action.name} title={action.title} tip={tip} line={action.description || firstSentence(action.risk)}
                         status={<>{statusFor(action, target?.status)}{target?.badge && <span className="ml-2 inline-flex align-middle">{target.badge}</span>}</>}
                         control={switchFor(action)} configure={target && configureButton(target)}>{inline(target)}</Row>;
                 })}
