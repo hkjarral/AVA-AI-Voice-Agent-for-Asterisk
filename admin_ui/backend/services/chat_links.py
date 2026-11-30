@@ -204,7 +204,15 @@ def _link_readiness(db, owner):
     return states
 
 
-_FEED = ("level", "quiet_start", "quiet_end", "digest_at")
+_FEED = ("level", "quiet_start", "quiet_end", "digest_at", "announce_answered", "card_fields", "separate_live_messages")
+
+
+def _feed(row):
+    from services.chat_call_feed import card_fields
+
+    return {**{k: row[k] for k in _FEED}, "announce_answered": bool(row["announce_answered"]),
+            "card_fields": list(card_fields(row["card_fields"])),
+            "separate_live_messages": bool(row["separate_live_messages"])}
 
 
 def list_links(owner=None, *, include_readiness=False):
@@ -212,7 +220,8 @@ def list_links(owner=None, *, include_readiness=False):
     with closing(_store()._connect()) as db:
         db.execute("BEGIN")
         sql = """SELECT l.id,l.account_id,l.channel,l.external_id,l.linked_at,l.last_used_at,l.detected_language,
-            l.language_override,f.level,f.quiet_start,f.quiet_end,f.digest_at
+            l.language_override,f.level,f.quiet_start,f.quiet_end,f.digest_at,
+            f.announce_answered,f.card_fields,f.separate_live_messages
             FROM chat_links l LEFT JOIN chat_call_feed f ON f.link_id=l.id """
         sql += "WHERE l.installation_binding IN (SELECT binding FROM active_chat_installations)"
         params = ()
@@ -223,7 +232,7 @@ def list_links(owner=None, *, include_readiness=False):
         capabilities = report_capabilities(db)
         links = [{**{k: row[k] for k in row.keys() if k not in _FEED}, "report":capabilities[row["channel"]],
                   "effective_language": _effective(profile, row),
-                  "feed": {k: row[k] for k in _FEED} if row["level"] is not None else None}
+                  "feed": _feed(row) if row["level"] is not None else None}
                  for row in db.execute(sql + " ORDER BY l.channel,l.linked_at,l.id", params)]
         if include_readiness:
             return {"links": links, "readiness": _link_readiness(db, owner)}

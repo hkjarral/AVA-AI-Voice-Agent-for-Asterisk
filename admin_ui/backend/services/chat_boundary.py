@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 from services.signed_input import Input, json_object
 from src.core.admin_request_auth import AdminRequestVerifier, CHAT_PUBLIC_KEY, Refused
 
-PATHS = frozenset({"/internal/chat/redeem", "/internal/chat/message", "/internal/chat/control", "/internal/chat/deliveries", "/internal/chat/proposal-decision"})
+PATHS = frozenset({"/internal/chat/redeem", "/internal/chat/message", "/internal/chat/control", "/internal/chat/deliveries", "/internal/chat/proposal-decision", "/internal/chat/live-calls"})
 _SIGNED_HEADERS = ("x-ava-nonce", "x-ava-timestamp", "x-ava-content-sha256", "x-ava-signature", "content-type")
 _CLAIM = object()
 

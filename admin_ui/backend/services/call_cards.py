@@ -204,15 +204,22 @@ def _tool_warning(record, viewer):
     return f"{label}{detail}. Open Call History for details."
 
 
-def caller_label(record, viewer):
+NAME_PATTERN = r"[^\W\d_](?:[^\W\d_]|[ .’'-]){0,63}"
+NUMBER_PATTERN = r"\+?[0-9][0-9 ()-]{0,30}"
+
+
+def caller_parts(record, viewer):
+    """The caller's checked name and number, each None when absent or not permitted."""
     if not _has_content(viewer):
-        return ""
+        return None, None
     source = {k: v for k, v in record.items() if k in _PRIVATE and k != "caller_name"}
-    name = _safe_field(
-        viewer, record.get("caller_name"), source, r"[^\W\d_](?:[^\W\d_]|[ .’'-]){0,63}"
-    )
-    number = _safe_field(viewer, record.get("caller_number"), source, r"\+?[0-9][0-9 ()-]{0,30}")
-    return " · ".join(v for v in (name, number) if v)
+    name = _safe_field(viewer, record.get("caller_name"), source, NAME_PATTERN)
+    number = _safe_field(viewer, record.get("caller_number"), source, NUMBER_PATTERN)
+    return name, number
+
+
+def caller_label(record, viewer):
+    return " · ".join(v for v in caller_parts(record, viewer) if v)
 
 
 def _private_projection(record, viewer):
@@ -230,8 +237,12 @@ def _private_projection(record, viewer):
     safe = redact_for(model_view, [turn["content"] for turn in turns], source=record)
     lines = [f"{turn['role']}: {text}" for turn, text in zip(turns, safe)]
     transcript = "\n".join(lines)
+    name, number = caller_parts(record, viewer)
     return {
-        "caller": caller_label(record, viewer),
+        "caller": " · ".join(v for v in (name, number) if v),
+        "caller_name": name,
+        "caller_number": number,
+        "called_number": _safe_field(viewer, record.get("called_number"), source, NUMBER_PATTERN),
         "destination": destination,
         "transcript": transcript,
         "empty_summary": _empty_summary(record),
@@ -357,16 +368,25 @@ def _duration(value):
     return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
 
 
-def build_card(call, viewer, *, zone=None, summary=None):
-    """Create the existing native Card wire format. Callers supply a fresh chat principal."""
+def build_card(call, viewer, *, zone=None, summary=None, fields=None):
+    """Create the existing native Card wire format. Callers supply a fresh chat principal.
+
+    ``fields`` is the person's chosen card fields (None: today's defaults). The audience
+    ceiling applies first: a counts audience gets totals and private fields need content access.
+    """
+    from services.chat_call_feed import DEFAULT_CARD_FIELDS
+
     if not call or not _can_read(viewer):
         return None
     if viewer.audience == "counts":
         return {"kind": "call_feed", "fields": [["Calls", "1 call"]], "buttons": []}
+    chosen = set(DEFAULT_CARD_FIELDS if fields is None else fields)
+    content = _has_content(viewer)
     item = call if "_classification" in call else _project(call, viewer)
     outcome = item["wording"]
-    if outcome in ("transfer_answered", "transfer_unconfirmed"):
-        target = item.get("destination") if _has_content(viewer) else None
+    target = item.get("destination") if content and "transfer_destination" in chosen else None
+    transferred = outcome in ("transfer_answered", "transfer_unconfirmed")
+    if transferred:
         handoff = "Transferred" + (f" to {target}" if target else "")
         outcome = handoff + (
             " and answered"
@@ -376,21 +396,31 @@ def build_card(call, viewer, *, zone=None, summary=None):
     heading = {"missed": "◌ Missed call", "failed": "⚠ Failed call"}.get(
         item["_classification"], "Call finished"
     )
-    fields = [["Call", heading], ["Time", _time(item["start_time"], zone)]]
-    if _has_content(viewer) and item.get("caller"):
-        fields.append(["Caller", item["caller"]])
-    fields.extend(
-        [
-            ["Agent", item["agent"]],
-            ["Duration", _duration(item["duration_seconds"])],
-            [OUTCOME_LABEL, outcome],
-        ]
-    )
-    if _has_content(viewer):
-        if item.get("tool_warning"):
+    fields = [["Call", heading]]
+    if "time" in chosen:
+        fields.append(["Time", _time(item["start_time"], zone)])
+    if content:
+        caller = " · ".join(
+            item[key] for key in ("caller_name", "caller_number") if key in chosen and item.get(key)
+        )
+        if caller:
+            fields.append(["Caller", caller])
+        if "called_number" in chosen and item.get("called_number"):
+            fields.append(["Called number", item["called_number"]])
+    if "agent" in chosen:
+        fields.append(["Agent", item["agent"]])
+    if "duration" in chosen:
+        fields.append(["Duration", _duration(item["duration_seconds"])])
+    if "outcome" in chosen:
+        fields.append([OUTCOME_LABEL, outcome])
+    elif transferred and target:
+        fields.append(["Transferred to", target])
+    if content:
+        if "tool_warning" in chosen and item.get("tool_warning"):
             fields.append(["Tool", item["tool_warning"]])
-        fallback = item.get("empty_summary", Guidance.CONTENT_LIMIT)
-        fields.append([SUMMARY_LABEL, summary or (Guidance.NO_MODEL if item.get("transcript") else fallback)])
+        if "summary" in chosen:
+            fallback = item.get("empty_summary", Guidance.CONTENT_LIMIT)
+            fields.append([SUMMARY_LABEL, summary or (Guidance.NO_MODEL if item.get("transcript") else fallback)])
     return {"kind": "call_feed", "fields": fields, "buttons": []}
 
 

@@ -32,6 +32,7 @@ NON_READ_CAPABILITIES = {
     ("POST", "/api/chat/me/reports/{handle}/send"): "Request a fresh delivery under current grants.",
     ("POST", "/internal/chat/proposal-decision"): "A current linked administrator decides one exact delivered card in a direct conversation.",
     ("POST", "/internal/chat/deliveries"): "Service a stored subscription for the verified chat installation.",
+    ("POST", "/internal/chat/live-calls"): "List and confirm live call one-liners for the verified chat installation's every-call recipients.",
     ("PUT", "/api/chat/activity/settings"): "Administrator changes opt-in retention of linked chat troubleshooting text.",
     ("DELETE", "/api/chat/links/{link_id}"): "Administrator removes one external chat association.",
     ("DELETE", "/api/chat/groups/{channel}/{group_id}"): "Administrator removes a chat group audience.",

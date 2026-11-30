@@ -497,6 +497,16 @@ async def publish_live_status(payload: Dict[str, Any], authorization: str | None
     return {"ok": True, "event_id": snapshot["event_id"], "summary": snapshot["summary"]}
 
 
+@publish_router.post("/live-status/call-moments")
+@policy(credential("engine_push"))
+async def publish_call_moments(payload: Dict[str, Any], authorization: str | None = Header(default=None)):
+    """Ringing, answered and ended moments for live call cards; kept in memory only."""
+    _require_push_auth(authorization)
+    from services import chat_live_calls
+
+    return {"ok": True, "accepted": chat_live_calls.record(payload.get("moments"))}
+
+
 @router.get("/live-status/stream")
 @policy(AUTHENTICATED)
 async def stream_live_status(request: Request, principal: Principal = Depends(get_principal)):
