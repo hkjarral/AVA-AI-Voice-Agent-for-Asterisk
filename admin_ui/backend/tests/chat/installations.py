@@ -21,3 +21,11 @@ def source(channel="telegram"):
     with closing(chat_links._store()._connect()) as db:
         row = chat_links.active(db, channel)
         return {"generation":row["generation"], "installation_binding":row["binding"]}
+
+
+def counted(n):
+    """Ask AVA's answer to a count question, now that no phrase is matched by the gateway."""
+    from unittest.mock import AsyncMock
+    from assistant.runtime import Answer, ModelInfo
+    return AsyncMock(return_value=Answer(text=f"{n} call{'' if n == 1 else 's'} today.",
+                                         model=ModelInfo(provider="fixture", model="local")))

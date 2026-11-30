@@ -12,6 +12,40 @@ from services.accounts import AccountStore
 from services.principal import Principal
 
 
+def _fixture_settings(**_):
+    return {"enabled": True, "provider": "fixture"}
+
+
+async def _fixture_complete(body):
+    """A fixture model that asks for the named proposal's card in the operator's own words."""
+    import re
+    from admin_ui.backend.tests.assistant.draft_quote_fixtures import quotations
+    asked = next((m["content"] for m in reversed(body["messages"]) if m["role"] == "user"), "")
+    found = re.search(r"show proposal ([0-9a-f]{32})", asked)
+    tools = {t["function"]["name"] for t in body.get("tools", [])}
+    message = {"role": "assistant", "content": "I can help with that."}
+    if found and "request_action" in tools:
+        words = "show proposal " + found.group(1)
+        args = {"name": "proposal.apply", "inputs": {"id": found.group(1)}}
+        args["operator_quotes"] = quotations("request_action", args, (words,), [])
+        message = {"role": "assistant", "content": None,
+                   "tool_calls": [{"id": "c1", "name": "request_action", "arguments": args}]}
+    return {"provider": "fixture", "model": "local", "model_binding": "f" * 64, "message": message}
+
+
+def _proposal_model():
+    # Phrase commands are gone: the card for a named proposal comes through Ask AVA.
+    from assistant import runtime
+    runtime.settings, runtime._complete = _fixture_settings, _fixture_complete
+
+
+@pytest.fixture(autouse=True)
+def proposal_model(monkeypatch):
+    from assistant import runtime
+    monkeypatch.setattr(runtime, "settings", _fixture_settings)
+    monkeypatch.setattr(runtime, "_complete", _fixture_complete)
+
+
 @pytest.fixture
 def people(tmp_path, monkeypatch):
     import auth
@@ -170,7 +204,8 @@ def acknowledge(signed, identity, notice):
 
 
 def review(signed, identity, bound):
-    ask = {**identity, "text": "review proposal " + bound["id"], "want_receipt": True}
+    _proposal_model()
+    ask = {**identity, "text": "show proposal " + bound["id"], "want_receipt": True}
     reply = signed("/internal/chat/message", ask).json()
     if reply["kind"] == "text" and "stored" in reply["text"]:
         assert "card" not in reply
@@ -786,7 +821,7 @@ def test_plain_id_and_same_channel_without_own_request_never_disclose(draft, peo
     for who in (other, viewer):
         response = signed(
             "/internal/chat/message",
-            {**wire(who), "text": "review proposal " + proof["id"], "want_receipt": True},
+            {**wire(who), "text": "show proposal " + proof["id"], "want_receipt": True},
         ).json()
         assert "card" not in response and "Welcome" not in str(response)
     # An admin can authorize their own specific link from their own browser only.
@@ -827,7 +862,7 @@ def test_each_review_and_result_carries_disclosure_and_owner_undo_window(draft, 
     _, p, proof = draft
     review = signed(
         "/internal/chat/message",
-        {**wire(p), "text": "review proposal " + proof["id"], "want_receipt": True},
+        {**wire(p), "text": "show proposal " + proof["id"], "want_receipt": True},
     ).json()
     assert (
         "greeting" in review["text"] and "stored" in review["text"] and "Telegram" in review["text"]
@@ -835,7 +870,7 @@ def test_each_review_and_result_carries_disclosure_and_owner_undo_window(draft, 
     assert "Welcome" not in str(review) and "Desk" not in str(review) and "card" not in review
     pending = signed(
         "/internal/chat/message",
-        {**wire(p), "text": "review proposal " + proof["id"], "want_receipt": True},
+        {**wire(p), "text": "show proposal " + proof["id"], "want_receipt": True},
     ).json()
     assert "card" not in pending
     acknowledge(signed, wire(p), review)
@@ -1077,9 +1112,10 @@ def test_changed_and_restored_authority_requires_new_review_and_delivery(
         )
     answer = signed(
         "/internal/chat/message",
-        {**wire(person), "text": "review proposal " + bound["id"], "want_receipt": True},
+        {**wire(person), "text": "show proposal " + bound["id"], "want_receipt": True},
     ).json()
-    assert "card" not in answer and "Desk" not in str(answer) and not answer.get("receipt")
+    # Ask AVA answers in words, but no card or proposal content is offered.
+    assert "card" not in answer and "Desk" not in answer.get("text", "")
     assert (
         not signed(
             "/internal/chat/proposal-decision",

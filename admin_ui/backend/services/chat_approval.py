@@ -797,7 +797,7 @@ def _offer(person, item, shown):
         return {
             "kind": "text",
             "text": f"Change text, including agent prompt and greeting wording, is sent to and stored by {company}. "
-            f"To view this change here, send: review proposal {item['id']}",
+            f"To view this change here, ask again to see proposal {item['id']}.",
         }, None
     return _render(item)
 

@@ -38,7 +38,7 @@ it('requires an explicit owned destination and exact proposal before giving DM p
     const selector=await screen.findByRole('combobox',{name:'My linked chat'});
     fireEvent.change(selector,{target:{value:link.id}});
     fireEvent.click(screen.getByRole('button',{name:'Make available in my direct chat'}));
-    await waitFor(()=>expect(screen.getByText(new RegExp('review proposal '+ref.id))).toBeVisible());
+    await waitFor(()=>expect(screen.getByText(ref.id)).toBeVisible());
     expect(axios.post).toHaveBeenCalledWith('/api/chat/proposal-review',{
         link_id:link.id,id:ref.id,version:1,content_hash:ref.content_hash});
 });

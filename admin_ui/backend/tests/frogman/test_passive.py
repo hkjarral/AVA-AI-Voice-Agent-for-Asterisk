@@ -454,17 +454,14 @@ def test_real_signed_group_api_cas_and_audit(setup, monkeypatch):
 
 def test_local_search_only_current_enabled_groups(setup):
     store, actor = setup
-    assert reads.offered(actor, "count extensions") == []
+    # Availability follows permission and switches only, never the words of a question.
+    assert "fm_count_extensions" not in reads.available_names(actor)
     enable(actor)
-    assert "fm_count_extensions" in reads.offered(actor, "count configured extensions")
-    assert (
-        len(reads.offered(actor, "configured extensions trunks ring groups modules"))
-        <= 3
-    )
+    assert "fm_count_extensions" in reads.available_names(actor)
     enable(actor, inventory_counts=False)
-    assert "fm_count_extensions" not in reads.offered(actor, "count extensions")
+    assert "fm_count_extensions" not in reads.available_names(actor)
     store.set_disabled(actor.id, True)
-    assert reads.offered(actor, "count extensions") == []
+    assert not reads.available_names(actor)
 
 
 @pytest.mark.asyncio
@@ -655,7 +652,7 @@ async def test_normal_assistant_search_fixed_read_and_untrusted_result(
     monkeypatch.setattr(runtime, "_complete", complete)
     result = await runtime.ask(actor, "Count configured extensions using Frogman.")
     offered = {s["function"]["name"] for s in requests[0]["tools"]} & set(reads.TOOLS)
-    assert "fm_count_extensions" in offered and len(offered) <= 3
+    assert offered == set(reads.available_names(actor)) & set(reads.TOOLS)
     assert seen == [{"tool": "fm_count_extensions", "params": {}}]
     assert (
         result.tool_trace[-1].name == "fm_count_extensions" and result.tool_trace[-1].ok

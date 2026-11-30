@@ -7,10 +7,10 @@ from services import agent_audit, agent_revocation, agent_store, agent_turns, ch
 from services.accounts import _SCHEMA_VERSION
 
 
-def test_schema_v43_creates_every_contract_table(chat_site):
+def test_schema_v44_creates_every_contract_table(chat_site):
     store = chat_site[0]
     with store.transaction() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == _SCHEMA_VERSION == 43
+        assert db.execute("PRAGMA user_version").fetchone()[0] == _SCHEMA_VERSION == 44
         names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"agent_investigations", "agent_turns", "agent_resumes", "agent_install", "agent_audit",
             "agent_eval_capture"} <= names

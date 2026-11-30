@@ -7,7 +7,7 @@ import pytest
 from services import bot_control, chat_authority, chat_links
 from services.accounts import AccountStore
 
-from .installations import activate, source
+from .installations import activate, source, counted
 
 
 @pytest.fixture
@@ -91,15 +91,14 @@ async def test_unlinked_member_in_active_group_gets_counts_only_and_no_memory(si
     assert chat_authority.resolve("telegram", "stranger", "team", **source()) is None
     seen = []
 
-    async def aggregate(principal, tool, args):
-        seen.append((principal.kind, tool))
-        return {"total": 4}
+    async def respond(principal, question, **_):
+        seen.append(principal.kind)
+        return await counted(4)(principal, question)
 
-    monkeypatch.setattr(dispatcher, "call_tool", aggregate)
-    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("unexpected model call")))
+    monkeypatch.setattr(gateway, "ask", respond)
     answer = await gateway.handle_message(message("How many calls today?", want_receipt=True))
     assert answer["text"] == "4 calls today." and answer["receipt"]
-    assert seen == [("group_guest", "call_stats")]
+    assert seen == ["group_guest"]
     check = {**message("x"), "kind": "check_delivery", "receipt": answer["receipt"]}
     check.pop("text")
     assert (await gateway.handle_message(check))["accepted"]
@@ -150,8 +149,8 @@ async def test_linked_member_keeps_own_grants_capped_by_audience_not_the_inviter
 @pytest.mark.asyncio
 async def test_pause_pending_and_unknown_groups_are_quiet_and_direct_chats_still_refuse(site, monkeypatch):
     from api import chat_gateway as gateway
-    tool = AsyncMock(return_value={"total": 1})
-    monkeypatch.setattr(gateway.dispatcher, "call_tool", tool)
+    tool = counted(1)
+    monkeypatch.setattr(gateway, "ask", tool)
     joined()
     joined("other", added_by="stranger")
     assert await gateway.handle_message(message("How many calls today?", group="other")) == gateway.SILENT
@@ -171,7 +170,7 @@ async def test_pause_pending_and_unknown_groups_are_quiet_and_direct_chats_still
 @pytest.mark.asyncio
 async def test_mention_only_group_answers_only_when_addressed(site, monkeypatch):
     from api import chat_gateway as gateway
-    monkeypatch.setattr(gateway.dispatcher, "call_tool", AsyncMock(return_value={"total": 2}))
+    monkeypatch.setattr(gateway, "ask", counted(2))
     joined()
     chat_links.change_group("telegram", "team", reply_mode="addressed")
     assert await gateway.handle_message(message("How many calls today?")) == gateway.SILENT

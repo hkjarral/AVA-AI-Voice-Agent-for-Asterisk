@@ -1,4 +1,4 @@
-"""Core-owned state for the optional assistant container (schema v43, additive).
+"""Core-owned state for the optional assistant container (schema v44, additive).
 
 Core is the source of truth for turns, investigations, taint, epoch and authority; the
 container's own database holds only its event log. Tables named by the AG1 contract:

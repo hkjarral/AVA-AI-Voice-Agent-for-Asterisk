@@ -139,3 +139,39 @@ async def test_outbox_reply_is_delivered_by_the_signed_poll_only_to_current_auth
     listed = await chat_subscriptions.exchange({**scope, "op": "list"})
     handle = next(i["handle"] for i in listed["items"])
     assert (await chat_subscriptions.exchange({**scope, "op": "claim", "handle": handle})) == {"state": "held"}
+
+
+@pytest.mark.asyncio
+async def test_gateway_hands_a_ready_agent_the_message_and_never_also_runs_core(chat_site, ready, monkeypatch):
+    from unittest.mock import AsyncMock
+    from api import chat_gateway as gateway
+
+    async def post(path, payload):
+        if path == "/turn":
+            async def answer():
+                await asyncio.sleep(0.02)
+                agent_routing.store_reply(payload["turn_id"], 1, "final", "Two calls today.", [])
+                agent_routing.deliver(payload["turn_id"], 1, agent_routing.Item("text", "Two calls today."))
+            asyncio.get_running_loop().create_task(answer())
+            return 202, {"accepted": True}
+        return 200, {}
+    monkeypatch.setattr(agent_client, "post", post)
+    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("Core runtime ran as well")))
+    dm = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk", "is_group": False,
+          "want_receipt": True}
+    reply = await gateway.handle_message({**dm, "text": "How many calls today?"})
+    assert reply["text"] == "Two calls today." and reply["receipt"]
+    # Deterministic routes are kept: /help never reaches the agent.
+    assert "1. " in (await gateway.handle_message({**dm, "text": "/help"}))["text"]
+
+
+@pytest.mark.asyncio
+async def test_gateway_falls_back_to_core_when_the_agent_is_not_ready(chat_site, monkeypatch):
+    from unittest.mock import AsyncMock
+    from api import chat_gateway as gateway
+    from assistant.runtime import Answer, ModelInfo
+    ask = AsyncMock(return_value=Answer(text="From Core.", model=ModelInfo(provider="f", model="m")))
+    monkeypatch.setattr(gateway, "ask", ask)
+    dm = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk", "is_group": False}
+    assert (await gateway.handle_message({**dm, "text": "How many calls today?"}))["text"] == "From Core."
+    assert agent_store.read("SELECT count(*) FROM agent_turns")[0][0] == 0

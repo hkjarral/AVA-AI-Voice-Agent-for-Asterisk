@@ -33,7 +33,7 @@ export default function ChatProposalReview({proposal}:{proposal:Proposal}) {
         finally {setBusy(false);}
     }
     if(!open)return <Button variant="secondary" onClick={()=>setOpen(true)}>Review in my direct chat</Button>;
-    if(available)return <p role="status">In the selected direct chat, send <code>review proposal {proposal.id}</code> to request this version. If AVA shows a privacy notice, read it and repeat the command to receive the card.</p>;
+    if(available)return <p role="status">In the selected direct chat, ask AVA to show proposal <code>{proposal.id}</code>. If AVA shows a privacy notice, read it and ask again to receive the card.</p>;
     return <div className="w-full space-y-2">
         <p>The selected chat company will receive and store the proposal text when you retrieve it, including any changes to the Agent’s prompt or greeting.</p>
         {links?.length ? <div  className="flex items-center gap-1"><label className="block">My linked chat

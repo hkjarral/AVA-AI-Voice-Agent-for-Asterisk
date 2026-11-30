@@ -27,7 +27,8 @@ async def test_unlinked_or_disallowed_group_never_dispatches(site, monkeypatch, 
     ask = AsyncMock()
     monkeypatch.setattr(gateway,"ask",ask)
     tool = AsyncMock()
-    monkeypatch.setattr(gateway.dispatcher,"call_tool",tool)
+    from assistant import dispatcher
+    monkeypatch.setattr(dispatcher,"call_tool",tool)
     dm = {**source(), "channel":"telegram", "external_id":"unknown", "conversation_id":"unknown", "is_group":False, "text":text}
     assert (await gateway.handle_message(dm))["kind"] == "text"
     group = {**dm,"external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team"}
@@ -174,23 +175,28 @@ async def test_each_chat_delivery_records_one_safe_outcome(site, monkeypatch, ou
     ]
 
 
+def _answer(text):
+    from assistant.runtime import Answer, ModelInfo
+    return AsyncMock(return_value=Answer(text=text, model=ModelInfo(provider="fixture", model="local")))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value,text", [(0, "0 calls today."), (1, "1 call today."), (12, "12 calls today.")])
-async def test_today_uses_scoped_aggregate_without_model(site, monkeypatch, value, text):
+@pytest.mark.parametrize("question", ["  How many calls today?  ", "Calls today?", "Live calls", "System status",
+                                      "what can you do", "Find contact Example", "review proposal " + "a" * 32])
+async def test_former_phrase_commands_are_ordinary_questions(site, monkeypatch, question):
+    """No hidden wording rules: these reach Ask AVA, and the gateway calls no tool itself."""
     from api import chat_gateway as gateway
     from assistant import dispatcher
 
-    ask = AsyncMock()
-    aggregate = AsyncMock(return_value={"total": value, "fixture_private": "never display"})
+    ask = _answer("From the model.")
+    tool = AsyncMock(side_effect=AssertionError("the gateway answered from a phrase"))
     monkeypatch.setattr(gateway, "ask", ask)
-    monkeypatch.setattr(dispatcher, "call_tool", aggregate)
+    monkeypatch.setattr(dispatcher, "call_tool", tool)
     payload = {**source(), "channel":"telegram", "external_id":"desk", "conversation_id":"desk",
-               "is_group":False, "text":"  How many calls today?  "}
-    assert (await gateway.handle_message(payload))["text"] == text
-    principal, tool, arguments = aggregate.await_args.args
-    assert principal.on_behalf_of.id == site[1].id
-    assert (tool, arguments) == ("call_stats", {"period":"today"})
-    ask.assert_not_awaited()
+               "is_group":False, "text":question}
+    assert (await gateway.handle_message(payload))["text"] == "From the model."
+    principal, text = ask.await_args.args[:2]
+    assert principal.on_behalf_of.id == site[1].id and text == question
 
 
 @pytest.mark.asyncio
@@ -200,13 +206,13 @@ async def test_counts_from_revoked_group_are_withheld(site, monkeypatch):
 
     chat_links.allow_group("telegram", "team", owner=site[1].id)
 
-    async def aggregate(principal, tool, args):
+    async def respond(principal, question, **_):
+        from assistant.runtime import Answer, ModelInfo
         assert principal.audience == "counts"
         chat_links.remove_group("telegram", "team")
-        return {"total": 987}
+        return Answer(text="987 calls today.", model=ModelInfo(provider="fixture", model="local"))
 
-    monkeypatch.setattr(dispatcher, "call_tool", aggregate)
-    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("unexpected model call")))
+    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=respond))
     payload = {**source(), "channel":"telegram", "external_id":"desk", "conversation_id":"team", "group_id":"team",
                "is_group":True, "text":"How many calls today?"}
     assert await gateway.handle_message(payload) == gateway.SILENT
@@ -248,7 +254,7 @@ async def test_acknowledged_linked_reply_updates_only_its_own_operator_once(site
     from api import chat_gateway as gateway
     from assistant import dispatcher
     from services import bot_control
-    monkeypatch.setattr(dispatcher,'call_tool',AsyncMock(return_value={'total':2}))
+    monkeypatch.setattr(gateway,'ask',_answer('2 calls today.'))
     payload = {**source(), 'channel':'telegram','external_id':'desk','conversation_id':'desk','is_group':False}
     reply = await gateway.handle_message({**payload,'text':'How many calls today?','want_receipt':True})
     receipt = reply['receipt']
@@ -274,7 +280,7 @@ async def test_group_count_reply_does_not_complete_private_setup_exchange(site, 
     from services import bot_control
     _, owner = site
     chat_links.allow_group('telegram','team',owner=owner.id)
-    monkeypatch.setattr(dispatcher,'call_tool',AsyncMock(return_value={'total':2}))
+    monkeypatch.setattr(gateway,'ask',_answer('2 calls today.'))
     for group in (True,False):
         payload = {**source(), 'channel':'telegram','external_id':'desk','conversation_id':'team' if group else 'desk','is_group':group}
         if group:
@@ -285,18 +291,6 @@ async def test_group_count_reply_does_not_complete_private_setup_exchange(site, 
         stats = bot_control.public(owner.id)
         assert stats['my_test_exchange_count'] == (0 if group else 1)
         assert stats['my_exchange_count'] == (1 if group else 2)
-
-
-@pytest.mark.asyncio
-async def test_viewer_gets_the_missing_permission_on_an_explicit_contact_lookup(site, monkeypatch):
-    from api import chat_gateway as gateway
-
-    viewer = site[0].create("lookup-viewer", "fixture-password", "viewer", ())
-    assert chat_links.redeem("telegram","viewer",chat_links.issue(viewer.id,"telegram")["code"], **source())
-    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("unexpected model call")))
-    data = {**source(), "channel":"telegram", "external_id":"viewer", "conversation_id":"viewer",
-            "is_group":False, "text":"Find contact Example"}
-    assert "call content permission" in (await gateway.handle_message(data))["text"]
 
 
 def test_unlinked_count_is_bounded_by_channel_and_latest_day(site):
@@ -311,39 +305,6 @@ def test_unlinked_count_is_bounded_by_channel_and_latest_day(site):
         rows = db.execute("SELECT day,requests FROM chat_unlinked_counts").fetchall()
         assert [tuple(row) for row in rows] == [("2026-01-02",2)]
         assert not db.execute("SELECT 1 FROM assistant_actions").fetchone()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("question,tool,result,expected", [
-    ("How many calls today ?", "call_stats", {"total": 3}, "3 calls today."),
-    ("Calls today?", "call_stats", {"total": 4}, "4 calls today."),
-    ("How many calls did we get today?", "call_stats", {"total": 0}, "0 calls today."),
-    ("Live calls", "list_active_calls", {"available": True, "active_calls": 1, "sessions": ["private"]}, "1 active call."),
-    ("System status", "system_health", {"state": "degraded", "alerts": ["private"]}, "System status is degraded."),
-])
-async def test_fixed_questions_use_only_scoped_summary(site, monkeypatch, question, tool, result, expected):
-    from api import chat_gateway as gateway
-    aggregate = AsyncMock(return_value=result)
-    monkeypatch.setattr(gateway.dispatcher, "call_tool", aggregate)
-    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("fixed question reached model")))
-    payload = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk",
-               "is_group": False, "text": question}
-    response = await gateway.handle_message(payload)
-    assert expected in response["text"]
-    assert "private" not in response["text"]
-    assert aggregate.await_args.args[1] == tool
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("code, expected", [("unavailable", "cannot read its call history"), ("forbidden", "permission")])
-async def test_fixed_count_error_explains_next_step(site, monkeypatch, code, expected):
-    from api import chat_gateway as gateway
-    monkeypatch.setattr(gateway.dispatcher, "call_tool", AsyncMock(side_effect=gateway.ToolError(code)))
-    payload = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk",
-               "is_group": False, "text": "How many calls today?", "want_receipt": True}
-    reply = await gateway.handle_message(payload)
-    assert expected in reply["text"]
-    assert "receipt" not in reply
 
 
 @pytest.mark.asyncio

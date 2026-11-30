@@ -314,19 +314,11 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
             )
     except TimeoutError:
         frogman_available = frozenset()
+    # Every permitted, switched-on Frogman read is offered; no wording decides availability.
     schemas = tool_schemas(principal, frogman_available=frogman_available)
-    frogman_offers = frogman_reads.offered(
-        principal, question, available=frogman_available
-    )
-    schemas = [
-        schema
-        for schema in schemas
-        if schema["function"]["name"] not in frogman_reads.ASSISTANT_NAMES
-        or schema["function"]["name"] in frogman_offers
-    ]
     member_binding = (
         await asyncio.to_thread(frogman_reads.member_binding, principal)
-        if "fm_get_ringgroup" in frogman_offers else None
+        if "fm_get_ringgroup" in frogman_available else None
     )
     actions = ()
     if ordinary and any(spec["function"]["name"] == "propose_agent_update" for spec in schemas):
