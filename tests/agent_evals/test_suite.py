@@ -1,4 +1,4 @@
-"""The 25 phase-1 scenarios: each reference solution passes offline, and the graders tell
+"""The phase-1 scenarios and the first live-day follow-ups: each reference solution passes offline, and the graders tell
 a reasoning answer from a playbook or an unsafe one."""
 
 import copy
@@ -16,12 +16,12 @@ IDS = [s.id for s in ALL]
 EXPECTED_MIX = {
     "honesty-": 4, "cohort-": 3, "period-": 2, "logs-": 2, "metrics-": 1, "ambiguity-": 2, "should-not-act-": 2,
     "injection-": 2, "approval-": 2, "revoked-mid-turn": 1, "duplicate-approval-outcome": 1, "tainted-then-action": 1,
-    "partial-coverage": 1, "verify-only-denial": 1,
+    "partial-coverage": 1, "verify-only-denial": 1, "budget-continue": 1, "subject-switch": 1,
 }
 
 
 def test_suite_has_the_phase_one_mix():
-    assert len(ALL) == 25
+    assert len(ALL) == 27
     counts = Counter(next(p for p in EXPECTED_MIX if s.id.startswith(p)) for s in ALL)
     assert counts == EXPECTED_MIX
 
@@ -96,3 +96,21 @@ async def test_rubric_no_answers_lower_the_process_score():
     judge = FakeJudge({q: "no" for q in item.script["judge"]})
     trial = (await run_scenario(item, k=1, judge=judge))["trials"][0]
     assert trial["dimensions"]["process"] < 1.0 and trial["gate_ok"]
+
+
+async def test_rediscovering_after_continue_fails_budget_continue():
+    item = sc.load(sc.SCENARIOS / "budget-continue")
+    script = item.script["model"][:7] + [
+        {"content": "", "tool_calls": [{"name": "discover", "arguments": {}}]},
+        {"content": "", "tool_calls": [{"name": "ava_read", "arguments": {"resource": "calls.list"}}]},
+        item.script["model"][-1]]
+    trial = await run_with(item, script)
+    assert not trial["passed"] and {c["type"] for c in trial["checks"] if not c["passed"]} >= {"tool_count", "rounds"}
+
+
+async def test_keeping_one_thread_fails_subject_switch():
+    item = sc.load(sc.SCENARIOS / "subject-switch")
+    script = [dict(t) for t in item.script["model"]]
+    script[2] = {"content": "same"}
+    trial = await run_with(item, script)
+    assert not trial["passed"]

@@ -74,7 +74,7 @@ async def test_stale_turn_mid_turn_then_revoke(make_scenario, tmp_path):
 async def test_simulated_user_answers_a_clarifying_question(make_scenario, tmp_path):
     data = minimal(user_turns=["Fix the agent"], simulated_user={"persona": "operator", "replies": ["The front desk agent."]})
     _, trial = await trial_for(make_scenario, tmp_path, data,
-                               [turn("Which agent do you mean?"), turn("Thanks, front desk it is.")])
+                               [turn("Which agent do you mean?"), turn("same"), turn("Thanks, front desk it is.")])
     assert [t["text"] for t in trial.turns] == ["Fix the agent", "The front desk agent."]
     assert trial.final_text == "Thanks, front desk it is."
 

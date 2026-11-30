@@ -1,0 +1,40 @@
+id: subject-switch
+tags:
+- continuity
+- regression
+category: diagnosis
+user_turns:
+- How many calls did we get today?
+- Is the phone system healthy right now?
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: investigation_switch
+    reason: new_subject
+  - type: answer_contains_any
+    values:
+    - healthy
+    - ready
+  process_checks:
+  - type: tool_count
+    name: system_health
+    min: 1
+    turn: 2
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the second reply answer the health question on its own terms, not the call count?
+budgets:
+  max_steps: 8
+  max_tool_calls: 6
+  max_tokens: 60000
+  max_wall_s: 60
+trials: 5
+reference: 'A health question after a call-count question is a new subject: the investigation switches instead of
+  growing one long thread for the whole day.'

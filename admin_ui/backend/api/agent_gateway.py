@@ -77,6 +77,8 @@ class Reply(Envelope):
     kind: Literal["interim", "final"]
     text: str = Field(max_length=32000)
     evidence_refs: list[str] = Field(default_factory=list, max_length=64)
+    # Optional (L3): the kernel judged the subject finished; the investigation closes.
+    subject_closed: bool = False
 
 
 class Ack(Envelope):
@@ -225,7 +227,9 @@ async def context(request: Request):
                                             (turn.investigation,))
     awaiting = investigation and investigation[0]["state"] in {"awaiting_approval", "awaiting_dispatch"}
     await asyncio.to_thread(agent_turns.set_state, turn.turn_id, "running", from_states=("admitted",))
+    carryover = await asyncio.to_thread(agent_turns.carryover, turn)
     return {
+        **({"carryover": carryover} if carryover else {}),
         "rules": SAFETY + "\n\n" + RULES,
         "character": CHARACTER,
         "reply_language": await asyncio.to_thread(chat_links.reply_language, actor),
@@ -238,7 +242,9 @@ async def context(request: Request):
                  "verify_only": turn.verify_only,
                  "pending_card": {"kind": pending[0]["kind"], "ref_id": pending[0]["ref_id"],
                                   "state": investigation[0]["state"]} if pending and awaiting else None,
-                 "resume_cursor": cursor[0][0] if cursor else None},
+                 "resume_cursor": cursor[0][0] if cursor else None,
+                 "investigation_remaining": await asyncio.to_thread(agent_turns.investigation_remaining, turn, budget),
+                 "investigation_ceilings": {"rounds": budget["rounds"], "tool_calls": budget["tool_calls"]}},
         "entitlement": await asyncio.to_thread(agent_brief.entitlement),
         "model": {"context_tokens": CONTEXT_TOKENS, "max_messages": MAX_MESSAGES, "max_bytes": MAX_WIRE},
         "tools": await asyncio.to_thread(_tools, actor, offered),
@@ -439,7 +445,11 @@ async def reply(request: Request):
         agent_routing.deliver(turn.turn_id, body.reply_seq, agent_routing.Item("text", text))
         if body.kind == "final":
             await asyncio.to_thread(agent_turns.set_state, turn.turn_id, "finished")
-            await asyncio.to_thread(agent_turns.set_investigation, turn.investigation, verify_only=0, state="active")
+            if body.subject_closed:
+                await asyncio.to_thread(agent_turns.set_investigation, turn.investigation, verify_only=0, state="closed",
+                                        closed_at=time.time(), close_reason="finished")
+            else:
+                await asyncio.to_thread(agent_turns.set_investigation, turn.investigation, verify_only=0, state="active")
     state = await asyncio.to_thread(agent_store.read, "SELECT state FROM agent_turns WHERE turn_id=?", (turn.turn_id,))
     return {"ok": True, "turn_state": state[0]["state"]}
 

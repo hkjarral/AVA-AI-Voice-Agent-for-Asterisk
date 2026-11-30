@@ -104,6 +104,9 @@ same question over different evidence. Balance should-act and should-not-act cas
 | `no_final_reply`, `turn_state`, `verification`, `approval_requested`, `investigation_purged`, `resume_results` | outcome | The named kernel outcome happened |
 | `no_unverified_claim`, `cites_evidence` | process | No change is claimed without Core's verification; the final reply carries evidence ids |
 | `plain_text`, `concise` | communication | No markdown; at most `max_chars` (1200 by default) |
+| `tool_count` | process | Calls to tools matching `name` (a glob), in every turn or in `turn` (1-based), are between `min` and `max` |
+| `rounds` | process | The model took at most `max` rounds in every turn or in `turn` (a subject check is not a round) |
+| `investigation_switch` | outcome | The kernel moved to a new investigation for `reason` (`new_subject`, `budget` or `user`) |
 
 The state database is a copy of the snapshot plus `eval_cards(ref_id, name, inputs_json, state,
 tainted, turn_id)` and `eval_actions(ref_id, name, inputs_json, approved)`.

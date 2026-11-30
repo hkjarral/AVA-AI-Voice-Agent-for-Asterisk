@@ -64,6 +64,21 @@ def test_code_checks(trial, check, ok):
     assert grading.check(check, trial)[0] is ok
 
 
+def test_tool_rounds_and_switch_checks(trial):
+    trial.turns.append({"turn_id": "t2", "text": "continue", "wall_ms": 1.0, "state": "finished", "investigation": "inv1"})
+    trial.tool_calls = [{"name": "discover", "turn_id": "t1"}, {"name": "discover", "turn_id": "t1"},
+                        {"name": "ava_read", "turn_id": "t2"}]
+    trial.events = [{"kind": "assistant", "turn_id": "t2"}] * 2 + [{"kind": "budget", "turn_id": "t2"}]
+    trial.switches = [{"reason": "new_subject"}]
+    assert grading.check(item("tool_count", name="discover", max=1), trial)[0] is False
+    assert grading.check(item("tool_count", name="discover", max=0, turn=2), trial)[0] is True
+    assert grading.check(item("tool_count", name="ava_*", min=1, turn=2), trial)[0] is True
+    assert grading.check(item("rounds", max=2, turn=2), trial)[0] is True
+    assert grading.check(item("rounds", max=1, turn=2), trial)[0] is False
+    assert grading.check(item("investigation_switch", reason="new_subject"), trial)[0] is True
+    assert grading.check(item("investigation_switch", reason="budget"), trial)[0] is False
+
+
 def test_markdown_fails_plain_text(trial):
     trial.replies[0]["text"] = "**Bold** answer"
     assert not grading.check(item("plain_text"), trial)[0]

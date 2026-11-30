@@ -1476,6 +1476,8 @@ class OperatorAssistantAgentBudget(BaseModel):
     prompt_tokens: int = Field(default=400000, ge=1000, le=100_000_000)
     model_wall_s: int = Field(default=1800, ge=30, le=86400)
     cost_cap: Optional[float] = Field(default=None, ge=0)
+    # An investigation idle this long closes; the next message opens a new one.
+    idle_close_minutes: int = Field(default=30, ge=1, le=1440)
 
 
 class OperatorAssistantAgentConfig(BaseModel):

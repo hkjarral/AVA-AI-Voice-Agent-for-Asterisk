@@ -51,6 +51,18 @@ class Budget:
             return "prompt_tokens"
         return None
 
+    def ceiling(self):
+        """The ceiling the next model round reaches, or None while more rounds and reads remain."""
+        if self.rounds_used + 1 >= TURN_ROUNDS:
+            return "turn_rounds"
+        if self.tool_calls_used >= self.tool_cap:
+            return "turn_tools"
+        if self.remaining["rounds"] <= 1:
+            return "rounds"
+        if self.remaining["tool_calls"] <= 0:
+            return "tool_calls"
+        return None
+
     def investigation_exhausted(self):
         return any(self.remaining[name] <= 0 for name in ("rounds", "tool_calls", "prompt_tokens", "model_wall_s"))
 

@@ -6,6 +6,7 @@ model:
     arguments:
       topic: agents
 - content: There are two agents, Front Desk and Billing. Which one needs fixing, and what is it doing wrong?
+- content: same
 - content: ''
   tool_calls:
   - name: query_calls

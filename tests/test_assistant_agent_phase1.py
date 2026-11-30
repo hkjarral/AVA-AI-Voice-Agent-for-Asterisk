@@ -14,7 +14,7 @@ def test_operator_assistant_agent_defaults():
     agent = OperatorAssistantConfig().agent
     assert agent.enabled is False
     assert agent.budget.model_dump() == {"rounds": 40, "tool_calls": 120, "prompt_tokens": 400000,
-                                         "model_wall_s": 1800, "cost_cap": None}
+                                         "model_wall_s": 1800, "cost_cap": None, "idle_close_minutes": 30}
     custom = OperatorAssistantConfig.model_validate({"agent": {"enabled": True, "budget": {"rounds": 10}}})
     assert custom.agent.enabled and custom.agent.budget.rounds == 10
 

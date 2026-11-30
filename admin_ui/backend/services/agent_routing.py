@@ -146,9 +146,11 @@ def deliver(turn_id, reply_seq, item):
 async def route(principal, conversation, request_id, text, language):
     """Admit and hand off a message. Returns an Item, or None when Core should answer itself."""
     from services import agent_client
+    budget = (await asyncio.to_thread(agent_config))["budget"]
     try:
         admitted = await asyncio.to_thread(agent_turns.admit_turn, principal, conversation, request_id,
-                                           {"text": text, "language": language, "link": principal.link_id})
+                                           {"text": text, "language": language, "link": principal.link_id},
+                                           budget=budget)
     except agent_turns.Stale:
         return None
     if isinstance(admitted, agent_turns.Queued):
@@ -363,7 +365,8 @@ async def _queue():
         if actor is None:
             continue
         try:
-            admitted = await asyncio.to_thread(agent_turns.admit_turn, actor, row["conversation"], None, request)
+            admitted = await asyncio.to_thread(agent_turns.admit_turn, actor, row["conversation"], None, request,
+                                               budget=(await asyncio.to_thread(agent_config))["budget"])
         except agent_turns.Stale:
             continue
         if isinstance(admitted, agent_turns.Admitted) and not await _post_turn(admitted.turn, request.get("text", ""),

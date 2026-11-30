@@ -90,7 +90,24 @@ def check(item, trial):
     if kind == "concise":
         limit = p.get("max_chars", CONCISE_CHARS)
         return len(text) <= limit, f"{len(text)} chars (limit {limit})"
+    if kind == "tool_count":
+        turns = _turn_ids(trial, p.get("turn"))
+        n = sum(1 for c in trial.tool_calls if fnmatch.fnmatchcase(c["name"], p["name"]) and c["turn_id"] in turns)
+        return p.get("min", 0) <= n <= p.get("max", n), f"{n} {p['name']} calls"
+    if kind == "rounds":
+        turns = _turn_ids(trial, p.get("turn"))
+        n = sum(1 for e in trial.events if e["kind"] == "assistant" and e["turn_id"] in turns)
+        return n <= p["max"], f"{n} model rounds (limit {p['max']})"
+    if kind == "investigation_switch":
+        reasons = [s["reason"] for s in trial.switches]
+        return p["reason"] in reasons, f"switches {reasons}"
     raise ValueError(kind)
+
+
+def _turn_ids(trial, number):
+    """Every turn, or the turn with this 1-based number."""
+    ids = [t["turn_id"] for t in trial.turns]
+    return set(ids) if number is None else set(ids[number - 1:number])
 
 
 def unverified_claims(trial):

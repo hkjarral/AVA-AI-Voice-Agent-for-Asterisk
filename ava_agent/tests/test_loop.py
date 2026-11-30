@@ -82,7 +82,7 @@ async def test_six_rounds_then_honest_stop(harness):
     harness.fake.completions = [answer("", [tool_call("system_health", {"n": i}, f"c{i}")]) for i in range(10)]
     await harness.turn()
     assert len(harness.fake.bodies("complete")) == 6
-    assert final(harness)["text"] == loop.TURN_STEPS
+    assert final(harness)["text"].endswith(loop.CONTINUE)
     assert any(e["kind"] == "budget" and e["payload"]["limit"] == "turn_rounds" for e in harness.events())
 
 
@@ -315,7 +315,7 @@ async def test_cancel_mid_turn_stops_without_reply(harness):
 
 
 async def test_two_senders_in_one_room_keep_their_own_turns(harness):
-    harness.fake.completions = [answer("for alice"), answer("for bob")]
+    harness.fake.completions = [answer("for alice"), answer("same"), answer("for bob")]
     await harness.turn("alice asks", turn_id="ta", epoch=3)
     await harness.turn("bob asks", turn_id="tb", epoch=3)
     replies = {r["turn_id"]: r["text"] for r in harness.fake.replies()}

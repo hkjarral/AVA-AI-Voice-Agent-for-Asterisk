@@ -40,6 +40,7 @@ class Trial:
     contexts: list = field(default_factory=list)
     events: list = field(default_factory=list)       # the kernel's own event log
     faults: list = field(default_factory=list)
+    switches: list = field(default_factory=list)     # ReplayCore investigation switches
     purged: bool = False
     state_db: str = ""
     wall_ms: float = 0.0
@@ -128,6 +129,7 @@ async def run_trial(scenario, model, index=0, *, workdir):
     trial.completions = core.entries("complete")
     trial.contexts = core.entries("context")
     trial.faults = core.entries("fault")
+    trial.switches = core.entries("investigation")
     trial.approvals = [e["payload"] for e in trial.events if e["kind"] == "approval_requested"]
     trial.verifications = [e["payload"] for e in trial.events if e["kind"] == "verification"]
     return trial

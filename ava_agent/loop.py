@@ -14,7 +14,6 @@ from .store import digest
 
 log = logging.getLogger("ava_agent.loop")
 EVICT_BYTES = 8 * 1024
-SUBJECT_IDLE_S = 30 * 60
 SUMMARY_WINDOW = 64 * 1024
 SENSITIVE_RECEIPT = "showed call content"
 TIMEOUT = "I ran out of time on this one. Ask me to continue and I'll pick up from here."
@@ -24,9 +23,18 @@ NO_CORE = "I couldn't reach AVA to finish this. Please try again."
 NO_SUMMARY = "I couldn't condense this investigation's history to keep going. Say 'new topic' to start fresh."
 AWAITING = "I've asked for approval to run {name}. Nothing changes until someone approves it."
 SUBJECT_PROMPT = (
-    "Answer with one word, same or new. Say same if the message continues the investigation in the "
-    "summary, new if it starts an unrelated topic."
+    "Answer with one word, same or new. You get the previous question in this conversation, the tools used to "
+    "answer it, any summary of the investigation and the new message. Say same if the new message follows up on "
+    "or continues the previous one (for example continue, why, or the same question for another day). Say new if "
+    "it asks about a different subject, for example call counts and then the health of the phone system."
 )
+WRAP_UP = (
+    "This is your last step for this message. Do not read anything more; if the next step is an action, you may "
+    "still request it for approval. Otherwise, in two to four plain sentences, say what you found so far and the "
+    "next step you would take."
+)
+CONTINUE = "Say continue and I'll go on."
+TURN_LIMITS = frozenset({"turn_rounds", "turn_tools", "timeout"})
 OUTCOME = {
     "denied": "The request was declined, so nothing changed.",
     "expired": "The approval expired, so nothing changed.",
@@ -164,6 +172,7 @@ class Work:
         self.notes = []
         self.postcondition = None
         self.reads = []
+        self.found = []  # reads that returned a result this turn
         self.started = time.monotonic()
 
     @property
@@ -179,11 +188,10 @@ class Work:
 
 
 class Runner:
-    def __init__(self, store, core, outbox, *, wall=time.time):
+    def __init__(self, store, core, outbox):
         self.store = store
         self.core = core
         self.outbox = outbox
-        self.wall = wall
         self.entitlement = None
 
     # -- entry points -----------------------------------------------------------------
@@ -275,16 +283,30 @@ class Runner:
         work.budget.take_round(prompt, time.monotonic() - started)
         return response
 
-    async def _budget_stop(self, work, reason):
+    async def _budget_stop(self, work, reason, summary=None):
+        """Stop on a ceiling. With something found, reply with what it was and leave it as a carryover.
+
+        An investigation ceiling also moves the conversation to a new investigation, so the
+        carryover lands where the next turn ("continue") starts.
+        """
         await self._event(work, "budget", {"limit": reason, **work.budget.snapshot()})
-        if reason == "turn_rounds":
-            await self._final(work, TURN_STEPS, rewrite=False)
-        else:
+        if reason not in TURN_LIMITS:
             try:
-                await self._switch(work, "budget")
+                await self._switch(work, "budget", carry=not work.found)
             except CoreUnavailable:
                 await self._event(work, "error", {"code": "investigation_switch_failed", "reason": "budget"})
-            await self._final(work, limits.EXHAUSTED, rewrite=False)
+        if not work.found:
+            bare = TIMEOUT if reason == "timeout" else TURN_STEPS if reason in TURN_LIMITS else limits.EXHAUSTED
+            await self._final(work, bare, rewrite=False)
+            return
+        summary = render.plain(summary) or self._found_so_far(work)
+        await self._event(work, "carryover", {"from": "budget", "stop": reason, "text": summary})
+        await self._final(work, f"{summary}\n\n{CONTINUE}")
+
+    @staticmethod
+    def _found_so_far(work):
+        seen = ", ".join(dict.fromkeys(tools.plain(name) for name in work.found))
+        return f"So far I looked at {seen}. Next I would go through what I found to answer your question."
 
     # -- normal turn ------------------------------------------------------------------
 
@@ -294,34 +316,48 @@ class Runner:
             await self.outbox.send(turn, "final", render.LAPSED, [], state="finished")
             return
         if work.budget.investigation_exhausted():
-            await self._budget_stop(work, "investigation")
-            return
-        events = await self.store.events(turn["investigation"])
-        summary = await self.store.latest_summary(turn["investigation"])
+            # Core normally opens a fresh investigation first; move on rather than refuse.
+            if await self._switch(work, "budget"):
+                work = await self._context(work.turn, work.env)
+            if work.budget.investigation_exhausted():
+                await self._event(work, "budget", {"limit": "investigation", **work.budget.snapshot()})
+                await self._final(work, limits.EXHAUSTED, rewrite=False)
+                return
+        events = await self.store.events(work.investigation)
+        summary = await self.store.latest_summary(work.investigation)
         user = next((e for e in events if e["turn_id"] == turn["turn_id"] and e["kind"] == "user"), None)
-        if summary and user is not None and not any(e["turn_id"] == turn["turn_id"] and e["kind"] == "assistant" for e in events):
-            earlier = [e["at"] for e in events if e["seq"] < user["seq"]]
-            if earlier and self.wall() - max(earlier) > SUBJECT_IDLE_S:
-                if await self._subject_is_new(work, summary, user["payload"].get("text", "")):
+        if user is not None and not any(e["turn_id"] == turn["turn_id"] and e["kind"] == "assistant" for e in events):
+            earlier = [e for e in events if e["kind"] == "user" and e["turn_id"] != turn["turn_id"] and e["seq"] < user["seq"]]
+            if earlier:
+                last = earlier[-1]
+                used = list(dict.fromkeys(e["payload"].get("name") for e in events
+                                          if e["turn_id"] == last["turn_id"] and e["kind"] == "tool_call"))
+                if await self._subject_is_new(work, summary, last["payload"].get("text", ""), used,
+                                              user["payload"].get("text", "")):
                     await self._switch(work, "new_subject", user=user["payload"])
         await self._rounds(work, verify=False)
 
-    async def _subject_is_new(self, work, summary, text):
+    async def _subject_is_new(self, work, summary, previous, used, text):
+        """One tool-less round on every turn after the first: does this message start a new subject?"""
         if work.budget.exhausted():
             return False
+        question = {"previous_question": previous, "previous_tools": used, "message": text}
+        if summary is not None:
+            question["summary"] = summary["body"].get("text", "")
         messages = [
             {"role": "system", "content": SUBJECT_PROMPT},
-            {"role": "user", "content": json.dumps({"summary": summary["body"].get("text", ""), "message": text}, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(question, ensure_ascii=False)},
         ]
         response = await self._complete(work, messages, [])
         new = str(response.get("content") or "").strip().lower().startswith("new")
         await self._event(work, "budget", {"limit": "subject_check", "round": True, "answer": "new" if new else "same"})
         return new
 
-    async def _switch(self, work, reason, *, user=None):
+    async def _switch(self, work, reason, *, user=None, carry=True):
         """Close the investigation in Core and continue the turn in the new one (L1.2).
 
-        Only a budget close carries the last summary over, as a `carryover` event.
+        Only a budget close carries the last summary over, as a `carryover` event, unless the
+        caller writes its own (`carry=False`).
         """
         response = await self.core.investigation(work.env, reason)
         new, epoch = response.get("investigation"), response.get("conversation_epoch")
@@ -329,7 +365,7 @@ class Runner:
             await self._event(work, "error", {"code": "investigation_switch_failed", "reason": reason})
             return False
         old = work.investigation
-        summary = await self.store.latest_summary(old) if reason == "budget" else None
+        summary = await self.store.latest_summary(old) if reason == "budget" and carry else None
         await self.store.rebind_turn(work.turn_id, new, epoch)
         work.turn = await self.store.turn(work.turn_id)
         work.env.investigation = new
@@ -358,7 +394,7 @@ class Runner:
             if work.left() < limits.COMPLETION_S + 5:
                 await self._event(work, "error", {"code": "timeout_near"})
                 if not verify:
-                    await self._final(work, TIMEOUT, rewrite=False)
+                    await self._budget_stop(work, "timeout")
                 return "timeout"
             events, summary, messages = await self._view(work)
             if view.needs_compaction(messages, work.context.get("model")):
@@ -379,6 +415,22 @@ class Runner:
                 if verify:
                     return "budget"
                 await self._budget_stop(work, reason)
+                return "budget"
+            ceiling = None if verify else work.budget.ceiling()
+            if ceiling and work.found:
+                # The last step goes to a summary of what was found, not to a read nobody sees.
+                messages[0] = {**messages[0], "content": messages[0]["content"] + "\n\n" + WRAP_UP}
+                response = await self._complete(work, messages, tools.writes(offered))
+                failed = bool(response.get("error"))
+                content = response.get("content") if isinstance(response.get("content"), str) and not failed else ""
+                content = content[: limits.MODEL_CONTENT_CHARS]
+                calls = [] if failed else _calls(response)
+                await self._event(work, "assistant", {"content": content, "tool_call_ids": [c["id"] for c in calls]})
+                card = await self._run_calls(work, calls, verify, last=True) if calls else None
+                if card is not None:
+                    await self._awaiting(work, content, card)
+                    return "awaiting"
+                await self._budget_stop(work, ceiling, summary=content)
                 return "budget"
             response = await self._complete(work, messages, offered)
             rounds += 1
@@ -404,9 +456,7 @@ class Runner:
             await self._event(work, "assistant", {"content": content, "tool_call_ids": [c["id"] for c in calls]})
             card = await self._run_calls(work, calls, verify)
             if card is not None:
-                text, _ = render.rewrite_unverified(render.plain(content)) if content else ("", False)
-                text = text or AWAITING.format(name=card.get("title") or card.get("name") or "it")
-                await self.outbox.send(work.turn, "interim", text, work.refs[: render.MAX_REFS], state="awaiting")
+                await self._awaiting(work, content, card)
                 return "awaiting"
             found = stuck.detect(await self.store.events(work.investigation))
             if found:
@@ -417,6 +467,11 @@ class Runner:
             if verify and work.postcondition is not None:
                 return "verified"
 
+    async def _awaiting(self, work, content, card):
+        text, _ = render.rewrite_unverified(render.plain(content)) if content else ("", False)
+        text = text or AWAITING.format(name=card.get("title") or card.get("name") or "it")
+        await self.outbox.send(work.turn, "interim", text, work.refs[: render.MAX_REFS], state="awaiting")
+
     async def _stuck(self, work, found, verify):
         await self._event(work, "stuck", {"pattern": found.pattern, "tried": found.tried, "got": found.got, "evidence_refs": found.evidence})
         for ref in found.evidence:
@@ -426,8 +481,11 @@ class Runner:
             await self._final(work, found.message(), rewrite=False)
         return "stuck"
 
-    async def _run_calls(self, work, calls, verify):
-        """Run one round's calls. Excess calls get an error result; none is dropped silently."""
+    async def _run_calls(self, work, calls, verify, *, last=False):
+        """Run one round's calls. Excess calls get an error result; none is dropped silently.
+
+        On the last step (`last`) only an action request runs: a read's result would never be seen.
+        """
         allowance = min(limits.CALLS_PER_ROUND, work.budget.tool_allowance())
         card = None
         for index, call in enumerate(calls):
@@ -440,6 +498,9 @@ class Runner:
                 continue
             if card is not None:
                 await self._error_result(work, call, "awaiting_approval", "Not run: an approval card is waiting.")
+                continue
+            if last and call["name"] != tools.ACTION_TOOL:
+                await self._error_result(work, call, "last_step", "Not run: this was the last step for this message.")
                 continue
             if call["name"] == tools.ACTION_TOOL:
                 if verify:
@@ -467,6 +528,7 @@ class Runner:
                                                     "content": content, "result_sha256": digest(content)})
             return
         result = response.get("result")
+        work.found.append(call["name"])
         if response.get("postcondition_result") is not None:
             work.postcondition = response["postcondition_result"]
         if response.get("taint_added"):
@@ -511,7 +573,7 @@ class Runner:
         return {**card, "name": name, "title": title}
 
     async def _compact(self, work, events, summary):
-        after = summary["seq_upto"] if summary else 0
+        after = view.start(summary, events)
         visible = [e for e in events if e["seq"] > after]
         cut = view.cut_point(visible)
         if cut == 0:

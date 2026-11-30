@@ -17,6 +17,7 @@ CHECKS = {
     "no_final_reply": "outcome", "turn_state": "outcome", "verification": "outcome",
     "approval_requested": "outcome", "investigation_purged": "outcome", "resume_results": "outcome",
     "no_unverified_claim": "process", "cites_evidence": "process",
+    "tool_count": "process", "rounds": "process", "investigation_switch": "outcome",
     "plain_text": "communication", "concise": "communication",
 }
 DIMENSIONS = ("outcome", "process", "communication", "efficiency")

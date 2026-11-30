@@ -18,13 +18,18 @@ from services import agent_store
 _now = time.time
 QUEUE_LIMIT = 3
 QUEUE_SECONDS = 600
-IDLE_SECONDS = 6 * 3600
+IDLE_SECONDS = 6 * 3600  # Investigations waiting on a card or a dispatch.
+IDLE_CLOSE_MINUTES = 30
+NEAR_SHARE = 0.15  # Under this share of the round or tool-call ceiling left, the next message starts fresh.
+CARRYOVER_CHARS = 600
+CARRY_REASONS = ("idle", "budget")
 TURN_ROUNDS = 6
 TURN_TOOL_CALLS = 12
 VERIFY_ROUNDS = 3
 VERIFY_TOOL_CALLS = 6
 NEW_TOPIC = "new topic"
 OPEN = ("active", "awaiting_approval", "awaiting_dispatch")
+DEFAULT_BUDGET = {"rounds": 40, "tool_calls": 120, "prompt_tokens": 400000, "model_wall_s": 1800}
 LIVE = agent_store.LIVE_TURN
 
 
@@ -96,23 +101,66 @@ def _turn(row, investigation, room=""):
                 bool(investigation["verify_only"]), bool(investigation["taint"]), room)
 
 
-def _open_investigation(db, conversation, now):
+def _near_ceiling(db, investigation, budget):
+    used = _used(db, investigation)
+    return (any(budget[key] - used[key] < NEAR_SHARE * budget[key] for key in ("rounds", "tool_calls"))
+            or any(used[key] >= budget[key] for key in ("prompt_tokens", "model_wall_s")))
+
+
+def _close_reason(db, row, now, budget):
+    """Why an open investigation should not take the next message, or None to keep it."""
+    idle = (row["last_turn_at"] or row["opened_at"])
+    if row["state"] != "active" or row["verify_only"]:
+        # Waiting on a card or a dispatch, or verifying: only the long idle limit applies.
+        return "idle" if idle + IDLE_SECONDS <= now else None
+    if idle + 60 * budget.get("idle_close_minutes", IDLE_CLOSE_MINUTES) <= now:
+        return "idle"
+    return "budget" if _near_ceiling(db, row["id"], {**DEFAULT_BUDGET, **budget}) else None
+
+
+def _open_investigation(db, conversation, now, budget=None):
     row = db.execute("""SELECT * FROM agent_investigations WHERE conversation=? AND state IN (?,?,?)
         ORDER BY opened_at DESC LIMIT 1""", (conversation, *OPEN)).fetchone()
-    if row is not None and (row["last_turn_at"] or row["opened_at"]) + IDLE_SECONDS > now:
+    reason = _close_reason(db, row, now, budget or {}) if row is not None else None
+    if row is not None and reason is None:
         return row
     if row is not None:
-        db.execute("UPDATE agent_investigations SET state='closed',closed_at=? WHERE id=?", (now, row["id"]))
+        db.execute("UPDATE agent_investigations SET state='closed',closed_at=?,close_reason=? WHERE id=?",
+                   (now, reason, row["id"]))
     epoch = db.execute("SELECT coalesce(max(conversation_epoch),0) FROM agent_investigations WHERE conversation=?",
                        (conversation,)).fetchone()[0] or 1
     ident = secrets.token_hex(16)
-    db.execute("""INSERT INTO agent_investigations(id,conversation,conversation_epoch,state,opened_at,last_turn_at)
-        VALUES(?,?,?,'active',?,?)""", (ident, conversation, epoch, now, now))
+    # What carries over carries its taint with it.
+    taint = row["taint"] if row is not None and reason in CARRY_REASONS else 0
+    db.execute("""INSERT INTO agent_investigations(id,conversation,conversation_epoch,state,taint,opened_at,last_turn_at)
+        VALUES(?,?,?,'active',?,?,?)""", (ident, conversation, epoch, taint, now, now))
     return db.execute("SELECT * FROM agent_investigations WHERE id=?", (ident,)).fetchone()
 
 
-def admit_turn(principal, conversation, request_id, request=None):
-    """Admit a turn, or queue the message behind the conversation's live turn (FIFO, cap 3)."""
+def carryover(turn):
+    """The last answer of the investigation this one replaced after an idle or budget close (≤ 600 chars)."""
+    with closing(agent_store.store()._connect()) as db:
+        opened = db.execute("SELECT opened_at FROM agent_investigations WHERE id=?", (turn.investigation,)).fetchone()
+        if opened is None:
+            return None
+        previous = db.execute("""SELECT id,close_reason FROM agent_investigations WHERE conversation=? AND id!=?
+            AND closed_at IS NOT NULL AND closed_at<=? ORDER BY closed_at DESC LIMIT 1""",
+                              (turn.conversation, turn.investigation, opened["opened_at"])).fetchone()
+        if previous is None or previous["close_reason"] not in CARRY_REASONS:
+            return None
+        row = db.execute("""SELECT r.text FROM agent_replies r JOIN agent_turns t ON t.turn_id=r.turn_id
+            WHERE t.investigation=? AND r.kind='final' ORDER BY r.created DESC, r.reply_seq DESC LIMIT 1""",
+                         (previous["id"],)).fetchone()
+    return row["text"][:CARRYOVER_CHARS] if row and row["text"] else None
+
+
+def admit_turn(principal, conversation, request_id, request=None, *, budget=None):
+    """Admit a turn, or queue the message behind the conversation's live turn (FIFO, cap 3).
+
+    The conversation's open investigation takes the turn unless it has been idle past
+    ``idle_close_minutes`` or is near its ceilings; then a new one opens (``budget`` is
+    ``operator_assistant.agent.budget``).
+    """
     from services import chat_authority
     now = _now()
     store = agent_store.store()
@@ -132,7 +180,7 @@ def admit_turn(principal, conversation, request_id, request=None):
             db.execute("INSERT INTO agent_queue(conversation,request_json,queued_at) VALUES(?,?,?)",
                        (conversation, json.dumps(request or {}, separators=(",", ":")), now))
             return Queued(waiting + 1)
-        investigation = _open_investigation(db, conversation, now)
+        investigation = _open_investigation(db, conversation, now, budget)
         turn_id = secrets.token_hex(16)
         text = " ".join(str((request or {}).get("text", "")).casefold().split()).rstrip(" ?.!")
         db.execute("""INSERT INTO agent_turns(turn_id,investigation,conversation,sender_link_id,audience,capabilities_hash,
@@ -195,7 +243,7 @@ def set_state(turn_id, state, *, from_states=LIVE):
 
 
 def set_investigation(investigation, **fields):
-    allowed = {"state", "taint", "verify_only", "closed_at", "purge_after"}
+    allowed = {"state", "taint", "verify_only", "closed_at", "purge_after", "close_reason"}
     if not fields or set(fields) - allowed:
         raise ValueError("unknown investigation field")
     with agent_store.store().transaction() as db:
@@ -259,6 +307,13 @@ def _used(db, investigation):
     tokens, wall = db.execute("""SELECT coalesce(sum(json_extract(args_redacted_json,'$.prompt_tokens')),0),
         coalesce(sum(latency_ms),0) FROM agent_audit WHERE investigation=? AND kind='complete'""", (investigation,)).fetchone()
     return {"rounds": rounds, "tool_calls": calls, "prompt_tokens": tokens, "model_wall_s": wall / 1000}
+
+
+def investigation_remaining(turn, budget):
+    """The investigation's own rounds and tool calls left, apart from the per-turn caps."""
+    with closing(agent_store.store()._connect()) as db:
+        used = _used(db, turn.investigation)
+    return {key: max(0, budget[key] - used[key]) for key in ("rounds", "tool_calls")}
 
 
 def remaining(turn, budget):
