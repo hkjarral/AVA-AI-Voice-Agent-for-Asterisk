@@ -12,14 +12,15 @@ import {AttentionBanner} from '../../pages/home/AttentionBanner';
 vi.mock('axios');
 afterEach(()=>{cleanup();vi.resetAllMocks();});
 
-it('shows installation policy and privacy on the bot Overview and changes it by version',async()=>{
+it('shows installation policy and privacy under Tools → Actions and changes it by version',async()=>{
     vi.mocked(axios.get).mockImplementation(async path=>({data:path.endsWith('approval-settings')?
         {enabled:true,version:4}:{generation:1,core_version:'test',channel_state:'disabled'}}));
     vi.mocked(axios.put).mockResolvedValue({data:{enabled:false,version:5}});
-    render(<MemoryRouter><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/ava-bot#operations']}><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Configure Apply proposed changes'}));
     const button=await screen.findByRole('button',{name:'Turn off chat approval'});
-    expect(screen.getByText(/anyone who takes over the bot service/i)).toBeVisible();
-    expect(screen.getByText(/prompt and greeting wording/i)).toBeVisible();
+    fireEvent.focus(screen.getByRole('button',{name:'About chat approval'}));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(/anyone who takes over the bot service.*prompt and greeting wording/i);
     fireEvent.click(button);
     await screen.findByRole('button',{name:'Turn on chat approval'});
     expect(axios.put).toHaveBeenCalledWith('/api/chat/approval-settings',{enabled:false,expected:4});
@@ -66,7 +67,8 @@ it('names the reload control after settings cannot be read',async()=>{
         if(path.endsWith('approval-settings'))throw new Error('synthetic');
         return {data:{generation:1,core_version:'test',channel_state:'disabled'}};
     });
-    render(<MemoryRouter><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/ava-bot#operations']}><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Configure Apply proposed changes'}));
     expect(await screen.findByText(/Select Reload chat approval setting to try again/)).toBeVisible();
     expect(screen.getByRole('button',{name:'Reload chat approval setting'})).toBeVisible();
 });

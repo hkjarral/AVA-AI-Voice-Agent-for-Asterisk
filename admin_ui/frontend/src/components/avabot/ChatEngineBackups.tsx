@@ -1,6 +1,7 @@
 import axios from 'axios';
 import {useEffect,useState} from 'react';
 import {Button,Field,Select} from '../ui';
+import HelpTooltip from '../ui/HelpTooltip';
 
 type Backups={default:string|null;overrides:Record<string,string>;version:number;engines:string[];agents:string[];switch_revisions:number[]};
 const url='/api/chat/actions/backups';
@@ -67,9 +68,9 @@ export default function ChatEngineBackups(){
                 </Field>)}
             </div>
             <Button variant="secondary" disabled={busy} onClick={()=>void save()}>Save backup engines</Button>
-            <p>To restore an engine change, ask AVA in your linked direct chat using its revision. Any administrator with configuration approval can review the switch back. Later edits require a fresh review.</p>
+            <div className="flex items-center gap-1 text-sm">Switch back from your linked direct chat.<HelpTooltip ariaLabel="About switching back" content="To restore an engine change, ask AVA in your linked direct chat using its revision. Any administrator with configuration approval can review the switch back. Later edits require a fresh review."/></div>
             {data.switch_revisions.map(rev=><p key={rev}>Switch back engine change revision {rev}</p>)}
-            <p>These optional checks use no caller content and generate no answer. Local AI checks its model status; OpenAI Realtime normally opens the configured model’s session. Deepgram, Google, ElevenLabs and xAI use their normal account or key checks. Complete pipelines and unrecognised provider kinds cannot yet be checked. AVA repeats the check when preparing a switch or switch back.</p>
+            <div className="flex items-center gap-1 text-sm">Optional engine checks.<HelpTooltip ariaLabel="About engine checks" content="These optional checks use no caller content and generate no answer. Local AI checks its model status; OpenAI Realtime normally opens the configured model’s session. Deepgram, Google, ElevenLabs and xAI use their normal account or key checks. Complete pipelines and unrecognised provider kinds cannot yet be checked. AVA repeats the check when preparing a switch or switch back."/></div>
             {data.engines.map(engine=><Button key={engine} variant="secondary" disabled={busy} onClick={()=>void check(engine)}>Check engine {engine}</Button>)}
             <a className="underline" href="/changes">Open Change History</a>
         </>}
