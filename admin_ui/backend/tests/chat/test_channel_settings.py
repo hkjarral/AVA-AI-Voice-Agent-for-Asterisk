@@ -3,7 +3,7 @@ import pytest
 
 from services import bot_control, chat_links
 from services.accounts import AccountStore
-from .installations import activate, source
+from .installations import activate, source, counted
 
 
 @pytest.fixture
@@ -173,7 +173,7 @@ async def test_slack_delivery_and_human_contact_choices_stay_in_the_originating_
     chat_links.allow_group("slack","C321",owner=owner,audience="call_content")
     dm = {"channel":"slack","external_id":"U321","conversation_id":"C321","group_id":"C321","is_group":True,**origin}
     one,two = "100.000001","100.000002"
-    monkeypatch.setattr(chat_gateway.dispatcher,"call_tool",AsyncMock(return_value={"total":2}))
+    monkeypatch.setattr(chat_gateway, "ask", counted(2))
     reply = await chat_gateway.handle_message({**dm,"thread_ts":one,"text":"How many calls today?","want_receipt":True})
     event = {**dm,"kind":"check_delivery","receipt":reply["receipt"]}
     assert not (await chat_gateway.handle_message({**event,"thread_ts":two}))["accepted"]

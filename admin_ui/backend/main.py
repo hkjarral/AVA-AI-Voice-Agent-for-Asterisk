@@ -166,10 +166,11 @@ async def _lifespan(_app):
     from services.knowledge_startup import background as knowledge_background
     from services.token_reads import retention
     from services.chat_actions import maintenance
+    from services.agent_routing import maintenance as agent_maintenance
     from services.connection_check import stop_cached_checks
     from services.pbx_audio import resume_observing_test, stop_observing_tests
     await resume_observing_test()
-    async with background(), retention(), maintenance(), knowledge_background():
+    async with background(), retention(), maintenance(), agent_maintenance(), knowledge_background():
         try:
             yield
         finally:
@@ -305,11 +306,13 @@ app.add_middleware(
 )
 
 from api import agent_audio_test, mcp_server, phone_boundary, phone_pairing
+from services.agent_boundary import AgentBoundary
 from services.chat_boundary import ChatBoundary
 agent_audio_test.register(app)
 app.add_middleware(mcp_server.MCPBoundary)
 app.add_middleware(phone_boundary.PhoneBoundary)
 app.add_middleware(ChatBoundary)
+app.add_middleware(AgentBoundary)
 
 
 def include_admin_router(router, **kwargs):
@@ -344,7 +347,7 @@ if _enable_api_docs:
 # Include routers
 # Public routes
 from api import (
-    assistant, assistant_activity, call_ava, chat, chat_actions, chat_alerts, chat_calling,
+    agent_gateway, assistant, assistant_activity, call_ava, chat, chat_actions, chat_alerts, chat_calling,
     chat_gateway, chat_phone_lines, engine_pairing, frogman, knowledge, pbx, pbx_audio,
     pbx_catalog, proposals, users, v1, chat_whatsapp, host_network,
 )
@@ -357,6 +360,7 @@ include_admin_router(pbx.router, prefix="/api/pbx", tags=["Asterisk setup"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(host_network.router, prefix="/api/system", tags=["system"])
 include_admin_router(chat_gateway.router, tags=["chat"])
+include_admin_router(agent_gateway.router, tags=["agent"])
 include_admin_router(proposals.chat_router,tags=["chat"])
 include_admin_router(chat.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(chat.summary_router, prefix="/api/ava-bot", tags=["chat"])

@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 43
+_SCHEMA_VERSION = 44
 
 
 class AccountStore:
@@ -398,6 +398,10 @@ class AccountStore:
             # Live call cards: per-link answered switch, card fields and WhatsApp separate messages.
             chat_call_feed.migrate_live_cards(db)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(43,?)", (self._now(),))
+            # Core-owned turns, investigations, audit and outboxes for the optional assistant container.
+            from services import agent_store
+            agent_store.migrate(db)
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(44,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

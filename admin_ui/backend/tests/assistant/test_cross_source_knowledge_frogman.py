@@ -207,12 +207,14 @@ def test_combined_registry_and_wire_have_no_retired_preview(site):
     from src.core.assistant_model import READ_TOOLS, ASSISTANT_TOOLS, _MODEL_TOOLS
 
     principal, _, _ = site
+    # Version 2 adds the five agent reads; they are registered by the catalog slice.
+    agent_reads = {"discover", "ava_read", "query_calls", "search_logs", "query_metrics"}
     assert (
-        len(READ_TOOLS) == 30 and len(ASSISTANT_TOOLS) == 33 and len(_MODEL_TOOLS) == 35
+        len(READ_TOOLS) == 35 and len(ASSISTANT_TOOLS) == 38 and len(_MODEL_TOOLS) == 40
     )
     from assistant.registry import AGENT_TOOLS
-    # Agent-phase tools wait for the engine's tools version 2 and are not offered to Ask.
-    assert set(REGISTRY) - AGENT_TOOLS == set(ASSISTANT_TOOLS)
+    # Agent-phase tools are registered and allowlisted, but Ask does not offer them before the version gate.
+    assert set(REGISTRY) == set(ASSISTANT_TOOLS) and AGENT_TOOLS == agent_reads
     assert {"search_knowledge", *ASSISTANT_NAMES} <= READ_TOOLS
     assert _MODEL_TOOLS == ASSISTANT_TOOLS | {
         "request_action",

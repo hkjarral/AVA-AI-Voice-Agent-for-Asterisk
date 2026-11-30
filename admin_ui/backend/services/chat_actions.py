@@ -30,6 +30,7 @@ class Action:
     observe: Callable | None = None
     observation_timeout: int = 300
     reports_delayed_refusal: bool = False
+    postcondition: object | None = None  # agent_postconditions.Postcondition, declared for every action
 
 
 class ProposalInput(BaseModel):
@@ -108,6 +109,8 @@ ACTIONS = {
         "Undo restores the previous value for that change.",
         "config.approve", "config.approve", ProposalInput, True, None, _undo_preview, _own_revision, _undo),
 }
+from services.agent_postconditions import declare as _declare_postconditions  # noqa: E402
+ACTIONS = _declare_postconditions(ACTIONS)
 
 
 def create_tables(db):

@@ -9,7 +9,6 @@ from fastapi.responses import JSONResponse
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from assistant import dispatcher
 from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
@@ -17,6 +16,7 @@ from assistant.runtime import ASK_DISABLED, ask
 from services import business_profile, call_feed_actions, chat_call_feed, chat_conversation, chat_intro, chat_memory, chat_report_commands, chat_operator_notices
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.chat_operator_cards import Supported as OperatorButtons
+from services import agent_routing
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -27,47 +27,12 @@ UNLINKED = "This chat has no access. Link your account in AVA or ask your admini
 SILENT = {"kind": "none"}
 SLOW = "Too many requests. Please try again later."
 
-HISTORY_UNREADABLE = "AVA cannot read its call history right now. Open AVA, go to System and check the connection list."
-LIVE_UNREADABLE = "AVA cannot check live calls right now. Open AVA, go to System and check the engine connection."
-STATUS_UNREADABLE = "AVA cannot read system status right now. Open AVA and check System."
 NO_PERMISSION = "This question needs a permission your chat does not have. Ask your AVA administrator to check your access."
 CHAT_HELP = "Try Calls today, Live calls or System status. Send /reports for scheduled summaries."
 MODEL_HELP = f"Ask AVA is off. {CHAT_HELP} For other questions, ask an administrator to enable Ask AVA on the Providers page."
 TRY_AGAIN = "AVA could not confirm this request. Try again, or open AVA and check System."
-
-_FIXED_QUESTIONS = {
-    "calls today": "call_stats",
-    "how many calls today": "call_stats",
-    "how many calls did we get today": "call_stats",
-    "how many calls did we receive today": "call_stats",
-    "live calls": "list_active_calls",
-    "active calls": "list_active_calls",
-    "how many calls are active": "list_active_calls",
-    "system status": "system_health",
-    "system health": "system_health",
-}
-
-
-async def _fixed_answer(principal, tool, period="today"):
-    notice = {"call_stats": HISTORY_UNREADABLE, "list_active_calls": LIVE_UNREADABLE,
-              "system_health": STATUS_UNREADABLE}[tool]
-    try:
-        result = await dispatcher.call_tool(principal, tool, {"period": period} if tool == "call_stats" else {})
-    except ToolError as exc:
-        return "unavailable", NO_PERMISSION if exc.code == "forbidden" else notice
-    except (TimeoutError, OSError, sqlite3.Error, AdminStateError):
-        return "unavailable", notice
-    if tool == "system_health":
-        state = result.get("state", result.get("status"))
-        if state in ("ready", "healthy", "degraded", "error", "unreachable", "stale", "warning", "disabled"):
-            return "completed", f"System status is {state}. Open System in AVA for details."
-    else:
-        live = tool == "list_active_calls"
-        count = result.get("active_calls" if live else "total")
-        if type(count) is int and count >= 0 and (not live or result.get("available") is True):
-            unit = "call" if count == 1 else "calls"
-            return "completed", f"{count} active {unit}." if live else f"{count} {unit} {period}."
-    return "unavailable", notice
+# The bot's Telegram setup link sends this text; a completed reply counts as the setup test.
+SETUP_TEST = "how many calls today"
 
 
 class ChatIdentity(BaseModel):
@@ -170,9 +135,6 @@ async def redeem(request: Request):
     return result
 
 
-_HELP_QUESTIONS = {"what can you do", "what can you do for me", "how can you help", "help", "/help"}
-
-
 def _capability_list(principal):
     lines = []
     if principal.has("calls.read"):
@@ -233,13 +195,11 @@ async def _guest_message(body, principal):
         return await finish("rate_limited", SLOW)
     question = _question(body.text)
     try:
-        if question in _HELP_QUESTIONS:
+        if question == "/help":
             outcome, text = "completed", _capability_list(principal)
         elif question in {"hello", "hi", "hey"}:
             greeting = await asyncio.to_thread(business_profile.current_greeting, principal.channel)
             outcome, text = "completed", f"{greeting}\n{_capability_list(principal)}"
-        elif question in _FIXED_QUESTIONS:
-            outcome, text = await _fixed_answer(principal, _FIXED_QUESTIONS[question])
         else:
             answer = await _ask(principal, body.text)
             text = redact_for(principal, answer.text)
@@ -263,15 +223,17 @@ async def _ask(principal, text):
     return await ask(principal, text)
 
 
+async def _agent_answer(principal, conversation, body):
+    """The assistant container's answer when it is ready; None keeps today's runtime."""
+    if not await asyncio.to_thread(agent_routing.available, principal):
+        return None
+    language = await asyncio.to_thread(chat_links.reply_language, principal)
+    import secrets
+    return await agent_routing.route(principal, conversation.state.epoch, secrets.token_hex(16), body.text, language)
+
+
 def _question(text):
     return " ".join(text.casefold().split()).rstrip(" ?.!")
-
-
-def _yesterday_followup(question, turns):
-    if question not in {"and yesterday", "what about yesterday", "how about yesterday"}:
-        return False
-    last = next((turn for turn in reversed(turns) if not turn.get("from_feed")), None)
-    return last is not None and _FIXED_QUESTIONS.get(_question(last["question"])) == "call_stats"
 
 
 async def handle_message(payload):
@@ -433,7 +395,7 @@ async def handle_message(payload):
         memory_welcome = await asyncio.to_thread(chat_conversation.first_use, principal)
         if memory_welcome and question != "/feed welcome" and not (command and command[0] in {"forget", "delete"}):
             notice = await _welcome(principal)
-            if question not in _HELP_QUESTIONS and question not in {"hello", "hi", "hey"}:
+            if question not in {"/help", "hello", "hi", "hey"}:
                 notice += " Please send your request again to continue."
             return await finish("completed", notice)
         if command and command[0] in {"forget", "delete"}:
@@ -466,10 +428,6 @@ async def handle_message(payload):
                 conversation.remember_ref("feed_call", record_id)
             conversation.private = True
             return await finish("completed", "", offered.body)
-        if (question.startswith(("find contact ", "find a contact ", "look up contact ", "search contacts "))
-                and not principal.has("calls.content")):
-            return await finish("withheld", "Searching contacts by name requires the call content permission.")
-        review = re.fullmatch(r"review proposal ([0-9a-f]{32})", question)
         feed_text = body.text
         if question == "feed" or question.startswith(("feed quiet hours", "feed digest at ")):
             feed_text = "/" + feed_text.strip()
@@ -488,28 +446,12 @@ async def handle_message(payload):
                     card = call_feed_actions.menu(text.replace("/feed", "feed") if principal.channel == "slack" else text)
         elif report_reply is not None:
             text, outcome = report_reply, "completed"
-        elif review:
-            offered = await asyncio.to_thread(chat_approval.review_exact, principal, body.delivery_room, review.group(1))
-            if not offered:
-                return await finish("withheld", "This change is unavailable. Open AVA to review it.")
-            card, decision = offered
-            conversation.remember_ref("proposal", review.group(1))
-            privacy_notice = card["kind"] == "text"
-            text, outcome = "", "completed"
-        elif question in _HELP_QUESTIONS and question != "/help":
-            text, outcome = await asyncio.to_thread(_capability_list, principal), "completed"
         elif question in {"privacy", "/privacy"}:
             text, outcome = await asyncio.to_thread(chat_intro.privacy, principal), "completed"
         elif question in {"hello", "hi", "hey"}:
             text, outcome = await chat_intro.intro(principal), "completed"
         elif question == "/help":
             text, outcome = await _welcome(principal), "completed"
-        elif _yesterday_followup(question, state.turns):
-            outcome, text = await _fixed_answer(principal, "call_stats", "yesterday")
-        elif question in _FIXED_QUESTIONS:
-            tool = _FIXED_QUESTIONS[question]
-            outcome, text = await _fixed_answer(principal, tool)
-            setup_test = outcome == "completed" and tool == "call_stats" and body.channel == "telegram" and not body.is_group
         else:
             with contact_candidates.conversation(principal, body.conversation_id, body.text, thread_ts=body.thread_ts) as lookup:
                 card = lookup.pick(body.text)
@@ -517,6 +459,19 @@ async def handle_message(payload):
                     outcome, text = "completed", ""
                 elif re.fullmatch(r"pick cc_[a-z]{24}", body.text.strip()):
                     outcome, text = "withheld", "That card is for another chat or has expired. Repeat your request to get a new one."
+                elif (routed := await _agent_answer(principal, conversation, body)) is not None:
+                    # Accepted by the assistant container: its reply or card, never Core's runtime as well.
+                    if routed.kind == "card":
+                        card, decision = routed.offer
+                        conversation.retain_operator_request = True
+                        text = ""
+                    else:
+                        text = redact_for(principal, routed.text)
+                    outcome = "completed"
+                    # A progress or queue notice is not an answer, so it never counts as the setup test.
+                    setup_test = (question == SETUP_TEST and body.channel == "telegram" and not body.is_group
+                                  and routed.text not in {agent_routing.STILL_WORKING, agent_routing.QUEUED,
+                                                          agent_routing.QUEUE_FULL})
                 else:
                     with chat_conversation.bind(conversation):
                         answer = await _ask(principal, body.text)
@@ -542,6 +497,8 @@ async def handle_message(payload):
                     outcome = "completed" if card or answer.model or answer.proposals else "unavailable"
                     if outcome == "unavailable" and answer.text == ASK_DISABLED:
                         text = MODEL_HELP
+                    setup_test = (outcome == "completed" and question == SETUP_TEST and body.channel == "telegram"
+                                  and not body.is_group)
     except Limited:
         return await finish("rate_limited", SLOW)
     except (ToolError, TimeoutError, OSError, sqlite3.Error, AdminStateError):

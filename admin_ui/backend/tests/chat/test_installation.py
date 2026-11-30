@@ -7,6 +7,8 @@ from api import chat_gateway
 from services import bot_control, chat_authority, chat_links, contact_candidates
 from services.accounts import AccountStore
 
+from .installations import counted
+
 
 def configure(identity, suffix="a"):
     return bot_control.configure({
@@ -44,9 +46,8 @@ async def test_replacement_requires_new_grants_for_identical_user_and_room(accou
         choices.publish([("Desk", "+12025550100", None, "call_history")], "Desk", 5)
     dm = {"channel":"telegram","external_id":"410","conversation_id":"410","is_group":False}
     query = {**dm, "text":"how many calls today?", "want_receipt":True}
-    counts = AsyncMock(return_value={"total":7})
-    monkeypatch.setattr(chat_gateway.dispatcher, "call_tool", counts)
-    monkeypatch.setattr(chat_gateway, "ask", AsyncMock(side_effect=AssertionError("Unexpected model")))
+    counts = counted(7)
+    monkeypatch.setattr(chat_gateway, "ask", counts)
     first = await chat_gateway.handle_message({**query, **a})
     event = {**dm, "receipt":first["receipt"]}
     cfg = configure("222222")
@@ -80,7 +81,7 @@ async def test_rotation_preserves_verified_identity_and_refuses_stale_deliveries
     pending = chat_links.issue(account,"telegram")["code"]
     dm = {"channel":"telegram","external_id":"410","conversation_id":"410","is_group":False}
     query = {**dm, "text":"how many calls today?", "want_receipt":True}
-    monkeypatch.setattr(chat_gateway.dispatcher, "call_tool", AsyncMock(return_value={"total":1}))
+    monkeypatch.setattr(chat_gateway, "ask", counted(1))
     receipt = (await chat_gateway.handle_message({**query,**a}))["receipt"]
     new = connect(configure("111111","b"), "111111")
     assert new["installation_binding"] == a["installation_binding"] and new["generation"] > a["generation"]
@@ -152,7 +153,7 @@ async def test_changed_group_audience_withholds_prepared_reply(account, monkeypa
     assert chat_links.redeem("telegram", "410", chat_links.issue(account, "telegram")["code"], **origin)
     chat_links.allow_group("telegram", "-920", owner=account, audience="call_content")
     body = {"channel":"telegram","external_id":"410","conversation_id":"-920","group_id":"-920","is_group":True, **origin}
-    monkeypatch.setattr(chat_gateway.dispatcher, "call_tool", AsyncMock(return_value={"total":2}))
+    monkeypatch.setattr(chat_gateway, "ask", counted(2))
     result = await chat_gateway.handle_message({**body,"text":"how many calls today?", "want_receipt":True})
     chat_links.allow_group("telegram", "-920", owner=account, audience="counts")
     assert not (await chat_gateway.handle_message({**body,"kind":"check_delivery","receipt":result["receipt"]}))["accepted"]

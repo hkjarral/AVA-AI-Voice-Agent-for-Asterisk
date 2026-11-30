@@ -99,6 +99,11 @@ def test_admin_writes_use_audited_boundaries():
 # An additional destination or helper call requires explicit review.
 _DESTINATIONS = {
     'services/alerts.py': {'_db': {'path'}},
+    # Core's private agent-command seed (Admin state, 0600) and its public trust files only.
+    'services/agent_command_key.py': {
+        '_write_private': {'temporary', 'path', 'fd'},
+        '_publish': {'temporary', 'name', 'fd'},
+    },
     # Persisted release cleanup progress and fixed locks; never config or credentials.
     'services/docker_cleanup.py': {
         '_write': {"str(root / 'latest.json')"},

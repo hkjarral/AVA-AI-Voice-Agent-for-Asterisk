@@ -45,6 +45,6 @@ AVA connects through Socket Mode, so no public URL is needed. Create the app fro
 
 ## Review a configuration change in chat
 
-In a linked administrator’s direct chat, ask AVA to draft a supported change or send `review proposal <id>` for a known pending proposal. Review the exact fields, before and after values, and reasons. Choose **Apply** on Telegram or Slack, or reply directly to that card with `apply`. A standalone `apply` or `approve` works only as the first message after your confirmed card in the same conversation and thread. Review the new card if the proposal changes or the ten-minute confirmation expires.
+In a linked administrator’s direct chat, ask AVA to draft a supported change or ask it to show a known pending proposal by its ID. Review the exact fields, before and after values, and reasons. Choose **Apply** on Telegram or Slack, or reply directly to that card with `apply`. A standalone `apply` or `approve` works only as the first message after your confirmed card in the same conversation and thread. Review the new card if the proposal changes or the ten-minute confirmation expires.
 
 A successful apply returns a revision and an **Undo** action. On WhatsApp, reply to the result with `undo`. An intervening edit can prevent Undo. Change History records the account and channel, and Activity links to the revision. Other eligible administrators can opt into change alerts. The Admin UI remains available for long diffs that cannot fit in a chat card.

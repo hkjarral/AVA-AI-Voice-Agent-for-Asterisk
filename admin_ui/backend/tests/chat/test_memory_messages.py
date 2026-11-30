@@ -25,24 +25,6 @@ def model(monkeypatch, reply):
 
 
 @pytest.mark.asyncio
-async def test_followup_after_fixed_today_uses_calendar_yesterday(site, monkeypatch):
-    from api import chat_gateway as gateway
-
-    tool = AsyncMock(side_effect=[{"total": 3}, {"total": 9}])
-    monkeypatch.setattr(gateway.dispatcher, "call_tool", tool)
-    assert (await gateway.handle_message(dm("Calls today?")))["text"] == "3 calls today."
-    from services import chat_authority, chat_memory
-    person = chat_authority.resolve("telegram", "desk", **source())
-    with site[0].transaction() as db:
-        for i in range(10):
-            assert chat_memory.record_feed_in(db, site[0], person, "desk", f"finished-{i}")
-    assert (await gateway.handle_message(dm("And yesterday?")))["text"] == "9 calls yesterday."
-    assert tool.await_args.args[2] == {"period": "yesterday"}
-    await gateway.handle_message(dm("Forget this conversation"))
-    assert "9 calls yesterday" not in str(await gateway.handle_message(dm("And yesterday?")))
-
-
-@pytest.mark.asyncio
 async def test_note_commands_are_direct_owned_exact_and_never_replayed_after_delete(site, monkeypatch):
     from api import chat_gateway as gateway
     from services import assistant_actions, chat_links

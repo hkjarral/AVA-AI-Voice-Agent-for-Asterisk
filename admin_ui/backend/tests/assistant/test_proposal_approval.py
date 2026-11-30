@@ -378,7 +378,7 @@ def test_decisions_are_absent_from_model_http_and_dispatch_tables():
     names = set(REGISTRY)
     offered = {entry["function"]["name"] for entry in tool_schemas(ADMIN)}
     from assistant.registry import AGENT_TOOLS
-    assert names - AGENT_TOOLS == ASSISTANT_TOOLS and len(names) == 38
+    assert names == ASSISTANT_TOOLS and len(names) == 38
     assert AGENT_TOOLS.isdisjoint(offered)
     optional_reads = {
         "fm_count_extensions", "fm_count_trunks", "fm_list_extensions", "fm_list_trunks",

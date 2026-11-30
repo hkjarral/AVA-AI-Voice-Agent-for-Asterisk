@@ -6,7 +6,7 @@ In **How AVA thinks**, choose an eligible saved API key and model, then run the 
 
 ## Follow up in the same chat
 
-Ask “How many calls today?” and then “And yesterday?” to compare two calendar days in the installation’s time zone. When Ask AVA is enabled, you can also ask about an item in the most recent list, such as “the second one.” Core checks that you can still open the item before using its reference.
+Ask in your own words, such as “How many calls today?” and then “And yesterday?”. Answers to questions come from Ask AVA, so it must be enabled; AVA no longer matches fixed phrases. You can also ask about an item in the most recent list, such as “the second one.” Core checks that you can still open the item before using its reference. Fixed commands still work as before: `/help`, `remember …`, `list notes`, `forget …`, feed, report and notice commands, and card buttons.
 
 Core keeps up to ten recent exchanges per conversation. After 24 hours without a message, the next conversation starts fresh. Changing a role, grant or group audience clears the affected history. A shared group has its own context. Use a direct message for personal information.
 
@@ -338,7 +338,7 @@ Checked November 25, 2026 against the AVA settings and proposal review flows. Ch
 
 1. Open **AVA Bot → Overview → Chat approval** to check the current setting. Select **Turn off chat approval** to disable this capability across all channels. Confirm that the page says **Chat approval is off**. An administrator can still review changes in the browser.
 2. To review a pending browser proposal in your own chat, open its card, select **Review in my direct chat**, choose a linked destination, then select **Make available in my direct chat**. Retrieving the card sends the change text, including any Agent prompt or greeting wording, to the chat company, which stores it.
-3. In that linked direct chat, send the exact `review proposal …` command shown on the browser card. On first use, read the privacy notice and repeat the command if you want the chat company to receive the change. Check the proposed values before choosing **Apply**. Changing the draft version or linking a different account requires a new authorization.
+3. In that linked direct chat, ask AVA to show the proposal, naming the ID shown on the browser card. Ask AVA must be enabled. On first use, read the privacy notice and ask again if you want the chat company to receive the change. Check the proposed values before choosing **Apply**. Changing the draft version or linking a different account requires a new authorization.
 4. Check the result card for the committed revision. The approver can select **Undo** on that card within 10 minutes. In AVA, open the Home item for the revision to inspect Change History and review its current Undo eligibility.
 
 ### Suspend chat actions and check their limits

@@ -235,30 +235,6 @@ def available_names(principal):
         return frozenset()
 
 
-def offered(principal, query, *, available=None):
-    available = available_names(principal) if available is None else available
-    words = set(re.findall(r"[a-z0-9]+", query.lower()))
-    ranked = []
-    search_specs = {
-        **TOOLS,
-        CONTEXT_NAME: (
-            "extension_directory",
-            ExtensionID,
-            "Passive context for why extension phone cannot dial out outgoing calls",
-        ),
-    }
-    for name in available:
-        if name not in search_specs:
-            continue
-        description = search_specs[name][2]
-        score = len(
-            words & set(re.findall(r"[a-z0-9]+", (name + " " + description).lower()))
-        )
-        if score:
-            ranked.append((-score, name))
-    return [name for _, name in sorted(ranked)[:3]]
-
-
 def can_offer(principal, name):
     return name in available_names(principal)
 

@@ -30,7 +30,11 @@ READ_TOOLS = frozenset({
     # This connector offers only fixed, passive reads.
     "fm_count_extensions", "fm_count_trunks", "fm_list_extensions", "fm_list_trunks",
     "fm_list_ringgroups", "fm_get_ringgroup", "fm_module_status", "frogman_extension_context",
+    # Agent phase 1 reads (catalog and primitives); advertised only to a version-2 Core.
+    "discover", "ava_read", "query_calls", "search_logs", "query_metrics",
 })
+# 1 = the allowlist before agent phase 1; 2 = plus the five agent reads above.
+ASSISTANT_TOOLS_VERSION = 2
 ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
 _MODEL_TOOLS = ASSISTANT_TOOLS | {"request_action", "prepare_agent_text_update"}
 _MAX_BODY = 128 * 1024

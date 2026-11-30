@@ -421,7 +421,8 @@ def _prepare(cmd):
         _expire(db,now)
         scope = (cmd.channel,cmd.installation_binding)
         if cmd.op == "list":
-            items = chat_action_dispatch.notice_items(db, cmd)
+            from services import agent_routing
+            items = chat_action_dispatch.notice_items(db, cmd) + agent_routing.notice_items(db, cmd)
             second_turns = []
             seen_links = set()
             # The native scheduler consumes this order. Oldest served recipients
@@ -447,6 +448,10 @@ def _prepare(cmd):
         action_result = chat_action_dispatch.notice_exchange(db, store, cmd)
         if action_result is not None:
             return action_result
+        from services import agent_routing
+        agent_result = agent_routing.notice_exchange(db, store, cmd)
+        if agent_result is not None:
+            return agent_result
         if cmd.op == "claim":
             row = db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? AND handle=?",
                              (*scope,cmd.handle)).fetchone()

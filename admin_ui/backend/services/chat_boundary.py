@@ -20,14 +20,14 @@ _SIGNED_HEADERS = ("x-ava-nonce", "x-ava-timestamp", "x-ava-content-sha256", "x-
 _CLAIM = object()
 
 
-def has_chat_identity(scope):
-    admitted = scope.get("ava.chat")
+def has_chat_identity(scope, *, claim="ava.chat", paths=PATHS):
+    admitted = scope.get(claim)
     return (
         isinstance(admitted, tuple)
         and len(admitted) == 3
         and admitted[0] is _CLAIM
         and scope.get("method") == "POST"
-        and scope.get("path") in PATHS
+        and scope.get("path") in paths
         and admitted[1] == scope["path"]
     )
 
@@ -57,14 +57,25 @@ class ChatVerifier(AdminRequestVerifier):
 
 
 class ChatBoundary:
+    """One signed service on a private bridge; the agent boundary reuses it with its own key, paths and claim."""
+    paths = PATHS
+    claim = "ava.chat"
+    verifier_attr = "chat_verifier"
+    peer_env = "AVA_CHAT_BOT_PEER_IP"
+    required_headers = _SIGNED_HEADERS
+
     def __init__(self, app, *, verifier=None, peer_ip=None):
         self.app = app
-        self.verifier = verifier or ChatVerifier()
-        self.peer_ip = peer_ip if peer_ip is not None else os.getenv("AVA_CHAT_BOT_PEER_IP")
+        self.verifier = verifier or self.default_verifier()
+        self.peer_ip = peer_ip if peer_ip is not None else os.getenv(self.peer_env)
+
+    @staticmethod
+    def default_verifier():
+        return ChatVerifier()
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if scope["type"] not in {"http", "websocket"} or path not in PATHS:
+        if scope["type"] not in {"http", "websocket"} or path not in self.paths:
             return await self.app(scope, receive, send)
         if scope["type"] == "websocket":
             return await send({"type": "websocket.close", "code": 1008})
@@ -74,7 +85,7 @@ class ChatBoundary:
                 raise Refused(403, "forbidden")
             if scope["method"] != "POST" or scope.get("query_string") or scope.get("raw_path") != path.encode("ascii"):
                 raise Refused()
-            if any(len(headers.getlist(name)) != 1 for name in _SIGNED_HEADERS):
+            if any(len(headers.getlist(name)) != 1 for name in self.required_headers):
                 raise Refused()
             if headers["content-type"].split(";", 1)[0].strip().lower() != "application/json":
                 raise Refused(415, "invalid_request")
@@ -85,11 +96,11 @@ class ChatBoundary:
                 method="POST", raw_path=path, headers=headers, content=Input(receive),
                 content_length=int(lengths[0]) if lengths else None,
             )
-            verifier = getattr(getattr(scope.get("app"), "state", None), "chat_verifier", self.verifier)
+            verifier = getattr(getattr(scope.get("app"), "state", None), self.verifier_attr, self.verifier)
             raw = await verifier.read_chat(request, scope.get("ava.socket_peer"), self.peer_ip)
             body = json_object(raw)
         except Refused as exc:
             return await JSONResponse({"error": exc.code}, exc.status)(scope, receive, send)
         except (ValueError, TypeError, RecursionError):
             return await JSONResponse({"error": "invalid_request"}, 422)(scope, receive, send)
-        return await self.app({**scope, "ava.chat": (_CLAIM, path, body)}, receive, send)
+        return await self.app({**scope, self.claim: (_CLAIM, path, body)}, receive, send)
