@@ -66,23 +66,40 @@ def catalog_models(vendor):
     return list(providers.get(vendor, {}).get("models", {}).get("llm", [])) if vendor else []
 
 
-def _row(model, known, vendor):
+_NOT_CHAT = ("transcribe", "tts", "whisper", "embed", "realtime", "audio", "image", "dall-e",
+             "moderation", "sora", "search", "computer-use", "babbage", "davinci", "nano-banana", "robotics",
+             "-live", "omni-")
+_OPENAI_CHAT = re.compile(r"(gpt-|chatgpt-|o[0-9])")
+_DATED = re.compile(r"(.+)-(?:\d{4}-\d{2}-\d{2}|\d{4})$")
+
+
+def chat_ids(ids, vendor):
+    """Drop speech, image, embedding and other non-chat ids; OpenAI keeps only its chat families."""
+    return [model for model in ids if not any(word in model.lower() for word in _NOT_CHAT)
+            and (vendor != "openai" or _OPENAI_CHAT.match(model.lower()))]
+
+
+def _row(model, known, vendor, present):
     entry = known.get(model)
     if vendor == "ollama":
         tools = ollama_supports_tools(model)
     else:
         tools = entry.get("chat_tools", True) if entry else None
+    retired = bool(entry and entry.get("status") == "deprecated")
+    dated = _DATED.fullmatch(model)
     return {"id": model, "note": entry.get("assistant_note") if entry else None, "tools": tools,
-            "deprecated": bool(entry and entry.get("status") == "deprecated")}
+            "deprecated": retired, "retired": retired, "snapshot": bool(dated and dated.group(1) in present)}
 
 
 def ordered_rows(ids, vendor):
+    """Chat models: catalog-known first, then alphabetical; snapshots and retired ids after, for "Show all"."""
     catalog = catalog_models(vendor)
     known = {item["id"]: item for item in catalog}
-    present = set(ids)
+    present = set(chat_ids(ids, vendor))
     first = [item["id"] for item in catalog if item["id"] in present]
-    rest = sorted(present - set(first))
-    return [_row(model, known, vendor) for model in first + rest]
+    rows = [_row(model, known, vendor, present) for model in first + sorted(present - set(first))]
+    main = [row for row in rows if not (row["snapshot"] or row["retired"])]
+    return main + [row for row in rows if row["snapshot"] or row["retired"]], len(rows) - len(main)
 
 
 def _target(name, entry):
@@ -140,15 +157,15 @@ async def list_models(name, entry, key):
     try:
         async with asyncio.timeout(20.0), _client() as client:
             _, ids = await _listed(client, name, entry, key)
+        rows, hidden = ordered_rows(ids, vendor)
         return {"provider": name, "source": "local" if vendor == "ollama" else "vendor",
-                "models": ordered_rows(ids, vendor), "error": None}
+                "models": rows, "hidden_count": hidden, "error": None}
     except ModelsError as exc:
         error = {"code": exc.code, "message": exc.message}
     except (httpx.TimeoutException, TimeoutError, httpx.RequestError):
         error = {"code": "unreachable", "message": "Could not reach the provider"}
-    known = {item["id"]: item for item in catalog_models(vendor)}
-    return {"provider": name, "source": "static", "error": error,
-            "models": [_row(model, known, vendor) for model in known]}
+    rows, hidden = ordered_rows([item["id"] for item in catalog_models(vendor)], vendor)
+    return {"provider": name, "source": "static", "error": error, "models": rows, "hidden_count": hidden}
 
 
 def _offered(target, ids, model):
@@ -354,6 +371,28 @@ def _save_new_key(stem, entry):
         providers[name] = entry
         config.persist_config_content(yaml.safe_dump(current, default_flow_style=False, sort_keys=False))
     return name
+
+
+async def reuse_google_key(source):
+    """Add gemini_llm on the OpenAI-compatible Gemini API, copying only the Google entry's key reference."""
+    from assistant.settings import key_reference
+    entry, key = await asyncio.to_thread(saved_entry, source)
+    reference = key_reference(entry) if isinstance(entry, dict) and entry.get("type") == "google" else None
+    if not reference:
+        raise ModelsError("invalid", "That provider has no saved Google key to reuse")
+    base = VENDORS["gemini"][0]
+    try:
+        async with asyncio.timeout(20.0), _client() as client:
+            _, ids = await _listed(client, "gemini_llm", {"type": "openai", "chat_base_url": base}, key)
+    except (httpx.TimeoutException, TimeoutError, httpx.RequestError):
+        raise ModelsError("unreachable", "Could not reach the provider") from None
+    model = _first_model("gemini", ids)
+    if model is None:
+        raise ModelsError("invalid", "The provider listed no models for this key")
+    name = await asyncio.to_thread(_save_new_key, "gemini", {
+        "type": "openai", "capabilities": ["llm"], "enabled": True, "tools_enabled": True,
+        "chat_base_url": base, "chat_model": model, **reference})
+    return {"provider": name, "chat_base_url": base, "chat_model": model}
 
 
 async def add_key(vendor, api_key, base_url, label):
