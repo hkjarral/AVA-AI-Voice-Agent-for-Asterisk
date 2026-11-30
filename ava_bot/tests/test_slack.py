@@ -11,7 +11,10 @@ INSTALL = SlackInstallation("T00000001", "A00000001", "U00000002")
 BOT = "B00000001"
 ROOM = "C00000001"
 STAMP = "2000.900000"
-SCOPES = "chat:write,app_mentions:read,im:history"
+SCOPES = (
+    "chat:write,app_mentions:read,im:history,users:read,"
+    "channels:read,groups:read,channels:history,groups:history"
+)
 
 
 def envelope(case):
@@ -76,12 +79,21 @@ class Transport:
         self.team = INSTALL.team_id
         self.app = INSTALL.app_id
         self.user = INSTALL.bot_user_id
+        self.bots_app = INSTALL.app_id
+        self.bots_calls = 0
         self.reject_ack = False
         self.closed = False
 
     async def auth_test(self):
         self.auth_calls += 1
         return Response(self.scopes, team_id=self.team, user_id=self.user, bot_id=BOT)
+
+    async def bots_info(self, *, bot):
+        self.bots_calls += 1
+        return Response(bot={"id": bot, "app_id": self.bots_app, "user_id": self.user})
+
+    async def conversations_info(self, *, channel):
+        return Response(channel={"id": channel, "name": "ops-team"})
 
     async def connect(self):
         self.closed = False
@@ -121,13 +133,13 @@ class Transport:
 
 
 class Harness:
-    def __init__(self, *, on_verified=None, **kwargs):
+    def __init__(self, *, on_verified=None, installation=INSTALL, **kwargs):
         self.api = Transport(**kwargs)
         self.now = 2000
         self.retries = asyncio.Queue()
         self.events = []
         self.channel = SlackChannel(
-            installation=INSTALL,
+            installation=installation,
             on_verified=on_verified,
             clients=lambda: (self.api, self.api),
             clock=lambda: self.now,
@@ -583,5 +595,110 @@ async def test_confirmation_button_requires_direct_room_and_exact_native_binding
         assert h.events[-1].action == "confirm" and h.events[-1].reply_to == sent.id
         with pytest.raises(ValueError):
             await h.channel.send_card(ROOM, card, audience_user=source.user)
+    finally:
+        await h.stop()
+
+
+def bot_event(event, key="EvMember"):
+    raw = envelope("dm")
+    raw["envelope_id"] = key
+    raw["payload"]["event_id"] = key
+    raw["payload"]["event"] = event
+    return raw
+
+
+async def test_unpinned_install_derives_identity_from_both_tokens():
+    verified = []
+
+    async def record(installation, proactive):
+        verified.append(installation)
+
+    h = Harness(installation=None, on_verified=record)
+    await h.start()
+    try:
+        await h.bind()
+        assert verified == [INSTALL] and h.api.bots_calls == 1
+    finally:
+        await h.stop()
+
+
+async def test_unpinned_install_refuses_socket_of_another_app():
+    verified = []
+
+    async def record(installation, proactive):
+        verified.append(installation)
+
+    h = Harness(installation=None, on_verified=record)
+    h.api.app = "A00000009"
+    await h.start()
+    try:
+        await until(lambda: h.channel.health().state == "reconnecting")
+        assert not verified and not h.channel._peer.bound
+    finally:
+        await h.stop()
+
+
+async def test_pinned_install_keeps_configured_checks_without_bot_lookup():
+    h = Harness()
+    h.api.bots_app = "A00000009"
+    await h.start()
+    try:
+        await h.bind()
+        assert h.api.bots_calls == 0
+    finally:
+        await h.stop()
+
+
+async def test_only_own_membership_changes_are_reported():
+    h = Harness()
+    changes = []
+
+    async def record(*change):
+        changes.append(change)
+
+    h.channel.on_group = record
+    await h.start()
+    try:
+        await h.bind()
+        joined = {"type": "member_joined_channel", "user": INSTALL.bot_user_id,
+                  "channel": ROOM, "channel_type": "C", "team": INSTALL.team_id,
+                  "inviter": "U00000001"}
+        await h.feed(bot_event(dict(joined, user="U00000005", inviter=INSTALL.bot_user_id), "EvOther"))
+        await h.feed(bot_event(joined, "EvJoin"))
+        await h.feed(bot_event({"type": "member_left_channel", "user": INSTALL.bot_user_id,
+                                "channel": ROOM, "channel_type": "C"}, "EvLeave"))
+        await h.feed(bot_event({"type": "channel_left", "channel": ROOM, "actor_id": "U00000001"},
+                               "EvRemoved"))
+        assert changes == [
+            (True, ROOM, "ops-team", "U00000001"),
+            (False, ROOM, None, None),
+            (False, ROOM, None, None),
+        ]
+        assert len(h.events) == 1
+    finally:
+        await h.stop()
+
+
+async def test_channel_message_and_its_mention_dispatch_once():
+    h = Harness()
+    await h.start()
+    try:
+        await h.bind()
+        mention = envelope("thread-mention")
+        plain = copy.deepcopy(mention)
+        plain["envelope_id"] = "plain"
+        plain["payload"]["event_id"] = "EvPlain"
+        plain["payload"]["event"]["type"] = "message"
+        await h.feed(plain)
+        await h.feed(mention)
+        other = copy.deepcopy(plain)
+        other["envelope_id"] = "other"
+        other["payload"]["event_id"] = "EvOtherPost"
+        other["payload"]["event"].update(ts="2001.000002", text="no mention")
+        await h.feed(other)
+        assert h.events[1:] == [
+            Message("U00000001", ROOM, ROOM, "fixture", thread_ts="2000.800000"),
+            Message("U00000001", ROOM, ROOM, "no mention", thread_ts="2000.800000"),
+        ]
     finally:
         await h.stop()

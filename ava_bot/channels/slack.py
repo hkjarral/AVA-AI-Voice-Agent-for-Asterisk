@@ -66,10 +66,21 @@ class WrongRecipient:
     click: str
 
 
+REQUIRED_SCOPES = {
+    "chat:write", "app_mentions:read", "im:history", "users:read",
+    "channels:read", "groups:read", "channels:history", "groups:history",
+}
+
+
 class SlackPeer:
-    def __init__(self, installation, clients, clock, capabilities, on_verified):
+    def __init__(self, installation, clients, clock, capabilities, on_verified, on_group=None):
+        # A pinned installation is checked as configured; otherwise both tokens must
+        # derive one app on every connection before any event is accepted.
+        self.pinned = installation
         self.install = installation
         self.on_verified = on_verified
+        self.on_group = on_group
+        self.group_posts = OrderedDict()
         self.clients = clients
         self.clock = clock
         self.capabilities = capabilities
@@ -87,8 +98,12 @@ class SlackPeer:
             auth = await self.web.auth_test()
             if (
                 auth.get("ok") is not True
-                or auth.get("team_id") != self.install.team_id
-                or auth.get("user_id") != self.install.bot_user_id
+                or not _id(auth.get("team_id"), "T")
+                or not _id(auth.get("user_id"), "U")
+                or (self.pinned is not None and (
+                    auth["team_id"] != self.pinned.team_id
+                    or auth["user_id"] != self.pinned.bot_user_id
+                ))
                 or not _id(auth.get("bot_id"), "B")
                 or auth.get("is_enterprise_install") is True
             ):
@@ -98,17 +113,34 @@ class SlackPeer:
                 (v for k, v in auth.headers.items() if k.lower() == "x-oauth-scopes"), ""
             )
             scopes = {v.strip() for v in scope_header.split(",")}
-            if not {"chat:write", "app_mentions:read", "im:history"} <= scopes:
+            if not REQUIRED_SCOPES <= scopes:
                 raise ConnectionError("slack_required_scopes_unavailable")
             self.proactive = "im:write" in scopes
+            if self.pinned is not None:
+                app_id = self.pinned.app_id
+            else:
+                info = await self.web.bots_info(bot=self.bot_id)
+                bot = info.get("bot")
+                if (
+                    info.get("ok") is not True
+                    or not isinstance(bot, dict)
+                    or bot.get("id") != self.bot_id
+                    or bot.get("user_id") not in (None, auth["user_id"])
+                    or not _id(bot.get("app_id"), "A")
+                ):
+                    raise ConnectionError("slack_identity_mismatch")
+                app_id = bot["app_id"]
             await self.socket.connect()
             hello = await self.socket.receive()
+            # The app-level token's socket names its app; only an equal app_id ties it
+            # to the bot token's installation.
             if (
                 hello.get("type") != "hello"
                 or not isinstance(hello.get("connection_info"), dict)
-                or hello["connection_info"].get("app_id") != self.install.app_id
+                or hello["connection_info"].get("app_id") != app_id
             ):
                 raise ConnectionError("slack_identity_mismatch")
+            self.install = SlackInstallation(auth["team_id"], app_id, auth["user_id"])
             # Both authenticated transports must identify the configured installation on
             # every connection. Core registers it before proactive sends are admitted.
             if self.on_verified is not None:
@@ -126,7 +158,7 @@ class SlackPeer:
         if socket is not None:
             await socket.close()
 
-    def _message(self, p):
+    def _envelope(self, p):
         if (
             p.get("type") != "event_callback"
             or p.get("team_id") != self.install.team_id
@@ -161,6 +193,38 @@ class SlackPeer:
             for key in ("team", "user_team", "source_team")
         ):
             return
+        return e
+
+    def _membership(self, e):
+        # Join and leave events about other users are not membership changes for AVA.
+        kind, room = e.get("type"), e.get("channel")
+        if not _id(room, "CG"):
+            return
+        if kind == "channel_left" and e.get("user") in (None, self.install.bot_user_id):
+            return False, room, None
+        if e.get("user") != self.install.bot_user_id:
+            return
+        if kind == "member_left_channel":
+            return False, room, None
+        if kind == "member_joined_channel":
+            inviter = e.get("inviter")
+            if not _id(inviter, "UW") or inviter == self.install.bot_user_id:
+                inviter = None
+            return True, room, inviter
+
+    async def _title(self, room):
+        try:
+            async with asyncio.timeout(2):
+                result = await self._connected().conversations_info(channel=room)
+            channel = result.get("channel")
+            ok = result.get("ok") is True and isinstance(channel, dict)
+            name = channel.get("name") if ok else None
+            return name if isinstance(name, str) and 0 < len(name) <= 255 else None
+        except Exception:
+            # The title is a label for the admin only; the group is reported without it.
+            return None
+
+    def _message(self, p, e):
         user, room, ts, text = (e.get(k) for k in ("user", "channel", "ts", "text"))
         if (
             not _id(user, "UW")
@@ -172,8 +236,10 @@ class SlackPeer:
         if e.get("type") == "message" and e.get("channel_type") == "im" and _id(room, "D"):
             group = None
         elif (
-            e.get("type") == "app_mention"
-            and e.get("channel_type") in (None, "channel", "group")
+            (
+                (e.get("type") == "app_mention" and e.get("channel_type") in (None, "channel", "group"))
+                or (e.get("type") == "message" and e.get("channel_type") in ("channel", "group"))
+            )
             and (_id(room, "C") or (_id(room, "G") and e.get("channel_type") == "group"))
         ):
             group = room
@@ -189,6 +255,13 @@ class SlackPeer:
             return
         if thread is not None and not _ts(thread):
             return
+        if group:
+            # A mention arrives as both 'message' and 'app_mention' with the same ts.
+            if (room, ts) in self.group_posts:
+                return
+            self.group_posts[(room, ts)] = None
+            if len(self.group_posts) > 1024:
+                self.group_posts.popitem(last=False)
         # A thread's parent is NOT a reference to one particular posted item.
         return key, float(ts), Message(user, room, group, text, thread_ts=thread)
 
@@ -281,7 +354,16 @@ class SlackPeer:
                 and not p.get("enterprise")
             ):
                 if frame.get("type") == "events_api":
-                    data = self._message(p)
+                    e = self._envelope(p)
+                    change = self._membership(e) if e else None
+                    if change:
+                        await socket.ack(key)
+                        joined, room, inviter = change
+                        if self.on_group is not None:
+                            title = await self._title(room) if joined else None
+                            await self.on_group(joined, room, title, inviter)
+                        continue
+                    data = self._message(p, e) if e else None
                 elif frame.get("type") == "interactive":
                     data = self._button(p)
             if data is None or isinstance(data, WrongRecipient):
@@ -422,10 +504,12 @@ class SlackChannel(ManagedChannel):
     name = "slack"
     capabilities = Capabilities(buttons=True, proactive=False, groups=True, edit_message=True)
 
+    on_group = None
+
     def __init__(
         self,
         *,
-        installation,
+        installation=None,
         app_token=None,
         bot_token=None,
         on_verified=None,
@@ -433,7 +517,7 @@ class SlackChannel(ManagedChannel):
         clock=time.time,
         **kwargs,
     ):
-        if not isinstance(installation, SlackInstallation):
+        if installation is not None and not isinstance(installation, SlackInstallation):
             raise ValueError("slack_installation_required")
         if clients is None:
             if not all(
@@ -442,8 +526,13 @@ class SlackChannel(ManagedChannel):
             ):
                 raise ValueError("invalid_slack_credentials")
             clients = lambda: sdk_clients(app_token, bot_token)
-        peer = SlackPeer(installation, clients, clock, self._set_proactive, on_verified)
+        peer = SlackPeer(installation, clients, clock, self._set_proactive, on_verified, self._group)
         super().__init__(peer, clock=clock, **kwargs)
+
+    async def _group(self, joined, group_id, title, added_by):
+        # Set by the owner once Core has bound this connection; reported as group_joined/group_left.
+        if self.on_group is not None:
+            await self.on_group(joined, group_id, title, added_by)
 
     def _set_proactive(self, enabled):
         self.capabilities = replace(self.capabilities, proactive=enabled)

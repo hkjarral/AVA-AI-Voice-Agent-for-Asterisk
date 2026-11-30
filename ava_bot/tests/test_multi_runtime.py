@@ -261,3 +261,105 @@ async def test_only_whatsapp_customer_message_request_carries_its_native_timesta
         )
     finally:
         await r.close()
+
+
+async def test_group_membership_ops_carry_the_bound_installation():
+    core = Core()
+    b = Builder()
+    core.channels = {"telegram": TELEGRAM, "slack": SLACK}
+    r = Runtime(core, make_channel=b.telegram, make_slack=b.slack, clock=lambda: 100)
+    await r.refresh()
+    try:
+        s, t = b.adapters["slack"], b.adapters["telegram"]
+        await s.on_group(True, "C123", "ops-team", "U222")
+        assert not [p for _, p in core.posts if p.get("op") == "group_joined"]
+        for native in (s, t):
+            await native.connect()
+        await s.on_group(True, "C123", "ops-team", "U222")
+        await t.on_group(True, "-100123", None, None)
+        await t.on_group(False, "-100123", "Ops team", None)
+        ops = [(path, p) for path, p in core.posts if p.get("op") in {"group_joined", "group_left"}]
+        assert ops == [
+            ("/internal/chat/control", {
+                "install_id": "9" * 32, "generation": 7, "channel": "slack", "api_version": 2,
+                "installation_binding": "b" * 32, "op": "group_joined", "group_id": "C123",
+                "title": "ops-team", "added_by_external_id": "U222"}),
+            ("/internal/chat/control", {
+                "install_id": "9" * 32, "generation": 3, "channel": "telegram", "api_version": 2,
+                "installation_binding": "a" * 32, "op": "group_joined", "group_id": "-100123",
+                "title": None, "added_by_external_id": None}),
+            ("/internal/chat/control", {
+                "install_id": "9" * 32, "generation": 3, "channel": "telegram", "api_version": 2,
+                "installation_binding": "a" * 32, "op": "group_left", "group_id": "-100123"}),
+        ]
+    finally:
+        await r.close()
+
+
+@pytest.mark.parametrize("pins", [{}, {"team_id": "T123"}, {"app_id": "A999"}])
+async def test_unpinned_slack_reports_derived_identity_and_refuses_other_pins(pins):
+    from ava_bot.channels.slack import SlackInstallation
+
+    core = Core()
+    b = Builder()
+    config = {k: v for k, v in SLACK.items() if k not in {"team_id", "app_id", "bot_user_id"}}
+    core.channels = {"slack": {**config, **pins}}
+    made = []
+
+    def slack(*, installation, on_verified, **kwargs):
+        made.append(installation)
+        n = b.slack(installation=installation, on_verified=on_verified, **kwargs)
+        n.connect = lambda: on_verified(SlackInstallation("T123", "A123", "U123"), False)
+        return n
+
+    r = Runtime(core, make_channel=b.telegram, make_slack=slack, clock=lambda: 100)
+    await r.refresh()
+    try:
+        assert made == [None]
+        if "app_id" in pins:
+            with pytest.raises(ConnectionError, match="slack_identity_mismatch"):
+                await b.adapters["slack"].connect()
+            assert not [p for _, p in core.posts if p.get("op") == "connected"]
+            return
+        await b.adapters["slack"].connect()
+        connected = [p for _, p in core.posts if p.get("op") == "connected"]
+        assert [(p["team_id"], p["app_id"], p["bot_user_id"]) for p in connected] == [
+            ("T123", "A123", "U123")
+        ]
+    finally:
+        await r.close()
+
+
+async def test_join_reply_is_sent_only_when_core_words_one_and_silence_sends_nothing():
+    class Replies(Core):
+        async def post(self, path, payload):
+            op = payload.get("op")
+            if op in {"group_joined", "group_left"}:
+                self.posts.append((path, payload))
+                return {
+                    ("group_joined", "C1"): {"state": "pending", "reply": "Ask an AVA admin to allow this group."},
+                    ("group_joined", "C2"): {"state": "active", "reply": None},
+                    ("group_left", "C1"): {"state": "removed", "reply": None},
+                }[(op, payload["group_id"])]
+            if "text" in payload:
+                self.posts.append((path, payload))
+                return {"kind": "none"}
+            return await super().post(path, payload)
+
+    core = Replies()
+    b = Builder()
+    core.channels = {"slack": SLACK}
+    r = Runtime(core, make_channel=b.telegram, make_slack=b.slack, clock=lambda: 100)
+    await r.refresh()
+    try:
+        s = b.adapters["slack"]
+        await s.connect()
+        await s.on_group(True, "C1", "ops", "U222")
+        await s.on_group(True, "C2", "front", "U222")
+        await s.on_group(False, "C1", None, None)
+        assert s.sent == [("C1", "Ask an AVA admin to allow this group.", None)]
+        await s.handler(Message("U222", "C2", "C2", "lunch?", thread_ts="100.000001"))
+        assert len(s.sent) == 1
+        assert [p["text"] for _, p in core.posts if "text" in p] == ["lunch?"]
+    finally:
+        await r.close()
