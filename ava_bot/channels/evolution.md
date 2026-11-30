@@ -2,7 +2,15 @@
 
 This adapter targets Evolution API 2.3.8 and uses a dedicated instance-scoped API key. For a user-managed server, configure an HTTPS origin, instance name, integration mode and sending identity. The linked-device mode identifies the dedicated WhatsApp number. Official Cloud API mode identifies the configured Meta phone-number ID. A change of installation requires a new authorization. Instance names and DM senders alone cannot identify an installation.
 
-The channel accepts direct text messages and uses numbered replies for contact choices. A selection applies to the current card in the same direct conversation for up to ten minutes. A quoted selection must reference that card. When a new card replaces an outstanding choice, reply directly to the new card with the number. Groups and native buttons are disabled. A verified installation can deliver a report to its linked direct conversation after Core rechecks the subscription and its audience.
+The channel accepts direct text messages and uses numbered replies for contact choices. A selection applies to the current card in the same direct conversation for up to ten minutes. A quoted selection must reference that card. When a new card replaces an outstanding choice, reply directly to the new card with the number. Native buttons are disabled. A verified installation can deliver a report to its linked direct conversation after Core rechecks the subscription and its audience.
+
+## Groups and your own number (linked device only)
+
+Linked-device mode reads `@g.us` group messages. The sender is the message's participant, preferring its phone-number form. Messages this number sends in a group are never input. Every reply in a group starts with the bot name and a colon, for example `AVA: `, so members can tell the assistant's messages apart. The bot reports to Core when the number is added to or removed from a group. A report names the person who added it when Evolution includes one, otherwise none, and Core keeps that group pending.
+
+With **self mode** the number is the owner's own phone. The bot first verifies the paired number from the instance metadata. It then reads only the owner's chat with themselves and the groups Core lists as picked. It ignores every other chat silently. Those messages still pass through the Evolution service on this server. Every reply starts with the bot name. The bot drops its own echoes by the message IDs it sent in the last ten minutes, and by the name prefix as a second check. Group additions never activate a group in self mode; the owner picks groups in AVA. A self chat that Evolution reports only by its linked ID is not recognised, because Evolution 2.3.8 does not expose the account's own linked ID.
+
+Both linked-device modes pace sends to ten a minute per chat and thirty a minute in total, queueing the rest, and show typing for one second before each message. WhatsApp does not officially support linked-device automation and may restrict the number, even at low volume. Official Cloud API mode stays direct-only and unchanged.
 
 ## Linked device
 

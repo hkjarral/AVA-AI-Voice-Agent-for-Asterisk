@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Elastic-2.0
-"""Direct messages and numbered contact selections on one Evolution API 2.3.8 instance."""
+"""Direct, self-chat and group messages and numbered selections on one Evolution API 2.3.8 instance."""
 
 import asyncio
 import ipaddress
@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -23,8 +23,16 @@ from .delivery import DeliveryHeld, valid_template
 BAILEYS = "WHATSAPP-BAILEYS"
 CLOUD = "WHATSAPP-BUSINESS"
 DIRECT = re.compile(r"[1-9][0-9]{1,19}@(s\.whatsapp\.net|lid)")
+GROUP = re.compile(r"[0-9]{6,40}(-[0-9]{6,20})?@g\.us")
+GROUP_EVENTS = ("groups.upsert", "group-participants.update")
 MAX_REPLY = 256 * 1024
 QR_DISPLAY_SECONDS = 45
+# Anti-restriction pacing for linked-device sends: sliding one-minute windows.
+ROOM_SENDS_PER_MINUTE = 10
+SENDS_PER_MINUTE = 30
+# Evolution shows "composing" for this long before a linked-device send.
+COMPOSING_MS = 1000
+ECHO_SECONDS = 600
 _SDK_LOG = logging.Logger("ava-bot.evolution.socket", level=logging.CRITICAL + 1)
 _SDK_LOG.addHandler(logging.NullHandler())
 
@@ -51,8 +59,70 @@ async def _noop(*args):
     pass
 
 
+def _bot_name(value):
+    if isinstance(value, str):
+        value = " ".join(value.split())
+        if 0 < len(value) <= 60 and value.isprintable():
+            return value
+    return "AVA"
+
+
+def _title(value):
+    if isinstance(value, str):
+        value = " ".join(value.split())
+        if 0 < len(value) <= 200 and value.isprintable():
+            return value
+    return None
+
+
+class SendPacer:
+    """Wait for a free slot under the per-room and global per-minute caps."""
+
+    def __init__(self, clock, sleep):
+        self.clock, self.sleep = clock, sleep
+        self.rooms = {}
+        self.all = deque()
+
+    async def wait(self, room):
+        while True:
+            now = self.clock()
+            for window in (self.all, *self.rooms.values()):
+                while window and window[0] <= now - 60:
+                    window.popleft()
+            for name in [name for name, window in self.rooms.items() if not window]:
+                del self.rooms[name]
+            mine = self.rooms.get(room, ())
+            if len(mine) < ROOM_SENDS_PER_MINUTE and len(self.all) < SENDS_PER_MINUTE:
+                self.rooms.setdefault(room, deque()).append(now)
+                self.all.append(now)
+                return
+            due = []
+            if len(mine) >= ROOM_SENDS_PER_MINUTE:
+                due.append(mine[0] + 60)
+            if len(self.all) >= SENDS_PER_MINUTE:
+                due.append(self.all[0] + 60)
+            await self.sleep(max(max(due) - now, 0.05))
+
+
 class EvolutionPeer:
-    def __init__(self, *, url, instance, api_key, mode, sending_number, on_verified, on_qr, on_ready, clock):
+    def __init__(
+        self,
+        *,
+        url,
+        instance,
+        api_key,
+        mode,
+        sending_number,
+        on_verified,
+        on_qr,
+        on_ready,
+        clock,
+        sleep=asyncio.sleep,
+        self_mode=False,
+        bot_name=None,
+        groups=(),
+        on_group=_noop,
+    ):
         endpoint = urlsplit(url)
         local = endpoint.hostname in {"localhost", "evolution-api"}
         try:
@@ -76,6 +146,8 @@ class EvolutionPeer:
             or not isinstance(sending_number, str)
             or not re.fullmatch(r"[1-9][0-9]{1,19}", sending_number)
             or not api_key
+            or type(self_mode) is not bool
+            or (self_mode and mode != BAILEYS)
         ):
             raise ValueError("invalid_evolution_installation")
         host = endpoint.hostname
@@ -93,6 +165,32 @@ class EvolutionPeer:
         self.identity = self.verified = self.instance_id = None
         self.choices = OrderedDict()
         self.qr_timer = None
+        self.self_mode = self_mode
+        self.own = sending_number + "@s.whatsapp.net" if mode == BAILEYS else None
+        # Core does not send the business profile's bot name yet; "AVA" is the default.
+        self.signature = _bot_name(bot_name) + ": "
+        # In self mode only the groups the owner picked are read.
+        self.groups = frozenset(g for g in groups or () if isinstance(g, str) and GROUP.fullmatch(g))
+        self._on_group = on_group
+        self.sent = OrderedDict()
+        self.pacer = SendPacer(clock, sleep)
+
+    def _is_group(self, room):
+        return self.mode == BAILEYS and isinstance(room, str) and GROUP.fullmatch(room) is not None
+
+    def _can_send(self, room):
+        if self._is_group(room):
+            return True
+        return self._is_direct(room) and (not self.self_mode or room == self.own)
+
+    def _signed(self, room):
+        return self.self_mode or self._is_group(room)
+
+    def _echo(self, room, mid):
+        now = self.clock()
+        while self.sent and next(iter(self.sent.values())) <= now:
+            self.sent.popitem(last=False)
+        return (room, mid) in self.sent
 
     def _is_direct(self, room):
         return (
@@ -205,7 +303,7 @@ class EvolutionPeer:
             engineio_logger=_SDK_LOG,
             websocket_extra_options={"max_msg_size": MAX_REPLY},
         )
-        for kind in ("connection.update", "qrcode.updated", "messages.upsert"):
+        for kind in ("connection.update", "qrcode.updated", "messages.upsert", *GROUP_EVENTS):
 
             def handler(value, event=kind):
                 self._enqueue(event, value)
@@ -281,6 +379,9 @@ class EvolutionPeer:
             ):
                 continue
             data = payload.get("data")
+            if kind in GROUP_EVENTS:
+                await self._group_event(kind, data, payload.get("sender"))
+                continue
             if not isinstance(data, dict):
                 continue
             if kind == "qrcode.updated":
@@ -300,16 +401,11 @@ class EvolutionPeer:
                 not isinstance(key, dict)
                 or not isinstance(msg, dict)
                 or type(at) is not int
-                or key.get("fromMe") is not False
+                or type(key.get("fromMe")) is not bool
             ):
                 continue
-            room, mid = key.get("remoteJid"), key.get("id")
-            if (
-                not self._is_direct(room)
-                or not isinstance(mid, str)
-                or not 0 < len(mid) <= 128
-                or not mid.isprintable()
-            ):
+            room, mid, mine = key.get("remoteJid"), key.get("id"), key.get("fromMe")
+            if not isinstance(mid, str) or not 0 < len(mid) <= 128 or not mid.isprintable():
                 continue
             extended = msg.get("extendedTextMessage") or {}
             if not isinstance(extended, dict):
@@ -317,11 +413,88 @@ class EvolutionPeer:
             text = msg.get("conversation") or extended.get("text")
             if not isinstance(text, str) or not 0 < len(text) <= 4096:
                 continue
+            if self._is_group(room):
+                # This account's own messages in a group are never input, in either mode.
+                if mine or (self.self_mode and room not in self.groups):
+                    continue
+                user = next(
+                    (
+                        jid
+                        for jid in (key.get("participantAlt"), key.get("participant"))
+                        if isinstance(jid, str) and DIRECT.fullmatch(jid) and jid != self.own
+                    ),
+                    None,
+                )
+                if user is None:
+                    continue
+                group = room
+            elif not self._is_direct(room):
+                continue
+            elif self.self_mode:
+                # Only the owner's chat with themselves is read. Every other chat stays silent.
+                if (
+                    room != self.own
+                    or not mine
+                    or self.verified is None
+                    or self._echo(room, mid)
+                    or text.startswith(self.signature)
+                ):
+                    continue
+                user, group = room, None
+            elif mine:
+                continue
+            else:
+                user, group = room, None
             context = extended.get("contextInfo") or data.get("contextInfo") or {}
             quoted = context.get("stanzaId") if isinstance(context, dict) else None
             return EventDelivery(
-                room + "/" + mid, at, False, Message(room, room, None, text, quoted, occurred_at=at), _noop
+                room + "/" + mid, at, False, Message(user, room, group, text, quoted, occurred_at=at), _noop
             )
+
+    def _includes_me(self, members):
+        if not isinstance(members, list):
+            return False
+        for member in members:
+            if isinstance(member, str) and member == self.own:
+                return True
+            if isinstance(member, dict) and self.own in (member.get("id"), member.get("phoneNumber")):
+                return True
+        return False
+
+    def _actor(self, item):
+        for jid in (item.get("authorPn"), item.get("author")):
+            if isinstance(jid, str) and DIRECT.fullmatch(jid) and jid != self.own:
+                return jid
+        return None
+
+    async def _group_event(self, kind, data, sender):
+        # Group frames carry no instanceId; the sender is the paired account's own JID.
+        if self.mode != BAILEYS or self.verified is None or sender != self.own:
+            return
+        items = data if kind == "groups.upsert" and isinstance(data, list) else [data]
+        for item in items[:64]:
+            if not isinstance(item, dict) or not self._is_group(item.get("id")):
+                continue
+            action = "add" if kind == "groups.upsert" else item.get("action")
+            if not self._includes_me(item.get("participants")):
+                continue
+            if action == "add" and not self.self_mode:
+                # Self mode never activates groups from events: only the owner's picks count.
+                event = {
+                    "op": "group_joined",
+                    "group_id": item["id"],
+                    "title": _title(item.get("subject")),
+                    "added_by_external_id": self._actor(item),
+                }
+            elif action == "remove":
+                event = {"op": "group_left", "group_id": item["id"]}
+            else:
+                continue
+            try:
+                await self._on_group(event)
+            except Exception:
+                # Core lists the group as pending or keeps it; a lost report never stops receiving.
+                pass
 
     async def _before_delivery(self):
         if self.verified is None:
@@ -364,13 +537,24 @@ class EvolutionPeer:
         return self._sent_ref(room, result)
 
     async def send(self, room, text):
-        if not self._is_direct(room) or not isinstance(text, str) or not 0 < len(text) <= 4096:
+        if not self._can_send(room) or not isinstance(text, str) or not 0 < len(text) <= 4096:
             raise ValueError("invalid_evolution_direct_message")
+        if self._signed(room):
+            # Members and the owner can tell the assistant's messages apart.
+            text = self.signature + text
+        body = {"number": room, "text": text}
+        if self.mode == BAILEYS:
+            await self.pacer.wait(room)
+            body["delay"] = COMPOSING_MS
         await self._before_delivery()
-        result = await self._request(
-            "POST", "/message/sendText/" + self.instance, json={"number": room, "text": text}
-        )
-        return self._sent_ref(room, result)
+        result = await self._request("POST", "/message/sendText/" + self.instance, json=body)
+        ref = self._sent_ref(room, result)
+        if self.mode == BAILEYS:
+            self.sent[(room, ref.id)] = self.clock() + ECHO_SECONDS
+            self.sent.move_to_end((room, ref.id))
+            while len(self.sent) > 4096:
+                self.sent.popitem(last=False)
+        return ref
 
     @staticmethod
     def _sent_ref(room, result):
@@ -410,10 +594,19 @@ class EvolutionChannel(ManagedChannel):
         self, *, clock=time.time, sleep=asyncio.sleep, on_verified=_noop, on_qr=_noop, **config
     ):
         self.capabilities = Capabilities(
-            False, False, False, False, proactive_claim_required=config.get("mode") == CLOUD
+            False,
+            False,
+            config.get("mode") == BAILEYS,
+            False,
+            proactive_claim_required=config.get("mode") == CLOUD,
         )
         peer = EvolutionPeer(
-            clock=clock, on_verified=on_verified, on_qr=on_qr, on_ready=self._set_ready, **config
+            clock=clock,
+            sleep=sleep,
+            on_verified=on_verified,
+            on_qr=on_qr,
+            on_ready=self._set_ready,
+            **config,
         )
         super().__init__(peer, clock=clock, sleep=sleep)
         self._card_locks = tuple(asyncio.Lock() for _ in range(32))
