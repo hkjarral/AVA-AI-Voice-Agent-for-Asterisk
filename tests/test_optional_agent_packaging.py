@@ -144,7 +144,7 @@ def _run_agent_script(tmp_path, *, enabled="true", tag="", fail="", previous="",
     return r, ops
 
 
-VOLUME_INIT = ("compose run --rm --no-deps --user 0:0 --cap-add CHOWN --entrypoint sh ava_agent -c "
+VOLUME_INIT = ("compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add FOWNER --entrypoint sh ava_agent -c "
                "chmod 0700 /var/lib/ava-agent && chmod 0755 /run/ava-agent-public "
                "&& chown 1000:1000 /var/lib/ava-agent /run/ava-agent-public "
                "&& test -r /run/ava-agent-trust -a -x /run/ava-agent-trust")
@@ -157,6 +157,7 @@ def test_agent_install_builds_initialises_starts_and_waits(tmp_path):
     assert ops == [
         "docker image inspect --format {{.Id}} ghcr.io/x/ava-agent:source",
         "compose build ava_agent",
+        "compose stop ava_agent",
         VOLUME_INIT,
         f"{PROBE} --generation",
         "compose up -d --no-deps --no-build --pull never ava_agent",

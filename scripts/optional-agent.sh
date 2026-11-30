@@ -52,10 +52,13 @@ else
     "${compose[@]}" build ava_agent || fail "The AVA agent image could not be built on this server."
 fi
 
+# A one-off container takes the agent's fixed bridge address, so a previous agent stops first.
+started=1
+"${compose[@]}" stop ava_agent || fail "The previous AVA agent could not be stopped."
 # Volumes: key store private to uid 1000 (0700), public key 0755. Core owns the trust
 # volume (mounted read-only here), so it is only checked to be readable.
-# chmod runs before chown so root needs no ownership override.
-"${compose[@]}" run --rm --no-deps --user 0:0 --cap-add CHOWN --entrypoint sh ava_agent -c \
+# Only CHOWN and FOWNER are added back for this one-off root container.
+"${compose[@]}" run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add FOWNER --entrypoint sh ava_agent -c \
     "chmod 0700 /var/lib/ava-agent && chmod 0755 /run/ava-agent-public && chown 1000:1000 /var/lib/ava-agent /run/ava-agent-public && test -r /run/ava-agent-trust -a -x /run/ava-agent-trust" \
     || fail "The AVA agent storage could not be prepared."
 
@@ -63,7 +66,6 @@ probe=("${compose[@]}" exec -T admin_ui python3 -m services.agent_readiness)
 before=$("${probe[@]}" --generation) || fail "AVA could not read the agent state from the Admin service."
 [[ "$before" =~ ^[0-9]+$ ]] || fail "AVA could not read the agent state from the Admin service."
 
-started=1
 "${compose[@]}" up -d --no-deps --no-build --pull never ava_agent || fail "The AVA agent could not be started."
 
 waited=0
