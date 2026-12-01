@@ -165,6 +165,40 @@ repository variables are set:
 - `AVA_EVAL_RUNNER` names a runner with a paired engine.
 - `AVA_EVAL_TOKEN_BUDGET` is optional.
 
+## Run live on an installed stack
+
+`scripts/agent-evals-live.sh` runs the live suite on a server where AVA is installed and running. It runs
+inside the `admin_ui` container, where the project is mounted at `/app/project` and the engine request
+signer already lives. The kernel answers from each scenario's recorded Core answers; only the model calls
+are live, and they go through the engine with the provider chosen for Ask AVA. The script never reads or
+writes a key.
+
+1. From the project folder on the server, check the environment first. Nothing is installed and no model is
+   called:
+
+   ```bash
+   scripts/agent-evals-live.sh --dry-run
+   ```
+
+   It checks that `admin_ui` is running, that the project is mounted, that the engine accepts every tool the
+   scenarios offer and that Ask AVA's model is switched on. It ends with `Dry run ok` or lists what to fix.
+2. Run every scenario once:
+
+   ```bash
+   scripts/agent-evals-live.sh
+   ```
+
+   The first run installs `tests/agent_evals/requirements.txt` into `data/agent-evals/venv` inside the
+   container (ignored by git; Admin's own packages stay visible). Later runs reuse it until a requirements
+   file changes.
+3. Read the summary line it prints, then the report in `data/agent-evals/live-<UTC time>.json`.
+
+Use `--k 3` for three trials per scenario, and `--ids a b` or `--tags regression` to run a subset.
+
+Cost: each model round is one call to the provider. Most scenarios take two to six rounds, so one run of the
+whole suite at the default k = 1 makes roughly 150 to 200 calls; `--k 3` triples that.
+`AVA_EVAL_TOKEN_BUDGET` (default 200000 per trial) still stops a runaway trial.
+
 ## Capture fixtures
 
 Core writes `agent_eval_capture` rows only while an administrator has capture switched on. Rows

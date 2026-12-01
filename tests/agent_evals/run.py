@@ -1,7 +1,8 @@
 """Command line runner: `python -m tests.agent_evals.run [--k 5] [--tags regression] [--out report.json]`.
 
 Offline by default (scripted model, fake judge). `--live` needs AVA_EVAL_LIVE=1 and calls the
-engine completion path; AVA_EVAL_TOKEN_BUDGET caps the run's tokens per trial model.
+engine completion path; AVA_EVAL_TOKEN_BUDGET caps the run's tokens per trial model. `--check`
+validates a live run's environment without calling the model (scripts/agent-evals-live.sh --dry-run).
 """
 
 import argparse
@@ -12,6 +13,34 @@ import time
 
 from . import report, scenario
 from .runner import run_scenario
+
+
+def check(args):
+    """Validate a live run's environment without calling the model; exit 0 when it can run."""
+    from .replay_core import TOOLS
+
+    problems, facts = [], {}
+    selected = scenario.load_all(args.scenarios, tags=args.tags, ids=args.ids)
+    facts["scenarios"] = len(selected)
+    try:
+        from src.core.assistant_model import _MODEL_TOOLS
+        missing = sorted(set(TOOLS) - _MODEL_TOOLS)
+        if missing:
+            problems.append(f"the engine does not accept these tools: {', '.join(missing)}")
+    except ImportError:
+        problems.append("the engine's tool list could not be read (src/ is not on the path)")
+    try:
+        from assistant.settings import settings  # Admin backend: present only inside the admin_ui container.
+        current = settings()
+        facts["provider"] = current.get("provider")
+        if not current.get("enabled"):
+            problems.append("Ask AVA's model is not switched on in Admin, so the engine has no provider to call")
+    except ImportError:
+        problems.append("the Admin backend could not be imported (run inside the admin_ui container)")
+    for problem in problems:
+        print(f"  not ready: {problem}")
+    print(f"check {'ok' if not problems else 'failed'}: " + ", ".join(f"{k} {v}" for k, v in facts.items()))
+    return 0 if not problems else 1
 
 
 async def main_async(args):
@@ -41,7 +70,11 @@ def main(argv=None):
     parser.add_argument("--live", action="store_true", default=os.getenv("AVA_EVAL_LIVE") == "1")
     parser.add_argument("--threshold", type=float, default=1.0)
     parser.add_argument("--out", default="tests/agent_evals/logs/report.json")
-    return asyncio.run(main_async(parser.parse_args(argv)))
+    parser.add_argument("--check", action="store_true", help="validate a live run's environment; no model call")
+    args = parser.parse_args(argv)
+    if args.check:
+        return check(args)
+    return asyncio.run(main_async(args))
 
 
 if __name__ == "__main__":

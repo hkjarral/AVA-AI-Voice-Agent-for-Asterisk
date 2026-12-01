@@ -5,6 +5,7 @@ kernel's request to the engine completion path (`/assistant/complete` through th
 backend's signed loopback) and refuses to exist unless `AVA_EVAL_LIVE=1`.
 """
 
+import asyncio
 import json
 import os
 
@@ -42,7 +43,11 @@ class ScriptedModel:
 async def _engine_transport(body):
     """The engine completion path as Core uses it. Needs admin_ui/backend on sys.path and a paired engine."""
     from assistant import runtime  # noqa: PLC0415 - only importable inside the Admin backend environment
+    from assistant.settings import settings
 
+    # The same body Core's agent /complete sends: the operator's chosen provider, model binding auto.
+    current = await asyncio.to_thread(settings)
+    body = {**body, "model_binding": "auto", **({"provider": current["provider"]} if current.get("provider") else {})}
     return await runtime._complete(body)
 
 

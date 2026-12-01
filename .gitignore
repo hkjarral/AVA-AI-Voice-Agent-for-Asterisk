@@ -320,6 +320,8 @@ STATUS.md
 # Call History Database (Milestone 21)
 # Exclude database files but keep the directory structure
 data/install_id
+# Live agent evaluations (scripts/agent-evals-live.sh): venv and reports.
+data/agent-evals/
 data/*.db
 data/*.sqlite
 data/*.db-journal
