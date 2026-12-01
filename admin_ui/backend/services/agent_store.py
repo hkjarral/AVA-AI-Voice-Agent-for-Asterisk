@@ -84,10 +84,12 @@ def migrate(db):
     # A retired memory room (relink, unlink, access or group change, forget, idle expiry)
     # revokes every investigation bound to it: the epoch moves, live turns end and the
     # container is told to delete what it retained.
-    db.execute(f"""CREATE TRIGGER IF NOT EXISTS agent_room_retire AFTER DELETE ON chat_memory_rooms BEGIN
+    # Recreated so an existing install gets the current body: a revoked turn keeps no question text or card.
+    db.execute("DROP TRIGGER IF EXISTS agent_room_retire")
+    db.execute(f"""CREATE TRIGGER agent_room_retire AFTER DELETE ON chat_memory_rooms BEGIN
         INSERT OR IGNORE INTO agent_revocations(investigation, revoked_at)
             SELECT id, {NOW} FROM agent_investigations WHERE conversation=OLD.epoch AND state!='revoked';
-        UPDATE agent_turns SET state='revoked', finished_at=coalesce(finished_at, {NOW})
+        UPDATE agent_turns SET state='revoked', finished_at=coalesce(finished_at, {NOW}), question=NULL, late_card=NULL
             WHERE conversation=OLD.epoch AND state IN ('admitted','running','awaiting');
         UPDATE agent_investigations SET state='revoked', conversation_epoch=conversation_epoch+1,
             closed_at=coalesce(closed_at, {NOW}) WHERE conversation=OLD.epoch AND state!='revoked';

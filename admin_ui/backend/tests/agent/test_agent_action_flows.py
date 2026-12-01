@@ -320,13 +320,18 @@ def test_flow_8_a_relink_voids_the_card_purges_the_agent_and_refuses_its_reply(f
     card = _message(signed, person, "Restart Admin")
     _shown(signed, person, card)
     turn = _turn(agent)
+    with agent_store.store().transaction() as db:
+        db.execute("UPDATE agent_turns SET question='Restart Admin',late_card='[{}, {}]' WHERE turn_id=?",
+                   (turn["turn_id"],))
     chat_links.remove_link(person.link_id)
     assert chat_links.redeem("telegram", person.external_id,
                              chat_links.issue(person.on_behalf_of.id, "telegram")["code"], **source())
     assert _confirm(signed, person) == {"kind": "text", "text": "This change is unavailable. Open AVA to review it."}
     _settle(clock)
     assert restarts == []
-    assert agent_store.read("SELECT state FROM agent_turns WHERE turn_id=?", (turn["turn_id"],))[0][0] == "revoked"
+    row = agent_store.read("SELECT state,question,late_card FROM agent_turns WHERE turn_id=?", (turn["turn_id"],))[0]
+    # A revoked conversation keeps no question text and no card proof.
+    assert tuple(row) == ("revoked", None, None)
     asyncio.run(agent_revocation.send())
     assert agent.revokes and turn["investigation"] in agent.revokes[0]["investigations"]
     assert agent.gateway("reply", agent.env(turn, reply_seq=2, kind="final", text=VERIFIED)) == {"error": "stale_turn"}

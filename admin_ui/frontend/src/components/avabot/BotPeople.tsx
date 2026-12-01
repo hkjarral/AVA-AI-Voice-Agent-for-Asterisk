@@ -117,7 +117,7 @@ export default function BotPeople({ named }: { named: boolean }) {
                             <p className="text-sm">
                                 {row.chat_actions.length
                                     ? 'Chat actions: ' + row.chat_actions.join(' · ')
-                                    : 'Chat actions: none switched on for this person (Tools > AVA Bot > Actions)'}
+                                    : 'Chat actions: none this person can propose now (check Tools > AVA Bot > Actions)'}
                             </p>
                         )}
                         <p className="text-sm text-muted-foreground">

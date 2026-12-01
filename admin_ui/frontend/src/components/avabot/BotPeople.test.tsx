@@ -79,6 +79,6 @@ it('shows what each linked chat can propose when the server reports it', async (
     }));
     render(<BotPeople named={false} />);
     expect(await screen.findByText('Chat actions: Restart an AVA service · Apply a proposed change')).toBeVisible();
-    expect(screen.getByText('Chat actions: none switched on for this person (Tools > AVA Bot > Actions)')).toBeVisible();
+    expect(screen.getByText('Chat actions: none this person can propose now (check Tools > AVA Bot > Actions)')).toBeVisible();
     expect(screen.getAllByText(/^Chat actions:/)).toHaveLength(2);
 });
