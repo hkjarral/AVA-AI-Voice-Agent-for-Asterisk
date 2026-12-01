@@ -175,9 +175,12 @@ def _authority(actor, room):
     available = {a.name for a in offered}
     with closing(chat_links._store()._connect()) as db:
         master = chat_action_settings.master_enabled(db)
+        # Only what a switch actually holds off: Undo (always on, offered only right after a change) and an action
+        # at its daily limit are not "switched off".
         off = [{"name": name, "path": "Tools > AVA Bot > Actions" + ("" if master else " (all actions are off)")}
                for name, action in sorted(chat_actions.ACTIONS.items())
-               if name not in available and chat_actions.authorized_in(db, actor, action)]
+               if name not in available and chat_actions.authorized_in(db, actor, action)
+               and not chat_actions.permitted_in(db, actor, action)]
     try:
         alerts = [{"kind": kind, "on": bool(on)} for kind, on in sorted(chat_alert_settings.read()["enabled"].items())]
     except Exception:

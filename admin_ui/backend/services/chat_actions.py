@@ -165,6 +165,17 @@ def offered(person, room=None):
         return tuple(action for action in ACTIONS.values() if _available(db, person, action, room))
 
 
+def link_titles(link):
+    """The actions this linked direct chat can propose now (its account's grants and the switches), for People."""
+    with closing(chat_links._store()._connect()) as db:
+        install = chat_links.active(db, link["channel"])
+    if install is None:
+        return []
+    person = chat_authority.resolve(link["channel"], link["external_id"], generation=install["generation"],
+                                    installation_binding=install["binding"])
+    return [action.title for action in offered(person)] if person is not None else []
+
+
 def request(person, room, name, inputs, *, operator_quotes=None):
     from services import chat_action_dispatch
     if not direct(person) or not isinstance(name, str) or (action := ACTIONS.get(name)) is None:

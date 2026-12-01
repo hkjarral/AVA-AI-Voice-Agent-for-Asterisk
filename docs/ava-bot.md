@@ -353,6 +353,7 @@ Open **AVA Bot → Operations**. Each action shows its risk, who can approve it,
 
 - **Apply proposal** uses the same switch as **Overview → Chat approval**. A linked administrator can apply up to five proposals per installation per UTC day. Turning it off or using the fifth slot leaves an already issued Undo available while the master switch is on.
 - **Undo proposal** has no daily ceiling. Only the original approver may use their eligible result card within ten minutes.
+- Every operational action (restarts, reloads, call and agent actions, engine switches) starts switched off on a new installation; only Apply and Undo start on. **AVA Bot → People** lists, for each linked chat, the actions that person can propose right now from their account's permissions and these switches. An administrator keeps the same actions after unlinking and linking again: they follow the account, not the link.
 - **Suspend chat actions** stops all chat actions across channels, including Undo. Pressing an authentic card while actions are suspended explains the suspension and points you to web Change History. Web Change History still offers Undo for eligible revisions. Suspending and resuming actions each create a Home item and a Change History entry. **Resume chat actions** restores the individual switch choices.
 
 ### Restart a service or change an agent

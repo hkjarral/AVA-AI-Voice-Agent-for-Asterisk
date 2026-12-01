@@ -90,6 +90,13 @@ def current(principal):
 
 
 def current_in(db, store, principal):
+    """True while the principal still matches what Core would resolve now for the same chat.
+
+    "Current" means: the chat app's installation (binding and generation) is still active, the link still exists
+    for this account, the account is enabled, and its role, grants, token version and edit version, the chat's
+    audience and reply mode are unchanged. A relink makes a new link with a new id, so the old principal is no
+    longer current, while the new link's principal is: an administrator's grants follow the account, not the link.
+    """
     return _resolve(db, store, principal.channel, principal.external_id, principal.group_id,
                     principal.generation, principal.installation_binding, guest=is_guest(principal)) == principal
 

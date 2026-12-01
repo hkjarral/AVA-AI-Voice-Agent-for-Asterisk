@@ -19,6 +19,8 @@ type ChatLink = {
     last_used_at: number | null;
     /** Reply language in effect for this link; absent on servers without per-person languages. */
     effective_language?: string | null;
+    /** Actions this chat can propose now (account grants and Tools switches); absent on older servers. */
+    chat_actions?: string[];
 };
 type PersonLink = ChatLink & { account?: Account };
 
@@ -111,6 +113,13 @@ export default function BotPeople({ named }: { named: boolean }) {
                             {row.channel} · {row.external_id}{row.effective_language ? ' · replies in ' + languageName(row.effective_language) : ''}
                         </p>
                         <p className="text-sm">{actions(row.account)}</p>
+                        {row.chat_actions && (
+                            <p className="text-sm">
+                                {row.chat_actions.length
+                                    ? 'Chat actions: ' + row.chat_actions.join(' · ')
+                                    : 'Chat actions: none switched on for this person (Tools > AVA Bot > Actions)'}
+                            </p>
+                        )}
                         <p className="text-sm text-muted-foreground">
                             Last used{' '}
                             {row.last_used_at

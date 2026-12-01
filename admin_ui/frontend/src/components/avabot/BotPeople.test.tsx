@@ -68,3 +68,17 @@ it('shows the reply language in effect for a link when the server reports it, an
     expect(await screen.findByText('telegram · fixture-two · replies in Português')).toBeVisible();
     expect(screen.getByText('telegram · fixture-sender')).toBeVisible();
 });
+
+it('shows what each linked chat can propose when the server reports it', async () => {
+    vi.mocked(axios.get).mockImplementation(async url => ({
+        data: url === '/api/users' ? { users: [operator] } : [
+            {...link, chat_actions: ['Restart an AVA service', 'Apply a proposed change']},
+            {...link, id: 'second', external_id: 'fixture-two', chat_actions: []},
+            {...link, id: 'third', external_id: 'fixture-three'},
+        ],
+    }));
+    render(<BotPeople named={false} />);
+    expect(await screen.findByText('Chat actions: Restart an AVA service · Apply a proposed change')).toBeVisible();
+    expect(screen.getByText('Chat actions: none switched on for this person (Tools > AVA Bot > Actions)')).toBeVisible();
+    expect(screen.getAllByText(/^Chat actions:/)).toHaveLength(2);
+});

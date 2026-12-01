@@ -150,8 +150,10 @@ def remove_own(link_id: str, owner: str = Depends(own)):
 @router.get("/links")
 @policy(SESSION_APPROVAL)
 def all_links():
+    from services import chat_actions
     with storage():
-        return chat_links.list_links()
+        # Optional: what each linked chat can propose right now, so People shows the per-person state.
+        return [{**row, "chat_actions": chat_actions.link_titles(row)} for row in chat_links.list_links()]
 
 
 @router.delete("/links/{link_id}", status_code=204)
