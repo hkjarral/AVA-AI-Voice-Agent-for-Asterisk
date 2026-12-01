@@ -11,6 +11,7 @@ import os
 import httpx
 
 from services import agent_command_key
+from services.agent_peers import accepted_peer, peers
 
 MAX_RESPONSE = 128 * 1024
 TIMEOUT = httpx.Timeout(10, connect=2)
@@ -20,13 +21,30 @@ class AgentUnavailable(Exception):
     pass
 
 
-def base_url():
-    """The container address comes from the deployment (Compose sets it with the profile)."""
-    host = os.getenv("AVA_AGENT_PEER_IP", "").strip()
+# Process-local routing hint. A Core restart safely returns to ordered candidates;
+# only a verified incoming bootstrap/heartbeat may establish a new pin.
+_pinned = None
+
+
+def pin_peer(actual):
+    global _pinned
+    address = accepted_peer(actual, peers())
+    if address is not None:
+        _pinned = address
+
+
+def base_urls():
+    candidates = peers()
     port = os.getenv("AVA_AGENT_PORT", "3010").strip()
-    if not host or not port.isdigit():
-        return None
-    return f"http://{host}:{port}"
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        return []
+    hosts = [_pinned] if _pinned in candidates else candidates
+    return [f"http://{host}:{port}" for host in hosts]
+
+
+def base_url():
+    urls = base_urls()
+    return urls[0] if urls else None
 
 
 def configured():
@@ -35,25 +53,36 @@ def configured():
 
 async def post(path, payload):
     """POST one signed JSON body; returns (status, decoded object or None)."""
-    base = base_url()
-    if base is None:
+    bases = base_urls()
+    if not bases:
         raise AgentUnavailable()
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
     try:
         headers = agent_command_key.sign("POST", path, raw)
     except (agent_command_key.KeyUnavailable, OSError) as exc:
         raise AgentUnavailable() from exc
-    try:
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, trust_env=False) as client:
-            async with client.stream("POST", base + path, content=raw, headers=headers) as response:
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(body) + len(chunk) > MAX_RESPONSE:
-                        raise AgentUnavailable()
-                    body.extend(chunk)
-                status = response.status_code
-    except httpx.HTTPError as exc:
-        raise AgentUnavailable() from exc
+    for index, base in enumerate(bases):
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, trust_env=False) as client:
+                # Bootstrap/heartbeat can change ownership while a preceding
+                # connection attempt is suspended. Never use its stale fallback.
+                if base not in base_urls():
+                    raise AgentUnavailable()
+                async with client.stream("POST", base + path, content=raw, headers=headers) as response:
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(body) + len(chunk) > MAX_RESPONSE:
+                            raise AgentUnavailable()
+                        body.extend(chunk)
+                    status = response.status_code
+            break
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            # No request was delivered. Never replay an ambiguous write or an
+            # HTTP response against the other installation.
+            if index == len(bases) - 1:
+                raise AgentUnavailable() from exc
+        except httpx.HTTPError as exc:
+            raise AgentUnavailable() from exc
     try:
         data = json.loads(body) if body else None
     except ValueError:

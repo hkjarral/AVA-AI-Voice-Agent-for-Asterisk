@@ -16,32 +16,18 @@ def _compose(name="docker-compose.yml"):
     return yaml.safe_load((ROOT / name).read_bytes())
 
 
-def test_agent_service_matches_the_contract():
-    compose = _compose()
-    services = compose["services"]
-    agent = services["ava_agent"]
-    assert agent["profiles"] == ["ava-agent"]
-    assert agent["image"] == "ghcr.io/hkjarral/asterisk-ai-voice-agent-ava-agent:${AVA_AGENT_IMAGE_TAG:-source}"
-    assert agent["build"] == {"context": "./ava_agent", "dockerfile": "Dockerfile"}
-    assert agent["read_only"] is True and agent["user"] == "1000:1000"
-    assert agent["cap_drop"] == ["ALL"] and "no-new-privileges:true" in agent["security_opt"]
+def test_agent_service_is_vendored_in_one_optional_package():
+    services = _compose()["services"]
+    assert "ava_agent" not in services
+    agent = services["ava_bot"]
+    assert agent["profiles"] == ["ava-bot"]
+    assert agent["build"] == {"context": "./ava_bot", "dockerfile": "Dockerfile"}
+    assert agent["environment"]["AVA_AGENT_LISTEN"] == "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}:3010"
+    assert agent["environment"]["AVA_CHAT_BOT_PEER_IP"] == "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
+    assert agent["stop_grace_period"] == "60s" and agent["mem_limit"] == "768m"
     assert agent["tmpfs"] == ["/tmp:size=64m"]
-    for key in ("privileged", "ports", "env_file", "network_mode", "pid", "devices"):
-        assert key not in agent
-    assert agent["volumes"] == [
-        "agent_private:/var/lib/ava-agent:rw",
-        "agent_public:/run/ava-agent-public:rw",
-        "agent_trust:/run/ava-agent-trust:ro",
-    ]
-    assert agent["environment"] == {
-        "AVA_AGENT_ENABLED": "${AVA_AGENT_ENABLED:-true}",
-        "AVA_CHAT_CORE_HOST": "${AVA_CHAT_BOT_GATEWAY:-172.31.248.1}",
-        "AVA_CHAT_CORE_PORT": "${UVICORN_PORT:-3003}",
-        "AVA_AGENT_LISTEN": "${AVA_AGENT_PEER_IP:-172.31.248.3}:3010",
-    }
-    assert agent["networks"] == {"bot_bridge": {"ipv4_address": "${AVA_AGENT_PEER_IP:-172.31.248.3}"}}
-    assert agent["mem_limit"] == "512m" and agent["restart"] == "unless-stopped"
-    assert "depends_on" not in agent
+    assert "agent_public:/run/ava-agent-public:rw" in agent["volumes"]
+    assert "agent_trust:/run/ava-agent-trust:ro" in agent["volumes"]
 
 
 def test_admin_mounts_and_volume_ownership():
@@ -55,13 +41,12 @@ def test_admin_mounts_and_volume_ownership():
         assert name in compose["volumes"]
     for name, service in services.items():
         mounts = service.get("volumes", [])
-        if name != "ava_agent":
+        if name != "ava_bot":
             assert not any(v.startswith("agent_private:") for v in mounts)
-        if name not in ("ava_agent", "admin_ui"):
+        if name not in ("ava_bot", "admin_ui"):
             assert not any(v.startswith(("agent_public:", "agent_trust:")) for v in mounts)
-    # The bot keeps its own address and volumes; the agent never touches them.
+    # The vendored harness shares the package address and private state mount.
     assert services["ava_bot"]["networks"]["bot_bridge"]["ipv4_address"] == "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
-    assert not any(v.startswith("bot_") for v in services["ava_agent"]["volumes"])
     df = (ROOT / "ava_bot/Dockerfile").read_text()
     assert "USER 1000:1000" in df and "-m 0700 /var/lib/ava-bot/harness" in df and "-m 0755 /run/ava-agent-public" in df
     admin_df = (ROOT / "admin_ui/Dockerfile").read_text()
@@ -74,7 +59,7 @@ def test_whatsapp_overlay_still_merges_with_the_agent():
     assert not set(base["volumes"]) & set(overlay["volumes"])
     assert not set(base["networks"]) & set(overlay["networks"])
     assert "whatsapp_client" in base["services"]["ava_bot"]["networks"]
-    assert "whatsapp_client" not in base["services"]["ava_agent"]["networks"]
+    assert "ava_agent" not in base["services"]
 
 
 def test_agent_address_is_free_on_the_bridge():
@@ -84,7 +69,7 @@ def test_agent_address_is_free_on_the_bridge():
         for s in services.values() if isinstance(s.get("networks"), dict)
     ]
     addresses = [a for a in addresses if a]
-    assert len(addresses) == len(set(addresses)) == 2
+    assert len(addresses) == len(set(addresses)) == 1
 
 
 # --- scripts/optional-agent.sh --------------------------------------------------------

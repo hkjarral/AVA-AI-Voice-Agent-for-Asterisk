@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- AVA Bot now packages its assistant harness on one private bridge address, with signed peer cutover and immutable legacy rollback definitions.
+
 
 ### Added
 - AVA Bot supervises channels and the reasoning harness independently, gates each harness start on committed installation intent, bounds recovery and shutdown cleanup, and reports channel-only container liveness.

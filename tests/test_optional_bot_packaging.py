@@ -24,6 +24,8 @@ def test_private_bridge_and_volume_contract():
     assert set(bot["volumes"]) == {
         "bot_private:/var/lib/ava-bot:rw",
         "bot_public:/run/ava-chat-public:rw",
+        "agent_public:/run/ava-agent-public:rw",
+        "agent_trust:/run/ava-agent-trust:ro",
     }
     assert bot["networks"]["bot_bridge"]["ipv4_address"] == "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
     assert (
@@ -140,7 +142,7 @@ def test_resolved_compose_sets_only_private_sidecar_values_offline(tmp_path):
         pytest.skip("Docker Compose CLI unavailable")
     shutil.copyfile(ROOT / "docker-compose.yml", tmp_path / "docker-compose.yml")
     (tmp_path / ".env").write_text(
-        "AVA_CHAT_BOT_SUBNET=10.241.9.0/29\nAVA_CHAT_BOT_PEER_IP=10.241.9.3\nAVA_CHAT_BOT_GATEWAY=10.241.9.1\nUVICORN_PORT=3017\nSYNTHETIC_CORE_ONLY=fixture\n"
+        "AVA_CHAT_BOT_SUBNET=10.241.9.0/29\nAVA_AGENT_PEER_IP=172.31.248.3\nAVA_CHAT_BOT_PEER_IP=10.241.9.3\nAVA_CHAT_BOT_GATEWAY=10.241.9.1\nUVICORN_PORT=3017\nSYNTHETIC_CORE_ONLY=fixture\n"
     )
     env = {"PATH": os.environ["PATH"], "DOCKER_HOST": "unix:///tmp/absent-test-ava.sock"}
 
@@ -200,6 +202,9 @@ def test_resolved_compose_sets_only_private_sidecar_values_offline(tmp_path):
         "AVA_BOT_ENABLED": "true",
         "AVA_CHAT_CORE_HOST": "10.241.9.1",
         "AVA_CHAT_CORE_PORT": "3017",
+        "AVA_AGENT_ENABLED": "true",
+        "AVA_CHAT_BOT_PEER_IP": "10.241.9.3",
+        "AVA_AGENT_LISTEN": "10.241.9.3:3010",
     }
 
 

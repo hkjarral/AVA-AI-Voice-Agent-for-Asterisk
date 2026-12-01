@@ -165,42 +165,22 @@ services:
     volumes:
       - bot_private:/var/lib/ava-bot:rw
       - bot_public:/run/ava-chat-public:rw
+      - agent_public:/run/ava-agent-public:rw
+      - agent_trust:/run/ava-agent-trust:ro
     environment:
       AVA_BOT_ENABLED: "${AVA_BOT_ENABLED:-true}"
+      AVA_AGENT_ENABLED: "${AVA_AGENT_ENABLED:-true}"
+      AVA_CHAT_BOT_PEER_IP: "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
+      AVA_AGENT_LISTEN: "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}:3010"
       AVA_CHAT_CORE_HOST: "${AVA_CHAT_BOT_GATEWAY:-172.31.248.1}"
       AVA_CHAT_CORE_PORT: "${UVICORN_PORT:-3003}"
     networks:
       bot_bridge:
         ipv4_address: "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
       whatsapp_client: {}
-    restart: unless-stopped
-
-  # Optional assistant behind AVA Bot chats. Installed only from the AVA Bot page
-  # (scripts/optional-agent.sh), never by an upgrade.
-  ava_agent:
-    profiles: ["ava-agent"]
-    image: ghcr.io/hkjarral/asterisk-ai-voice-agent-ava-agent:${AVA_AGENT_IMAGE_TAG:-source}
-    build:
-      context: ./ava_agent
-      dockerfile: Dockerfile
-    read_only: true
-    user: "1000:1000"
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     tmpfs: ["/tmp:size=64m"]
-    volumes:
-      - agent_private:/var/lib/ava-agent:rw
-      - agent_public:/run/ava-agent-public:rw
-      - agent_trust:/run/ava-agent-trust:ro
-    environment:
-      AVA_AGENT_ENABLED: "${AVA_AGENT_ENABLED:-true}"
-      AVA_CHAT_CORE_HOST: "${AVA_CHAT_BOT_GATEWAY:-172.31.248.1}"
-      AVA_CHAT_CORE_PORT: "${UVICORN_PORT:-3003}"
-      AVA_AGENT_LISTEN: "${AVA_AGENT_PEER_IP:-172.31.248.3}:3010"
-    networks:
-      bot_bridge:
-        ipv4_address: "${AVA_AGENT_PEER_IP:-172.31.248.3}"
-    mem_limit: 512m
+    stop_grace_period: 60s
+    mem_limit: 768m
     restart: unless-stopped
 
   admin_ui:

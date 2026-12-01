@@ -19,7 +19,8 @@ PEER = "172.31.248.3"
 
 
 @pytest.fixture
-def agent(chat_site, tmp_path):
+def agent(chat_site, tmp_path, monkeypatch):
+    monkeypatch.setenv("AVA_CHAT_BOT_PEER_IP", "172.31.248.2")
     key = AgentKey()
     path = key.write(tmp_path / "agent.json")
     app = FastAPI(dependencies=[Depends(enforce)])
@@ -35,10 +36,10 @@ def agent(chat_site, tmp_path):
         await app({**scope, "ava.socket_peer": tuple(scope["client"])}, receive, send)
     client = TestClient(ingress, client=(PEER, 1234))
 
-    def post(name, payload):
+    def post(name, payload, peer=PEER):
         raw = json.dumps(payload).encode()
         path = f"/internal/agent/{name}"
-        return client.post(path, content=raw, headers=key.headers(path, raw))
+        return TestClient(ingress, client=(peer, 1234)).post(path, content=raw, headers=key.headers(path, raw))
     _, _, person, room = chat_site
     turn = agent_turns.admit_turn(person, room, "r1").turn
     return post, turn, person, key
@@ -197,3 +198,24 @@ def test_agent_path_offers_and_runs_agent_tools_while_ask_does_not(agent, monkey
     monkeypatch.setattr(dispatcher, "call_tool", call_tool)
     assert post("tool", env(turn, name="discover", arguments={})).json()["result"] == {"rows": []}
     assert seen == [("discover", turn.turn_id)]
+
+
+def test_only_accepted_bootstrap_and_heartbeat_pin_the_verified_socket_peer(agent, monkeypatch):
+    from services import agent_client
+    monkeypatch.setenv("AVA_CHAT_BOT_PEER_IP", "172.31.248.2")
+    monkeypatch.setenv("AVA_AGENT_PEER_IP", PEER)
+    monkeypatch.setattr(agent_client, "_pinned", None)
+    post, turn, _, key = agent
+    # Invalid fingerprints, invalid bodies and unrelated signed requests never pin.
+    assert post("bootstrap", {"agent_pubkey_fingerprint": "0" * 64,
+                             "agent_api_version": 1, "build": "x"}, "172.31.248.2").status_code == 403
+    assert post("health", {"turns": "invalid"}, "172.31.248.2").status_code == 400
+    assert agent_client._pinned is None
+    fingerprint = hashlib.sha256(key.raw).hexdigest()
+    assert post("bootstrap", {"agent_pubkey_fingerprint": fingerprint,
+                             "agent_api_version": 1, "build": "x"}, "172.31.248.2").status_code == 200
+    assert agent_client.base_url() == "http://172.31.248.2:3010"
+    # Even if the legacy listener still responds to probes, rollback waits for
+    # the old harness's own accepted request, then re-pins without Core restart.
+    assert post("health", {"turns": []}, PEER).status_code == 200
+    assert agent_client.base_url() == "http://172.31.248.3:3010"

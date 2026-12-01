@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import HTTPException
 
 from services.chat_boundary import ChatBoundary, ChatVerifier, has_chat_identity
+from services.agent_peers import accepted_peer, peers
 from src.core import admin_request_auth
 from src.core.admin_request_auth import AGENT_PUBLIC_KEY, MAX_BODY, Refused
 
@@ -109,7 +110,10 @@ class AgentVerifier(ChatVerifier):
         claimed = request.headers.get("X-AVA-Key-Id", "")
         if not re.fullmatch(r"[0-9a-f]{16}", claimed) or claimed != self.public_fingerprint()[:16]:
             raise Refused()
-        return await super().read_chat(request, actual, configured)
+        matched = accepted_peer(actual, configured if isinstance(configured, (list, tuple)) else peers(configured))
+        if matched is None:
+            raise Refused(403, "forbidden")
+        return await super().read_chat(request, actual, matched)
 
     async def _read_signed_body(self, request):
         """The agent signs SHA256(body) without a digest header: read the bounded body first."""
@@ -140,6 +144,10 @@ class AgentBoundary(ChatBoundary):
     peer_env = "AVA_AGENT_PEER_IP"
     required_headers = ("x-ava-nonce", "x-ava-timestamp", "x-ava-signature", "content-type", "x-ava-key-id")
 
+    def __init__(self, app, *, verifier=None, peer_ip=None):
+        super().__init__(app, verifier=verifier, peer_ip=peer_ip)
+        self.peer_ip = peers(self.peer_ip)
+
     @staticmethod
     def default_verifier():
         return AgentVerifier()
@@ -154,11 +162,4 @@ class AgentBoundary(ChatBoundary):
 
 
 def _from_peer(actual, configured):
-    import ipaddress
-    try:
-        expected, peer = ipaddress.ip_address(configured), ipaddress.ip_address(actual[0])
-        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
-            peer = peer.ipv4_mapped
-        return peer == expected
-    except (ValueError, TypeError, IndexError):
-        return False
+    return accepted_peer(actual, configured) is not None

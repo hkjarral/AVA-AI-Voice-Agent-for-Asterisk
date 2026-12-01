@@ -148,6 +148,8 @@ async def bootstrap(request: Request):
                     body.agent_api_version, ))
     revoked, purge = await asyncio.to_thread(agent_revocation.bootstrap_lists)
     await asyncio.to_thread(agent_revocation.mark_sent, revoked)
+    from services import agent_client
+    agent_client.pin_peer(request.scope.get("ava.socket_peer"))
     return {"agent_id": body.agent_pubkey_fingerprint[:16], "core_api_version": CORE_API_VERSION,
             "revoked": revoked, "purge": purge, "entitlement": await asyncio.to_thread(agent_brief.entitlement)}
 
@@ -164,6 +166,8 @@ async def health(request: Request):
         states = {r["turn_id"]: r["state"] for r in db.execute(
             f"SELECT turn_id,state FROM agent_turns WHERE turn_id IN ({','.join('?' * len(body.turns))})",
             [t.turn_id for t in body.turns])} if body.turns else {}
+    from services import agent_client
+    agent_client.pin_peer(request.scope.get("ava.socket_peer"))
     return {"turns": [{"turn_id": t.turn_id, "core_state": states.get(t.turn_id, "unknown")} for t in body.turns],
             "entitlement": await asyncio.to_thread(agent_brief.entitlement)}
 

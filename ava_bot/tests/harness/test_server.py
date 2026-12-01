@@ -196,7 +196,7 @@ async def test_resume_rejects_unknown_outcome(harness):
 
 
 @pytest.mark.parametrize("value,expected", [
-    (None, ("172.31.248.3", 3010)), ("10.0.0.5:4000", ("10.0.0.5", 4000)),
+    (None, ("172.31.248.2", 3010)), ("10.0.0.5:4000", ("10.0.0.5", 4000)),
 ])
 def test_listen_parsing(value, expected):
     assert parse_listen(value) == expected
@@ -225,3 +225,11 @@ async def test_revoke_clears_awaiting_turn_and_later_resume_is_unknown(harness):
     assert (await harness.post(client, "/resume", body)).status == 404
     health = await (await harness.post(client, "/health", {})).json()
     assert health["turns"] == []
+
+
+def test_package_listener_ignores_stale_legacy_address(monkeypatch):
+    from ava_bot.harness.main import package_listen, parse_listen
+    monkeypatch.setenv("AVA_CHAT_BOT_PEER_IP", "10.44.0.2")
+    monkeypatch.setenv("AVA_AGENT_PEER_IP", "172.31.248.3")
+    monkeypatch.setenv("AVA_AGENT_LISTEN", "172.31.248.3:3010")
+    assert parse_listen(package_listen()) == ("10.44.0.2", 3010)

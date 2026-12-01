@@ -15,11 +15,15 @@ from .server import make_app
 from .signing import STATE, AgentKey, RequestVerifier, TrustStore
 from .store import Store
 
-DEFAULT_LISTEN = "172.31.248.3:3010"
+DEFAULT_LISTEN = "172.31.248.2:3010"
+
+
+def package_listen():
+    return f"{os.getenv('AVA_CHAT_BOT_PEER_IP', '172.31.248.2').strip()}:3010"
 
 
 def parse_listen(value):
-    host, sep, port = (value or DEFAULT_LISTEN).rpartition(":")
+    host, sep, port = (value or package_listen()).rpartition(":")
     if not sep:
         raise ValueError("invalid_listen")
     address = ipaddress.IPv4Address(host)
@@ -43,7 +47,7 @@ async def run(stop, *, key=None, store=None, core=None, verifier=None, listen=No
         agent = Agent(key, store, core)
         if on_agent is not None:
             on_agent(agent)
-        host, port = parse_listen(listen or os.getenv("AVA_AGENT_LISTEN"))
+        host, port = parse_listen(listen or package_listen())
         runner = web.AppRunner(make_app(agent, verifier or RequestVerifier(TrustStore())), access_log=None)
         await runner.setup()
         await web.TCPSite(runner, host, port).start()
