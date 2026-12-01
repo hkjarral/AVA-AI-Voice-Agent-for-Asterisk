@@ -322,7 +322,8 @@ class ChannelSession:
 
     async def delivery_loop(self, channel, authority):
         def current():
-            return self.current(authority) and channel.health().state == "ready"
+            # A failed inbound handler marks the channel degraded; outbound delivery still works.
+            return self.current(authority) and channel.health().state in {"ready", "degraded"}
 
         def licensed():
             # Refuse new deliveries past expiry even while a native request spans a clock tick.

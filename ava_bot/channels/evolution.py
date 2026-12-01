@@ -692,7 +692,7 @@ class EvolutionChannel(ManagedChannel):
 
     def health(self):
         current = super().health()
-        if current.state == "ready" and self._peer.verified is None:
+        if current.state in {"ready", "degraded"} and self._peer.verified is None:
             return ChannelHealth("connecting", current.last_error)
         return current
 

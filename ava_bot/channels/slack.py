@@ -613,7 +613,7 @@ class SlackChannel(ManagedChannel):
 
     def health(self):
         status = super().health()
-        if status.state == "ready" and not self._peer.bound:
+        if status.state in {"ready", "degraded"} and not self._peer.bound:
             return ChannelHealth("connecting")
         return status
 
