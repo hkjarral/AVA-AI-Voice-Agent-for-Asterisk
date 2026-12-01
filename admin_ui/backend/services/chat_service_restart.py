@@ -35,7 +35,8 @@ class BoundRestart(RestartInput):
 
 
 def _container(service):
-    with docker.from_env(timeout=5) as client:
+    client = docker.from_env(timeout=5)
+    try:
         container = client.containers.get(service)
         state = container.attrs.get("State", {})
         return {
@@ -45,6 +46,8 @@ def _container(service):
             "healthy": (state.get("Health") or {}).get("Status") == "healthy",
             "health_present": bool(state.get("Health")),
         }
+    finally:
+        client.close()
 
 
 def _calls():

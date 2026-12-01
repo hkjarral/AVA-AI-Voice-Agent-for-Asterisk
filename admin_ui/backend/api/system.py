@@ -1991,11 +1991,14 @@ def _restart_via_sdk(container_name: str, *, expected_identity=None, before_rest
         # Check the bound incarnation before scheduling, and again in the timer.
         if expected_identity is not None:
             try:
-                with docker.from_env(timeout=5) as client:
+                client = docker.from_env(timeout=5)
+                try:
                     container = client.containers.get(container_name)
                     state = container.attrs.get("State", {})
                     if (container.id, state.get("StartedAt")) != expected_identity or state.get("Running") is not True:
                         raise RestartRefused("Nothing was restarted by this request. The service changed. Request a fresh card.")
+                finally:
+                    client.close()
             except RestartRefused:
                 release()
                 raise

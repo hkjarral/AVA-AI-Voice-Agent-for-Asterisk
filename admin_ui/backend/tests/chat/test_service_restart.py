@@ -209,3 +209,34 @@ def test_restart_only_claims_refusal_before_docker_command(monkeypatch, bound, f
         with pytest.raises(expected):
             restart.execute(None, value)
         container.restart.assert_called_once()
+
+
+class _PlainDockerClient:
+    """docker 7.x: DockerClient is not a context manager; the lookup must not rely on one."""
+
+    def __init__(self):
+        self.closed = False
+        container = Mock(id="abc123", attrs={"State": {"Running": True, "StartedAt": "2026-11-24T10:00:00.123456789Z"}})
+        self.containers = Mock(get=Mock(return_value=container))
+
+    def close(self):
+        self.closed = True
+
+
+def test_container_lookup_works_with_a_plain_docker_client(monkeypatch):
+    client = _PlainDockerClient()
+    monkeypatch.setattr(restart, "docker", Mock(from_env=Mock(return_value=client)))
+    state = restart._container("admin_ui")
+    assert state["id"] == "abc123" and state["running"] is True and state["started"].endswith("Z")
+    assert client.closed
+
+
+def test_docker_client_is_never_used_as_a_context_manager():
+    backend = Path(__file__).resolve().parents[2]
+    offenders = [
+        str(path.relative_to(backend))
+        for folder in ("api", "services")
+        for path in (backend / folder).rglob("*.py")
+        if "with docker.from_env" in path.read_text()
+    ]
+    assert offenders == []
