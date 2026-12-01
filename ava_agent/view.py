@@ -43,9 +43,14 @@ AUTHORITY_RULES = (
     "need, never to work out what you can do."
 )
 COMMAND_RULES = (
-    "This chat has fixed commands, listed in commands. When one of them does what the person asks, answer in one "
+    "This chat has fixed commands, listed in commands, and that list is complete: never call discover or any other "
+    "tool to look for a command or a setting it covers. When one of them does what the person asks, answer in one "
     "sentence that names the command and what it does (for example: Say /feed and pick Only missed and failed.), "
-    "without calling a tool. Never say a setting is unavailable when a command covers it."
+    "with no tool call. Never say a setting is unavailable when a command covers it."
+)
+OFFER_RULE = (
+    "When a short answer leaves out detail you read, end it with one short offer that starts with Want (for example: "
+    "Want the details?), so the person can say more."
 )
 TIME_RULE = (
     "The current time is {now} ({zone}). Compute every relative window ('last 2 hours', 'yesterday', 'this week') "
@@ -177,6 +182,7 @@ def system_text(context, summary=None, notes=()):
     style = ctx.get("style") if isinstance(ctx.get("style"), str) and ctx["style"] else None
     if style:
         parts.append(style)  # Core's chat style (L5): voice, length, markup and numbers.
+        parts.append(OFFER_RULE)
     if ctx.get("commands"):
         parts.append(COMMAND_RULES)
     if ctx.get("tools"):

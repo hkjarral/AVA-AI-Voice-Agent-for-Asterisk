@@ -49,3 +49,16 @@ async def test_the_chat_does_not_record_the_still_working_notice(chat_site, read
           "text": "Which call was missed?"}
     assert (await gateway.handle_message(dm))["text"] == agent_routing.STILL_WORKING
     assert chat_memory.snapshot(person, "desk").turns == []
+
+
+def test_the_question_survives_an_admin_restart_and_is_not_kept_after_the_answer(agent, ready, monkeypatch):
+    post, first, person, _ = agent
+    agent_turns.set_state(first.turn_id, "finished")
+    late = _late_turn(person, first.conversation, monkeypatch)
+    # The question lives with the turn, not in the process: nothing in memory to lose on a restart.
+    assert not hasattr(agent_routing, "_questions")
+    assert agent_store.read("SELECT question FROM agent_turns WHERE turn_id=?", (late["turn_id"],))[0][0] == \
+        "Which call was missed?"
+    post("reply", {**late, "seq": 1, "reply_seq": 1, "kind": "final", "text": LATE})
+    assert chat_memory.snapshot(person, "desk").turns[-1]["question"] == "Which call was missed?"
+    assert agent_store.read("SELECT question FROM agent_turns WHERE turn_id=?", (late["turn_id"],))[0][0] is None

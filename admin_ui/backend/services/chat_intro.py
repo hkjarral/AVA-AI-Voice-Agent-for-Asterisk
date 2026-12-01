@@ -44,13 +44,18 @@ def commands(principal):
     return found
 
 
+# A bare-word command ("feed" on Slack, "privacy") is named only as a command: quoted, at the start of a line
+# (or a dash item), or after "Say". Prose that uses the word ("your feed settings") names nothing.
+_AS_COMMAND = r"(?:^[ \t]*(?:- )?|[\"“'‘`]|\bsay[ \t]+)"
+
+
 def named_command(principal, text):
     """The one fixed command a reply names, or None when it names none or several."""
     named = []
     for item in commands(principal):
         stem = item["command"].split(" <", 1)[0]
-        pattern = r"(?<![\w/])" + re.escape(stem) + r"(?!\w)"
-        if re.search(pattern, text, re.IGNORECASE):
+        lead = r"(?<![\w/])" if stem.startswith("/") else _AS_COMMAND
+        if re.search(lead + re.escape(stem) + r"(?!\w)", text, re.IGNORECASE | re.MULTILINE):
             named.append(item["command"])
     return named[0] if len(named) == 1 else None
 

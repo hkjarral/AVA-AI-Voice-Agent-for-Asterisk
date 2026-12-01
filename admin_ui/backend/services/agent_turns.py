@@ -237,8 +237,10 @@ def set_state(turn_id, state, *, from_states=LIVE):
     with agent_store.store().transaction() as db:
         marks = ",".join("?" * len(from_states))
         finished = _now() if state in {"finished", "failed", "revoked"} else None
-        changed = db.execute(f"""UPDATE agent_turns SET state=?,finished_at=coalesce(?,finished_at)
-            WHERE turn_id=? AND state IN ({marks})""", (state, finished, turn_id, *from_states)).rowcount
+        # A finished turn keeps no question text: its answer was recorded in chat memory or never came.
+        changed = db.execute(f"""UPDATE agent_turns SET state=?,finished_at=coalesce(?,finished_at),
+            question=CASE WHEN ? IS NULL THEN question END WHERE turn_id=? AND state IN ({marks})""",
+                             (state, finished, finished, turn_id, *from_states)).rowcount
         return bool(changed)
 
 

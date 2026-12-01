@@ -62,3 +62,15 @@ async def test_an_agent_reply_naming_feed_comes_with_the_feed_menu(chat_site, re
     # Two commands named, or none: the reply stays text.
     assert (await gateway.handle_message(_dm("What do you keep and can I change cards?")))["kind"] == "text"
     assert (await gateway.handle_message(_dm("Missed calls today?")))["kind"] == "text"
+
+
+def test_a_bare_word_command_counts_only_when_named_as_a_command(monkeypatch):
+    monkeypatch.setattr(chat_call_feed, "settings", lambda actor: object())
+    slack = _person("slack")
+    for text in ("Say feed and pick Only missed and failed.", "Send “feed” to choose your cards.",
+                 "feed lets you pick which cards arrive.", "To change it:\n- feed, then pick a level"):
+        assert chat_intro.named_command(slack, text) == "feed", text
+    for text in ("Your feed settings decide which cards you get.", "I can't feed that back to you."):
+        assert chat_intro.named_command(slack, text) is None, text
+    # The slash command on the other chat apps is named wherever it appears.
+    assert chat_intro.named_command(_person(), "You can pick a level with /feed.") == "/feed"

@@ -30,7 +30,8 @@ def migrate(db):
         CHECK(state IN ('admitted','running','awaiting','finished','failed','revoked')), request_id TEXT UNIQUE,
         admitted_at REAL NOT NULL, finished_at REAL, reply_seq INTEGER NOT NULL DEFAULT 0,
         rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)""")
-    _columns(db, "agent_turns", {"user_command": "TEXT"})
+    # question: the message text, kept only until its answer is recorded in chat memory (survives an Admin restart).
+    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT"})
     # Verification after an executed resume has its own allowance (contract L1.5).
     db.execute("""CREATE TABLE IF NOT EXISTS agent_verification(
         resume_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, investigation TEXT NOT NULL,

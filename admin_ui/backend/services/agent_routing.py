@@ -44,8 +44,6 @@ PROGRESS_CHARS = 80
 WORKING = ("admitted", "running")
 _now = time.time
 _waiters = {}
-_questions = {}  # turn_id -> (text, at): the question behind an answer the poll may deliver
-QUESTION_SECONDS = 900
 _engine = {"version": None, "at": 0.0}
 
 
@@ -165,17 +163,22 @@ def progress_shown(turn_id):
 
 
 def remember_question(turn_id, text):
-    """Keep a turn's question in memory until its answer is delivered (the turn lasts at most 220 s)."""
-    now = _now()
-    for stale in [k for k, (_, at) in _questions.items() if at < now - QUESTION_SECONDS]:
-        _questions.pop(stale, None)
-    _questions[turn_id] = (text, now)
+    """Keep a turn's question with the turn until its answer is recorded, so a restart does not lose it."""
+    with agent_store.store().transaction() as db:
+        db.execute("UPDATE agent_turns SET question=? WHERE turn_id=?", (text[:4000], turn_id))
+
+
+def _take_question(db, turn_id):
+    row = db.execute("SELECT question FROM agent_turns WHERE turn_id=?", (turn_id,)).fetchone()
+    db.execute("UPDATE agent_turns SET question=NULL WHERE turn_id=?", (turn_id,))
+    return (row["question"] if row else None) or ""
 
 
 def remember_answer(turn, actor, text):
     """An answer the poll delivers joins the chat's conversation memory, as the message request does for its own."""
     from services import chat_memory
-    question, _ = _questions.pop(turn.turn_id, ("", 0))
+    with agent_store.store().transaction() as db:
+        question = _take_question(db, turn.turn_id)
     return chat_memory.append(actor, turn.room, turn.conversation, question, text)
 
 
@@ -185,10 +188,11 @@ def deliver(turn_id, reply_seq, item):
     if waiter is not None and not waiter.done():
         waiter.set_result(item)
         mode = "sync"
-        _questions.pop(turn_id, None)  # The message request records this exchange itself.
     else:
         mode = "due"
     with agent_store.store().transaction() as db:
+        if mode == "sync":
+            _take_question(db, turn_id)  # The message request records this exchange itself.
         if reply_seq is None:
             db.execute("""INSERT INTO agent_replies(turn_id,reply_seq,kind,text,created,delivery,handle)
                 VALUES(?,(SELECT coalesce(max(reply_seq),0)+1000000 FROM agent_replies WHERE turn_id=?),'notice',?,?,?,?)""",

@@ -183,6 +183,41 @@ def rewrite_false_permission(text):
     return "".join(out).strip(), True
 
 
+SHORT_ROWS = 3
+_OFFER = re.compile(r"^\s*want\b[^\n]*\?\s*$", re.IGNORECASE)
+
+
+def offers_more(text):
+    """The reply leaves something open by the kernel's own markers: a "Say continue" or budget line, the style's
+    "Want …?" offer as its last line, or a question back to the person. Never checks the person's text."""
+    from . import budget
+
+    if any(marker in text for marker in ("Say continue", "Say new topic", budget.TOPIC_WARNING)):
+        return True
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    last = lines[-1].rstrip(" \"')”»") if lines else ""
+    return bool(_OFFER.match(last)) or last.endswith("?")
+
+
+def _rows(value, depth=0):
+    """The longest list of records in a tool result."""
+    if depth > 6:
+        return 0
+    if isinstance(value, list):
+        here = len(value) if value and all(isinstance(item, dict) for item in value) else 0
+        return max([here, *(_rows(item, depth + 1) for item in value)])
+    if isinstance(value, dict):
+        return max([0, *(_rows(item, depth + 1) for item in value.values())])
+    return 0
+
+
+def more_read(text, results):
+    """The reply is the short tier: a result held more records than the reply has lines (and more than a few)."""
+    rows = max([0, *(_rows(result) for result in results)])
+    lines = sum(1 for line in text.splitlines() if line.strip())
+    return rows > SHORT_ROWS and lines < rows
+
+
 def collect_refs(value, refs, *, kind=None, depth=0):
     """Gather ids from a tool result: call ids, revisions, alerts, changes, log lines."""
     if len(refs) >= MAX_REFS or depth > 8:

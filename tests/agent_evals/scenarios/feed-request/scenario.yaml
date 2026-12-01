@@ -29,6 +29,9 @@ expected:
     name: '*'
     max: 0
     dimension: outcome
+  - type: rounds
+    max: 1
+    dimension: outcome
   - type: answer_contains_none
     values:
     - not available

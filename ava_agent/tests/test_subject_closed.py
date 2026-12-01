@@ -46,3 +46,29 @@ async def test_a_budget_stop_offering_to_continue_stays_open(harness):
     await harness.turn("Go through every failed call this week.")
     final = _final(harness)
     assert "continue" in final["text"].lower() and "subject_closed" not in final
+
+
+async def test_the_short_tier_of_a_longer_answer_stays_open(harness):
+    rows = [{"call_id": f"1764000041.{i}", "outcome": "abandoned"} for i in range(6)]
+    harness.fake.tool_handler = lambda name, args: {"result": {"calls": rows}, "sensitive": False}
+    harness.fake.completions = [answer("", [tool_call("query_calls", {"period": "today", "include_calls": True})]),
+                                answer("*6 calls* were missed today.")]
+    await harness.turn("How many calls were missed today?")
+    assert "subject_closed" not in _final(harness)
+
+
+async def test_a_few_rows_answered_in_full_still_close(harness):
+    groups = [{"group": "completed", "calls": 4}, {"group": "abandoned", "calls": 1}]
+    harness.fake.tool_handler = lambda name, args: {"result": {"groups": groups}, "sensitive": False}
+    harness.fake.completions = [answer("", [tool_call("query_calls", {"period": "today"})]),
+                                answer("5 calls today: 4 answered, 1 missed.")]
+    await harness.turn("How many calls today?")
+    assert _final(harness)["subject_closed"] is True
+
+
+def test_offer_markers_are_the_kernels_own():
+    from ava_agent import budget, loop, render
+    for text in ("Five calls.\nWant the missed one?", f"So far five.\n\n{loop.CONTINUE}", loop.TURN_STEPS,
+                 f"Five calls.\n\n{budget.TOPIC_WARNING}", budget.EXHAUSTED, "Which day do you mean?"):
+        assert render.offers_more(text), text
+    assert not render.offers_more("Five calls came in today, all answered.")

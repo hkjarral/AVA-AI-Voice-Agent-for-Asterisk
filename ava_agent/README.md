@@ -30,8 +30,10 @@ The tool list comes only from the `tools` field of Core's turn context. When the
 
 A final reply carries `subject_closed: true` when the topic is finished, and Core then closes the investigation as `finished`. That holds when all of these are true:
 
-1. The turn answered the question directly: no approval card is pending, no verification is running, the reply is not a budget stop that offers to continue, and it does not end with a question to the person.
-2. The investigation has had only this one turn.
+1. The turn answered the question directly: no approval card is pending and no verification is running.
+2. The reply carries none of the kernel's own offer markers: a "Say continue" or "Say new topic" line, the topic-limit line, a last line that offers more ("Want the details?"), or a question back to the person.
+3. The reply is not the short tier of a longer answer: no tool result this turn held more than three records and more records than the reply has lines. "more" then stays on the topic.
+4. The investigation has had only this one turn.
 
 The next message then opens a fresh investigation. Its first turn receives the chat's last six exchanges from Core (`recent`), shown to the model as a short block and never stored, so a follow-up such as "which one was missed?" keeps its context without one investigation running all day.
 

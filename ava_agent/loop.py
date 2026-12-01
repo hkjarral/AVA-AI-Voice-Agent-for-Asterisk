@@ -94,6 +94,20 @@ def _latest_call(work, events):
     return None
 
 
+def _turn_results(work, events):
+    """This turn's tool results the kernel can still read (inline and sensitive overlay; evicted ones are skipped)."""
+    out = []
+    for event in events:
+        if event["turn_id"] != work.turn_id or event["kind"] != "tool_result":
+            continue
+        body = work.overlay.get(event["seq"]) or event["payload"].get("content")
+        try:
+            out.append(json.loads(body)) if isinstance(body, str) else None
+        except ValueError:
+            continue
+    return out
+
+
 def envelope_for(store, turn):
     meta = turn["meta"]
 
@@ -322,14 +336,16 @@ class Runner:
     async def _finished(self, work, text):
         """The topic is finished: a one-shot answer, nothing left open, and the only turn of its investigation.
 
-        Nothing is open when no card is pending, no verification runs and the reply does not end with a
-        question to the person. Core then closes the investigation; a follow-up opens a fresh one that
-        starts with the chat's recent exchanges.
+        Nothing is open when no card is pending, no verification runs, the reply carries none of the kernel's
+        offer markers (`offers_more`) and it is not the short tier of a longer answer (`more_read`). Core then
+        closes the investigation; a follow-up opens a fresh one that starts with the chat's recent exchanges.
         """
         block = work.context.get("turn") if isinstance(work.context.get("turn"), dict) else {}
-        if block.get("pending_card") or block.get("verify_only") or text.rstrip(" \n\"')”»").endswith("?"):
+        if block.get("pending_card") or block.get("verify_only") or render.offers_more(text):
             return False
         events = await self.store.events(work.investigation)
+        if render.more_read(text, _turn_results(work, events)):
+            return False
         return {e["turn_id"] for e in events if e["kind"] == "user"} <= {work.turn_id}
 
     async def _executed_since_admission(self, work):
