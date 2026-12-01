@@ -40,6 +40,33 @@ include completed steps and unknown reclaimed space. Disk refresh failures are
 separate from cleanup results; reconcile status before starting another deletion.
 The job does not prune volumes. See [cleanup API/recovery](contributing/api-reference.md#docker-cleanup-jobs).
 
+### Configuration backup exports
+
+In **Advanced → Raw Configuration → Export**, enter your current operator
+password. The `.env` file is excluded unless you select **Include credentials
+from .env**; YAML and Agent configuration can also contain sensitive values, so
+keep every ZIP private.
+
+- **Agents included:** the ZIP contains a verified online SQLite snapshot,
+  including committed WAL data. It does not copy live DB/WAL/SHM files separately.
+- **No Agents database found:** a configuration ZIP can still be downloaded for
+  a first-run installation, but the UI warns that Agents are not included. Check
+  the configured database path before relying on it as an Agents backup.
+- **Existing Agents database cannot be backed up:** no ZIP is returned. The
+  dialog shows an error, clears the entered password and allows a retry. Check
+  database access and integrity before retrying; do not change live files to
+  group/world-readable modes as a workaround.
+
+`export_manifest.json` lists actual ZIP members, `agents.status` (`included` or
+`absent`), the Agent snapshot member when included, and requested/actual `.env`
+inclusion. `EXPORT_README.txt` and `backup_info.txt` report the same Agents status.
+An older server without a status header produces a status-unavailable warning;
+inspect its archive rather than assuming an Agents backup was taken. These are
+configuration exports, not a complete backup of Call History, handoff journals
+or integration state. Use the [host backup policy](AGENTS.md#host-backup-access-policy)
+and [deployment recovery guide](PRODUCTION_DEPLOYMENT.md#backup-and-disaster-recovery)
+for full recovery planning.
+
 Agents → Advanced → Caller Inactivity Overrides can select a scoped inbound
 fallback destination. Hangup remains the default, outbound behavior is unchanged,
 and Save affects new calls. See [inbound inactivity fallback](AGENTS.md#inbound-inactivity-fallback).

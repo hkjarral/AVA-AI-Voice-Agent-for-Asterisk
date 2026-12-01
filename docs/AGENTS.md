@@ -124,9 +124,10 @@ Follow the tested [host backup and restore procedure](PRODUCTION_DEPLOYMENT.md#b
 including explicit mapping for `AGENTS_DB_PATH` overrides and a restore drill.
 The creation-window and refused-chmod limitations above still apply; this policy
 does not change startup permissions or guarantee private-from-creation behavior.
-Configuration export currently can omit a failed Agents snapshot while returning
-a ZIP; verify `operator/agents.db` is present, and track the completeness fix in
-[#922](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/922).
+Configuration export requires a verified snapshot of an existing Agents database;
+a failed snapshot returns an error without a ZIP. A genuinely absent database is
+reported explicitly in the export manifest, README and Admin UI warning. See
+[configuration export status](ADMIN_UI_GUIDE.md#configuration-backup-exports).
 
 On v7.4 startup, a headless-safe compatibility bridge atomically imports legacy YAML Contexts into `agents.db` when the store is empty. A populated Agent store is never overwritten. After startup, runtime routing reads Agents only and fails closed if the database is absent or unreadable.
 
