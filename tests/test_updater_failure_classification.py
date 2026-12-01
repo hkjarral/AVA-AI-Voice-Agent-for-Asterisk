@@ -140,6 +140,7 @@ def test_recorded_failure_tracks_terminal_error_not_recovered_warning(
     agent = tmp_path / "synthetic-agent"
     agent.write_text("""#!/bin/sh
 [ "$1" = update ] || exit 99
+touch "$SYNTHETIC_CLI_STARTED"
 planned=false
 for value in "$@"; do
   case "$value" in
@@ -201,6 +202,19 @@ docker() {
   printf 'running-services\\n' >> "$SYNTHETIC_DISPATCHES"
   printf 'ai_engine\\n'
 }
+# The target-ref runner packages this helper. Classification tests replace only
+# that exact collaborator, validate its bound selection, and prove it ran before
+# either plan or update can invoke the synthetic CLI.
+python3() {
+  if [ "$1" != /usr/local/lib/optional_capture.py ]; then
+    command python3 "$@"
+    return $?
+  fi
+  [ "$#" -eq 5 ] && [ "$2" = --root ] && [ "$3" = "$PROJECT_ROOT" ] &&
+    [ "$4" = --compose-args-json ] && [ "$5" = "$compose_selection" ] || return 99
+  [ ! -e "$SYNTHETIC_CLI_STARTED" ] || return 99
+  printf '%s\\n' "$5" > "$SYNTHETIC_CAPTURE"
+}
 install_agent_if_needed() { :; }
 sync_agent_cli() { :; }
 prune_job_logs() { :; }
@@ -228,6 +242,8 @@ prune_job_logs() { :; }
         SYNTHETIC_RUNTIME_STATE=runtime_state,
         SYNTHETIC_SELECTIONS=str(tmp_path / "selections.jsonl"),
         SYNTHETIC_DISPATCHES=str(tmp_path / "dispatches.log"),
+        SYNTHETIC_CAPTURE=str(tmp_path / "captured-selection.json"),
+        SYNTHETIC_CLI_STARTED=str(tmp_path / "cli-started"),
     )
     result = subprocess.run(
         ["bash", "-c", script], env=env, text=True, capture_output=True, timeout=15
@@ -245,6 +261,8 @@ prune_job_logs() { :; }
         encoded_selection.encode("utf-8")
     ).hexdigest()
     assert saved["pre_update_running_services"] == ["ai_engine"]
+    assert json.loads((tmp_path / "captured-selection.json").read_text()) == selection
+    assert (tmp_path / "cli-started").exists()
     observed_selections = [
         json.loads(line)
         for line in (tmp_path / "selections.jsonl").read_text().splitlines()
@@ -266,3 +284,30 @@ prune_job_logs() { :; }
     assert saved["pre_update_branch"] == "aava-pre-update-fixture-job"
     assert saved["backup_dir_rel"] == ".agent/update-backups/fixture-job"
     assert (jobs / "fixture-job.log").read_text() == output
+
+
+def test_optional_capture_failure_stops_runner_before_cli_and_records_failure(tmp_path):
+    runner=(ROOT/"updater/run.sh").read_text()
+    start=runner.index('  # The target-ref runner retains the exact preceding optional definitions.')
+    end=runner.index('  # Capture a plan snapshot for history/summary',start)
+    block=runner[start:end]
+    script="""set -euo pipefail
+python3() {
+  [ "$1" = /usr/local/lib/optional_capture.py ] && [ "$2" = --root ] &&
+    [ "$3" = "$PROJECT_ROOT" ] && [ "$4" = --compose-args-json ] &&
+    [ "$5" = "$compose_selection" ] || return 99
+  printf capture > "$CAPTURE_CALLED"
+  return 13
+}
+now_iso() { printf '2026-01-01T00:00:00Z'; }
+write_job_state() { printf '%s %s' "$1" "$2" > "$JOB_RESULT"; }
+prune_job_logs() { :; }
+"""+block+'\nprintf cli > "$CLI_STARTED"\n'
+    env={**os.environ,'PROJECT_ROOT':str(tmp_path),'compose_selection':'["compose","-p","synthetic"]',
+         'CAPTURE_CALLED':str(tmp_path/'capture'),'JOB_RESULT':str(tmp_path/'result'),
+         'CLI_STARTED':str(tmp_path/'cli')}
+    result=subprocess.run(['bash','-c',script],env=env,text=True,capture_output=True,timeout=10)
+    assert result.returncode==2
+    assert (tmp_path/'capture').read_text()=='capture'
+    assert (tmp_path/'result').read_text()=='failed 2'
+    assert not (tmp_path/'cli').exists()

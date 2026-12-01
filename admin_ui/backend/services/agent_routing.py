@@ -226,13 +226,13 @@ async def route(principal, conversation, request_id, text, language):
     """
     from services import agent_client
     budget = (await asyncio.to_thread(agent_config))["budget"]
-    late = await asyncio.to_thread(take_late_card, principal, conversation)
     try:
         admitted = await asyncio.to_thread(agent_turns.admit_turn, principal, conversation, request_id,
                                            {"text": text, "language": language, "link": principal.link_id},
-                                           budget=budget)
+                                           budget=budget, external_admission=True)
     except agent_turns.Stale:
         return None
+    late = await asyncio.to_thread(take_late_card, principal, conversation)
     if late is not None:
         return Item("card", offer=late)
     if isinstance(admitted, agent_turns.Queued):

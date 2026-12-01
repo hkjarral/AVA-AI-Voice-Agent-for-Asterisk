@@ -582,12 +582,13 @@ func TestComposeChangeExcludesBotFromMandatoryRecreation(t *testing.T) {
 // Topology authority has its own real-file and fake-Docker flow tests.
 func withInjectedComposePolicy(t *testing.T) {
 	t.Helper()
-	oldResolve, oldArgs := resolveComposeForUpdate, composeArgsForUpdate
+	oldResolve, oldArgs, oldCapture := resolveComposeForUpdate, composeArgsForUpdate, runOptionalCapture
+	runOptionalCapture = func(string, []string) error { return nil }
 	resolveComposeForUpdate = func(string) (*composeTopology, error) { return &composeTopology{}, nil }
 	composeArgsForUpdate = func(_ *composeTopology, args ...string) ([]string, error) {
 		return append([]string{"compose"}, args...), nil
 	}
 	t.Cleanup(func() {
-		resolveComposeForUpdate, composeArgsForUpdate = oldResolve, oldArgs
+		resolveComposeForUpdate, composeArgsForUpdate, runOptionalCapture = oldResolve, oldArgs, oldCapture
 	})
 }

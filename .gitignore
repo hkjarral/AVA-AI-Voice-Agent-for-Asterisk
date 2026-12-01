@@ -355,3 +355,9 @@ secrets/**
 admin-engine.key
 admin-engine.next
 .admin-engine.next.tmp
+
+# Private optional-package install/recovery artifacts.
+.ava-optional.lock
+.ava-rollback-ag2.json
+.ava-optional-package.json
+compose.ava-agent-legacy.yml

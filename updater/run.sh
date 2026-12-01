@@ -710,6 +710,17 @@ run_update() {
   pre_update_running_services_json="$(printf '%s\n' "${pre_update_running_services}" \
     | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')"
 
+  # The target-ref runner retains the exact preceding optional definitions.
+  # The CLI repeats this idempotently under the same project lock.
+  if ! python3 /usr/local/lib/optional_capture.py --root "${PROJECT_ROOT}" \
+    --compose-args-json "${compose_selection}"; then
+    JOB_FINISHED_AT="$(now_iso)"
+    export JOB_FINISHED_AT
+    write_job_state "failed" "2"
+    prune_job_logs || true
+    exit 2
+  fi
+
   # Capture a plan snapshot for history/summary (best-effort).
   plan_json=""
   if [ -x "${BUILTIN_AGENT}" ]; then
@@ -1190,7 +1201,7 @@ run_rollback() {
     fi
     verify_rollback_source "${pre_branch}" "${pre_sha}" true
     if [ "${compose_changed}" = "true" ] && [ "${#targets[@]}" -gt 0 ]; then
-      bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"
+      bound_compose up -d --no-build --pull never "${targets[@]}"
     fi
     if [ "${#rebuild_services[@]}" -gt 0 ]; then
       bound_compose up -d --no-build --pull never "${rebuild_services[@]}"

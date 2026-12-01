@@ -26,6 +26,9 @@ OTHER = "987654321:another_offline_token_material"
 def site(tmp_path, monkeypatch):
     import auth
     from api import chat
+    from services import host_network_check,update_preflight
+    monkeypatch.setattr(host_network_check,"check",lambda *a,**k:{"findings":[]})
+    monkeypatch.setattr(update_preflight,"check",lambda *a,**k:{})
     root = tmp_path / "admin"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(root))
@@ -354,7 +357,14 @@ def test_install_failure_detail_is_classified_sanitised_and_returned(site, monke
 
 def test_a_reporting_service_without_chat_apps_is_installed_and_retry_does_not_rerun(site, monkeypatch):
     from api import system
-    client, *_ = site
+    client,store,*_ = site
+    # A reporting current package has a committed captured bot-only intent.
+    from services import optional_migrations
+    with store.transaction() as db:
+        op=optional_migrations.begin(db,kind="initialize",direction="forward",source="none",
+            destination="/var/lib/ava-bot/harness",install_id="synthetic",authoritative="none",manifest_sha256=None,
+            intent={"bot":{"installed":True,"disabled":False},"agent":{"installed":False},"AVA_AGENT_ENABLED":None,"tools_enabled":False})
+        optional_migrations.complete(db,op["id"],optional_migrations.marker(op))
     runs = []
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **k: runs.append(1) or (0, "ok"))
     monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/synthetic")

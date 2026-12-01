@@ -1,4 +1,4 @@
-"""Per-service optional installation: the agent beside the bot (AG1-D)."""
+"""One optional package: captured harness intent, readiness and retry behavior."""
 from contextlib import closing
 import fcntl
 import json
@@ -42,7 +42,7 @@ def site(tmp_path, monkeypatch):
 
     def runner(host, *, env, command, timeout_sec):
         runs.append(command)
-        script = command.rsplit("/", 1)[-1].rstrip('"')
+        script = "repair" if "--repair-harness" in command else "enable" if "--enable-harness" in command else "optional-bot.sh"
         return outcomes.get(script, (0, "ok"))
 
     outcomes = {}
@@ -65,113 +65,101 @@ def bootstrap(store, *, at=None, health="bootstrapped", version=1):
             health=?,api_version=?,install_failure=NULL,generation=generation+1 WHERE id=1""", (at, at, health, version))
 
 
-def test_install_starts_the_bot_then_the_agent(site):
-    client, store, runs, _ = site
-    assert agent(client)["status"] == "not_installed"
-    res = client.post("/api/chat/bot/retry", json={})
-    # The agent installs in the background; the bot's answer does not wait for it.
-    assert res.status_code == 200 and res.json() == {"status": "started", "agent": {"status": "installing"}}
-    assert runs == ['exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"', 'exec bash "$PROJECT_ROOT/scripts/optional-agent.sh"']
-    bootstrap(store)
-    assert agent(client) == {"status": "online", "install_error": None, "install_error_detail": None,
-                             "last_report_at": agent(client)["last_report_at"]}
+def capture(store, *, installed=True, enabled='true'):
+    from services import optional_migrations
+    intent={'bot':{'installed':True,'running':True,'disabled':False},
+            'agent':{'installed':installed,'running':installed,'disabled':enabled=='false'},
+            'AVA_AGENT_ENABLED':enabled,'tools_enabled':True}
+    with store.transaction() as db:
+        op=optional_migrations.begin(db,kind='initialize',direction='forward',source='none',
+             destination='/var/lib/ava-bot/harness',install_id='synthetic',authoritative='none',
+             manifest_sha256=None,intent=intent)
+        optional_migrations.complete(db,op['id'],optional_migrations.marker(op))
 
 
-def test_a_healthy_bot_no_longer_hides_a_missing_agent(site):
-    client, store, runs, _ = site
-    bot_control.control({"op": "handshake", "api_version": 2})
-    res = client.post("/api/chat/bot/retry", json={})
-    assert res.json() == {"status": "running", "agent": {"status": "installing"}}
-    assert runs == ['exec bash "$PROJECT_ROOT/scripts/optional-agent.sh"']
-    bootstrap(store)
-    runs.clear()
-    # Both running: nothing is started again.
-    assert client.post("/api/chat/bot/retry", json={}).json() == {"status": "running", "agent": {"status": "running"}}
-    assert runs == []
+def test_install_starts_one_package_without_implicitly_opting_in_harness(site):
+    client,store,runs,_=site
+    assert client.post('/api/chat/bot/retry',json={}).json()=={'status':'started'}
+    assert runs==['exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"']
+    assert agent(client)['status']=='not_installed'
 
 
-def test_agent_failure_keeps_the_bot_install_and_names_the_cause(site):
-    client, store, runs, outcomes = site
-    outcomes["optional-agent.sh"] = (1, "AVA agent did not report ready within 90 seconds.")
-    res = client.post("/api/chat/bot/retry", json={})
-    assert res.status_code == 200 and res.json()["status"] == "started"
-    view = agent(client)
-    assert view["status"] == "not_installed" and view["install_error"] == "failed"
-    assert view["install_error_detail"] == "AVA agent did not report ready within 90 seconds."
-    connection = client.get("/api/ava-bot/summary").json()["connection"]
-    assert connection["install_error"] is None
-    # Retry covers the agent only once the bot reports.
-    bot_control.control({"op": "handshake", "api_version": 2})
-    outcomes["optional-agent.sh"] = (0, "AVA agent started.")
-    runs.clear()
-    assert client.post("/api/chat/bot/retry", json={}).json() == {"status": "running", "agent": {"status": "installing"}}
-    assert runs == ['exec bash "$PROJECT_ROOT/scripts/optional-agent.sh"']
-    assert agent(client)["install_error"] is None
+def test_healthy_channels_repair_stale_enabled_harness(site):
+    client,store,runs,_=site
+    capture(store);bot_control.control({'op':'handshake','api_version':2})
+    assert client.post('/api/chat/bot/retry',json={}).json()=={'status':'started'}
+    assert runs==['exec bash "$PROJECT_ROOT/scripts/optional-bot.sh" --repair-harness']
+    bootstrap(store);runs.clear()
+    assert client.post('/api/chat/bot/retry',json={}).json()=={'status':'running'}
+    assert runs==[]
 
 
-def test_build_failure_reads_as_the_assistant_image(site):
-    client, _, _, outcomes = site
-    outcomes["optional-agent.sh"] = (1, "#5 ERROR: failed to solve: exit 2")
-    client.post("/api/chat/bot/retry", json={})
-    assert agent(client)["install_error_detail"] == "The assistant image could not be built on this server."
+@pytest.mark.parametrize('installed,enabled',[(False,'true'),(True,'false')])
+def test_disabled_or_bot_only_harness_never_repairs(site,installed,enabled):
+    client,store,runs,_=site
+    capture(store,installed=installed,enabled=enabled)
+    bot_control.control({'op':'handshake','api_version':2})
+    assert client.post('/api/chat/bot/retry',json={}).json()=={'status':'running'}
+    assert runs==[]
 
 
-def test_bot_failure_does_not_start_the_agent(site):
-    client, _, runs, outcomes = site
-    outcomes["optional-bot.sh"] = (1, "private output")
-    assert client.post("/api/chat/bot/retry", json={}).status_code == 503
-    assert runs == ['exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"']
-    assert agent(client)["status"] == "not_installed" and agent(client)["install_error"] is None
+def test_explicit_lane_install_runs_enable_and_retry_alias_runs_repair(site):
+    _,store,runs,_=site
+    capture(store)
+    assert bot_control.start_agent_install()=='installing'
+    assert runs==['exec bash "$PROJECT_ROOT/scripts/optional-bot.sh" --enable-harness']
+    runs.clear();bot_control.control({'op':'handshake','api_version':2})
+    bot_control.retry_agent_install()
+    assert runs==['exec bash "$PROJECT_ROOT/scripts/optional-bot.sh" --repair-harness']
 
 
-def test_disabled_agent_is_reported_not_failed(site):
-    client, _, _, outcomes = site
-    outcomes["optional-agent.sh"] = (0, "AVA agent disabled.")
-    client.post("/api/chat/bot/retry", json={})
-    assert agent(client)["install_error"] == "disabled" and agent(client)["install_error_detail"] is None
+def test_bot_failure_does_not_start_a_separate_agent(site):
+    client,_,runs,outcomes=site
+    outcomes['optional-bot.sh']=(1,'private output')
+    assert client.post('/api/chat/bot/retry',json={}).status_code==503
+    assert runs==['exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"']
 
 
-def test_detected_host_cause_stops_before_the_script(site, monkeypatch):
-    client, _, runs, _ = site
-    monkeypatch.setattr(host_network_check, "check", lambda *a, **k: {"findings": [
-        {"code": "freepbx_firewall_blocks_bridge", "fixable": True}]})
-    bot_control.control({"op": "handshake", "api_version": 2})
-    client.post("/api/chat/bot/retry", json={})
-    assert runs == []
-    assert agent(client)["install_error_detail"] == (
-        host_network_check.SENTENCES["freepbx_firewall_blocks_bridge"] + " Select Fix host network.")
+def test_missing_preceding_definition_refusal_explains_retained_services(site):
+    client,_,runs,outcomes=site
+    outcomes['optional-bot.sh']=(5,'refused: preceding definition not retained')
+    response=client.post('/api/chat/bot/retry',json={})
+    assert response.status_code==503
+    assert 'did not change AVA Bot' in response.json()['detail']
+    assert 'UPGRADE_8.md' in response.json()['detail']
+    assert len(runs)==1
 
 
-def test_stale_storage_marker_names_the_storage_preparation(site, monkeypatch):
-    client, _, runs, _ = site
-    monkeypatch.setattr(host_network_check, "check", lambda *a, **k: {"findings": [
-        {"code": "storage_marker_stale", "fixable": True}]})
-    bot_control.control({"op": "handshake", "api_version": 2})
-    client.post("/api/chat/bot/retry", json={})
-    detail = agent(client)["install_error_detail"]
-    assert runs == [] and detail.startswith("Run the storage preparation again")
-    assert detail.endswith("cd /synthetic && sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage")
+def test_detected_host_cause_stops_before_the_script(site,monkeypatch):
+    client,_,runs,_=site
+    monkeypatch.setattr(host_network_check,'check',lambda *a,**k:{'findings':[{'code':'freepbx_firewall_blocks_bridge'}]})
+    assert client.post('/api/chat/bot/retry',json={}).status_code==503
+    assert runs==[]
 
 
-def test_capacity_refusal_is_shown_as_the_preflight_reading(site, monkeypatch):
-    client, _, runs, _ = site
-    seen = []
+def test_stale_storage_marker_names_recovery(site,monkeypatch):
+    client,_,runs,_=site
+    monkeypatch.setattr(host_network_check,'check',lambda *a,**k:{'findings':[{'code':'storage_marker_stale'}]})
+    response=client.post('/api/chat/bot/retry',json={})
+    assert response.status_code==503 and '--prepare-external-storage' in response.json()['detail']
+    assert runs==[]
 
-    def refuse(host, services=()):
+
+def test_capacity_refusal_targets_one_package(site,monkeypatch):
+    client,_,runs,_=site;seen=[]
+    def refuse(host,services=()):
         seen.append(list(services))
-        raise HTTPException(409, "The update was refused before it started. This server has 900 MiB of memory available.")
-
-    monkeypatch.setattr(update_preflight, "check", refuse)
-    bot_control.control({"op": "handshake", "api_version": 2})
-    client.post("/api/chat/bot/retry", json={})
-    assert seen == [["ava_agent"]] and runs == []
-    assert "900 MiB" in agent(client)["install_error_detail"]
+        raise HTTPException(409,'This server has 900 MiB of memory available.')
+    monkeypatch.setattr(update_preflight,'check',refuse)
+    response=client.post('/api/chat/bot/retry',json={})
+    assert seen==[['ava_bot']] and runs==[]
+    assert '900 MiB' in response.json()['detail']
 
 
 def test_installing_offline_and_incompatible_states(site):
     client, store, _, _ = site
     root = os.environ["AAVA_ADMIN_STATE_DIR"]
-    fd = os.open(os.path.join(root, "optional-agent-retry.lock"), os.O_CREAT | os.O_WRONLY, 0o600)
+    fd = os.open(os.path.join(root, "optional-bot-retry.lock"), os.O_CREAT | os.O_WRONLY, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
         assert agent(client)["status"] == "installing"

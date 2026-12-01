@@ -154,7 +154,7 @@ def carryover(turn):
     return row["text"][:CARRYOVER_CHARS] if row and row["text"] else None
 
 
-def admit_turn(principal, conversation, request_id, request=None, *, budget=None):
+def admit_turn(principal, conversation, request_id, request=None, *, budget=None, external_admission=False):
     """Admit a turn, or queue the message behind the conversation's live turn (FIFO, cap 3).
 
     The conversation's open investigation takes the turn unless it has been idle past
@@ -165,6 +165,10 @@ def admit_turn(principal, conversation, request_id, request=None, *, budget=None
     now = _now()
     store = agent_store.store()
     with store.transaction() as db:
+        # Only route() opts in. Queue maintenance and already-admitted work keep
+        # settling while the installer drains. Serialize with the drain writer.
+        if external_admission and db.execute('SELECT draining FROM agent_install WHERE id=1').fetchone()[0]:
+            raise Stale()
         if not chat_authority.current_in(db, store, principal):
             raise Stale()
         room = db.execute("SELECT room FROM chat_memory_rooms WHERE epoch=?", (conversation,)).fetchone()

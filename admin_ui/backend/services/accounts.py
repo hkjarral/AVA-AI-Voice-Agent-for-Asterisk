@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 45
+_SCHEMA_VERSION = 46
 
 
 class AccountStore:
@@ -405,6 +405,10 @@ class AccountStore:
             # 45: agent_turns keeps the question and a late card; the room-retire trigger clears both.
             # The block above is idempotent, so bumping the version re-runs it on existing installs.
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(45,?)", (self._now(),))
+            # 46: journaled optional-package publication and operation-owned admission drain.
+            from services import optional_migrations
+            optional_migrations.migrate(db)
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(46,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

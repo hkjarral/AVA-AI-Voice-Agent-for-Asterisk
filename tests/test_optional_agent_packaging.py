@@ -72,123 +72,12 @@ def test_agent_address_is_free_on_the_bridge():
     assert len(addresses) == len(set(addresses)) == 1
 
 
-# --- scripts/optional-agent.sh --------------------------------------------------------
-
-FAKE_COMPOSE = r"""#!/bin/sh
-if [ "$1" = -p ]; then shift 2; fi
-if [ "$1" = config ]; then
-  echo "{\"services\":{\"ava_agent\":{\"image\":\"ghcr.io/x/ava-agent:$TAGVAL\",\"environment\":{\"AVA_AGENT_ENABLED\":\"$ENABLED\"}}}}"
-  exit
-fi
-echo "compose $*" >> "$OPS"
-if [ "$1" = exec ]; then
-  # The readiness probe inside admin_ui: first call reads the generation, later calls wait.
-  if [ "$7" = --generation ]; then echo 4; exit 0; fi
-  n=$(cat "$OPS.probes" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$OPS.probes"
-  [ "$n" -ge "${READY_AFTER:-1}" ] && [ "$READY_AFTER" != never ] && exit 0
-  exit 3
-fi
-[ "$1" != "$FAIL" ]
-"""
-
-FAKE_DOCKER = r"""#!/bin/sh
-echo "docker $*" >> "$OPS"
-if [ "$1" = image ] && [ "$2" = inspect ]; then
-  [ -n "$PREVIOUS" ] && { echo "$PREVIOUS"; exit 0; }
-  exit 1
-fi
-exit 0
-"""
-
-
-def _run_agent_script(tmp_path, *, enabled="true", tag="", fail="", previous="", ready_after="1"):
-    script = tmp_path / "scripts/optional-agent.sh"
-    script.parent.mkdir(exist_ok=True)
-    shutil.copyfile(ROOT / "scripts/optional-agent.sh", script)
-    for name, body in (("compose", FAKE_COMPOSE), ("docker", FAKE_DOCKER)):
-        (tmp_path / name).write_text(body)
-        (tmp_path / name).chmod(0o700)
-    log = tmp_path / "ops"
-    env = {
-        **os.environ,
-        "AAVA_COMPOSE_BIN": str(tmp_path / "compose"),
-        "AAVA_DOCKER_BIN": str(tmp_path / "docker"),
-        "AAVA_AGENT_READY_TIMEOUT": "3",
-        "AAVA_AGENT_READY_INTERVAL": "0",
-        "ENABLED": enabled, "FAIL": fail, "OPS": str(log), "PREVIOUS": previous,
-        "READY_AFTER": ready_after, "TAGVAL": tag or "source",
-    }
-    if not (tmp_path / ".git").exists():
-        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=x", "-c", "user.email=x@example.test",
-                        "commit", "--allow-empty", "-qm", "fixture"], check=True)
-        if tag:
-            subprocess.run(["git", "-C", str(tmp_path), "tag", tag], check=True)
-    r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
-    ops = log.read_text().splitlines() if log.exists() else []
-    return r, ops
-
-
-VOLUME_INIT = ("compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add FOWNER --entrypoint sh ava_agent -c "
-               "chmod 0700 /var/lib/ava-agent && chmod 0755 /run/ava-agent-public "
-               "&& chown 1000:1000 /var/lib/ava-agent /run/ava-agent-public "
-               "&& test -r /run/ava-agent-trust -a -x /run/ava-agent-trust")
-PROBE = "compose exec -T admin_ui python3 -m services.agent_readiness"
-
-
-def test_agent_install_builds_initialises_starts_and_waits(tmp_path):
-    r, ops = _run_agent_script(tmp_path, previous="sha256:" + "a" * 64)
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert ops == [
-        "docker image inspect --format {{.Id}} ghcr.io/x/ava-agent:source",
-        "compose build ava_agent",
-        "compose stop ava_agent",
-        VOLUME_INIT,
-        f"{PROBE} --generation",
-        "compose up -d --no-deps --no-build --pull never --force-recreate ava_agent",
-        f"{PROBE} --after 4",
-    ]
-    assert "AVA agent started." in r.stdout.splitlines()
-    assert not any("ava_bot" in op for op in ops)
-
-
-def test_release_checkout_pulls_the_exact_tag(tmp_path):
-    r, ops = _run_agent_script(tmp_path, tag="v8.0.0")
-    assert r.returncode == 0, r.stderr
-    assert "compose pull ava_agent" in ops and "compose build ava_agent" not in ops
-
-
-def test_not_ready_in_time_stops_and_restores_the_previous_image(tmp_path):
-    previous = "sha256:" + "b" * 64
-    r, ops = _run_agent_script(tmp_path, previous=previous, ready_after="never")
-    assert r.returncode == 1
-    assert "AVA agent did not report ready within 3 seconds." in r.stderr
-    assert ops[-2:] == ["compose stop ava_agent", f"docker tag {previous} ghcr.io/x/ava-agent:source"]
-    assert not any("ava_bot" in op for op in ops)
-
-
-def test_failed_start_without_a_previous_image_only_stops(tmp_path):
-    r, ops = _run_agent_script(tmp_path, fail="up")
-    assert r.returncode == 1
-    assert ops[-1] == "compose stop ava_agent"
-    assert not any(op.startswith("docker tag") for op in ops)
-
-
-def test_failed_build_keeps_the_previous_image(tmp_path):
-    previous = "sha256:" + "c" * 64
-    r, ops = _run_agent_script(tmp_path, previous=previous, fail="build")
-    assert r.returncode == 1
-    assert "compose up -d --no-deps --no-build --pull never --force-recreate ava_agent" not in ops
-    assert ops[-1] == f"docker tag {previous} ghcr.io/x/ava-agent:source"
-
-
-@pytest.mark.parametrize("enabled,expected,rc", [("false", ["compose stop ava_agent"], 0), ("typo", [], 1)])
-def test_disabled_and_invalid_settings(tmp_path, enabled, expected, rc):
-    r, ops = _run_agent_script(tmp_path, enabled=enabled)
-    assert r.returncode == rc
-    assert ops == expected
-    if rc == 0:
-        assert "AVA agent disabled." in r.stdout.splitlines()
+def test_legacy_agent_entry_delegates_to_package_opt_in(tmp_path):
+    scripts=tmp_path/'scripts';scripts.mkdir()
+    shutil.copyfile(ROOT/'scripts/optional-agent.sh',scripts/'optional-agent.sh')
+    (scripts/'optional-bot.sh').write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+    result=subprocess.run(['bash',str(scripts/'optional-agent.sh'),'--force'],text=True,capture_output=True,check=True)
+    assert result.stdout.strip()=='--enable-harness --force'
 
 
 # --- updater: never install; refresh installed optional services last (D133) ---------
@@ -229,6 +118,7 @@ def _run_refresh(tmp_path, installed, fail=""):
     scripts = tmp_path / "scripts"
     scripts.mkdir(exist_ok=True)
     shutil.copyfile(ROOT / "scripts/optional-refresh.sh", scripts / "optional-refresh.sh")
+    (scripts/'optional_install.py').write_text('import os;print("true" if os.environ.get("INSTALLED") else "false")\n')
     for name in ("optional-bot.sh", "optional-agent.sh"):
         code = 1 if name == fail else 0
         (scripts / name).write_text(f'#!/bin/sh\necho "{name} ran" >> "$OPS"\necho "output of {name}"\nexit {code}\n')
@@ -237,21 +127,19 @@ def _run_refresh(tmp_path, installed, fail=""):
     log = tmp_path / "ops"
     env = {**os.environ, "AAVA_COMPOSE_BIN": str(tmp_path / "compose"), "OPS": str(log), "INSTALLED": installed}
     r = subprocess.run(["bash", str(scripts / "optional-refresh.sh")], env=env, capture_output=True, text=True)
-    return r, log.read_text().splitlines()
+    return r, log.read_text().splitlines() if log.exists() else []
 
 
 def test_refresh_never_installs_a_missing_service(tmp_path):
-    r, ops = _run_refresh(tmp_path, installed="ava_bot")
-    assert r.returncode == 0
-    assert "optional-bot.sh ran" in ops and "optional-agent.sh ran" not in ops
-    assert "ava_agent is not installed; an update never installs it." in r.stdout
-    assert "exec -T --user 1000:1000 admin_ui python3 -m services.optional_install_record bot 0" in ops
+    result,ops=_run_refresh(tmp_path,installed='')
+    assert result.returncode==0
+    assert 'optional-bot.sh ran' not in ops
+    assert 'an update never installs it' in result.stdout
 
 
-def test_refresh_failure_is_recorded_and_never_fails(tmp_path):
-    r, ops = _run_refresh(tmp_path, installed="ava_bot ava_agent", fail="optional-agent.sh")
-    assert r.returncode == 0
-    assert ops.index("optional-bot.sh ran") < ops.index("optional-agent.sh ran")
-    assert "exec -T --user 1000:1000 admin_ui python3 -m services.optional_install_record agent 1" in ops
-    assert (tmp_path / "ops.services.optional_install_record").read_text().strip() == "output of optional-agent.sh"
-    assert "ava_agent was not refreshed; AVA keeps working. Retry it from the AVA Bot page." in r.stdout
+def test_refresh_uses_one_package_script_for_both_legacy_services(tmp_path):
+    result,ops=_run_refresh(tmp_path,installed='ava_bot ava_agent',fail='optional-bot.sh')
+    assert result.returncode==0
+    assert ops.count('optional-bot.sh ran')==1 and 'optional-agent.sh ran' not in ops
+    assert 'exec -T --user 1000:1000 admin_ui python3 -m services.optional_install_record bot 1' in ops
+    assert 'AVA Bot was not refreshed; Core keeps working.' in result.stdout

@@ -173,19 +173,31 @@ def test_explicit_reconnect_rotates_configuration_once_without_compose(site):
 def test_retry_uses_only_the_fixed_optional_installer_and_withholds_its_output(site, monkeypatch):
     from api import system
     from unittest.mock import Mock
+    from services import host_network_check,update_preflight,optional_migrations
+    monkeypatch.setattr(host_network_check,'check',lambda *a,**k:{'findings':[]})
+    preflight=Mock(return_value={})
+    monkeypatch.setattr(update_preflight,'check',preflight)
     monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/synthetic/installation')
     monkeypatch.setenv('COMPOSE_PROJECT_NAME','fixture-operator')
     run=Mock(return_value=(0,'private fixture output'))
     monkeypatch.setattr(system,'_run_updater_ephemeral',run)
     assert bot_control.retry_install() == {'status':'started'}
     assert run.call_args.args == ('/synthetic/installation',)
+    preflight.assert_called_once_with('/synthetic/installation',['ava_bot'])
     assert run.call_args.kwargs['env']['COMPOSE_PROJECT_NAME'] == 'fixture-operator'
     assert run.call_args.kwargs['command'] == 'exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"'
     run.return_value=(1,'private fixture output')
     with pytest.raises(bot_control.PackageUnavailable):
         bot_control.retry_install()
     bot_control.control({'op':'handshake','api_version':2})
-    # A heartbeating service is already installed; only a held lock is a conflict.
+    # A current heartbeating bot-only package has a committed captured intent.
+    # The updater mock above intentionally does not run the real transaction.
+    with AccountStore().transaction() as db:
+        operation=optional_migrations.begin(db,kind='initialize',direction='forward',source='none',
+            destination='/var/lib/ava-bot/harness',install_id='synthetic',authoritative='none',manifest_sha256=None,
+            intent={'bot':{'installed':True,'disabled':False},'agent':{'installed':False},
+                    'AVA_AGENT_ENABLED':None,'tools_enabled':False})
+        optional_migrations.complete(db,operation['id'],optional_migrations.marker(operation))
     calls = run.call_count
     assert bot_control.retry_install() == {'status':'running'} and run.call_count == calls
 

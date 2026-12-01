@@ -419,6 +419,14 @@ func runUpdate() (retErr error) {
 		return err
 	}
 
+	// Preserve exact preceding optional definitions before local changes,
+	// pending Docker actions or checkout can replace their selected source.
+	if updateHasDockerChanges(ctx) {
+		if err := captureOptionalBeforeCheckout(ctx); err != nil {
+			return err
+		}
+	}
+
 	printUpdateStep("Checking working tree")
 	localFiles, err := gitDirtyFiles(updateStashUntracked)
 	if err != nil {
@@ -2351,7 +2359,7 @@ func applyDockerActions(ctx *updateContext) error {
 	if ctx.composeChanged {
 		// Avoid implicit builds when Compose files change (some deployments use pull_policy: build).
 		// The rebuild/restart logic below will handle builds explicitly when needed.
-		args := []string{"compose", "up", "-d", "--remove-orphans", "--no-build", "--pull", "never"}
+		args := []string{"compose", "up", "-d", "--no-build", "--pull", "never"}
 		if updateForceRecreate {
 			args = append(args, "--force-recreate")
 		}
@@ -2715,7 +2723,7 @@ func printDockerActionsPlanned(ctx *updateContext) {
 		return
 	}
 	if ctx.composeChanged {
-		printUpdateInfo("Compose files changed (will run docker compose up --no-build --remove-orphans)")
+		printUpdateInfo("Compose files changed (will run docker compose up --no-build (retaining optional containers))")
 	}
 	if len(ctx.servicesToRebuild) > 0 {
 		printUpdateInfo("Will rebuild: %s", strings.Join(sortedKeys(ctx.servicesToRebuild), ", "))

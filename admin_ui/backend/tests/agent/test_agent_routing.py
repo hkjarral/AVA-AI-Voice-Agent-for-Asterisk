@@ -79,7 +79,10 @@ async def test_not_accepted_falls_back_and_slow_turn_gets_still_working(chat_sit
 
 
 @pytest.mark.asyncio
-async def test_timeout_fails_the_turn_with_a_fixed_message_and_cancels(chat_site, ready, monkeypatch):
+@pytest.mark.parametrize("draining", [False, True])
+async def test_timeout_fails_the_turn_with_a_fixed_message_and_cancels(chat_site, ready, monkeypatch, draining):
+    with agent_store.store().transaction() as db:
+        db.execute("UPDATE agent_install SET draining=? WHERE id=1", (int(draining),))
     _, _, person, room = chat_site
     turn = agent_turns.admit_turn(person, room, "m1").turn
     with agent_store.store().transaction() as db:
@@ -97,7 +100,10 @@ async def test_timeout_fails_the_turn_with_a_fixed_message_and_cancels(chat_site
 
 
 @pytest.mark.asyncio
-async def test_resumes_set_verify_only_for_executed_and_await_for_deferred(chat_site, ready, monkeypatch):
+@pytest.mark.parametrize("draining", [False, True])
+async def test_resumes_set_verify_only_for_executed_and_await_for_deferred(chat_site, ready, monkeypatch, draining):
+    with agent_store.store().transaction() as db:
+        db.execute("UPDATE agent_install SET draining=? WHERE id=1", (int(draining),))
     _, _, person, room = chat_site
     turn = agent_turns.admit_turn(person, room, "m1").turn
     with agent_store.store().transaction() as db:
@@ -181,3 +187,64 @@ async def test_gateway_falls_back_to_core_when_the_agent_is_not_ready(chat_site,
     dm = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk", "is_group": False}
     assert (await gateway.handle_message({**dm, "text": "How many calls today?"}))["text"] == "From Core."
     assert agent_store.read("SELECT count(*) FROM agent_turns")[0][0] == 0
+
+
+@pytest.mark.asyncio
+async def test_draining_blocks_only_external_admission(chat_site, ready, monkeypatch):
+    _, _, person, room = chat_site
+    with agent_store.store().transaction() as db:
+        db.execute("UPDATE agent_install SET draining=1 WHERE id=1")
+    posted = []
+    async def post(path, payload):
+        posted.append(path)
+        return 503, {}
+    monkeypatch.setattr(agent_client, "post", post)
+    assert agent_routing.available(), "drain must not change maintenance readiness"
+    assert await agent_routing.route(person, room, 'drain-external', 'hello', None) is None
+    assert posted == []
+    assert not agent_store.read("SELECT 1 FROM agent_turns WHERE request_id='drain-external'")
+    # Work already queued before the drain is still admitted by maintenance.
+    with agent_store.store().transaction() as db:
+        import json
+        db.execute('INSERT INTO agent_queue(conversation,request_json,queued_at) VALUES(?,?,?)',
+                   (room, json.dumps({'link': person.link_id, 'text': 'queued', 'language': None}), time.time()))
+    await agent_routing._queue()
+    assert posted == ['/turn']
+    assert not agent_store.read('SELECT 1 FROM agent_queue')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('harness_disabled',[False,True])
+async def test_tools_off_uses_ask_ava_and_tools_on_needs_no_installer(chat_site,ready,monkeypatch,harness_disabled):
+    from api import chat_gateway
+    from services import assistant_models
+    from chat.installations import counted
+    tools={'enabled':False}
+    monkeypatch.setattr(assistant_models,'agent_enabled',lambda:tools['enabled'])
+    ask=counted(7);monkeypatch.setattr(chat_gateway,'ask',ask)
+    posted=[]
+    async def post(path,payload):
+        posted.append(path)
+        async def answer():
+            await asyncio.sleep(0.01)
+            agent_routing.store_reply(payload['turn_id'],1,'final','Harness ready.',[])
+            agent_routing.deliver(payload['turn_id'],1,agent_routing.Item('text','Harness ready.'))
+        asyncio.create_task(answer())
+        return 202,{'accepted':True}
+    monkeypatch.setattr(agent_client,'post',post)
+    if harness_disabled:
+        with agent_store.store().transaction() as db:
+            db.execute('UPDATE agent_install SET last_seen_at=?',(time.time()-90,))
+    payload={'channel':'telegram','external_id':'desk','conversation_id':'desk','is_group':False,
+             'text':'how many calls today',**source()}
+    assert not agent_routing.available()
+    first=await chat_gateway.handle_message(payload)
+    assert '7 calls today' in first['text'] and not posted
+    tools['enabled']=True  # Operator policy change only; no install or restart.
+    second=await chat_gateway.handle_message(payload|{'text':'how many calls this week'})
+    if harness_disabled:
+        assert not agent_routing.available() and not posted
+        assert '7 calls today' in second['text']
+    else:
+        assert agent_routing.available() and posted==['/turn']
+        assert second['text']=='Harness ready.'

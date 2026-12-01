@@ -9,6 +9,7 @@ generation before starting the container, then waits for a newer, compatible boo
 """
 from contextlib import closing
 import sqlite3
+import time
 import sys
 
 from services.admin_state import AdminStateError, configured_state_dir
@@ -42,6 +43,70 @@ def state_after(before):
     if row[1] == "bootstrapped" and row[2] == AGENT_API_VERSION:
         return READY
     return INCOMPATIBLE
+
+
+def harness_enabled(intent):
+    """Captured installed intent and effective Compose flag, never the Tools switch.
+
+    Invalid/missing intent needs installer discovery; it is not evidence that the
+    harness was deliberately disabled. No pairing or entitlement state is changed.
+    """
+    agent = intent.get('agent') if isinstance(intent, dict) else None
+    if not isinstance(agent, dict) or type(agent.get('installed')) is not bool:
+        raise ValueError('captured agent installation intent is required')
+    enabled = intent.get('AVA_AGENT_ENABLED')
+    if enabled is None:
+        enabled = True  # The effective Compose setting's existing default.
+    elif isinstance(enabled, str):
+        value = enabled.strip().lower()
+        if value not in ('true', '1', 'on', 'yes', 'false', '0', 'off', 'no'):
+            raise ValueError('invalid captured agent environment')
+        enabled = value in ('true', '1', 'on', 'yes')
+    elif type(enabled) is not bool:
+        raise ValueError('invalid captured agent environment')
+    return agent['installed'] and enabled
+
+
+def _fresh(seen, seconds, now):
+    return type(seen) in (int, float) and 0 <= now - seen <= seconds
+
+
+def harness_fresh(agent, *, now=None):
+    now = time.time() if now is None else now
+    return bool(agent is not None and agent['health'] == 'bootstrapped'
+                and agent['api_version'] == AGENT_API_VERSION
+                and _fresh(agent['last_seen_at'], 30, now))
+
+
+def package_state(intent, *, channels_seen, agent, after_generation, started_at, now=None):
+    """Prove channel startup and (when enabled) a new compatible harness bootstrap.
+
+    Pure snapshot evaluator shared by the installer probe and retry selection.
+    Integration supplies Core observations; container liveness is not substituted
+    for a harness-originated heartbeat or a channel control exchange.
+    """
+    enabled = harness_enabled(intent)
+    now = time.time() if now is None else now
+    if not intent.get('bot',{}).get('disabled') and (not _fresh(channels_seen, 60, now) or channels_seen < started_at):
+        return WAITING
+    if not enabled:
+        return READY
+    if agent is None or agent['generation'] <= after_generation:
+        return WAITING
+    if agent['api_version'] != AGENT_API_VERSION:
+        return INCOMPATIBLE
+    return READY if harness_fresh(agent, now=now) else WAITING
+
+
+def retry_action(intent, *, channels_seen, agent, now=None):
+    """Choose a single package action; disabled harnesses are never repaired."""
+    enabled = harness_enabled(intent)
+    now = time.time() if now is None else now
+    if not intent.get('bot',{}).get('disabled') and not _fresh(channels_seen, 60, now):
+        return 'start'
+    if enabled and not harness_fresh(agent, now=now):
+        return 'repair'
+    return 'running'
 
 
 def main(argv):

@@ -592,6 +592,10 @@ def install_reading(failure, image="bot image"):
     """One operator line for a stored installer failure."""
     if not failure:
         return None
+    if "refused: preceding definition not retained" in (failure.get("detail") or ""):
+        return ("The update did not change AVA Bot. The current bot and agent keep running. "
+                "For pre-release recovery, follow UPGRADE_8.md: return to the previous revision, "
+                "then update through Updates or the current CLI.")
     if failure.get("detail") == STORAGE_STALE:
         from services.host_network_check import SENTENCES, STORAGE_COMMAND
         command = failure.get("command") or f"(in the AVA folder) {STORAGE_COMMAND}"
@@ -619,29 +623,33 @@ def _failure_record(failure):
 
 
 def start_install():
-    """The setup flow's install: bot first, then the agent in the background.
-
-    Each service keeps its own outcome: a running bot no longer hides a missing agent,
-    and an agent failure never fails the bot install (Core answers meanwhile).
-    """
+    """Install/retry the one package; captured intent owns its assistant lane."""
     try:
         result = retry_install()
     except PackageUnavailable as failure:
         record = _failure_record(failure)
         chat_links.set_setup_state(install_error="failed", install_failure=json.dumps(record))
         failure.reading = install_reading(record)
-        logging.getLogger(__name__).warning("AVA Bot install failed: %s", failure.reading)
+        logging.getLogger(__name__).warning("AVA Bot install failed: %s",failure.reading)
         raise
     chat_links.set_setup_state(install_error="disabled" if result["status"] == "disabled" else None,
                                install_failure=None)
-    if result["status"] != "disabled" and agent_supported():
-        result = {**result, "agent": {"status": start_agent_install()}}
     return result
 
 
-def retry_install():
-    """Only the fixed administrator install-and-retry action starts the optional service."""
+def _captured_package_intent(db):
+    try:
+        row = db.execute("SELECT intent_json,state FROM optional_migrations ORDER BY epoch DESC LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return json.loads(row["intent_json"]) if row and row["state"] in ("completed","failed") else None
+
+
+def retry_install(*, enable_harness=False, force_repair=False):
+    """One installer action, with enabled-harness freshness in the retry gate."""
+    from fastapi import HTTPException
     from api import system
+    from services import agent_readiness, host_network_check, update_preflight
     directory = validate_admin_state()
     if directory is None:
         raise AdminStateError("Bot setup requires private Admin storage.")
@@ -653,28 +661,47 @@ def retry_install():
             raise Stale from None
         with closing(chat_links._store()._connect()) as db:
             seen = db.execute("SELECT last_seen_at FROM bot_install WHERE id=1").fetchone()[0]
-        if seen is not None and _now() - seen <= 60:
-            # Already installed and reporting: nothing to start.
-            return {"status": "running"}
+            intent = _captured_package_intent(db)
+            row = _agent_row(db)
+        action = 'start' if intent is None else agent_readiness.retry_action(intent,channels_seen=seen,agent=row)
+        if enable_harness:
+            action = 'enable'
+        elif force_repair and intent is not None and agent_readiness.harness_enabled(intent):
+            action = 'repair'
+        if action == 'running':
+            return {"status":"running"}
+        host = None
         try:
             host = system._project_host_root_from_admin_ui_container()
-            runner_env = {"PROJECT_ROOT": host}
-            if project := os.getenv("COMPOSE_PROJECT_NAME"):
-                runner_env["COMPOSE_PROJECT_NAME"] = project
-            code, output = system._run_updater_ephemeral(
-                host, env=runner_env, command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"',
-                timeout_sec=300)
-        except Exception as exc:
-            if "--prepare-external-storage" in str(getattr(exc, "detail", "")):
-                # A Docker restart invalidated the update preflight's storage marker.
-                from services.host_network_check import storage_command
-                failure = PackageUnavailable(None, STORAGE_STALE)
-                failure.command = storage_command(host)
+            check = host_network_check.check("ava-bot",host_root=host,use_cache=False)
+            blocking = next((f for f in check["findings"] if f["code"] in AGENT_BLOCKING),None)
+            if blocking:
+                failure = PackageUnavailable(None,STORAGE_STALE if blocking["code"] == STORAGE_STALE else HOST_NETWORK)
+                if blocking["code"] == STORAGE_STALE:failure.command = host_network_check.storage_command(host)
+                else:failure.cause = blocking["code"]
+                raise failure
+            try:
+                update_preflight.check(host,["ava_bot"])
+            except HTTPException as refusal:
+                if "--prepare-external-storage" in str(refusal.detail):raise
+                failure = PackageUnavailable(None,PREFLIGHT)
+                failure.reading = str(refusal.detail)[-600:]
                 raise failure from None
-            # Only the class name: helper exception text can carry paths or settings.
-            raise PackageUnavailable(None, type(exc).__name__) from None
+            runner_env = {"PROJECT_ROOT":host}
+            if project := os.getenv("COMPOSE_PROJECT_NAME"):runner_env["COMPOSE_PROJECT_NAME"] = project
+            option = ' --enable-harness' if action == 'enable' else ' --repair-harness' if action == 'repair' else ''
+            code, output = system._run_updater_ephemeral(host,env=runner_env,
+                command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"'+option,timeout_sec=1800)
+        except PackageUnavailable:
+            raise
+        except Exception as exc:
+            if host and "--prepare-external-storage" in str(getattr(exc,"detail","")):
+                failure = PackageUnavailable(None,STORAGE_STALE)
+                failure.command = host_network_check.storage_command(host)
+                raise failure from None
+            raise PackageUnavailable(None,type(exc).__name__) from None
         if code:
-            raise PackageUnavailable(code, sanitize_output(output))
+            raise PackageUnavailable(code,sanitize_output(output))
         return {"status":"disabled" if "AVA Bot disabled." in (output or "").splitlines() else "started"}
     finally:
         os.close(fd)
@@ -682,7 +709,7 @@ def retry_install():
 
 # The optional agent -------------------------------------------------------------------
 # Core observes the agent through its own bootstrap (agent_install, schema v44). The
-# install reconciles the agent alone and never touches the bot.
+# package installer reconciles both lanes through one project lock.
 
 AGENT_API_VERSION = 1
 AGENT_HEALTH_SECONDS = 30  # the routing gate's recency window
@@ -713,21 +740,8 @@ def _agent_online(row, now=None):
 
 
 def _agent_installing():
-    """True while an agent install holds its lock."""
-    directory = validate_admin_state()
-    if directory is None:
-        return False
-    try:
-        fd = os.open(directory / "optional-agent-retry.lock", os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return False
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        return False
-    except BlockingIOError:
-        return True
-    finally:
-        os.close(fd)
+    """Both lanes share the package install lock."""
+    return _installing()
 
 
 def _set_agent_failure(record):
@@ -766,69 +780,14 @@ def agent_summary():
 
 
 def retry_agent_install():
-    """The fixed agent install: host network and capacity checks, then optional-agent.sh."""
-    from fastapi import HTTPException
-    from api import system
-    from services import host_network_check, update_preflight
-    directory = validate_admin_state()
-    if directory is None:
-        raise AdminStateError("Agent setup requires private Admin storage.")
-    fd = os.open(directory / "optional-agent-retry.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Stale from None
-        with closing(chat_links._store()._connect()) as db:
-            if _agent_online(_agent_row(db)):
-                return {"status": "running"}
-        host = None
-        try:
-            host = system._project_host_root_from_admin_ui_container()
-            # Same detection and cause codes as the bot: the agent shares the bot's bridge.
-            check = host_network_check.check("ava-agent", host_root=host, use_cache=False)
-            blocking = next((f for f in check["findings"] if f["code"] in AGENT_BLOCKING), None)
-            if blocking and blocking["code"] == STORAGE_STALE:
-                failure = PackageUnavailable(None, STORAGE_STALE)
-                failure.command = host_network_check.storage_command(host)
-                raise failure
-            if blocking:
-                failure = PackageUnavailable(None, HOST_NETWORK)
-                failure.cause = blocking["code"]
-                raise failure
-            try:
-                update_preflight.check(host, ["ava_agent"])
-            except HTTPException as refusal:
-                if "--prepare-external-storage" in str(refusal.detail):
-                    raise
-                failure = PackageUnavailable(None, PREFLIGHT)
-                failure.reading = str(refusal.detail)[-600:]
-                raise failure from None
-            runner_env = {"PROJECT_ROOT": host}
-            if project := os.getenv("COMPOSE_PROJECT_NAME"):
-                runner_env["COMPOSE_PROJECT_NAME"] = project
-            code, output = system._run_updater_ephemeral(
-                host, env=runner_env, command='exec bash "$PROJECT_ROOT/scripts/optional-agent.sh"',
-                timeout_sec=AGENT_INSTALL_SECONDS)
-        except PackageUnavailable:
-            raise
-        except Exception as exc:
-            if host and "--prepare-external-storage" in str(getattr(exc, "detail", "")):
-                failure = PackageUnavailable(None, STORAGE_STALE)
-                failure.command = host_network_check.storage_command(host)
-                raise failure from None
-            raise PackageUnavailable(None, type(exc).__name__) from None
-        if code:
-            raise PackageUnavailable(code, sanitize_output(output))
-        return {"status": "disabled" if "AVA agent disabled." in (output or "").splitlines() else "started"}
-    finally:
-        os.close(fd)
+    """Compatibility alias of enabled-only package harness repair."""
+    return retry_install(force_repair=True)
 
 
 def install_agent():
     """Run the agent install and keep its outcome in agent_install; never raises."""
     try:
-        result = retry_agent_install()
+        result = retry_install(enable_harness=True)
     except Stale:
         return "installing"
     except PackageUnavailable as failure:
@@ -851,7 +810,8 @@ def _spawn(function):
 def start_agent_install():
     """Start the agent install in the background unless it already runs or is running."""
     with closing(chat_links._store()._connect()) as db:
-        if _agent_online(_agent_row(db)):
+        intent = _captured_package_intent(db)
+        if intent and intent["agent"]["installed"] and _agent_online(_agent_row(db)):
             return "running"
     if _agent_installing():
         return "installing"
