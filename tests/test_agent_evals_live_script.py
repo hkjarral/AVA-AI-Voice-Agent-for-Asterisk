@@ -35,7 +35,7 @@ def test_a_dry_run_validates_the_environment_without_a_model_call(tmp_path):
     result, calls = _run(tmp_path, "--dry-run")
     assert result.returncode == 0, result.stderr
     assert "Dry run ok: a live run would call the model with k=1" in result.stdout
-    assert any("exec -T -w /app/project admin_ui env PYTHONPATH=/app/project:/app python3 -m tests.agent_evals.run "
+    assert any("exec -T --user 1000:1000 -w /app/project admin_ui env PYTHONPATH=/app/project:/app python3 -m tests.agent_evals.run "
                "--check" in c for c in calls)
     assert not any("--live" in c or "pip install" in c or "-m venv" in c for c in calls)
 

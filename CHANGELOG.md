@@ -323,6 +323,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 
 ### Fixed
+- `scripts/agent-evals-live.sh` entered the Admin container as root, so a live run could not sign engine requests and every scenario failed; it now runs as the Admin app user.
 - After an approved service restart, the agent's verification could never pass: Core compared its catalog health read under the wrong name and shape, reported an inconclusive check as a failure, and had no way to see Admin's own restart. Verification now reads the catalog shape, keeps "inconclusive" distinct, and uses Core's own observation for Admin.
 - After an approved action ran, the agent's verification round was rejected by the engine because its history cited the action tool that the round no longer offers; the verdict then came back "couldn't confirm". The engine now validates historical tool calls against its tool allowlist.
 - An approved Admin restart from chat always ended as "AVA cannot confirm whether this action happened": the readiness check probed port 8000 instead of the port the Admin server listens on.

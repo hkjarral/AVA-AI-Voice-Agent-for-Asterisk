@@ -38,7 +38,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 fail() { echo "$1" >&2; exit 1; }
-in_admin() { "${compose[@]}" exec -T -w "$project" "$service" "$@"; }
+# Enter as the Admin app user: a root shell cannot read the engine pairing material, so a
+# live run as root fails every completion with "engine unavailable".
+in_admin() { "${compose[@]}" exec -T --user 1000:1000 -w "$project" "$service" "$@"; }
 
 running=$("${compose[@]}" ps --status running --services 2>/dev/null) || fail "Docker Compose could not list the stack's services."
 grep -qx "$service" <<<"$running" || fail "The admin_ui container is not running. Start the stack first."
