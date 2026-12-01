@@ -90,12 +90,30 @@ def split_for_telegram(text, limit=TELEGRAM_LIMIT):
         if current:
             parts.append(current)
         while telegram_length(line) > limit:
-            cut = limit
-            while telegram_length(line[:cut]) > limit:
-                cut -= 1
-            parts.append(line[:cut])
-            line = line[cut:]
+            head, line = _cut_line(line, limit)
+            parts.append(head)
         current = line
     if current.strip():
         parts.append(current)
     return [part.strip("\n") for part in parts if part.strip()]
+
+
+def _cut_line(line, limit):
+    """Cut one over-long line into (head, rest) without leaving a bold span open on either side.
+
+    A span the cut would fall inside moves the cut to just before the span; a span longer than a part is
+    closed at the cut and reopened in the rest, so both parts render.
+    """
+    cut = limit
+    while telegram_length(line[:cut]) > limit:
+        cut -= 1
+    span = next((m for m in _BOLD.finditer(line) if m.start() < cut < m.end()), None)
+    if span is None:
+        return line[:cut], line[cut:]
+    if span.start() > 0:
+        return line[:span.start()], line[span.start():]
+    # The span starts the line and is longer than a part: close it at a non-space cut, reopen after it.
+    cut = min(cut, span.end() - 2)
+    while cut > 2 and (line[cut - 1].isspace() or line[cut].isspace()):
+        cut -= 1
+    return line[:cut] + "*", "*" + line[cut:]

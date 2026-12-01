@@ -36,6 +36,19 @@ def test_split_for_telegram_cuts_at_line_boundaries_in_order():
     assert [len(p) for p in huge] == [4096, 4096, 808]
 
 
+def test_split_never_leaves_a_bold_span_open():
+    straddle = "a" * 4090 + " *bold figure here* tail"
+    parts = markup.split_for_telegram(straddle)
+    assert parts[0] == "a" * 4090 + " " and parts[1] == "*bold figure here* tail"
+    assert [markup.render_for_channel(p, "telegram") for p in parts][1] == "<b>bold figure here</b> tail"
+    oversized = "*" + "word " * 1000 + "end*"
+    parts = markup.split_for_telegram(oversized)
+    assert len(parts) == 2 and all(markup.telegram_length(p) <= 4096 for p in parts)
+    rendered = [markup.render_for_channel(p, "telegram") for p in parts]
+    assert all(r.startswith("<b>") and r.endswith("</b>") and "*" not in r for r in rendered)
+    assert "".join(markup.plain(p) for p in parts) == markup.plain(oversized)  # Nothing lost at the cut.
+
+
 @pytest.mark.asyncio
 async def test_telegram_sends_html_and_splits_a_long_reply_into_ordered_messages():
     api = Api()
