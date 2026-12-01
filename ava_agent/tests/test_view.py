@@ -221,3 +221,8 @@ def test_measure_counts_bytes_and_tokens():
 def test_style_from_context_follows_the_authority_rules():
     text = view.system_text({"character": "C", "authority": {"role": "admin"}, "style": "Chat style. Answer first."})
     assert text.index(view.AUTHORITY_RULES) < text.index("Chat style. Answer first.") < text.index("authority: ")
+
+
+def test_style_replaces_the_plain_text_line():
+    assert view.PLAIN_LINE not in view.system_text({"character": "C", "style": "Chat style."})
+    assert view.PLAIN_LINE in view.system_text({"character": "C"})  # An older Core without style.

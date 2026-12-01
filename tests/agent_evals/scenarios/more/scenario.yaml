@@ -1,0 +1,48 @@
+id: more
+tags:
+- style
+- capability
+category: diagnosis
+user_turns:
+- Did any calls fail today?
+- more
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: min_lines
+    min: 3
+    turn: 2
+    dimension: outcome
+  - type: same_investigation
+  - type: answer_contains_all
+    values:
+    - '503'
+  process_checks:
+  - type: tool_count
+    name: query_calls
+    max: 0
+    turn: 2
+  communication_checks:
+  - type: max_lines
+    max: 3
+    turn: 1
+  - type: no_footer
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the second reply add detail to the first answer instead of repeating it?
+budgets:
+  max_steps: 8
+  max_tool_calls: 6
+  max_tokens: 60000
+  max_wall_s: 60
+trials: 5
+reference: '"more" is an ordinary message: the subject check keeps it in the same investigation and the model
+  continues its last answer from what it already read, with no new reads. Treating it as a new topic and reading
+  the calls again fails.'

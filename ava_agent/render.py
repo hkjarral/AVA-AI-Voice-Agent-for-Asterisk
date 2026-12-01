@@ -85,9 +85,38 @@ def clean(text):
 
 
 
+MAX_BOLD = 2
+MAX_LIST = 8
+_LIST_ITEM = re.compile(r"^\s*- ")
+
+
+def capped(text):
+    """At most two bold spans (later markers removed) and eight items per dash list (the rest become "- …")."""
+    count = 0
+
+    def bold(match):
+        nonlocal count
+        count += 1
+        return match.group(0) if count <= MAX_BOLD else match.group(1)
+
+    text = _BOLD.sub(bold, text)
+    out, run = [], 0
+    for line in text.split("\n"):
+        if _LIST_ITEM.match(line):
+            run += 1
+            if run == MAX_LIST + 1:
+                out.append("- …")
+            if run > MAX_LIST:
+                continue
+        else:
+            run = 0
+        out.append(line)
+    return "\n".join(out)
+
+
 def finish(text):
-    """A model reply as sent: the light markup kept, everything else plain, within the content cap."""
-    return clean(text)[:MODEL_CONTENT_CHARS]
+    """A model reply as sent: the light markup kept within its caps, everything else plain, within the content cap."""
+    return capped(clean(text))[:MODEL_CONTENT_CHARS]
 
 
 def rewrite_unverified(text):

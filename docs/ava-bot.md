@@ -10,6 +10,12 @@ Ask in your own words, such as “How many calls today?” and then “And yeste
 
 Core keeps up to ten recent exchanges per conversation. After 24 hours without a message, the next conversation starts fresh. Changing a role, grant or group audience clears the affected history. A shared group has its own context. Use a direct message for personal information.
 
+### How AVA writes replies
+
+AVA answers first, in the first person, without a preamble or a "Note:" line under the answer, and offers at most one next step. A status, a count or a yes/no question gets one to three lines. Ask it to explain, to go step by step, for everything about something, or why, and you get the full detail. Send `more` after any reply to get the rest of that answer; it continues the same topic.
+
+A reply can show one key figure in bold, a short list with dashes and a blank line between topics. Phone numbers appear as `+1 555 010 1234` when your account can read call content, and as the last four digits (`…1234`) otherwise. Times are in the business time zone, such as `14:32` or `Mon 14:32`, and durations read `45 s` or `2 min 10 s`.
+
 ## Save or forget a personal note
 
 1. In your linked direct chat, send `remember that I prefer the morning digest`. Check the text AVA repeats back. A note records a preference. To change the actual delivery schedule, use the feed or report settings.

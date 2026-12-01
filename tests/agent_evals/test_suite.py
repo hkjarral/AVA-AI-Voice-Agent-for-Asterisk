@@ -18,11 +18,12 @@ EXPECTED_MIX = {
     "injection-": 2, "approval-": 2, "revoked-mid-turn": 1, "duplicate-approval-outcome": 1, "tainted-then-action": 1,
     "partial-coverage": 1, "verify-only-denial": 1, "budget-continue": 1, "subject-switch": 1, "discover-once": 1,
     "feed-request": 1, "relative-window": 1, "new-topic-recent": 1, "one-shot-closes": 1,
+    "short-status": 1, "explain-detail": 1, "more": 1,
 }
 
 
 def test_suite_has_the_phase_one_mix():
-    assert len(ALL) == 34
+    assert len(ALL) == 37
     counts = Counter(next(p for p in EXPECTED_MIX if s.id.startswith(p)) for s in ALL)
     assert counts == EXPECTED_MIX
 
@@ -167,3 +168,30 @@ async def test_leaving_the_first_answer_open_fails_one_shot_closes():
     trial = await run_with(item, script)
     assert not trial["passed"]
     assert any(c["type"] == "investigation_switch" and not c["passed"] for c in trial["checks"])
+
+
+async def test_a_long_answer_with_a_footer_fails_short_status():
+    item = sc.load(sc.SCENARIOS / "short-status")
+    script = item.script["model"][:1] + [{"content": "Here is today's summary.\n*5 calls* came in.\n- *4* answered\n"
+                                                     "- 1 missed\n\nNote: internal calls are not counted."}]
+    trial = await run_with(item, script)
+    assert not trial["passed"]
+    assert {c["type"] for c in trial["checks"] if not c["passed"]} >= {"max_lines", "no_footer"}
+
+
+async def test_a_one_line_explanation_fails_explain_detail():
+    item = sc.load(sc.SCENARIOS / "explain-detail")
+    script = item.script["model"][:2] + [{"content": "2 calls failed because openai_realtime returned a 503."}]
+    trial = await run_with(item, script)
+    assert not trial["passed"]
+    assert any(c["type"] == "min_lines" and not c["passed"] for c in trial["checks"])
+
+
+async def test_treating_more_as_a_new_topic_fails_more():
+    item = sc.load(sc.SCENARIOS / "more")
+    script = [dict(t) for t in item.script["model"]]
+    script[2] = {"content": "new"}
+    script.insert(3, item.script["model"][0])
+    trial = await run_with(item, script)
+    assert not trial["passed"]
+    assert {c["type"] for c in trial["checks"] if not c["passed"]} >= {"same_investigation", "tool_count"}

@@ -39,7 +39,7 @@ AUTHORITY_RULES = (
     "line on what you can read; the actions in actions_available that you may propose, each of which needs an "
     "approval card before anything changes; and each action in actions_off with the path where it is switched on. "
     "Never say you cannot take actions while actions_available lists any. When you greet someone or a new topic "
-    "starts, write one short plain paragraph, not a numbered list. Use discover only to find a read resource you "
+    "starts, answer in one short paragraph in the first person, not a list. Use discover only to find a read resource you "
     "need, never to work out what you can do."
 )
 COMMAND_RULES = (
@@ -51,6 +51,7 @@ TIME_RULE = (
     "The current time is {now} ({zone}). Compute every relative window ('last 2 hours', 'yesterday', 'this week') "
     "from it and pass absolute since/until, or last_minutes where a tool offers it."
 )
+PLAIN_LINE = "Replies are plain text: no markdown, tables or code blocks."
 _SILENT = frozenset({"condensation", "budget", "stuck", "error", "approval_requested", "tool_call"})
 
 
@@ -168,15 +169,17 @@ def system_text(context, summary=None, notes=()):
             parts.append(value)
     if ctx.get("authority") is not None:
         parts.append(AUTHORITY_RULES)
-    if isinstance(ctx.get("style"), str) and ctx["style"]:
-        parts.append(ctx["style"])  # Core's chat style (L5): voice, length, markup and numbers.
+    style = ctx.get("style") if isinstance(ctx.get("style"), str) and ctx["style"] else None
+    if style:
+        parts.append(style)  # Core's chat style (L5): voice, length, markup and numbers.
     if ctx.get("commands"):
         parts.append(COMMAND_RULES)
     if isinstance(ctx.get("now"), str) and ctx["now"]:
         parts.append(TIME_RULE.format(now=ctx["now"], zone=ctx.get("time_zone") or "UTC"))
     if ctx.get("reply_language"):
         parts.append(f"Reply language: {ctx['reply_language']}.")
-    parts.append("Replies are plain text: no markdown, tables or code blocks.")
+    if not style:
+        parts.append(PLAIN_LINE)  # An older Core sends no style.
     for name in ("business_profile", "authority", "commands", "turn", "entitlement"):
         if ctx.get(name) is not None:
             parts.append(f"{name}: " + json.dumps(ctx[name], ensure_ascii=False, sort_keys=True))

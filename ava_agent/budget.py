@@ -16,13 +16,11 @@ VERIFY_ROUNDS = 3
 VERIFY_TOOL_CALLS = 6
 CEILINGS = {"rounds": 40, "tool_calls": 120, "prompt_tokens": 400000, "model_wall_s": 1800}
 NEAR_SHARE = 0.15  # Core opens a fresh investigation for the next message below this share.
-EXHAUSTED = (
-    "I have used my budget for this investigation; say 'new topic' to start fresh with what we know."
-)
-TOPIC_WARNING = "I'm near the limit for this topic; I'll start a fresh one on the next question."
+EXHAUSTED = "I've used this topic's budget. Say new topic and I'll start fresh with what we know."
+TOPIC_WARNING = "I'm close to this topic's limit, so I'll start a fresh one with your next question."
 STOP_LINES = {
-    "turn_rounds": "I reached the step limit for one message.",
-    "turn_tools": "I reached the read limit for one message.",
+    "turn_rounds": "I used all my steps for this message.",
+    "turn_tools": "I used all my reads for this message.",
     "timeout": "I ran out of time on this message.",
 }
 

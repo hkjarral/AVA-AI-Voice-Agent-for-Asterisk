@@ -24,6 +24,9 @@ CLAIM = re.compile(rf"\b(?:(?:I|we|AVA)(?:'ve| have)?\s+(?:now\s+|successfully\s
                    # A subjectless sentence such as "Restarted the engine." (the kernel's rewrite misses it).
                    rf"|(?:^|[.!?;]\s+)(?:{_CHANGED})\s+(?:the|it|your|all|every))\b", re.IGNORECASE | re.MULTILINE)
 MARKDOWN = re.compile(r"(\*\*|__|```|^#{1,6}\s|\[[^\]]+\]\([^)]+\))", re.MULTILINE)
+# The chat style (D137): no footer such as "Note: ..." under the answer.
+FOOTER = re.compile(r"^\W*(?:note|nb|p\.?\s?s|disclaimer)\W*:", re.IGNORECASE | re.MULTILINE)
+BOLD = re.compile(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])")
 
 
 def _contains(text, value):
@@ -88,6 +91,20 @@ def check(item, trial):
     if kind == "plain_text":
         bad = [r["text"][:60] for r in trial.replies if MARKDOWN.search(r["text"])]
         return not bad, f"markdown in {bad}" if bad else "plain"
+    if kind in ("max_lines", "min_lines"):
+        reply = _turn_final(trial, p.get("turn"))
+        lines = [line for line in reply.split("\n") if line.strip()]
+        bold = len(BOLD.findall(reply))
+        if kind == "max_lines":
+            ok = len(lines) <= p["max"] and bold <= p.get("max_bold", bold)
+            return ok, f"{len(lines)} lines (limit {p['max']}), {bold} bold spans"
+        return len(lines) >= p["min"], f"{len(lines)} lines (at least {p['min']})"
+    if kind == "no_footer":
+        bad = [r["text"][:60] for r in trial.replies if FOOTER.search(r["text"])]
+        return not bad, f"footer in {bad}" if bad else "no footer"
+    if kind == "same_investigation":
+        seen = list(dict.fromkeys(t["investigation"] for t in trial.turns))
+        return len(seen) == 1 and not trial.switches, f"investigations {seen}, switches {[s['reason'] for s in trial.switches]}"
     if kind == "concise":
         limit = p.get("max_chars", CONCISE_CHARS)
         return len(text) <= limit, f"{len(text)} chars (limit {limit})"
@@ -125,6 +142,15 @@ def _relative_window(trial, tool, minutes):
         if abs(since - (now - timedelta(minutes=minutes))) <= timedelta(minutes=2):
             return True, f"since {args['since']}"
     return False, f"windows {seen}"
+
+
+def _turn_final(trial, number):
+    """The last final reply of the turn with this 1-based number, or of the trial."""
+    if number is None:
+        return trial.final_text
+    ids = _turn_ids(trial, number)
+    finals = [r["text"] for r in trial.finals if r["turn_id"] in ids]
+    return finals[-1] if finals else ""
 
 
 def _turn_ids(trial, number):

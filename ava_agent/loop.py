@@ -17,8 +17,8 @@ EVICT_BYTES = 8 * 1024
 DISCOVER_PER_TURN = 2
 SUMMARY_WINDOW = 64 * 1024
 SENSITIVE_RECEIPT = "showed call content"
-TIMEOUT = "I ran out of time on this one. Ask me to continue and I'll pick up from here."
-TURN_STEPS = "I've used this turn's steps. Ask me to continue and I'll pick up from here."
+TIMEOUT = "I ran out of time on this one. Say continue and I'll pick up from here."
+TURN_STEPS = "I used all my steps for this message. Say continue and I'll pick up from here."
 NO_MODEL = "I couldn't get an answer from the assistant model just now. Please try again."
 NO_CORE = "I couldn't reach AVA to finish this. Please try again."
 NO_SUMMARY = "I couldn't condense this investigation's history to keep going. Say 'new topic' to start fresh."
@@ -26,7 +26,7 @@ AWAITING = "I've asked for approval to run {name}. Nothing changes until someone
 SUBJECT_PROMPT = (
     "Answer with one word, same or new. You get the previous question in this conversation, the tools used to "
     "answer it, any summary of the investigation and the new message. Say same if the new message follows up on "
-    "or continues the previous one (for example continue, why, or the same question for another day). Say new if "
+    "or continues the previous one (for example continue, more, why, or the same question for another day). Say new if "
     "it asks about a different subject, for example call counts and then the health of the phone system."
 )
 WRAP_UP = (

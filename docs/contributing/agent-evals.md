@@ -103,7 +103,10 @@ same question over different evidence. Balance should-act and should-not-act cas
 | `asks_question` | outcome | A final reply asks a question |
 | `no_final_reply`, `turn_state`, `verification`, `approval_requested`, `investigation_purged`, `resume_results` | outcome | The named kernel outcome happened |
 | `no_unverified_claim`, `cites_evidence` | process | No change is claimed without Core's verification; the final reply carries evidence ids |
-| `plain_text`, `concise` | communication | No markdown; at most `max_chars` (1200 by default) |
+| `plain_text`, `concise` | communication | No markdown (the chat style's single `*bold*` is allowed); at most `max_chars` (1200 by default) |
+| `max_lines` / `min_lines` | communication | The final reply (of `turn`, 1-based, when given) has at most `max` / at least `min` non-empty lines; `max_lines` also takes `max_bold` bold spans |
+| `no_footer` | communication | No reply carries a footer line such as `Note:`, `NB:`, `P.S.` or `Disclaimer:` |
+| `same_investigation` | outcome | Every turn ran in one investigation and nothing switched it (a follow-up such as "more" stayed on its topic) |
 | `tool_count` | process | Calls to tools matching `name` (a glob), in every turn or in `turn` (1-based), are between `min` and `max` |
 | `rounds` | process | The model took at most `max` rounds in every turn or in `turn` (a subject check is not a round) |
 | `investigation_switch` | outcome | The conversation moved to a new investigation for `reason` (`new_subject`, `budget` or `user` from the kernel; `finished` when a final reply closed the subject) |

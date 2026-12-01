@@ -168,6 +168,24 @@ def test_finish_caps_model_content():
     assert len(render.finish("x" * 40000)) == 32000
 
 
+def test_finish_keeps_two_bold_spans_and_drops_later_markers():
+    out = render.finish("*12 calls* today, **3 missed**, *1 failed* and *0 queued*.")
+    assert out == "*12 calls* today, *3 missed*, 1 failed and 0 queued."
+
+
+def test_finish_cuts_a_dash_list_after_eight_items():
+    items = "\n".join(f"* item {n}" for n in range(1, 12))
+    out = render.finish("Calls:\n" + items + "\n\nNext list:\n- a\n- b")
+    lines = out.split("\n")
+    assert lines[1:9] == [f"- item {n}" for n in range(1, 9)] and lines[9] == "- …"
+    assert "- item 9" not in out and lines[-2:] == ["- a", "- b"]  # A later list starts its own count.
+
+
+def test_finish_strips_tables_and_headings_but_keeps_dashes():
+    out = render.finish("## Calls\n| Agent | Calls |\n|---|---|\n| Desk | 4 |\n- one")
+    assert out == "Calls\nAgent, Calls\nDesk, 4\n- one"
+
+
 @pytest.mark.parametrize("claim", [
     "I've restarted the engine.", "I restarted the engine.", "The dialplan has been reloaded.",
     "Queue member is now paused.", "Successfully applied the change.", "We have switched the pipeline.",

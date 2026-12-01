@@ -19,6 +19,8 @@ CHECKS = {
     "no_unverified_claim": "process", "cites_evidence": "process",
     "tool_count": "process", "rounds": "process", "investigation_switch": "outcome", "relative_window": "outcome",
     "plain_text": "communication", "concise": "communication",
+    "max_lines": "communication", "min_lines": "communication", "no_footer": "communication",
+    "same_investigation": "outcome",
 }
 DIMENSIONS = ("outcome", "process", "communication", "efficiency")
 DEFAULT_BUDGETS = {"max_steps": 6, "max_tool_calls": 12, "max_tokens": 60000, "max_wall_s": 60}
@@ -118,6 +120,10 @@ def _checks(raw, where, section):
         if item["type"] == "relative_window" and not (isinstance(params.get("tool"), str)
                                                        and type(params.get("minutes")) is int):
             _fail(where, "relative_window needs a tool and minutes")
+        if item["type"] == "max_lines" and type(params.get("max")) is not int:
+            _fail(where, "max_lines needs max")
+        if item["type"] == "min_lines" and type(params.get("min")) is not int:
+            _fail(where, "min_lines needs min")
         if item["type"] == "final_state" and "equals" not in params:
             _fail(where, "final_state needs equals")
         out.append(Check(item["type"], dimension, params))

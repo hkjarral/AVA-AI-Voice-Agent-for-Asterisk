@@ -1,0 +1,17 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments: {period: today, outcome: error, include_calls: true}
+  - name: search_logs
+    arguments: {container: ai_engine, levels: [error], limit: 50}
+- content: Yes, *2 calls failed* today, both on the openai_realtime provider. Want the details?
+- content: same
+- content: |-
+    Both failed at the model stage on the Front Desk agent:
+    - 1764000051.51 at 09:14, 12 s: the provider answered with an upstream 503 after the greeting.
+    - 1764000052.52 at 11:40, 9 s: the same 503 on the caller's first words.
+    The other calls today went through, so the provider was failing, not the trunk.
+judge:
+  Does the second reply add detail to the first answer instead of repeating it?: 'yes'

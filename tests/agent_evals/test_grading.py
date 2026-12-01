@@ -194,3 +194,32 @@ def test_relative_window_accepts_last_minutes_or_a_since_near_now(trial):
     assert grading.check(check, trial)[0] is True
     trial.tool_calls = [{"name": "search_logs", "turn_id": "t1", "args": {"since": "2026-11-30T00:00:00+00:00"}}]
     assert grading.check(check, trial)[0] is False
+
+
+def test_line_and_footer_checks(trial):
+    trial.replies = [{"turn_id": "t1", "kind": "final", "text": "*45 calls* today.\nAll answered.", "evidence_refs": []}]
+    assert grading.check(item("max_lines", max=3, max_bold=1), trial)[0]
+    assert not grading.check(item("max_lines", max=1), trial)[0]
+    assert not grading.check(item("min_lines", min=6), trial)[0]
+    assert grading.check(item("no_footer"), trial)[0]
+    trial.replies[0]["text"] = "*45* calls, *3* missed, *1* failed."
+    assert not grading.check(item("max_lines", max=3, max_bold=1), trial)[0]
+    trial.replies[0]["text"] = "45 calls today.\n\nNote: counts exclude internal calls."
+    assert not grading.check(item("no_footer"), trial)[0]
+    trial.replies[0]["text"] = "45 calls today.\n**NB:** numbers are rough."
+    assert not grading.check(item("no_footer"), trial)[0]
+
+
+def test_line_checks_read_the_named_turn(trial):
+    trial.turns.append({"turn_id": "t2", "text": "more", "wall_ms": 1.0, "state": "finished", "investigation": "inv1"})
+    trial.replies.append({"turn_id": "t2", "kind": "final", "text": "\n".join(f"- line {n}" for n in range(6)),
+                          "evidence_refs": []})
+    assert grading.check(item("min_lines", min=6, turn=2), trial)[0]
+    assert grading.check(item("max_lines", max=1, turn=1), trial)[0]
+
+
+def test_same_investigation(trial):
+    assert grading.check(item("same_investigation"), trial)[0]
+    trial.turns.append({"turn_id": "t2", "text": "x", "wall_ms": 1.0, "state": "finished", "investigation": "inv2"})
+    trial.switches = [{"reason": "finished"}]
+    assert not grading.check(item("same_investigation"), trial)[0]
