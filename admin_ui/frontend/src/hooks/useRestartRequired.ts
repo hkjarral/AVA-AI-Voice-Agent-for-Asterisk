@@ -14,7 +14,7 @@ export interface ConfigState {
 const CONFIG_STATE_URL = '/api/system/config-state';
 const POLL_INTERVAL_MS = 15000;
 
-export function useRestartRequired(): {
+export function useRestartRequired(onVerifiedState?: (state: ConfigState) => void): {
     restartRequired: boolean;
     applyRequired: boolean;
     recommendedApplyMethod: 'none' | 'hot_reload' | 'restart';
@@ -54,6 +54,7 @@ export function useRestartRequired(): {
                         : (res.data?.recommended_apply_method || (needsApply ? 'hot_reload' : 'none'))
                 );
                 setStateStale(false);
+                onVerifiedState?.(res.data);
                 return res.data;
             }
         } catch {
@@ -68,7 +69,7 @@ export function useRestartRequired(): {
             }
         }
         return null;
-    }, []);
+    }, [onVerifiedState]);
     const refetch = useCallback(async () => { await refreshAndRead(); }, [refreshAndRead]);
 
     useEffect(() => {

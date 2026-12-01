@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, type ChangeEvent } from 'react';
+import { useState, useEffect, useCallback, useId, type ChangeEvent } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import yaml from 'js-yaml';
@@ -9,7 +9,7 @@ import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput, FormSwitch } from '../../components/ui/FormComponents';
 import { sanitizeConfigForSave } from '../../utils/configSanitizers';
 import { getCachedConfig, loadConfigYaml } from '../../utils/configCache';
-import { useRestartRequired } from '../../hooks/useRestartRequired';
+import { useRestartRequired, type ConfigState } from '../../hooks/useRestartRequired';
 
 /** Barge-in and caller-input protection settings, saved to the engine YAML configuration. */
 const BargeInPage = () => {
@@ -17,14 +17,17 @@ const BargeInPage = () => {
     const [loading, setLoading] = useState(() => getCachedConfig() == null);
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
     const [saving, setSaving] = useState(false);
-    const { restartRequired, applyRequired, recommendedApplyMethod, stateStale, refetch } = useRestartRequired();
+    const [partialReloadRestart, setPartialReloadRestart] = useState(false);
+    const acceptConfigState = useCallback((state: ConfigState) => {
+        if (!state.restart_required) setPartialReloadRestart(false);
+    }, []);
+    const { restartRequired, applyRequired, recommendedApplyMethod, stateStale, refetch } = useRestartRequired(acceptConfigState);
     const [restartingEngine, setRestartingEngine] = useState(false);
     // The pending action comes from the engine apply state, as on the Tools page.
     // A save, an earlier unapplied save, or a partial hot reload all show there.
     // A partial hot reload leaves a restart pending in the engine. If the status
     // refresh after it fails, the hook keeps its last state, so keep offering a
     // restart until a refresh succeeds or the restart is done.
-    const [partialReloadRestart, setPartialReloadRestart] = useState(false);
     const hotReload = !restartRequired && !(partialReloadRestart && stateStale)
         && applyRequired && recommendedApplyMethod === 'hot_reload';
     // Immediate feedback for the bound the backend enforces on save.

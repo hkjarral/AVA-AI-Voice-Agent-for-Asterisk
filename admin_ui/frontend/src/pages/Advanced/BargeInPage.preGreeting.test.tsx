@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yaml from 'js-yaml';
@@ -21,19 +21,23 @@ const state = vi.hoisted(() => ({
     server: { restart: false, apply: false, method: 'none' as ApplyMethod },
     reloadPartial: false,
     stale: false,
+    onVerifiedState: undefined as undefined | ((snapshot: { restart_required: boolean }) => void),
     post: vi.fn(),
     refetch: vi.fn(),
 }));
 vi.mock('axios', () => ({ default: { post: state.post } }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../../hooks/useRestartRequired', () => ({
-    useRestartRequired: () => ({
-        restartRequired: state.restart,
-        applyRequired: state.apply,
-        recommendedApplyMethod: state.method,
-        stateStale: state.stale,
-        refetch: state.refetch,
-    }),
+    useRestartRequired: (onVerifiedState?: (snapshot: { restart_required: boolean }) => void) => {
+        state.onVerifiedState = onVerifiedState;
+        return {
+            restartRequired: state.restart,
+            applyRequired: state.apply,
+            recommendedApplyMethod: state.method,
+            stateStale: state.stale,
+            refetch: state.refetch,
+        };
+    },
 }));
 vi.mock('../../utils/configCache', () => ({
     getCachedConfig: () => ({ config: structuredClone(state.disk), yamlError: null }),
@@ -74,6 +78,7 @@ beforeEach(() => {
     pending(false, false, 'none');
     state.reloadPartial = false;
     state.stale = false;
+    state.onVerifiedState = undefined;
     state.disk = {
         barge_in: { enabled: true, post_tts_end_protection_ms: 250, custom_yaml_setting: 'preserve' },
         providers: { named: { type: 'google_live', enabled: true } },
@@ -84,6 +89,7 @@ beforeEach(() => {
         state.apply = state.server.apply;
         state.method = state.server.method;
         state.stale = false;
+        state.onVerifiedState?.({ restart_required: state.restart });
     });
 });
 
@@ -276,5 +282,52 @@ describe('apply after a Barge-in save', () => {
         expect(screen.getByText(/Status refresh failed; showing the last known action\./)).toBeInTheDocument();
         fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
         await waitFor(() => expect(postedUrls()).toEqual([RELOAD_URL]));
+    });
+
+    it.each([false, true])('forgets a cleared restart after a successful refresh (initial refresh failed: %s)', async failed => {
+        state.reloadPartial = true;
+        const view = await open();
+        fireEvent.change(preGreeting(), { target: { value: '1200' } });
+        fireEvent.click(save());
+        const apply = await screen.findByRole('button', { name: 'Apply Changes' });
+        if (failed) {
+            state.refetch.mockImplementationOnce(async () => { state.stale = true; });
+        }
+        fireEvent.click(apply);
+        await screen.findByRole('button', { name: 'Restart AI Engine' });
+
+        // Another tab restarts the engine; a later edit needs only hot reload.
+        pending(false, true, 'hot_reload');
+        state.stale = false;
+        await act(async () => { state.onVerifiedState?.({ restart_required: false }); });
+        view.rerender(<BargeInPage />);
+        await screen.findByRole('button', { name: 'Apply Changes' });
+        state.stale = true;
+        view.rerender(<BargeInPage />);
+        state.reloadPartial = false;
+        fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
+        await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml', RELOAD_URL, RELOAD_URL]));
+        expect(postedUrls()).not.toContain(RESTART_URL);
+    });
+
+    it('clears a partial-reload fallback when a successful refresh keeps the same status flags', async () => {
+        state.reloadPartial = true;
+        const view = await open();
+        fireEvent.change(preGreeting(), { target: { value: '1200' } });
+        fireEvent.click(save());
+        const apply = await screen.findByRole('button', { name: 'Apply Changes' });
+        state.refetch.mockImplementationOnce(async () => {
+            // The engine was restarted elsewhere before this response. The hook
+            // was already showing these flags before the partial reload.
+            pending(false, true, 'hot_reload');
+            state.stale = false;
+            state.onVerifiedState?.({ restart_required: false });
+        });
+        fireEvent.click(apply);
+        await waitFor(() => expect(postedUrls()).toEqual(['/api/config/yaml', RELOAD_URL]));
+        state.stale = true;
+        view.rerender(<BargeInPage />);
+        expect(await screen.findByRole('button', { name: 'Apply Changes' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Restart AI Engine' })).not.toBeInTheDocument();
     });
 });
