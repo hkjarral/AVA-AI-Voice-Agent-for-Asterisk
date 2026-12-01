@@ -157,6 +157,32 @@ def rewrite_false_inability(text, authority):
     return "".join(out).strip(), True
 
 
+_PERMISSION = re.compile(
+    r"\b(?:(?:do|does|did)\s*n[o']t\s+have|(?:have|has)\s+no|lack(?:s|ing)?|without)\s+(?:the\s+)?"
+    r"(?:permission|access|rights?)\b|\bnot\s+(?:allowed|permitted|authori[sz]ed)\s+to\b|\bno\s+permission\b",
+    re.IGNORECASE,
+)
+NOT_A_CALL_ID = "That doesn't look like a call id I can read."
+
+
+def rewrite_false_permission(text):
+    """Replace a permission claim made when no tool refused for permission this turn (Core said bad id, not forbidden).
+
+    Returns (text, rewritten). Only the model's own wording is checked, never the person's.
+    """
+    if not _PERMISSION.search(text):
+        return text, False
+    out, replaced = [], False
+    for piece in _SENTENCE.findall(text):
+        if _PERMISSION.search(piece):
+            if not replaced:
+                out.append(piece[: len(piece) - len(piece.lstrip())] + NOT_A_CALL_ID)
+                replaced = True
+            continue
+        out.append(piece)
+    return "".join(out).strip(), True
+
+
 def collect_refs(value, refs, *, kind=None, depth=0):
     """Gather ids from a tool result: call ids, revisions, alerts, changes, log lines."""
     if len(refs) >= MAX_REFS or depth > 8:

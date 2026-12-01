@@ -29,6 +29,27 @@ class Denied(ToolError):
         self.reason = reason
 
 
+_CALL_ARGS = ("call_id", "other")
+
+
+def _card_tokens(principal, name, raw_args):
+    """A call card's token stands for its call in any call-id argument (Core minted it for this chat)."""
+    if not getattr(principal, "link_id", "") or not isinstance(raw_args, dict):
+        return raw_args
+    from services.call_feed_actions import card_call
+
+    def swap(args):
+        out = dict(args)
+        for key in _CALL_ARGS:
+            call = card_call(principal, out.get(key))
+            if call is not None:
+                out[key] = call
+        return out
+    if name == "ava_read" and isinstance(raw_args.get("params"), dict):
+        return {**raw_args, "params": swap(raw_args["params"])}
+    return swap(raw_args)
+
+
 async def _admit(principal, name, args, turn):
     from services.agent_admission import admit
     # Without an agent turn, admission reads only the loaded rules and live permissions.
@@ -148,6 +169,7 @@ async def call_tool(principal: Principal, name: str, raw_args: dict, *, turn=Non
     if name in registry.PROPOSE_TOOLS:
         from assistant.tools.propose import require_qualified_model
         await asyncio.to_thread(require_qualified_model)
+    raw_args = await asyncio.to_thread(_card_tokens, principal, name, raw_args)
     try:
         args = spec.args.model_validate(raw_args, extra='forbid') if isinstance(raw_args, dict) else None
     except (ValueError, TypeError):
@@ -187,7 +209,7 @@ async def call_tool(principal: Principal, name: str, raw_args: dict, *, turn=Non
         from services.frogman_reads import ASSISTANT_NAMES
         if name in ASSISTANT_NAMES and isinstance(exc, PassiveUnavailable):
             raise
-        if exc.code in {'forbidden', 'too_large', 'bad_args', 'proposals_disabled', 'not_proposable',
+        if exc.code in {'forbidden', 'too_large', 'bad_args', 'not_found', 'proposals_disabled', 'not_proposable',
                         'secret_in_proposal', 'missing_reason', 'invalid_engine', 'invalid_tool',
                         'unknown_engine', 'unknown_tool', 'invalid_value', 'no_changes', 'target_not_found',
                         'superseded', 'proposal_limit'}:

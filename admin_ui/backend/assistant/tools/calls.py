@@ -260,10 +260,13 @@ class LatencyResult(BaseModel):
 
 
 def _require_public_lookup(principal, *, call_ids=(), agent=None):
+    """A value that is not a call reference names no call this reader can see: not_found, never forbidden."""
     if direct_admin(principal):
         return
-    if any(value != call_reference(value) for value in call_ids) or (agent is not None and display_id(agent, None) is None):
+    if agent is not None and display_id(agent, None) is None:
         raise ToolError("forbidden")
+    if any(value != call_reference(value) for value in call_ids):
+        raise ToolError("not_found")
 
 
 def _routing_labels(principal, values, source):

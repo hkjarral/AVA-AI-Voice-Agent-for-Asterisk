@@ -548,7 +548,7 @@ async def call_logs(call_id: str = Query(min_length=1, max_length=160),
     try:
         return await call_tool(principal, "get_call_logs", {"call_id": call_id, "limit": limit})
     except ToolError as exc:
-        status = {"forbidden": 403, "bad_args": 422, "too_large": 413}.get(exc.code, 503)
+        status = {"forbidden": 403, "not_found": 404, "bad_args": 422, "too_large": 413}.get(exc.code, 503)
         raise HTTPException(status, exc.code) from None
 
 

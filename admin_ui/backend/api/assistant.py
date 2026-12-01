@@ -287,7 +287,7 @@ def create_tool_router(authorize_service):
         try:
             return await call_tool(caller, name, args)
         except ToolError as exc:
-            status = {"unknown_tool": 404, "forbidden": 403, "bad_args": 422, "too_large": 413}.get(exc.code, 500)
+            status = {"unknown_tool": 404, "not_found": 404, "forbidden": 403, "bad_args": 422, "too_large": 413}.get(exc.code, 500)
             raise HTTPException(status, exc.code) from None
 
     return router

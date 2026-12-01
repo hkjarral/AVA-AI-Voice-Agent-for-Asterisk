@@ -111,6 +111,21 @@ def resolve(actor, token, *, stamp=None):
     return None
 
 
+def card_call(actor, value):
+    """The public call id behind a card token this viewer was given, or None.
+
+    A token is the value after ``/call open`` (or any button token for the same call). It resolves only
+    in the chat it was minted for, while that chat's authority is current and the viewer may read the call.
+    """
+    if not isinstance(value, str) or not _HANDLE.fullmatch(value) or not getattr(actor, "link_id", ""):
+        return None
+    ref = resolve(actor, value)
+    if ref is None or ref.purpose == "alert_history":
+        return None
+    from services.chat_conversation import call_ids
+    return call_ids(actor, [{"kind": "feed_call", "id": ref.record_id}]).get(("feed_call", ref.record_id))
+
+
 def button(action, label, token):
     digest = hashlib.sha256(f"{action}:{token}".encode("ascii")).hexdigest()
     return {"action": action, "label": label, "item_id": token, "version": 1, "hash": digest}

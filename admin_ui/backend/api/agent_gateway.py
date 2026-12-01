@@ -373,7 +373,7 @@ async def tool(request: Request):
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"deny:{exc.reason}", turn=turn)
         return _stale() if exc.reason == "stale_turn" else {"error": f"denied({exc.reason})"}
     except ToolError as exc:
-        code = exc.code if exc.code in {"unknown_tool", "forbidden", "bad_args", "too_large"} else "denied(unavailable)"
+        code = exc.code if exc.code in {"unknown_tool", "forbidden", "bad_args", "not_found", "too_large"} else "denied(unavailable)"
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"error:{exc.code}", turn=turn)
         return {"error": code}
     taint = detected or body.name in TAINT_TOOLS

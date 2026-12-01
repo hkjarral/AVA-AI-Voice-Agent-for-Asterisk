@@ -602,7 +602,7 @@ async def search_logs(principal, args: SearchLogsArgs):
         raise ToolError("forbidden")
     admin = direct_admin(principal)
     if not admin and args.call_id is not None and args.call_id != call_reference(args.call_id):
-        raise ToolError("forbidden")
+        raise ToolError("bad_args")  # Not a call id (or a card token from another chat): never a permission refusal.
     if args.last_minutes:
         # One absolute window, computed here and stated in the result.
         until = datetime.now(timezone.utc)

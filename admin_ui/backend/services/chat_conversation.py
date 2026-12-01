@@ -117,13 +117,18 @@ def manage(principal, room, message, command):
 
 
 RECENT_EXCHANGES = 6
+RECENT_CARDS = 2
 RECENT_CHARS = 600
+CARD_SENT = "Sent a call card"
+DIGEST_SENT = "Sent a call digest"
+_DIGEST_CALLS = 5
 
 
 def recent_exchanges(actor, epoch, limit=RECENT_EXCHANGES):
     """This chat's last exchanges for a new agent investigation, oldest first, redacted for the person.
 
-    Read only. Feed cards are left out; a call an exchange referred to is named by its public id.
+    Read only. The last two call cards or digests the feed sent are included as one line each naming their
+    calls, so "that call" after a card resolves; a call an exchange referred to is named by its public id.
     """
     from assistant.redaction import redact_for
 
@@ -131,16 +136,33 @@ def recent_exchanges(actor, epoch, limit=RECENT_EXCHANGES):
     with store.transaction() as db:
         if not chat_authority.current_in(db, store, actor):
             return []
-        rows = db.execute("""SELECT question,reply,refs FROM chat_memory_turns WHERE epoch=? AND from_feed=0
-            ORDER BY id DESC LIMIT ?""", (epoch, limit)).fetchall()
+        rows = db.execute("""SELECT * FROM (SELECT id,question,reply,refs,from_feed FROM chat_memory_turns
+            WHERE epoch=? AND from_feed=0 ORDER BY id DESC LIMIT ?) UNION ALL SELECT * FROM (
+            SELECT id,question,reply,refs,from_feed FROM chat_memory_turns WHERE epoch=? AND from_feed=1
+            ORDER BY id DESC LIMIT ?) ORDER BY id DESC""", (epoch, limit, epoch, RECENT_CARDS)).fetchall()
+        digests = {}
+        for row in rows:
+            for ref in json.loads(row["refs"]) if row["from_feed"] else ():
+                if ref.get("kind") == "feed_batch":
+                    digests[ref["id"]] = [r[0] for r in db.execute("""SELECT i.record_id FROM chat_feed_batch_items i
+                        JOIN chat_feed_batches b ON b.batch=i.batch WHERE i.batch=? AND b.link_id=?
+                        ORDER BY i.position LIMIT ?""", (ref["id"], actor.link_id, _DIGEST_CALLS))]
     rows = [r for r in reversed(rows) if not (chat_memory._private_identifier_or_credential(r["question"])
                                               or chat_memory._private_identifier_or_credential(r["reply"]))]
-    refs = [json.loads(r["refs"]) for r in rows]
+    refs = []
+    for row in rows:
+        group = json.loads(row["refs"])
+        # A digest names the calls it listed, as feed cards do.
+        refs.append([{"kind": "feed_call", "id": member} for ref in group if ref.get("kind") == "feed_batch"
+                     for member in digests.get(ref["id"], ())] or group)
     ids = call_ids(actor, [ref for group in refs for ref in group]) if any(refs) else {}
     recent = []
     for row, group in zip(rows, refs):
         calls = [ids[ref["kind"], ref["id"]] for ref in group if (ref["kind"], ref["id"]) in ids]
-        reply = row["reply"] + (f" (calls: {', '.join(calls)})" if calls else "")
+        if row["from_feed"] and not calls:
+            continue
+        said = (DIGEST_SENT if '"feed_batch"' in row["refs"] else CARD_SENT) if row["from_feed"] else row["reply"]
+        reply = said + (f" (calls: {', '.join(calls)})" if calls else "")
         for role, text in (("user", row["question"]), ("assistant", reply)):
             text = redact_for(actor, text.strip())[:RECENT_CHARS]
             if text:

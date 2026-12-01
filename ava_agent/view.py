@@ -51,6 +51,11 @@ TIME_RULE = (
     "The current time is {now} ({zone}). Compute every relative window ('last 2 hours', 'yesterday', 'this week') "
     "from it and pass absolute since/until, or last_minutes where a tool offers it."
 )
+ID_ERROR_RULE = (
+    "A tool error of bad_args or not_found means the id or arguments were wrong, never a permission problem. Say "
+    "that it doesn't look like a call id and name the latest call you know (latest_call in the error, when given), "
+    "and read that call first if the person asked about the last one. Speak of permission only for forbidden."
+)
 PLAIN_LINE = "Replies are plain text: no markdown, tables or code blocks."
 _SILENT = frozenset({"condensation", "budget", "stuck", "error", "approval_requested", "tool_call"})
 
@@ -174,6 +179,8 @@ def system_text(context, summary=None, notes=()):
         parts.append(style)  # Core's chat style (L5): voice, length, markup and numbers.
     if ctx.get("commands"):
         parts.append(COMMAND_RULES)
+    if ctx.get("tools"):
+        parts.append(ID_ERROR_RULE)
     if isinstance(ctx.get("now"), str) and ctx["now"]:
         parts.append(TIME_RULE.format(now=ctx["now"], zone=ctx.get("time_zone") or "UTC"))
     if ctx.get("reply_language"):

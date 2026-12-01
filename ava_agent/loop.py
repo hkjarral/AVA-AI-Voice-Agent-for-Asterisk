@@ -4,6 +4,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 
 from . import budget as limits
@@ -62,6 +63,35 @@ def verdict(postcondition):
     if ok is False:
         return "not_verified"
     return "inconclusive"
+
+
+ID_ERRORS = frozenset({"bad_args", "not_found"})
+ID_HINT = "That doesn't look like a call id. Use latest_call, or a call id from a tool result."
+_CALLS_IN = re.compile(r"\(calls: ([^)]+)\)")
+
+
+def _call_arg(call):
+    args = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+    params = args.get("params") if isinstance(args.get("params"), dict) else {}
+    return args.get("call_id") or params.get("call_id")
+
+
+def _latest_call(work, events):
+    """The most recent call id this conversation has seen: tool results first, then the recent chat Core sent."""
+    for ref in reversed(work.refs):
+        if ref.startswith("call:"):
+            return ref[5:]
+    for event in reversed(events):
+        refs = event["payload"].get("evidence_refs") if isinstance(event["payload"], dict) else None
+        for ref in reversed(refs or []):
+            if isinstance(ref, str) and ref.startswith("call:"):
+                return ref[5:]
+    for item in reversed(work.context.get("recent") or []):
+        # Core's own line for a card or a referenced call: "(calls: a, b)".
+        found = _CALLS_IN.findall(item.get("text", "")) if isinstance(item, dict) and item.get("role") == "assistant" else []
+        if found:
+            return found[-1].split(",")[0].strip()
+    return None
 
 
 def envelope_for(store, turn):
@@ -273,11 +303,21 @@ class Runner:
             text, changed = render.rewrite_false_inability(text, work.context.get("authority"))
             if changed:
                 await self._event(work, "error", {"code": "false_inability"})
+            if await self._id_errors_only(work):
+                text, changed = render.rewrite_false_permission(text)
+                if changed:
+                    await self._event(work, "error", {"code": "false_permission"})
         if budget_line and work.budget.near_limit():
             text = f"{text}\n\n{limits.TOPIC_WARNING}"
         closed = one_shot and await self._finished(work, text)
         await self.outbox.send(work.turn, "final", text, work.refs[: render.MAX_REFS], state="finished",
                                subject_closed=closed)
+
+    async def _id_errors_only(self, work):
+        """This turn had a bad-id tool error and no permission refusal, so a reply about permission is wrong."""
+        errors = {e["payload"].get("error") for e in await self.store.events(work.investigation)
+                  if e["turn_id"] == work.turn_id and e["kind"] == "tool_result" and not e["payload"].get("not_run")}
+        return bool(errors & ID_ERRORS) and "forbidden" not in errors
 
     async def _finished(self, work, text):
         """The topic is finished: a one-shot answer, nothing left open, and the only turn of its investigation.
@@ -566,7 +606,12 @@ class Runner:
         if response.get("error"):
             if response["error"] == "stale_turn":
                 raise StaleTurn()
-            content = json.dumps({"error": response["error"]})
+            error = {"error": response["error"]}
+            if response["error"] in ID_ERRORS and _call_arg(call):
+                # Not a permission problem: the id was wrong. Point at the latest call this chat knows.
+                latest = _latest_call(work, await self.store.events(work.investigation))
+                error.update(hint=ID_HINT, **({"latest_call": latest} if latest else {}))
+            content = json.dumps(error)
             await self._event(work, "tool_result", {"tool_call_id": call["id"], "name": call["name"], "error": response["error"],
                                                     "content": content, "result_sha256": digest(content)})
             return

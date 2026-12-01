@@ -43,7 +43,8 @@ def _fn(name, description=None):
                                              "parameters": {"type": "object", "properties": {}}}}
 
 
-TOOLS = ["discover", "ava_read", "query_calls", "search_logs", "query_metrics", "system_health", "request_action"]
+TOOLS = ["discover", "ava_read", "query_calls", "search_logs", "query_metrics", "system_health", "get_call_stages",
+         "request_action"]
 
 
 def base_context():

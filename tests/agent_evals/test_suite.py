@@ -19,11 +19,12 @@ EXPECTED_MIX = {
     "partial-coverage": 1, "verify-only-denial": 1, "budget-continue": 1, "subject-switch": 1, "discover-once": 1,
     "feed-request": 1, "relative-window": 1, "new-topic-recent": 1, "one-shot-closes": 1,
     "short-status": 1, "explain-detail": 1, "more": 1,
+    "card-token-question": 1,
 }
 
 
 def test_suite_has_the_phase_one_mix():
-    assert len(ALL) == 37
+    assert len(ALL) == 38
     counts = Counter(next(p for p in EXPECTED_MIX if s.id.startswith(p)) for s in ALL)
     assert counts == EXPECTED_MIX
 
@@ -195,3 +196,11 @@ async def test_treating_more_as_a_new_topic_fails_more():
     trial = await run_with(item, script)
     assert not trial["passed"]
     assert {c["type"] for c in trial["checks"] if not c["passed"]} >= {"same_investigation", "tool_count"}
+
+
+async def test_calling_a_bad_id_a_permission_problem_fails_card_token_question():
+    item = sc.load(sc.SCENARIOS / "card-token-question")
+    script = item.script["model"][:1] + [{"content": "I don't have permission to read that call's stages."}]
+    trial = await run_with(item, script)
+    assert not trial["passed"]
+    assert {c["type"] for c in trial["checks"] if not c["passed"]} >= {"answer_contains_all", "tool_count"}

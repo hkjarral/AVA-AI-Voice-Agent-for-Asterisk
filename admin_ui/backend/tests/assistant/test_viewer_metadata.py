@@ -105,11 +105,14 @@ async def test_restricted_filtered_reads_do_not_disclose_unprojectable_identifie
     hidden_id = "legacy.name@fixture.invalid"
     connection = AsyncMock()
     monkeypatch.setattr(calls, "get_call_history_store_async", connection)
-    for tool, args in (("list_calls", {"agent": hidden_id}), ("call_stats", {"agent": hidden_id}),
-                       ("get_call", {"call_id": hidden_id}), ("get_call_stages", {"call_id": hidden_id}),
+    for tool, args in (("list_calls", {"agent": hidden_id}), ("call_stats", {"agent": hidden_id})):
+        with pytest.raises(ToolError, match="forbidden"):
+            await call_tool(TOKEN, tool, args)
+    # A value that is not a call reference names no call this reader can see: not found, never a permission refusal.
+    for tool, args in (("get_call", {"call_id": hidden_id}), ("get_call_stages", {"call_id": hidden_id}),
                        ("compare_calls", {"call_id": "published", "other": hidden_id}),
                        ("get_call_logs", {"call_id": hidden_id})):
-        with pytest.raises(ToolError, match="forbidden"):
+        with pytest.raises(ToolError, match="not_found"):
             await call_tool(TOKEN, tool, args)
     connection.assert_not_awaited()
 
