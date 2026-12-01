@@ -756,9 +756,17 @@ def _set_agent_failure(record):
 def agent_summary():
     """Agent: online, installing, offline or not installed, with its own install outcome."""
     if not agent_supported():
-        return {"status": "unavailable", "install_error": None, "install_error_detail": None, "last_report_at": None}
+        return {"status": "unavailable", "lane": "unknown", "install_error": None, "install_error_detail": None, "last_report_at": None}
     with closing(chat_links._store()._connect()) as db:
         row = _agent_row(db)
+        lane = "unknown"
+        try:
+            from services import agent_readiness
+            intent_row = db.execute("SELECT intent_json FROM optional_migrations WHERE state IN ('completed','failed') ORDER BY epoch DESC LIMIT 1").fetchone()
+            if intent_row:
+                lane = "enabled" if agent_readiness.harness_enabled(json.loads(intent_row["intent_json"])) else "off"
+        except (ValueError, sqlite3.OperationalError):
+            pass  # An older/malformed journal is not proof of an intentionally off lane.
     try:
         installing = _agent_installing()
     except AdminStateError:
@@ -774,7 +782,7 @@ def agent_summary():
         status = "not_installed"
     error = None if status in ("online", "installing") or not failure else (
         "disabled" if failure.get("disabled") else "failed")
-    return {"status": status, "install_error": error,
+    return {"status": status, "lane": lane, "install_error": error,
             "install_error_detail": install_reading(failure, "assistant image") if error == "failed" else None,
             "last_report_at": _iso(row["last_seen_at"]) if row and row["last_seen_at"] else None}
 

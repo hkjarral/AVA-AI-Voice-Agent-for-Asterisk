@@ -45,6 +45,7 @@ export type ChatLink = { id: string; channel: Channel; account_id?: string; exte
 export type FeedLevel = 'every_call' | 'missed_failed' | 'digest_only';
 /** The optional AVA agent beside the bot; `unavailable` when this deployment does not wire it. Absent on older builds. */
 export type AgentSummary = {
+    lane?: 'enabled' | 'off' | 'unknown';
     status: 'online' | 'installing' | 'offline' | 'not_installed' | 'unavailable' | string;
     install_error?: 'disabled' | 'failed' | null; install_error_detail?: string | null; last_report_at?: string | null;
 };
@@ -106,7 +107,7 @@ export const reuseKey = async (vendor: string, reuse_from: string) =>
     (await axios.post<AddedKey>('/api/assistant/keys', {vendor, reuse_from})).data;
 
 export const getSummary = async () => (await axios.get<Summary>('/api/ava-bot/summary')).data;
-/** Installs or retries whichever optional service is not running: the bot, then the agent in the background. */
+/** Repairs the one optional package while preserving captured lane intent. */
 export const retryInstall = async () => (await axios.post<{status?: string; agent?: {status?: string}}>('/api/chat/bot/retry', {})).data;
 export const getAgentSwitch = async () => (await axios.get<{enabled: boolean}>('/api/assistant/agent')).data;
 export const saveAgentSwitch = async (enabled: boolean) => (await axios.put<{enabled: boolean}>('/api/assistant/agent', {enabled})).data;

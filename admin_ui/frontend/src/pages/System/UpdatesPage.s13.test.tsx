@@ -22,6 +22,7 @@ let history: unknown[] = [];
 let rollbackPoint: unknown = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
 let impactCalls: number | null = 0;
 let followedStatus = 'running';
+let optionalImpact: string | undefined;
 
 function mockApi() {
     vi.mocked(axios.get).mockImplementation(async (url: string, config?: AxiosRequestConfig) => {
@@ -37,7 +38,7 @@ function mockApi() {
         if (followed) return { data: { job: { job_id: followed[1], status: followedStatus }, log_tail: `tail of ${followed[1]}` } };
         if (url === '/api/system/updates/impact') return { data: { target_version: '8.0.1', target_source: config?.params?.target, target_ref: 'v8.0.1', from_version: '8.0.0',
             from_ref: 'main', from_commit: '05cf7d6', containers_restarting: ['ai_engine', 'admin_ui'], calls_in_progress: impactCalls, calls_in_progress_known: impactCalls !== null,
-            rollback_point_taken_first: true, expected_downtime_seconds: 120, preview_available: true } };
+            optional_services: optionalImpact, rollback_point_taken_first: true, expected_downtime_seconds: 120, preview_available: true } };
         throw new Error(`unmocked ${url}`);
     });
     vi.mocked(axios.post).mockResolvedValue({ data: { job_id: 'new-job' } });
@@ -48,7 +49,7 @@ const card = (label: string) => screen.getByRole('region', { name: label });
 const check = async () => { fireEvent.click(screen.getByRole('button', { name: 'Check updates' })); await screen.findByText('v8.0.1 available'); };
 
 beforeEach(() => {
-    vi.clearAllMocks(); localStorage.clear(); history = []; impactCalls = 0; followedStatus = 'running';
+    vi.clearAllMocks(); localStorage.clear(); history = []; optionalImpact = undefined; impactCalls = 0; followedStatus = 'running';
     rollbackPoint = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
     mockApi();
 });
@@ -124,7 +125,7 @@ it('Proceed opens the impact confirm with calls in progress and starts the updat
     expect(within(dialog).getByText('Update to 8.0.1 (stable)?')).toBeVisible();
     expect(within(dialog).getByText(/From 8\.0\.0 on main · 05cf7d6\./)).toBeVisible();
     expect(within(dialog).getByText(/Rollback point taken first \(config \+ compose\)\./)).toBeVisible();
-    expect(within(dialog).getByText(/An upgrade never installs optional services\. Installed ones \(AVA Bot, AVA agent\) are rebuilt last/)).toBeVisible();
+    expect(within(dialog).getByText(/An upgrade never installs optional services\. Installed AVA Bot is rebuilt last/)).toBeVisible();
     expect(within(dialog).getByText(/Wait for the calls to finish, or start now\./)).toBeVisible();
     expect(within(dialog).getByText('2')).toHaveClass('text-destructive');
     expect(within(dialog).getByText('ai_engine, admin_ui')).toBeVisible();
@@ -212,4 +213,15 @@ it('shows a running job under Proceed on Check & target and pinned on top of Job
     fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
     const pinned = screen.getByRole('region', { name: 'Current job' });
     expect(pinned.compareDocumentPosition(screen.getByRole('region', { name: 'Recent runs' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+
+it('retains server-provided optional-service impact guidance in the confirmation', async () => {
+    optionalImpact = 'Synthetic server guidance: AVA Bot is refreshed after Core.';
+    mount();
+    await check();
+    await waitFor(() => expect(screen.getByRole('button', {name:'Proceed'})).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', {name:'Proceed'}));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent(optionalImpact);
 });

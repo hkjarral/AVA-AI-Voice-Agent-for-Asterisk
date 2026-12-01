@@ -55,3 +55,16 @@ it('keeps cleanup actions available if initial usage cannot be measured', async 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Clean unused images' })).toBeEnabled());
     expect(screen.getByRole('button', { name: 'Clean build cache' })).toBeEnabled();
 });
+
+it('shows one AVA Bot service with separate channel and agent lane states, keeping its restart control', async () => {
+    vi.mocked(axios.get).mockImplementation(async url => ({data:
+        url === '/api/system/containers' ? [{id:'package',name:'ava_bot',image:'synthetic',state:'running',status:'running'}]
+        : url === '/api/ava-bot/summary' ? {connection:{status:'online'},agent:{status:'offline'}}
+        : url === '/api/system/docker/prune' ? {job:null} : []}));
+    render(<MemoryRouter><DockerPage/></MemoryRouter>);
+    expect(await screen.findByText('AVA Bot')).toBeVisible();
+    expect(await screen.findByText('Channels: online')).toBeVisible();
+    expect(await screen.findByText('Agent: offline')).toBeVisible();
+    expect(screen.getByRole('button', {name:'Restart container ava_bot'})).toBeVisible();
+    expect(screen.queryByText('ava_agent')).toBeNull();
+});

@@ -65,11 +65,11 @@ def bootstrap(store, *, at=None, health="bootstrapped", version=1):
             health=?,api_version=?,install_failure=NULL,generation=generation+1 WHERE id=1""", (at, at, health, version))
 
 
-def capture(store, *, installed=True, enabled='true'):
+def capture(store, *, installed=True, enabled='true', tools=True):
     from services import optional_migrations
     intent={'bot':{'installed':True,'running':True,'disabled':False},
             'agent':{'installed':installed,'running':installed,'disabled':enabled=='false'},
-            'AVA_AGENT_ENABLED':enabled,'tools_enabled':True}
+            'AVA_AGENT_ENABLED':enabled,'tools_enabled':tools}
     with store.transaction() as db:
         op=optional_migrations.begin(db,kind='initialize',direction='forward',source='none',
              destination='/var/lib/ava-bot/harness',install_id='synthetic',authoritative='none',
@@ -222,3 +222,84 @@ def test_update_refresh_outcomes_are_recorded_per_service(site):
     optional_install_record.main(["bot", "0"], io.StringIO("AVA Bot started."))
     assert summary()["agent"]["install_error"] is None and summary()["connection"]["install_error"] is None
     assert optional_install_record.main(["engine", "0"], io.StringIO("")) == 2
+
+@pytest.mark.parametrize('payload,called,status', [({},'start_install','started'),({'enable_harness':False},'start_install','started'),({'enable_harness':True},'start_agent_install','installing')])
+def test_admin_retry_explicit_intent_dispatch(site,monkeypatch,payload,called,status):
+    client,_,_,_=site
+    calls=[]
+    monkeypatch.setattr(bot_control,'start_install',lambda: calls.append('start_install') or {'status':'started'})
+    monkeypatch.setattr(bot_control,'start_agent_install',lambda: calls.append('start_agent_install') or 'installing')
+    assert client.post('/api/chat/bot/retry',json=payload).json()=={'status':status}
+    assert calls==[called]
+
+
+@pytest.mark.parametrize('value',['true',1,None,[],{}])
+def test_admin_lane_opt_in_rejects_non_booleans(site,value):
+    client,_,runs,_=site
+    assert client.post('/api/chat/bot/retry',json={'enable_harness':value}).status_code==422
+    assert runs==[]
+
+
+@pytest.mark.parametrize('installed,enabled,lane',[(True,'true','enabled'),(False,'true','off'),(True,'false','off')])
+def test_summary_lane_uses_committed_intent_not_tools_or_heartbeat(site,installed,enabled,lane):
+    client,store,_,_=site
+    capture(store,installed=installed,enabled=enabled,tools=False)
+    assert agent(client)['lane']==lane
+    bootstrap(store,at=1)
+    assert agent(client)['lane']==lane
+
+
+def test_summary_lane_without_committed_intent_is_unknown(site):
+    client,_,_,_=site
+    assert agent(client)['lane']=='unknown'
+
+
+@pytest.mark.parametrize('intent',['{','{}','null','{"agent":{"installed":"yes"}}'])
+def test_summary_malformed_intent_does_not_claim_off(site,monkeypatch,intent):
+    client,store,_,_=site
+    capture(store)
+    with store.transaction() as db:
+        db.execute('UPDATE optional_migrations SET intent_json=?',(intent,))
+    assert agent(client)['lane']=='unknown'
+
+
+def test_opt_in_audits_request_with_named_actor(site,monkeypatch):
+    from services import account_audit
+    client,store,_,_=site
+    monkeypatch.setattr(account_audit,'deliver_after_write',lambda store: None)
+    monkeypatch.setattr(bot_control,'start_agent_install',lambda: 'installing')
+    assert client.post('/api/chat/bot/retry',json={'enable_harness':True}).json()=={'status':'installing'}
+    with store.transaction() as db:
+        audit=db.execute("SELECT actor,target,summary,changes FROM account_audit WHERE target='ava_bot'").fetchall()
+    assert len(audit)==1
+    assert audit[0]['actor'] and audit[0]['summary']=='Requested AVA Bot agent lane activation'
+    assert json.loads(audit[0]['changes'])==[{'path':'agent_lane','before':'unchanged','after':'installing'}]
+
+
+def test_opt_in_remains_named_admin_session_only(site,monkeypatch):
+    client,_,runs,_=site
+    client.app.dependency_overrides[get_principal]=lambda: Principal('token','synthetic','fixture',frozenset({'config.approve'}),True)
+    assert client.post('/api/chat/bot/retry',json={'enable_harness':True}).status_code==403
+    assert runs==[]
+
+@pytest.mark.parametrize('failure,code',[(bot_control.Stale(),409),(bot_control.PackageUnavailable(1,'synthetic refusal'),503)])
+def test_explicit_opt_in_preserves_retry_error_mapping(site,monkeypatch,failure,code):
+    client,_,_,_=site
+    def refuse():
+        raise failure
+    monkeypatch.setattr(bot_control,'start_agent_install',refuse)
+    assert client.post('/api/chat/bot/retry',json={'enable_harness':True}).status_code==code
+
+
+def test_summary_lane_uses_latest_committed_intent_while_a_new_operation_is_open(site):
+    from services import optional_migrations
+    client,store,_,_=site
+    capture(store,installed=False)
+    with store.transaction() as db:
+        intent={'agent':{'installed':True},'AVA_AGENT_ENABLED':'true','tools_enabled':False}
+        optional_migrations.begin(db,kind='initialize',direction='forward',source='none',destination='/var/lib/ava-bot/harness',
+                                  install_id='synthetic',authoritative='none',manifest_sha256=None,intent=intent)
+    assert agent(client)['lane']=='off'
+    with store.transaction() as db:
+        db.execute("UPDATE optional_migrations SET state='failed' WHERE state='started'")
+    assert agent(client)['lane']=='enabled'

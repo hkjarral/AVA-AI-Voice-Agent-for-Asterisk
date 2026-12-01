@@ -130,7 +130,7 @@ interface RollbackPoint {
   taken_at: string | null; covers: string[] | null; excludes_note: string | null;
 }
 /** D133: shown wherever an update or its recovery is described; the impact API sends the same sentence. */
-const OPTIONAL_SERVICES_RULE = 'An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry.';
+const OPTIONAL_SERVICES_RULE = 'An upgrade never installs optional services. Installed AVA Bot is rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry.';
 
 interface UpdateImpact {
   target_version: string | null; target_source: string; target_ref: string; from_version: string | null; from_ref: string | null;
@@ -466,7 +466,7 @@ const UpdatesPage = () => {
       '# Roll back only to the verified recorded source + restore operator config',
       '# NOTE: this restores code + config only. It does NOT restore agents.db or call_history.db.',
       '# Restore DB snapshots manually only when you are sure newer call/agent data can be discarded.',
-      '# Installed optional services (AVA Bot, AVA agent) are refreshed last; a failure there does not stop recovery.',
+      '# Installed AVA Bot is refreshed last; a failure there does not stop recovery.',
       `REPO=${shQuote(repoRoot)}`,
       'cd "$REPO"',
       'git() { command git -c safe.directory="$REPO" "$@"; }',

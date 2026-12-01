@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Changed
+- Admin shows AVA Bot as one optional service with separate channel and agent-lane status. Retry preserves lane intent and recovery guidance; explicit lane activation keeps the Tools routing policy unchanged.
 - AVA Bot installs and retries now share one locked installer, with captured installation intent, generation-based harness repair, and channel-only readiness when the harness is off.
 - Assistant state migrations refuse nested or ambiguous storage mounts before changing services.
 - Optional-package migration and rollback preserve current assistant state through a durable journal, verified staged copies, operation-owned admission draining, and fresh rollback volumes.

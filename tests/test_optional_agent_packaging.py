@@ -100,9 +100,13 @@ def test_updater_refreshes_only_installed_optional_services_last():
     tail = runner[runner.index("run_rollback() {"):]
     assert tail.index("bash scripts/optional-refresh.sh") < tail.index('write_job_state "success"')
     assert "optional-refresh.sh) >>\"${JOB_LOG_PATH}\" 2>&1 || true" in runner
-    for text in (updater, runner, (ROOT / "admin_ui/backend/api/system.py").read_text().replace('"\n                          "', ""),
-                 (ROOT / "admin_ui/frontend/src/pages/System/UpdatesPage.tsx").read_text()):
+    for text in (updater, runner):
         assert RULE in text
+    # Admin now presents the consolidated service; CLI/runbook copy is a separate docs slice.
+    admin_rule = RULE.replace("Installed ones (AVA Bot, AVA agent) are rebuilt", "Installed AVA Bot is rebuilt")
+    for text in ((ROOT / "admin_ui/backend/api/system.py").read_text().replace('"\n                          "', ""),
+                 (ROOT / "admin_ui/frontend/src/pages/System/UpdatesPage.tsx").read_text()):
+        assert admin_rule in text
 
 
 REFRESH_COMPOSE = r"""#!/bin/sh

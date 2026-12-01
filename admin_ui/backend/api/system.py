@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 _RECREATE_PROVENANCE_LABEL = "org.ava.recreate-recovery"
 # Shown with every update impact; the same sentence as the CLI updater and runner.
-OPTIONAL_SERVICES_RULE = ("An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt "
+OPTIONAL_SERVICES_RULE = ("An upgrade never installs optional services. Installed AVA Bot is rebuilt "
                           "last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry.")
 
 

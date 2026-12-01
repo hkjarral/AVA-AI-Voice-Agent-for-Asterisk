@@ -30,7 +30,7 @@ import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../com
 import HostNetworkCause from '../components/avabot/HostNetworkCause';
 import AgentInstallState, { agentNeedsRetry } from '../components/avabot/AgentInstallState';
 import AgentSwitch from '../components/avabot/AgentSwitch';
-import type { AgentSummary } from '../api/avaBotOnboarding';
+import { detail, httpStatus, type AgentSummary } from '../api/avaBotOnboarding';
 import { Button, ChipGroup, PageHeader, StatusBadge, Tabs, type BadgeTone } from '../components/ui';
 import { Figure, SummaryCard } from '../components/ui/SummaryCard';
 import { SecretInput } from '../components/ui/SecretInput';
@@ -197,15 +197,18 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const [retrying,setRetrying]=useState(false);
     const [installResult,setInstallResult]=useState('');
     const {status,error,saved,refresh}=useBotStatus();
-    async function retryPackage() {
+    async function retryPackage(enableHarness = false) {
         setRetrying(true); setInstallResult('');
         try {
-            const {data}=await axios.post('/api/chat/bot/retry',{});
-            setInstallResult(data.status === 'disabled' ? 'The optional service is disabled on this installation.' :
+            const {data}=await axios.post('/api/chat/bot/retry',enableHarness ? {enable_harness:true} : {});
+            setInstallResult(enableHarness ? (data.status === 'running' ? 'The agent lane is already running.' : 'Agent lane activation requested. Waiting for its status report.') : data.status === 'disabled' ? 'The optional service is disabled on this installation.' :
                 data.agent?.status === 'installing' ? 'Installation retry started. The assistant upgrade installs in the background; its state shows here.' :
                 'Installation retry completed. Waiting for the bot to report its status.');
             await Promise.allSettled([refresh(),refreshSummary()]);
-        } catch {setInstallResult('AVA could not confirm the optional service started. Select Refresh bot status. If it stays offline, ask the host operator to check the ava_bot service before retrying.');}
+        } catch (failure) {
+            setInstallResult((httpStatus(failure) === 503 && detail(failure)) || 'AVA could not confirm the optional service started. Select Refresh bot status. If it stays offline, ask the host operator to check the ava_bot service before retrying.');
+            await Promise.allSettled([refresh(),refreshSummary()]);
+        }
         finally {setRetrying(false);}
     }
     const approvalState=approvalEnabled ?? summary?.approvals.enabled;
@@ -217,8 +220,8 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const offline=summary ? summary.connection.status==='offline' : status?.channel_state==='offline';
     const lastReport=summary?.connection.last_report_at || (status?.last_seen_at != null ? new Date(status.last_seen_at*1000).toISOString() : null);
     const lifetimeReplies=summary?.lifetime.replies_delivered ?? status?.exchange_count;
-    // Retry optional installation covers both services: shown when either one is not running.
-    const canRetry=status?.channel_state === 'offline' || (online && agentNeedsRetry(summary?.agent));
+    // Retry repairs the one package while preserving captured lane intent.
+    const canRetry=summary?.agent?.lane !== 'off' && (status?.channel_state === 'offline' || (online && agentNeedsRetry(summary?.agent)));
     const [setupStep,setSetupStep]=useState<1|2|null>(null);
     // A started flow stays on screen until Done or Close, even after the bot comes online mid-flow.
     const [flowStarted,setFlowStarted]=useState(()=>{try{return sessionStorage.getItem(ONBOARDING_KEY)!==null;}catch{return false;}});
@@ -295,6 +298,10 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
         <PageHeader title="AVA Bot" readiness={{label:`${channel} · ${connectionState}`, ready:online ? true : offline ? false : undefined,
             facts:[`Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}`, ...(summary?.today.requests != null ? [`${summary.today.requests} requests today (UTC)`] : [])]}} actions={<>
             <Button size="sm" variant="secondary" onClick={()=>void Promise.allSettled([refresh(),refreshSummary()])}>Refresh bot status</Button>
+            {summary?.agent?.lane === 'off' && <span className="inline-flex items-center gap-1">
+                <Button size="sm" variant="secondary" disabled={retrying} onClick={()=>void retryPackage(true)}>Turn on the agent lane</Button>
+                <HelpTooltip ariaLabel="About turning on the agent lane" content="Explicitly enables the agent lane in AVA Bot and restarts the package. Chat channels restart too. The Tools switch keeps its saved routing policy; turning on this lane does not change it."/>
+            </span>}
             {canRetry && <Button size="sm" id="retry-bot-install" disabled={retrying} variant="secondary" onClick={()=>void retryPackage()}>Retry optional installation</Button>}
         </>}/>
         <Tabs tabs={tabs} value={tab} onChange={next=>void selectTab(next)} label="AVA Bot">

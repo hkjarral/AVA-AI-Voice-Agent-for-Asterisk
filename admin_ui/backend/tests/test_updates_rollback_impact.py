@@ -134,6 +134,8 @@ def test_impact_without_preview_uses_default_downtime(impact_env):
     assert result["rollback_point_taken_first"] is True
     assert result["optional_services"] == system.OPTIONAL_SERVICES_RULE
     assert "never installs optional services" in result["optional_services"]
+    assert "Installed AVA Bot is rebuilt last" in result["optional_services"]
+    assert "AVA agent" not in result["optional_services"]
     assert impact_env["threads"] and all(t != loop_id for t in impact_env["threads"])
 
 

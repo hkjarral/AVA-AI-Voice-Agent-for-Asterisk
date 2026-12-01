@@ -384,3 +384,37 @@ it('offers the agent switch under Tools only where the agent exists',async()=>{
         cleanup();
     }
 });
+
+it('preserves the installer refusal and recovery reading after Retry without claiming a service stopped', async () => {
+    window.history.replaceState(null, '', '/ava-bot');
+    const reading = 'The update did not change AVA Bot. The current bot and agent keep running. For pre-release recovery, follow UPGRADE_8.md: return to the previous revision, then update through Updates or the current CLI.';
+    const summary = {connection:{channel:'telegram',status:'online',last_report_at:null},today:{requests:0},lifetime:{replies_delivered:0},
+        approvals:{enabled:false,used_today:0,limit:5,undo_available:false},license:{state:'trial'},agent:{status:'offline'}};
+    vi.mocked(axios.get).mockImplementation(async path => ({data:path === '/api/ava-bot/summary' ? summary
+        : path.endsWith('approval-settings') ? {enabled:false,version:1} : path.startsWith('/api/system/host-network') ? null
+        : {generation:1,channel_state:'ready',installation_epoch:1}}));
+    vi.mocked(axios.isAxiosError).mockReturnValue(true);
+    vi.mocked(axios.post).mockRejectedValue({response:{status:503,data:{detail:reading}}});
+    render(<AvaBotPage named/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Retry optional installation'}));
+    expect(await screen.findByText(reading)).toBeVisible();
+    expect(card('Connection')).toHaveTextContent('Online');
+});
+
+it.each(['online','offline'])('shows an off lane with %s channels and one explicit opt-in action, without repair or changing Tools', async connection => {
+    window.history.replaceState(null, '', '/ava-bot');
+    vi.mocked(axios.post).mockReset().mockResolvedValue({data:{status:'installing'}});
+    const summary = {connection:{channel:'telegram',status:'online',last_report_at:null},today:{requests:0},lifetime:{replies_delivered:0},
+        approvals:{enabled:false,used_today:0,limit:5,undo_available:false},license:{state:'trial'},agent:{status:'offline',lane:'off'}};
+    summary.connection.status=connection;
+    vi.mocked(axios.get).mockImplementation(async path => ({data:path === '/api/ava-bot/summary' ? summary
+        : path.endsWith('approval-settings') ? {enabled:false,version:1} : {generation:1,channel_state:connection==='online'?'ready':'offline',installation_epoch:1}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText('Agent lane: off')).toBeVisible();
+    expect(screen.queryByRole('button',{name:'Retry optional installation'})).toBeNull();
+    const action=screen.getByRole('button',{name:'Turn on the agent lane'});
+    expect(screen.getAllByRole('button',{name:'Turn on the agent lane'})).toHaveLength(1);
+    fireEvent.click(action);
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/chat/bot/retry',{enable_harness:true}));
+    expect(axios.put).not.toHaveBeenCalledWith('/api/assistant/agent',expect.anything());
+});

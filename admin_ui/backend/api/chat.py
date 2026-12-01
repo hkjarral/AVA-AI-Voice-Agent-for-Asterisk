@@ -287,14 +287,25 @@ def whatsapp_pairing_image(response: Response, admin: str = Depends(own)):
 
 class RetryInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    enable_harness: bool = False
 
 
 @router.post("/bot/retry")
 @policy(SESSION_APPROVAL)
-def retry_bot(body: RetryInput):
+def retry_bot(body: RetryInput, admin: str = Depends(own)):
     with storage():
         try:
-            return bot_control.start_install()
+            if not body.enable_harness:
+                return bot_control.start_install()
+            status = bot_control.start_agent_install()
+            from services import account_audit
+            store = chat_links._store()
+            with store.transaction() as db:
+                account_audit.enqueue(db, actor=admin, target="ava_bot",
+                                      summary="Requested AVA Bot agent lane activation",
+                                      changes=[{"path": "agent_lane", "before": "unchanged", "after": status}])
+            account_audit.deliver_after_write(store)
+            return {"status": status}
         except bot_control.Stale:
             raise HTTPException(409,"Bot is running or an installation retry is in progress.") from None
         except bot_control.PackageUnavailable as failure:

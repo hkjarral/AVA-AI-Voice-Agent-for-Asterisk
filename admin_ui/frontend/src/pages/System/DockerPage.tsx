@@ -1,3 +1,6 @@
+import AgentInstallState from '../../components/avabot/AgentInstallState';
+import HelpTooltip from '../../components/ui/HelpTooltip';
+import { getSummary, type Summary } from '../../api/avaBotOnboarding';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
@@ -51,7 +54,7 @@ interface DiskUsage { images: UsageEntry; containers: UsageEntry; volumes: Usage
 
 const RESTART_DOWNTIME = 'Usually under a minute';
 // AVA's own services first (mock order), then everything else as Docker lists it.
-const SERVICE_ORDER = ['ai_engine', 'admin_ui', 'local_ai_server'];
+const SERVICE_ORDER = ['ai_engine', 'admin_ui', 'local_ai_server', 'ava_bot'];
 
 const isVolume = (m: MountInfo) => (m.type || '').toLowerCase() === 'volume';
 const COMPOSE_PREFIX = /^asterisk-ai-voice-agent[_-]/;
@@ -120,6 +123,7 @@ function callsSentence(calls: number | null): string {
 }
 
 const DockerPage = () => {
+    const [botSummary, setBotSummary] = useState<Summary | null>(null);
     const [containers, setContainers] = useState<ContainerInfo[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<ApiErrorInfo | null>(null);
@@ -197,7 +201,10 @@ const DockerPage = () => {
         }
     };
 
-    const refresh = () => { void fetchContainers(); void fetchOverview(); };
+    const refresh = () => {
+        void fetchContainers(); void fetchOverview();
+        void getSummary().then(setBotSummary).catch(() => setBotSummary(null));
+    };
 
     useEffect(() => {
         refresh();
@@ -407,7 +414,16 @@ const DockerPage = () => {
                                     const built = row?.image_created_at ? `built ${relativeTime(row.image_created_at)} · ${formatDateHuman(row.image_created_at.replace(/(\.\d{3})\d+/, '$1'))}` : null;
                                     return <Fragment key={container.id}><tr className={`align-top ${expanded ? '' : 'border-b'}`}>
                                         <td className="min-w-[14rem] px-4 py-3">
-                                            <div className="font-medium">{name}</div>
+                                            <div className="flex items-center gap-1 font-medium">{name === 'ava_bot' ? 'AVA Bot' : name}
+                                                {name === 'ava_bot' && <HelpTooltip ariaLabel="About the AVA Bot service" content="One optional service runs chat channels and the agent lane. Docker health checks channels; the agent lane reports separately. Restarting this service restarts both modules."/>}
+                                            </div>
+                                            {name === 'ava_bot' && <div className="mt-1 text-xs">
+                                                <p className="flex items-center gap-1">Channels: {botSummary?.connection?.status.replace(/_/g, ' ') || 'awaiting status'}
+                                                    <HelpTooltip ariaLabel="About channel readiness" content="Channel reporting comes from AVA Bot status. A running container alone does not prove that its modules are ready."/>
+                                                </p>
+                                                <AgentInstallState agent={botSummary?.agent} compact/>
+                                                <Link to="/ava-bot" className="text-brand-text hover:underline">Open AVA Bot</Link>
+                                            </div>}
                                             <div className="max-w-[14rem] truncate text-xs text-muted-foreground" title={container.image}>
                                                 <span className="font-mono">{container.image}</span>{built && <span>{` · ${built}`}</span>}
                                             </div>
