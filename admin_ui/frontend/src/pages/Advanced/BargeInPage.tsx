@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useId, type ChangeEvent } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import yaml from 'js-yaml';
@@ -9,16 +9,53 @@ import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput, FormSwitch } from '../../components/ui/FormComponents';
 import { sanitizeConfigForSave } from '../../utils/configSanitizers';
 import { getCachedConfig, loadConfigYaml } from '../../utils/configCache';
-import { useRestartRequired } from '../../hooks/useRestartRequired';
+import { useRestartRequired, type ConfigState } from '../../hooks/useRestartRequired';
 
+/** Barge-in and caller-input protection settings, saved to the engine YAML configuration. */
 const BargeInPage = () => {
     const [config, setConfig] = useState<any>(() => getCachedConfig()?.config ?? {});
     const [loading, setLoading] = useState(() => getCachedConfig() == null);
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
     const [saving, setSaving] = useState(false);
-    const { restartRequired, refetch } = useRestartRequired();
+    const [partialReloadRestart, setPartialReloadRestart] = useState(false);
+    const acceptConfigState = useCallback((state: ConfigState) => {
+        if (!state.restart_required) setPartialReloadRestart(false);
+    }, []);
+    const { restartRequired, applyRequired, recommendedApplyMethod, stateStale, refetch } = useRestartRequired(acceptConfigState);
     const [restartingEngine, setRestartingEngine] = useState(false);
-    const [applyMethod, setApplyMethod] = useState<string>('restart');
+    // The pending action comes from the engine apply state, as on the Tools page.
+    // A save, an earlier unapplied save, or a partial hot reload all show there.
+    // A partial hot reload leaves a restart pending in the engine. If the status
+    // refresh after it fails, the hook keeps its last state, so keep offering a
+    // restart until a refresh succeeds or the restart is done.
+    const hotReload = !restartRequired && !(partialReloadRestart && stateStale)
+        && applyRequired && recommendedApplyMethod === 'hot_reload';
+    // Immediate feedback for the bound the backend enforces on save.
+    const preGreetingMaxMs = 10000;
+    const preGreetingValue = config.barge_in?.pre_greeting_input_suppress_ms;
+    const preGreetingError = preGreetingValue !== undefined && (
+        typeof preGreetingValue !== 'number' || !Number.isInteger(preGreetingValue)
+        || preGreetingValue < 0 || preGreetingValue > preGreetingMaxMs
+    ) ? `Enter a whole number from 0 to ${preGreetingMaxMs} ms.` : undefined;
+    // An absent key shows the backend default without writing it. Any other saved
+    // value is passed to the field rather than replaced with the default, so an
+    // invalid value never looks valid. The number input shows non-numeric text as blank.
+    const preGreetingDisplay = preGreetingValue === undefined
+        ? 8000
+        : typeof preGreetingValue === 'number' ? preGreetingValue : String(preGreetingValue ?? '');
+    const saveBlockedId = useId();
+    // The advanced section's open state lives only in React state. The effect below
+    // opens the section when a pre-greeting validation error appears, including for
+    // an invalid saved value at load. The user may collapse it again while the error
+    // remains, and the reason Save is disabled then stays visible next to Save.
+    const [advancedOpen, setAdvancedOpen] = useState(false);
+    useEffect(
+        /** Open the advanced section when a pre-greeting validation error appears. */
+        () => {
+            if (preGreetingError) setAdvancedOpen(true);
+        },
+        [preGreetingError],
+    );
 
     useEffect(() => {
         // Cache-first: seed from the shared cache (no flash on revisit). The write
@@ -40,15 +77,22 @@ const BargeInPage = () => {
         }
     };
 
+    /**
+     * Save the edited configuration. The Save button is disabled while the
+     * pre-greeting value fails validation, and the handler also refuses to save
+     * in that state, showing an error toast instead.
+     */
     const handleSave = async () => {
+        if (preGreetingError) {
+            toast.error('Check the pre-greeting input suppression setting.');
+            return;
+        }
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(config);
             const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
-            const method = response.data?.recommended_apply_method || 'restart';
-            setApplyMethod(method);
             await refetch();
-            if (method === 'hot_reload') {
+            if (response.data?.recommended_apply_method === 'hot_reload') {
                 toast.success('Barge-in configuration saved. Changes can be applied via hot-reload.');
             } else {
                 toast.success('Barge-in configuration saved. Restart AI Engine to apply changes.');
@@ -61,15 +105,22 @@ const BargeInPage = () => {
         }
     };
 
+    /**
+     * Apply saved changes to the AI Engine. Hot reload when the engine reports
+     * that it suffices, so no calls drop. Otherwise restart, asking before a
+     * forced restart when active calls block it. A partial hot reload leaves a
+     * deferred restart, so the page then offers Restart AI Engine, from the
+     * refreshed engine state or, when that refresh fails, from the reload response.
+     */
     const handleApplyAIEngine = async (force: boolean = false) => {
         setRestartingEngine(true);
         try {
             // Prefer hot-reload (no dropped calls) when the backend says it suffices (MED-R1).
-            if (applyMethod === 'hot_reload') {
+            if (hotReload) {
                 const response = await axios.post('/api/system/containers/ai_engine/reload');
 
                 if (response.data?.restart_required) {
-                    setApplyMethod('restart');
+                    setPartialReloadRestart(true);
                     await refetch();
                     toast.warning('Hot reload applied partially', { description: response.data.message || 'Restart AI Engine to fully apply changes' });
                     return;
@@ -107,11 +158,12 @@ const BargeInPage = () => {
             }
 
             if (response.data.status === 'success') {
+                setPartialReloadRestart(false);
                 await refetch();
                 toast.success('AI Engine restarted! Changes are now active.');
             }
         } catch (error: any) {
-            const actionLabel = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
+            const actionLabel = hotReload ? 'hot reload' : 'restart';
             toast.error(`Failed to ${actionLabel} AI Engine`, { description: error.response?.data?.detail || error.message });
         } finally {
             setRestartingEngine(false);
@@ -126,6 +178,15 @@ const BargeInPage = () => {
                 [field]: value
             }
         });
+    };
+
+    /**
+     * Store a whole-number entry as a number. Keep any other entry, including an
+     * empty field, as the raw text so validation reports it instead of truncating it.
+     */
+    const handlePreGreetingChange = (e: ChangeEvent<HTMLInputElement>) => {
+        const raw = e.target.value;
+        updateBargeInConfig('pre_greeting_input_suppress_ms', /^\d+$/.test(raw) ? Number(raw) : raw);
     };
 
     if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
@@ -148,13 +209,14 @@ const BargeInPage = () => {
             ? bargeInConfig.provider_fallback_min_ms_by_provider
             : {};
 
-    const bannerMessage = applyMethod === 'hot_reload'
+    const bannerMessage = (hotReload
         ? 'Changes saved. Apply Changes to hot reload AI Engine without dropping active calls.'
-        : 'Changes to barge-in configurations require an AI Engine restart to take effect.';
+        : 'Some saved configuration changes require an AI Engine restart to take effect.')
+        + (stateStale ? ' Status refresh failed; showing the last known action.' : '');
 
     return (
         <div className="space-y-6">
-            {restartRequired && (
+            {(applyRequired || restartRequired) && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2" />
@@ -171,8 +233,8 @@ const BargeInPage = () => {
                             <RefreshCw className="w-3 h-3 mr-1.5" />
                         )}
                         {restartingEngine
-                            ? (applyMethod === 'hot_reload' ? 'Applying...' : 'Restarting...')
-                            : (applyMethod === 'hot_reload' ? 'Apply Changes' : 'Restart AI Engine')}
+                            ? (hotReload ? 'Applying...' : 'Restarting...')
+                            : (hotReload ? 'Apply Changes' : 'Restart AI Engine')}
                     </button>
                 </div>
             )}
@@ -184,14 +246,22 @@ const BargeInPage = () => {
                         Configure how callers can interrupt the AI agent during responses.
                     </p>
                 </div>
-                <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                >
-                    <Save className="w-4 h-4 mr-2" />
-                    {saving ? 'Saving...' : 'Save Changes'}
-                </button>
+                <div className="flex items-center gap-3">
+                    {preGreetingError && (
+                        <p id={saveBlockedId} className="text-xs text-destructive">
+                            Pre-Greeting Input Suppress (ms): {preGreetingError}
+                        </p>
+                    )}
+                    <button
+                        onClick={handleSave}
+                        disabled={saving || Boolean(preGreetingError)}
+                        aria-describedby={preGreetingError ? saveBlockedId : undefined}
+                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
+                    >
+                        <Save className="w-4 h-4 mr-2" />
+                        {saving ? 'Saving...' : 'Save Changes'}
+                    </button>
+                </div>
             </div>
 
             <ConfigSection 
@@ -268,7 +338,11 @@ const BargeInPage = () => {
                 description="Additional knobs for provider-owned vs pipeline modes."
             >
                 <ConfigCard>
-                    <details className="space-y-4">
+                    <details
+                        className="space-y-4"
+                        open={advancedOpen}
+                        onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+                    >
                         <summary className="cursor-pointer text-sm font-medium">Show advanced settings</summary>
                         <div className="space-y-8 pt-4">
                             <div className="space-y-4">
@@ -287,6 +361,17 @@ const BargeInPage = () => {
                                         value={bargeInConfig.greeting_protection_ms ?? 0}
                                         onChange={(e) => updateBargeInConfig('greeting_protection_ms', parseInt(e.target.value))}
                                         tooltip="Extra guard window during the initial greeting turn (useful if greetings are short and prone to false triggers)."
+                                    />
+                                    <FormInput
+                                        label="Pre-Greeting Input Suppress (ms)"
+                                        type="number"
+                                        min="0"
+                                        max={preGreetingMaxMs}
+                                        step="1"
+                                        value={preGreetingDisplay}
+                                        onChange={handlePreGreetingChange}
+                                        error={preGreetingError}
+                                        tooltip="Google Live with engine-managed gating and a configured greeting only. Sends silence instead of caller audio from call start until the first playback, normally the greeting, starts. Within this window, early caller audio cannot make Google cancel the greeting, and caller speech is not delivered. Caller audio resumes when this window ends even if no greeting plays. Zero disables the guard. Gemini 3.8 full-duplex and other providers keep real caller audio."
                                     />
                                 </div>
                             </div>

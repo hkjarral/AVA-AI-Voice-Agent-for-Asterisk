@@ -127,6 +127,7 @@ BARGE_FIELDS = (
     "talk_detect_initial_protection_ms",
     "post_tts_end_protection_ms",
     "greeting_protection_ms",
+    "pre_greeting_input_suppress_ms",
     "provider_fallback_enabled",
     "provider_output_suppress_ms",
     "provider_output_suppress_extend_ms",
