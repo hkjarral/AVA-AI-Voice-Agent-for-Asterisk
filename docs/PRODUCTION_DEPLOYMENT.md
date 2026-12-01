@@ -567,6 +567,15 @@ Include the separate [integration state and managed credentials](INTEGRATION_BAC
 for every enabled integration; the example below covers configuration and these
 two databases, not a complete backup of every deployment.
 
+Completion-action evidence also uses `./data/operator/handoff_actions.db`; map
+`HANDOFF_JOURNAL_PATH` to its actual host file. Keep a coherent online snapshot
+and restore it with the operator state, including unresolved actions. See
+[completion recovery](Conversation-Completion.md) for that separate journal's
+contract. The two-database script below is a configuration/Agent/History example:
+extend both snapshot and restore inventories for this journal and enabled
+integrations before using it as a full-deployment backup. `COMPLETE` in this
+example attests only to the files that its commands actually snapshot.
+
 **Generated Audio Files** (optional):
 ```
 ./asterisk_media/ai-generated/  # default host path (mounted as /mnt/asterisk_media/ai-generated in `ai_engine`)
@@ -621,7 +630,7 @@ done
 python3 scripts/backup_sqlite.py "$AGENTS_DB_HOST_PATH" "$BACKUP_PATH/operator/agents.db"
 python3 scripts/backup_sqlite.py "$HISTORY_DB_HOST_PATH" "$BACKUP_PATH/call_history.db"
 
-# Add required integration/credential snapshots before marking the set complete.
+# Add required handoff-journal and integration/credential snapshots before this marker.
 touch "$BACKUP_PATH/COMPLETE"
 echo "Configuration/Agent/History backup completed: $BACKUP_PATH"
 ```
@@ -639,9 +648,23 @@ recovery, follow the integration backup procedure and quiesce all relevant write
 See [SQLite's online backup API](https://www.sqlite.org/backup.html).
 
 **Schedule with cron**:
+
+Save the script above as `backup.sh` in the repository root. As the selected
+backup account, make it executable and provision a writable private log before
+adding the cron entry (a fresh checkout does not contain `backup.sh`):
+
+```bash
+# Prepare backup scheduling
+umask 077
+chmod 700 ./backup.sh
+install -d -m 700 "$HOME/.local/state/ava"
+touch "$HOME/.local/state/ava/backup.log"
+chmod 600 "$HOME/.local/state/ava/backup.log"
+```
+
 ```bash
 # Daily backup at 2 AM
-0 2 * * * cd /path/to/AVA-AI-Voice-Agent-for-Asterisk && ./backup.sh >> /var/log/ai-voice-backup.log 2>&1
+0 2 * * * cd "/path/to/AVA-AI-Voice-Agent-for-Asterisk" && ./backup.sh >> "$HOME/.local/state/ava/backup.log" 2>&1
 ```
 
 #### Strategy 2: Remote Backup

@@ -214,12 +214,14 @@ def test_documented_backup_and_restore_commands(tmp_path, broken_history, local_
         restore = documented_block('LATEST_BACKUP="/private/backup/verified-set"')
         restore = restore.replace('LATEST_BACKUP="/private/backup/verified-set"', 'LATEST_BACKUP="$VERIFIED_TEST_SET"')
         restore_env = dict(os.environ, VERIFIED_TEST_SET=str(sets[0]))
+        # Choose the intended branch independently of pytest's actual UID.
+        stub_bin = tmp_path / "restore-bin"
+        stub_bin.mkdir()
+        (stub_bin / "id").write_text("#!/bin/sh\nprintf '%s\\n' " + ("0" if root_restore else "1") + "\n")
+        (stub_bin / "id").chmod(0o700)
+        restore_env["PATH"] = str(stub_bin) + os.pathsep + os.environ["PATH"]
         if root_restore:
             # Exercise root-only command selection without privileged execution.
-            stub_bin = tmp_path / "restore-bin"
-            stub_bin.mkdir()
-            (stub_bin / "id").write_text("#!/bin/sh\nprintf '0\\n'\n")
-            (stub_bin / "id").chmod(0o700)
             installer = stub_bin / "install"
             installer.write_text('#!' + sys.executable + '\n' + '''import json, os, subprocess, sys
 with open(os.environ["INSTALL_LOG"], "a") as log:
@@ -407,3 +409,26 @@ if os.environ["FAIL_DATA"] == "1" and "--exclude" in sys.argv:
     assert result.returncode != 0 if fail_data else result.returncode == 0
     if not fail_data:
         assert str(completed / "COMPLETE") in calls[1]
+
+
+def test_documented_cron_setup_provisions_script_and_private_log(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    script = repo / "backup.sh"
+    script.write_text("#!/bin/bash\nprintf 'fixture backup done\\n'\n")
+    script.chmod(0o600)
+    log_dir = tmp_path / "private log"
+    setup = documented_block("# Prepare backup scheduling")
+    setup = setup.replace("$HOME/.local/state/ava", str(log_dir))
+    result = subprocess.run(["bash", "-ec", setup], cwd=repo,
+                            capture_output=True, text=True, timeout=40)
+    assert result.returncode == 0, result.stderr
+    cron = documented_block("# Daily backup at 2 AM")
+    entry = next(line for line in cron.splitlines() if line.startswith("0 2 "))
+    command = entry.split(maxsplit=5)[5]
+    command = command.replace("/path/to/AVA-AI-Voice-Agent-for-Asterisk", str(repo))
+    command = command.replace("$HOME/.local/state/ava", str(log_dir))
+    result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=40)
+    assert result.returncode == 0, result.stderr
+    assert (log_dir / "backup.log").read_text() == "fixture backup done\n"
+    assert stat.S_IMODE((log_dir / "backup.log").stat().st_mode) == 0o600
