@@ -11,6 +11,10 @@ principal that was resolved for this request. It never runs FastAPI
 dependencies, a test client or loopback HTTP, and it never acts as an
 administrator for someone else.
 
+The agent lane consuming these Core resources is in `ava_bot/harness/`, packaged
+with chat channels in the optional AVA Bot service. Its Elastic License 2.0 does
+not change the MIT licence of these Core catalog adapters.
+
 ## Add a resource
 
 1. Choose a read route whose policy is `cap(calls.read)`, `cap(calls.content)`,

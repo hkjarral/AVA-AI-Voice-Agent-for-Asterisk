@@ -38,6 +38,7 @@ See [integration backups](../INTEGRATION_BACKUPS.md), [Calendly](../Calendly-cal
 | `ai_engine` | ARI events, call routing, media, provider/pipeline sessions, tools and Call History |
 | `admin_ui` | Provider/Agent configuration, diagnostics, history and update controls |
 | `local_ai_server` (optional) | Local STT, LLM and TTS inference for local/hybrid configurations |
+| `ava_bot` (optional, ELv2) | Chat channels (`ava_bot/channels/`) and the agent lane (`ava_bot/harness/`) in one service; separate module readiness, shared service restart |
 | `updater` (optional) | Reviewed update plans, backups, service recreation and recovery |
 
 Run only the services required by the actual deployment. Models and operator

@@ -175,6 +175,37 @@ An older Admin may reuse its cached 7.x updater even when the target is 8.0. Its
 
 After the fixed 8.x Admin is running, its status reads run as the checkout owner and no longer introduce these root-owned Git files. This does not prevent a separate root-run Git command or an older Admin from creating another ownership mismatch. Do not treat a successful repair alone as proof that calls work.
 
+### Pre-release optional-service recovery
+
+Released 7.x installations have no legacy agent layout and use initialization;
+this recovery applies only to pre-release 8.0 installations with legacy optional
+state. If the AVA Bot page reports `refused: preceding definition not retained`,
+the optional update did not change AVA Bot: the preceding bot and agent keep
+running. Retry alone cannot supply the missing definition.
+
+1. Preserve the failed update log and verified recovery copy. Confirm the earlier
+   updater has stopped using the [stopped-job checks](UPDATER_RECOVERY.md#when-cancellation-is-refused).
+2. Return to the exact previous revision using the installation's reviewed recovery
+   plan, preserving current optional state and running images. If that revision or
+   recovery plan is unknown, [get upgrade help](../README.md#community-and-support).
+3. From that revision, update through **System → Updates** using the current
+   target-ref update runner, or the **current CLI** whose `agent update` captures
+   the preceding effective Compose definition before checkout. Confirm that capture
+   succeeds before proceeding. An older updater or manual checkout cannot provide
+   this guarantee. Keep the installation's exact project and ordered Compose files.
+4. Check the AVA Bot page's channel and agent-lane status. Preserve deliberately
+   disabled lane intent and the saved Tools policy. If installation fails again,
+   keep its reason and [get upgrade help](../README.md#community-and-support).
+
+Do not reconstruct `.ava-rollback-ag2.json` from containers or Git history, edit
+the migration journal, or delete state to bypass the refusal. Forward migration
+publishes the harness directory by displacement inside `bot_private`; copy-back
+publishes current harness state into a fresh named legacy volume mounted at the
+old image's fixed `/var/lib/ava-agent` path. The retained previous volume is left
+untouched. These are installer-managed operations, not manual directory moves.
+The separate “unsupported mount layout” refusal requires reviewed storage
+normalization before retry; automatic remapping is not supported.
+
 ### Go back to the previous version
 
 1. Keep new calls paused. Restoring activates the older data and keeps newer records only in a separate private directory; the script offers no merge or retain-newer-records option. If those records must remain active, stop for a compatible data plan. The complete restore preserves the newer installation for review; it does not merge databases.
@@ -190,8 +221,8 @@ After the fixed 8.x Admin is running, its status reads run as the checkout owner
 - **Settings use Save Changes.** Pipeline selection waits for saving; Environment has a separate pending apply action for earlier changes. [UI changes](MIGRATION.md#admin-ui-changes)
 - **Knowledge is optional and granted per Agent.** Configuration import preserves the installed vault; restoring notes requires deliberate extraction and adoption. Hosted ElevenLabs has additional limits. [Knowledge](knowledge.md)
 - **AVA Bot and Ask AVA use the signed-in/linked person's permissions.** Ask AVA and typed Agent tests need supported same-host Admin/engine pairing; separate hosts are not qualified for them. Chat approval defaults on with installation-wide limits. [Bot operations](ava-bot.md#control-changes-from-a-direct-chat)
-- **AVA Bot is optional and non-MIT** (Elastic License 2.0); it runs separately from MIT Core. Review [licensing](../README.md#licensing). To stop it in a standard installation, set `AVA_BOT_ENABLED=false` in the effective environment and run `bash scripts/optional-bot.sh` from the installation using its actual Compose settings. Verify it stopped. Turning off chat approval alone does not stop the bot container.
-- **An upgrade never installs optional services.** If AVA Bot or the AVA agent is installed, the upgrade rebuilds and restarts it last, after AVA is healthy. If that step fails, the upgrade still succeeds and the **AVA Bot** page shows the reason with **Retry optional installation**; AVA answers chat itself meanwhile. Install the agent from the **AVA Bot** page.
+- **AVA Bot is optional and non-MIT** (Elastic License 2.0); it runs separately from MIT Core. Review [licensing](../README.md#licensing). To stop it in a standard installation, set both `AVA_BOT_ENABLED=false` and `AVA_AGENT_ENABLED=false` in the effective environment and run `bash scripts/optional-bot.sh` from the installation using its actual Compose settings. Verify it stopped. Turning off chat approval alone does not stop the bot container.
+- **An upgrade never installs optional services.** Installed AVA Bot is rebuilt and restarted last, after AVA is healthy. If that step fails, the upgrade still succeeds and the **AVA Bot** page shows the reason with **Retry optional installation**; AVA answers chat itself meanwhile. AVA Bot is one optional service (`ava_bot`) containing chat channels and the agent lane. Their status is reported separately; Docker health checks channels. Restarting AVA Bot restarts both modules. **Turn on the agent lane** on the **AVA Bot** page explicitly enables that lane and restarts the package, including channels. The Tools switch keeps its saved routing policy; it does not control module readiness.
 - **On FreePBX, the server's firewall can block the optional services.** If AVA Bot can't be installed or stays offline, select **Fix host network** where AVA names the cause, or run `sudo bash scripts/host-network-fix.sh` from the installation. After any Docker restart, the same command repeats the update storage preparation. [Steps](ava-bot.md#if-the-chat-service-cant-be-installed-or-stays-offline)
 
 A fork, split-server installation, GPU host or remote PBX needs the recovery plan for that installation and a test through its actual call route. If that plan is missing, [get upgrade help](../README.md#community-and-support).

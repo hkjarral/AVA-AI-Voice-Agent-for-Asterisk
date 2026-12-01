@@ -82,7 +82,7 @@ def test_legacy_agent_entry_delegates_to_package_opt_in(tmp_path):
 
 # --- updater: never install; refresh installed optional services last (D133) ---------
 
-RULE = ("An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt last, "
+RULE = ("An upgrade never installs optional services. Installed AVA Bot is rebuilt last, "
         "after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry.")
 
 
@@ -102,11 +102,9 @@ def test_updater_refreshes_only_installed_optional_services_last():
     assert "optional-refresh.sh) >>\"${JOB_LOG_PATH}\" 2>&1 || true" in runner
     for text in (updater, runner):
         assert RULE in text
-    # Admin now presents the consolidated service; CLI/runbook copy is a separate docs slice.
-    admin_rule = RULE.replace("Installed ones (AVA Bot, AVA agent) are rebuilt", "Installed AVA Bot is rebuilt")
     for text in ((ROOT / "admin_ui/backend/api/system.py").read_text().replace('"\n                          "', ""),
                  (ROOT / "admin_ui/frontend/src/pages/System/UpdatesPage.tsx").read_text()):
-        assert admin_rule in text
+        assert RULE in text
 
 
 REFRESH_COMPOSE = r"""#!/bin/sh

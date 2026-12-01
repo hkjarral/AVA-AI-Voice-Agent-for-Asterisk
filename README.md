@@ -287,4 +287,4 @@ maintenance, and release infrastructure.
 
 ## Licensing
 
-AVA Core and its telephony features use the [MIT License](LICENSE). AVA Bot is a separate, optional container under the [Elastic License 2.0](ava_bot/LICENSE). An installation with AVA Bot enabled by default runs this non-MIT component. Administrators can run Core independently of the bot.
+AVA Core and its telephony features use the [MIT License](LICENSE). AVA Bot is one separate, optional service under the [Elastic License 2.0](ava_bot/LICENSE), including its chat channels and agent lane (`ava_bot/harness/`). Enabling AVA Bot runs this non-MIT component; the agent lane requires its own installation intent and enablement. Administrators can run MIT Core and telephony independently. Upgrades never install an absent optional service.

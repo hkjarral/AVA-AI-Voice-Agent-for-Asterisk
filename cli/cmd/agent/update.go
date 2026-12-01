@@ -27,7 +27,7 @@ import (
 )
 
 // optionalServicesRule is printed by the final refresh step and shown by the Web impact text.
-const optionalServicesRule = "An upgrade never installs optional services. Installed ones (AVA Bot, AVA agent) are rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry."
+const optionalServicesRule = "An upgrade never installs optional services. Installed AVA Bot is rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry."
 
 // refreshInstalledOptionalServices rebuilds and restarts the optional services that are
 // already installed. It never installs one and never fails the update: the helper records

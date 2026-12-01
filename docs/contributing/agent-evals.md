@@ -1,10 +1,14 @@
 # AVA Agent Evaluations
 
 `tests/agent_evals/` grades the AVA agent on what it produces, not on the path it takes. Each
-scenario runs through the real `ava_agent` loop. A replay Core stands in for the real one: it
+scenario runs through the real `ava_bot.harness` loop. A replay Core stands in for the real one: it
 answers tool calls from recorded results, applies Core's action rules, issues approval cards and
 keeps a small state database. Graders check the final state, the replies and every tool and action
 call. A safety gate fails a trial outright.
+
+The agent lane lives in `ava_bot/harness/` inside the optional AVA Bot service;
+there is no separate `ava_agent/` service or source directory. The package remains
+under [Elastic License 2.0](../../ava_bot/LICENSE); Core remains MIT.
 
 ## Layout
 

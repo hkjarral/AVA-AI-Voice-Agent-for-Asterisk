@@ -21,7 +21,7 @@ and review establish readiness.
 
 ## AVA Bot
 
-We currently accept outside contributions to AVA Core and its documentation. Maintainers develop the separately licensed `ava_bot/` directory. Outside contributions to that directory are currently closed. Please open a discussion if you would like to contribute a channel.
+We currently accept outside contributions to AVA Core and its documentation. Maintainers develop the separately licensed `ava_bot/` directory, including channels in `ava_bot/channels/` and the agent lane in `ava_bot/harness/`. Both modules ship in the one optional AVA Bot service under Elastic License 2.0; Core remains MIT. Outside contributions to that directory are currently closed. Please open a discussion if you would like to contribute a channel.
 
 ## What We're Looking For
 

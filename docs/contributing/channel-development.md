@@ -2,6 +2,12 @@
 
 A channel translates between one messaging service and AVA Bot's events and replies. Core resolves each sender's current account and group audience over the local API. Treat the message body, sender identity, conversation, group and button binding as separate fields. Derive identity and conversation metadata from the authenticated transport.
 
+Channels (`ava_bot/channels/`) and the agent lane (`ava_bot/harness/`) share one
+optional AVA Bot service and Elastic License 2.0. The supervisor in
+`ava_bot/supervisor.py` manages their lifecycles separately; restarting the service
+restarts both modules. Docker health checks channels; agent-lane readiness is
+reported separately. MIT Core and voice calls do not depend on this package.
+
 ## Adapter and registration
 
 Use the protocol in `ava_bot/channels/base.py`. An adapter has a stable name, four capabilities, lifecycle methods, text/card delivery and a synchronous health snapshot. An adapter can reuse `ManagedChannel` for deduplication, acknowledgements and reconnects. The in-memory `FakeChannel` shows the complete peer interface without an external account. Each instance owns one transport connection.
