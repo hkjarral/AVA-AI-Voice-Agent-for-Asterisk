@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 44
+_SCHEMA_VERSION = 45
 
 
 class AccountStore:
@@ -402,6 +402,9 @@ class AccountStore:
             from services import agent_store
             agent_store.migrate(db)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(44,?)", (self._now(),))
+            # 45: agent_turns keeps the question and a late card; the room-retire trigger clears both.
+            # The block above is idempotent, so bumping the version re-runs it on existing installs.
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(45,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):
