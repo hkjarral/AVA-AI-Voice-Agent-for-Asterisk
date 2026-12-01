@@ -14,11 +14,7 @@ import time
 
 def snapshot(source: Path, destination: Path) -> None:
     """Read an existing database and publish a new snapshot without overwriting."""
-    created = []
-    parent = destination.parent
-    while not parent.exists():
-        created.append(parent)
-        parent = parent.parent
+    destination = destination.absolute()
     destination.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     directory = destination.parent.stat()
     if directory.st_uid != os.geteuid() or stat.S_IMODE(directory.st_mode) != 0o700:
@@ -53,7 +49,8 @@ def snapshot(source: Path, destination: Path) -> None:
                 path = Path(name + suffix)
                 if path.exists():
                     path.unlink()
-    for directory in [destination.parent] + [path.parent for path in created]:
+    # Earlier failed attempts or the caller may have created these directories.
+    for directory in (destination.parent, *destination.parent.parents):
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)

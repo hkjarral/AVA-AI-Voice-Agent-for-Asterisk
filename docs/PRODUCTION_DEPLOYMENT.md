@@ -748,31 +748,56 @@ set without that marker must not be selected for restore.
      test -f "$LATEST_BACKUP/$file" || { echo "Missing backup file: $file" >&2; exit 1; }
    done
    test -f "$LATEST_BACKUP/docker-compose.yml" || { echo "Missing Compose backup" >&2; exit 1; }
+   restore_identity=$(id -u)
+   if [ "$restore_identity" -eq 0 ]; then
+     : "${RESTORE_UID:?Set the verified numeric service UID before a root restore}"
+     : "${RESTORE_GID:?Set the verified numeric service GID before a root restore}"
+   fi
+   restore_file() {
+     if [ "$restore_identity" -eq 0 ]; then
+       install -o "$RESTORE_UID" -g "$RESTORE_GID" -m 600 "$@"
+     else
+       install -m 600 "$@"
+     fi
+   }
    RECOVERY_PATH=$(mktemp -d ./restore-before-XXXXXX)
-   mkdir -m 700 "$RECOVERY_PATH/config"
+   mkdir -p "$RECOVERY_PATH/config" "$RECOVERY_PATH/data/operator"
    for file in .env config/ai-agent.yaml config/ai-agent.local.yaml docker-compose*.yml; do
      if [ -e "$file" ] || [ -L "$file" ]; then
        mv "$file" "$RECOVERY_PATH/$file"
      fi
    done
-   install -m 600 "$LATEST_BACKUP/.env" .env
-   install -m 600 "$LATEST_BACKUP/config/ai-agent.yaml" config/ai-agent.yaml
+   for database in data/operator/agents.db data/call_history.db; do
+     for suffix in "" -wal -shm; do
+       if [ -e "$database$suffix" ] || [ -L "$database$suffix" ]; then
+         mv "$database$suffix" "$RECOVERY_PATH/$database$suffix"
+       fi
+     done
+   done
+   restore_file "$LATEST_BACKUP/.env" .env
+   restore_file "$LATEST_BACKUP/config/ai-agent.yaml" config/ai-agent.yaml
    if [ -f "$LATEST_BACKUP/config/ai-agent.local.yaml" ]; then
-     install -m 600 "$LATEST_BACKUP/config/ai-agent.local.yaml" config/ai-agent.local.yaml
+     restore_file "$LATEST_BACKUP/config/ai-agent.local.yaml" config/ai-agent.local.yaml
    fi
    for file in "$LATEST_BACKUP"/docker-compose*.yml; do
-     install -m 600 "$file" .
+     restore_file "$file" .
    done
    mkdir -p data/operator
-   install -m 600 "$LATEST_BACKUP/operator/agents.db" data/operator/agents.db
-   install -m 600 "$LATEST_BACKUP/call_history.db" data/call_history.db
+   restore_file "$LATEST_BACKUP/operator/agents.db" data/operator/agents.db
+   restore_file "$LATEST_BACKUP/call_history.db" data/call_history.db
+   if [ "$restore_identity" -eq 0 ]; then
+     chown "$RESTORE_UID:$RESTORE_GID" config data data/operator
+   fi
    ```
 
-   These are default destinations: replace them for relocated stores. On a root
-   restore, add `install -o <actual-service-uid> -g <actual-service-gid>` for database
-   files and assign the parent directories to the service identity. Confirm the
-   numeric ownership and directory traversal/write access before starting services.
-   The restore block preserves existing configuration/Compose files under the
+   These are default destinations: replace both the archive list and install
+   destinations for relocated/symlinked stores with their actual resolved host
+   files. Before a root restore, export `RESTORE_UID` and `RESTORE_GID` using the
+   verified numeric service identity. The block refuses to write without them,
+   assigns every restored file (including `.env` and both YAML files) and writable
+   config/data directories to that identity, and retains private file modes.
+   Confirm ownership and directory traversal/write access before starting services.
+   The restore block preserves existing configuration/Compose and DB/WAL/SHM files under the
    private `restore-before-*` directory, so absent local overrides and old Compose
    overlays cannot remain active after restoring the selected set.
    Restore managed credentials/integration state using their own recovery guide.
