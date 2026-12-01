@@ -333,9 +333,10 @@ async def complete(request: Request):
     return result
 
 
-def _postcondition_result(turn, name, result):
+def _postcondition_result(turn, name, result, arguments=None):
     from services import chat_actions
-    from services.agent_postconditions import dispatch_record, evaluate
+    from services.agent_postconditions import catalog_read, dispatch_record, evaluate
+    name, result = catalog_read(name, arguments, result)
     rows = agent_store.read("""SELECT r.ref_id,a.name,a.inputs_json FROM agent_resumes r
         JOIN agent_action_refs a ON a.ref_id=r.ref_id WHERE r.outcome='executed' AND r.turn_id IN
         (SELECT turn_id FROM agent_turns WHERE investigation=?) ORDER BY r.rowid DESC LIMIT 1""", (turn.investigation,))
@@ -344,7 +345,8 @@ def _postcondition_result(turn, name, result):
     action = chat_actions.ACTIONS.get(rows[0]["name"])
     verdict = evaluate(getattr(action, "postcondition", None), json.loads(rows[0]["inputs_json"]),
                        dispatch_record(rows[0]["ref_id"], rows[0]["name"]), name, result)
-    return {"ok": verdict == "verified", "observed": verdict}
+    # `ok` is None for an inconclusive check so the agent never reports it as a failure.
+    return {"ok": {"verified": True, "not_verified": False}.get(verdict), "observed": verdict}
 
 
 @router.post("/tool")

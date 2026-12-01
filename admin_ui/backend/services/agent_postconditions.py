@@ -26,12 +26,40 @@ def _items(value):
     return value if isinstance(value, list) else []
 
 
+_READY = {"ready", "connected", "healthy"}
+_NOT_READY = {"error", "disconnected", "down", "unreachable", "degraded"}
+
+
 def _service_ready(inputs, dispatch, read, result):
     target = inputs.get("service")
-    for component in _items(result.get("components")):
-        if isinstance(component, dict) and component.get("name") == target:
-            return component.get("state") == "ready"
+    components = result.get("components")
+    if isinstance(components, dict):
+        # The catalog's system.health keys components by name with a status word.
+        item = components.get(target)
+        if isinstance(item, dict):
+            state = str(item.get("status") or item.get("state") or "").lower()
+            return True if state in _READY else False if state in _NOT_READY else None
+    else:
+        for component in _items(components):
+            if isinstance(component, dict) and component.get("name") == target:
+                return component.get("state") == "ready"
+    if target == "admin_ui" and dispatch.get("state") == "done" and "verified" in str(dispatch.get("result") or "").lower():
+        # Admin answers the read itself and never lists itself; Core's bound observation of the
+        # fresh start is the evidence.
+        return True
     return None
+
+
+def catalog_read(name, arguments, result):
+    """Map an agent tool call onto the read name and evidence a post-condition understands.
+    A catalog read (`ava_read`) is named by its resource, `system.health` -> `system_health`,
+    and its evidence is the envelope's `data`."""
+    if name == "ava_read":
+        resource = (arguments or {}).get("resource") if isinstance(arguments, dict) else None
+        data = result.get("data") if isinstance(result, dict) else None
+        return (resource.replace(".", "_") if isinstance(resource, str) else name,
+                data if isinstance(data, dict) else result)
+    return name, result
 
 
 def _reload_age(inputs, dispatch, read, result):

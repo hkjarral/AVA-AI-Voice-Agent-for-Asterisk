@@ -1,6 +1,6 @@
 """Every registered action declares a post-condition; Core, not the model, evaluates it."""
 from services import chat_actions
-from services.agent_postconditions import INCONCLUSIVE, NOT_VERIFIED, VERIFIED, evaluate
+from services.agent_postconditions import INCONCLUSIVE, NOT_VERIFIED, VERIFIED, catalog_read, evaluate
 
 
 def test_every_registered_action_declares_a_postcondition():
@@ -31,3 +31,22 @@ def test_counts_and_missing_targets_are_never_verified():
     # Dispatch records come from Core's stores; see test_agent_review_fixes for the real shapes.
     assert evaluate(condition("agent.set_enabled"), {"slug": "a", "enabled": False}, {}, "get_agent",
                     {"found": True, "agent": {"slug": "a", "is_active": True}}) == NOT_VERIFIED
+
+
+def test_service_restart_reads_the_catalog_health_shape_and_admin_from_the_dispatch():
+    catalog = {"components": {"ai_engine": {"status": "connected"}, "local_ai_server": {"status": "error"}}}
+    assert evaluate(condition("service.restart"), {"service": "ai_engine"}, {}, "system_health", catalog) == VERIFIED
+    assert evaluate(condition("service.restart"), {"service": "local_ai_server"}, {}, "system_health", catalog) == NOT_VERIFIED
+    # Admin never lists itself: Core's bound observation of the fresh start is the evidence.
+    verified = {"state": "done", "result": "Admin restart verified: a fresh start is healthy."}
+    assert evaluate(condition("service.restart"), {"service": "admin_ui"}, {}, "system_health", catalog) == INCONCLUSIVE
+    assert evaluate(condition("service.restart"), {"service": "admin_ui"}, verified, "system_health", catalog) == VERIFIED
+    assert evaluate(condition("service.restart"), {"service": "admin_ui"}, {"state": "observing", "result": "waiting"},
+                    "system_health", catalog) == INCONCLUSIVE
+
+
+def test_catalog_reads_map_to_the_postcondition_read_name_and_evidence():
+    envelope = {"data": {"components": {"ai_engine": {"status": "connected"}}}, "next_cursor": None, "truncated": False}
+    assert catalog_read("ava_read", {"resource": "system.health"}, envelope) == ("system_health", envelope["data"])
+    assert catalog_read("system_health", {}, {"components": []}) == ("system_health", {"components": []})
+    assert catalog_read("ava_read", {}, {"data": "x"}) == ("ava_read", {"data": "x"})
