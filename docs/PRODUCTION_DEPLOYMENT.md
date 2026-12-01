@@ -651,6 +651,8 @@ See [SQLite's online backup API](https://www.sqlite.org/backup.html).
 # remote-backup.sh - Backup to remote server
 set -euo pipefail
 umask 077
+BACKUP_DIR="${BACKUP_DIR:-/backups/ai-voice-agent}"
+export BACKUP_DIR
 
 REMOTE_HOST="backup-server.example.com"
 REMOTE_USER="backup"
@@ -660,9 +662,10 @@ REMOTE_PATH="/backups/ai-voice-agent"
 ./backup.sh
 
 # Sync completed snapshots, never the live databases or a failed set.
-for set_dir in /backups/ai-voice-agent/backup_*; do
+for set_dir in "$BACKUP_DIR"/backup_*; do
   [ -f "$set_dir/COMPLETE" ] || continue
-  rsync -avz "$set_dir" "$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/"
+  rsync -avz --exclude COMPLETE "$set_dir" "$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/"
+  rsync -avz "$set_dir/COMPLETE" "$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/$(basename "$set_dir")/"
 done
 ```
 
@@ -673,6 +676,8 @@ done
 # s3-backup.sh - Backup to AWS S3
 set -euo pipefail
 umask 077
+BACKUP_DIR="${BACKUP_DIR:-/backups/ai-voice-agent}"
+export BACKUP_DIR
 
 BUCKET="s3://my-company-backups/ai-voice-agent"
 
@@ -680,9 +685,10 @@ BUCKET="s3://my-company-backups/ai-voice-agent"
 ./backup.sh
 
 # Upload completed sets to a private bucket with encryption/access policy configured.
-for set_dir in /backups/ai-voice-agent/backup_*; do
+for set_dir in "$BACKUP_DIR"/backup_*; do
   [ -f "$set_dir/COMPLETE" ] || continue
-  aws s3 sync "$set_dir/" "$BUCKET/$(basename "$set_dir")/" --storage-class STANDARD_IA
+  aws s3 sync "$set_dir/" "$BUCKET/$(basename "$set_dir")/" --exclude COMPLETE --storage-class STANDARD_IA
+  aws s3 cp "$set_dir/COMPLETE" "$BUCKET/$(basename "$set_dir")/COMPLETE" --storage-class STANDARD_IA
 done
 ```
 
@@ -690,6 +696,9 @@ For a separate host backup account, hand off only completed snapshot artifacts
 through a private staging location with explicitly authorized ownership/access.
 Keep the live DB/WAL/SHM at `0600`; copying or transferring a completed standalone
 snapshot does not require widening the source files' modes.
+Keep completed sets immutable. Both transfer examples send data first and publish
+the remote completion marker only after a successful transfer; a partial remote
+set without that marker must not be selected for restore.
 
 ---
 
@@ -727,14 +736,33 @@ snapshot does not require widening the source files' modes.
    overlay a restored snapshot onto stale sidecars. Map custom paths explicitly.
 
    ```bash
+   set -euo pipefail
+   umask 077
    # Replace with the verified completed set; run as the database-owning UID.
    LATEST_BACKUP="/private/backup/verified-set"
-   test -f "$LATEST_BACKUP/COMPLETE"
+   if [ ! -f "$LATEST_BACKUP/COMPLETE" ]; then
+     echo "Refusing incomplete backup set" >&2
+     exit 1
+   fi
+   for file in .env config/ai-agent.yaml operator/agents.db call_history.db; do
+     test -f "$LATEST_BACKUP/$file" || { echo "Missing backup file: $file" >&2; exit 1; }
+   done
+   test -f "$LATEST_BACKUP/docker-compose.yml" || { echo "Missing Compose backup" >&2; exit 1; }
+   RECOVERY_PATH=$(mktemp -d ./restore-before-XXXXXX)
+   mkdir -m 700 "$RECOVERY_PATH/config"
+   for file in .env config/ai-agent.yaml config/ai-agent.local.yaml docker-compose*.yml; do
+     if [ -e "$file" ] || [ -L "$file" ]; then
+       mv "$file" "$RECOVERY_PATH/$file"
+     fi
+   done
    install -m 600 "$LATEST_BACKUP/.env" .env
    install -m 600 "$LATEST_BACKUP/config/ai-agent.yaml" config/ai-agent.yaml
    if [ -f "$LATEST_BACKUP/config/ai-agent.local.yaml" ]; then
      install -m 600 "$LATEST_BACKUP/config/ai-agent.local.yaml" config/ai-agent.local.yaml
    fi
+   for file in "$LATEST_BACKUP"/docker-compose*.yml; do
+     install -m 600 "$file" .
+   done
    mkdir -p data/operator
    install -m 600 "$LATEST_BACKUP/operator/agents.db" data/operator/agents.db
    install -m 600 "$LATEST_BACKUP/call_history.db" data/call_history.db
@@ -744,6 +772,9 @@ snapshot does not require widening the source files' modes.
    restore, add `install -o <actual-service-uid> -g <actual-service-gid>` for database
    files and assign the parent directories to the service identity. Confirm the
    numeric ownership and directory traversal/write access before starting services.
+   The restore block preserves existing configuration/Compose files under the
+   private `restore-before-*` directory, so absent local overrides and old Compose
+   overlays cannot remain active after restoring the selected set.
    Restore managed credentials/integration state using their own recovery guide.
 
    Run `PRAGMA quick_check` on each restored database and check expected Agent

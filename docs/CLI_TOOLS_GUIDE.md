@@ -314,9 +314,12 @@ Use a checkout containing `scripts/backup_sqlite.py`, Python 3.7+ with SQLite
 backup support, and a local POSIX filesystem. Run as the database owner or root;
 the destination directory must be owned by the invoking user with mode `0700`
 (the helper creates it when absent). The helper uses an online backup, validates
-`quick_check`, and publishes a new `0600` file only after success. Existing files
+`quick_check`, and publishes a new `0600` file after snapshot verification. Existing files
 or symlinks are never overwritten. Failed snapshots exit nonzero and remove
-temporary files. The backup step has a 30-second progress deadline; retry with a
+temporary files. File and directory synchronization complete before a successful
+exit. A synchronization error can leave a private, unconfirmed output file;
+do not mark that set complete, and use a new destination on retry.
+The backup step has a 30-second progress deadline; retry with a
 new destination during a quieter period if it expires. Do not use `immutable=1`
 for a live source or copy its WAL/SHM files independently. See the
 [host backup access policy](AGENTS.md#host-backup-access-policy) and

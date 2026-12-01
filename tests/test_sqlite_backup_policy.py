@@ -1,5 +1,6 @@
 """Exercise the host backup command with real SQLite WAL and filesystem state."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,12 @@ def backup(source, destination):
         [sys.executable, str(SCRIPT), str(source), str(destination)],
         capture_output=True, text=True, timeout=40,
     )
+
+
+def documented_block(contains):
+    document = (ROOT / "docs/PRODUCTION_DEPLOYMENT.md").read_text()
+    blocks = re.findall(r"^[ ]*```bash\n(.*?)^[ ]*```", document, re.MULTILINE | re.DOTALL)
+    return textwrap.dedent(next(block for block in blocks if contains in block))
 
 
 def test_live_wal_snapshot_restores_agents_without_copying_sidecars(tmp_path):
@@ -151,17 +158,19 @@ def test_destination_created_during_snapshot_is_not_replaced(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("broken_history", [False, True])
-def test_documented_backup_and_restore_commands(tmp_path, broken_history):
-    document = (ROOT / "docs/PRODUCTION_DEPLOYMENT.md").read_text()
-    blocks = re.findall(r"^[ ]*```bash\n(.*?)^[ ]*```", document, re.MULTILINE | re.DOTALL)
-    command = next(block for block in blocks if "# backup.sh -" in block)
+@pytest.mark.parametrize("local_override", [False, True])
+def test_documented_backup_and_restore_commands(tmp_path, broken_history, local_override):
+    command = documented_block("# backup.sh -")
     repo = tmp_path / "fixture-repo"
     (repo / "config").mkdir(parents=True)
     (repo / "scripts").mkdir()
     shutil.copyfile(SCRIPT, repo / "scripts/backup_sqlite.py")
     (repo / ".env").write_text("EXAMPLE=fixture\n")
     (repo / "config/ai-agent.yaml").write_text("providers: {}\n")
+    if local_override:
+        (repo / "config/ai-agent.local.yaml").write_text("fixture: restored\n")
     (repo / "docker-compose.yml").write_text("services: {}\n")
+    (repo / "docker-compose.custom.yml").write_text("services: {fixture: {}}\n")
     agents = tmp_path / "custom mount" / "agents.db"
     agents.parent.mkdir()
     store = AgentsStore(str(agents))
@@ -193,9 +202,12 @@ def test_documented_backup_and_restore_commands(tmp_path, broken_history):
 
         recovery = tmp_path / "recovery"
         (recovery / "config").mkdir(parents=True)
-        restore = textwrap.dedent(next(block for block in blocks if 'LATEST_BACKUP="/private/backup/verified-set"' in block))
+        (recovery / "config/ai-agent.local.yaml").write_text("stale override\n")
+        (recovery / "docker-compose.yml").write_text("stale mounts\n")
+        (recovery / "docker-compose.extra.yml").write_text("stale overlay\n")
+        restore = documented_block('LATEST_BACKUP="/private/backup/verified-set"')
         restore = restore.replace('LATEST_BACKUP="/private/backup/verified-set"', 'LATEST_BACKUP="$VERIFIED_TEST_SET"')
-        result = subprocess.run(["bash", "-ec", restore], cwd=recovery,
+        result = subprocess.run(["bash", "-c", restore], cwd=recovery,
                                 env=dict(os.environ, VERIFIED_TEST_SET=str(sets[0])),
                                 capture_output=True, text=True, timeout=40)
         assert result.returncode == 0, result.stderr
@@ -208,5 +220,105 @@ def test_documented_backup_and_restore_commands(tmp_path, broken_history):
             assert conn.execute("SELECT value FROM calls").fetchone()[0] == "history fixture"
         assert stat.S_IMODE((recovery / "data/operator/agents.db").stat().st_mode) == 0o600
         assert (recovery / ".env").read_text() == "EXAMPLE=fixture\n"
+        assert (recovery / "docker-compose.yml").read_text() == "services: {}\n"
+        assert (recovery / "docker-compose.custom.yml").read_text() == "services: {fixture: {}}\n"
+        assert not (recovery / "docker-compose.extra.yml").exists()
+        saved = next(recovery.glob("restore-before-*"))
+        assert (saved / "config/ai-agent.local.yaml").read_text() == "stale override\n"
+        if local_override:
+            assert (recovery / "config/ai-agent.local.yaml").read_text() == "fixture: restored\n"
+        else:
+            assert not (recovery / "config/ai-agent.local.yaml").exists()
     finally:
         store.close()
+
+
+def test_restore_without_completion_marker_stops_before_writes(tmp_path):
+    incomplete = tmp_path / "incomplete"
+    incomplete.mkdir()
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    (recovery / ".env").write_text("keep current state")
+    restore = documented_block('LATEST_BACKUP="/private/backup/verified-set"')
+    restore = restore.replace('LATEST_BACKUP="/private/backup/verified-set"', 'LATEST_BACKUP="$VERIFIED_TEST_SET"')
+    result = subprocess.run(["bash", "-c", restore], cwd=recovery,
+                            env=dict(os.environ, VERIFIED_TEST_SET=str(incomplete)),
+                            capture_output=True, text=True, timeout=40)
+    assert result.returncode != 0
+    assert (recovery / ".env").read_text() == "keep current state"
+    assert list(recovery.iterdir()) == [recovery / ".env"]
+
+
+def test_snapshot_syncs_file_and_new_directory_chain(tmp_path, monkeypatch):
+    source = tmp_path / "source.db"
+    with sqlite3.connect(source) as conn:
+        conn.execute("CREATE TABLE fixture (value)")
+    destination = tmp_path / "private" / "nested" / "backup.db"
+    synced = []
+    fsync = os.fsync
+
+    def record(fd):
+        info = os.fstat(fd)
+        synced.append((info.st_dev, info.st_ino))
+        fsync(fd)
+
+    monkeypatch.setattr("scripts.backup_sqlite.os.fsync", record)
+    snapshot(source, destination)
+    expected = [destination, destination.parent, destination.parent.parent, tmp_path]
+    assert synced == [(p.stat().st_dev, p.stat().st_ino) for p in expected]
+
+
+def test_directory_sync_failure_is_reported(tmp_path, monkeypatch):
+    source = tmp_path / "source.db"
+    with sqlite3.connect(source) as conn:
+        conn.execute("CREATE TABLE fixture (value)")
+    destination = tmp_path / "private" / "backup.db"
+    fsync = os.fsync
+
+    def fail_directory(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync refused")
+        fsync(fd)
+
+    monkeypatch.setattr("scripts.backup_sqlite.os.fsync", fail_directory)
+    with pytest.raises(OSError, match="directory sync refused"):
+        snapshot(source, destination)
+    assert not list(destination.parent.glob(".sqlite-snapshot-*"))
+
+
+@pytest.mark.parametrize("transport", ["remote", "s3"])
+@pytest.mark.parametrize("fail_data", [False, True])
+def test_transfer_uses_custom_path_and_publishes_marker_last(tmp_path, transport, fail_data):
+    # Transport executables are local recording stubs; no remote/API call occurs.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    stub = '#!' + sys.executable + '\n' + '''import json, os, sys
+with open(os.environ["TRANSFER_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if os.environ["FAIL_DATA"] == "1" and "--exclude" in sys.argv:
+    sys.exit(7)
+'''
+    executable = stub_bin / ("rsync" if transport == "remote" else "aws")
+    executable.write_text(stub)
+    executable.chmod(0o700)
+    (repo / "backup.sh").write_text("#!/bin/bash\nexit 0\n")
+    (repo / "backup.sh").chmod(0o700)
+    backup_dir = tmp_path / "custom backups"
+    completed = backup_dir / "backup_fixture"
+    completed.mkdir(parents=True)
+    (completed / "COMPLETE").touch()
+    (backup_dir / "backup_failed").mkdir()
+    log = tmp_path / "transfer.jsonl"
+    env = dict(os.environ, PATH=str(stub_bin) + os.pathsep + os.environ["PATH"],
+               BACKUP_DIR=str(backup_dir), TRANSFER_LOG=str(log), FAIL_DATA=str(int(fail_data)))
+    result = subprocess.run(["bash", "-c", documented_block(f"# {transport}-backup.sh -")],
+                            cwd=repo, env=env, capture_output=True, text=True, timeout=40)
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(calls) == (1 if fail_data else 2)
+    assert "--exclude" in calls[0] and "COMPLETE" in calls[0]
+    assert any(str(completed) in arg for arg in calls[0])
+    assert result.returncode != 0 if fail_data else result.returncode == 0
+    if not fail_data:
+        assert str(completed / "COMPLETE") in calls[1]

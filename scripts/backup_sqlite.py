@@ -14,6 +14,11 @@ import time
 
 def snapshot(source: Path, destination: Path) -> None:
     """Read an existing database and publish a new snapshot without overwriting."""
+    created = []
+    parent = destination.parent
+    while not parent.exists():
+        created.append(parent)
+        parent = parent.parent
     destination.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     directory = destination.parent.stat()
     if directory.st_uid != os.geteuid() or stat.S_IMODE(directory.st_mode) != 0o700:
@@ -38,6 +43,8 @@ def snapshot(source: Path, destination: Path) -> None:
                     raise RuntimeError("SQLite snapshot integrity check failed")
                 # Publish a standalone file, without depending on temporary sidecars.
                 dst.execute("PRAGMA journal_mode=DELETE")
+            with temporary.open("rb") as completed:
+                os.fsync(completed.fileno())
             # Linking in the same private directory publishes atomically and refuses
             # an existing destination, including a link created during the backup.
             os.link(temporary, destination)
@@ -46,6 +53,12 @@ def snapshot(source: Path, destination: Path) -> None:
                 path = Path(name + suffix)
                 if path.exists():
                     path.unlink()
+    for directory in [destination.parent] + [path.parent for path in created]:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def main() -> int:
