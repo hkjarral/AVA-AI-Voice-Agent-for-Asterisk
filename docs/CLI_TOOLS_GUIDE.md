@@ -307,24 +307,20 @@ use a new private destination, and repeat for every configured Agent/History/
 integration database; retain managed secrets and configuration separately:
 
 ```bash
-( umask 077
-  python3 - /actual/host/path/agents.db /private/backup/agents.db <<'PY'
-import pathlib, sqlite3, sys
-source, destination = map(pathlib.Path, sys.argv[1:])
-if destination.exists():
-    raise RuntimeError("Choose a new backup destination")
-destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-src = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-dst = sqlite3.connect(str(destination))
-try:
-    src.backup(dst)
-    assert dst.execute("PRAGMA quick_check").fetchone() == ("ok",)
-finally:
-    dst.close()
-    src.close()
-PY
-)
+python3 scripts/backup_sqlite.py /actual/host/path/agents.db /private/backup/agents.db
 ```
+
+Use a checkout containing `scripts/backup_sqlite.py`, Python 3.7+ with SQLite
+backup support, and a local POSIX filesystem. Run as the database owner or root;
+the destination directory must be owned by the invoking user with mode `0700`
+(the helper creates it when absent). The helper uses an online backup, validates
+`quick_check`, and publishes a new `0600` file only after success. Existing files
+or symlinks are never overwritten. Failed snapshots exit nonzero and remove
+temporary files. The backup step has a 30-second progress deadline; retry with a
+new destination during a quieter period if it expires. Do not use `immutable=1`
+for a live source or copy its WAL/SHM files independently. See the
+[host backup access policy](AGENTS.md#host-backup-access-policy) and
+[restore procedure](PRODUCTION_DEPLOYMENT.md#disaster-recovery-procedure).
 
 When reporting a failure, include `docker compose version`, `docker buildx version`,
 the selected ref, and sanitized update output. Versions must come from the

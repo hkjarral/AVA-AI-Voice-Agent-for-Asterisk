@@ -104,6 +104,30 @@ Symlinked database paths are resolved once for each open. SQLite and permission 
 
 Permission updates open files without following symlinks, verify the regular-file type, and change the mode through that same descriptor. Replacing a sidecar path with a symlink after verification cannot redirect the mode change to its target. File descriptors close even when a mode change is refused.
 
+### Host backup access policy
+
+Keep the live `agents.db`, `agents.db-wal` and `agents.db-shm` owner-only (`0600`).
+There is no supported group-read mode setting; an operator's manual `chmod 0640`
+is reset on the next Admin UI store open. Admin UI and the engine use the same
+service UID in the shipped images. Verify the actual numeric UID and bind-mount
+ownership on your host instead of assuming the host account name matches.
+
+Run host snapshots as that owning UID, or root, with read access to the resolved
+database and its existing WAL/SHM files and traversal access to their directories.
+Use SQLite's online backup API: independent copies of live DB/WAL/SHM files are
+not a coherent snapshot. Keep the snapshot file `0600` in a trusted `0700`
+directory. A different backup account may receive a separate completed snapshot;
+grant it access to that artifact rather than widening the live files' permissions.
+Snapshots contain Agent prompts and tool configuration and need private storage.
+
+Follow the tested [host backup and restore procedure](PRODUCTION_DEPLOYMENT.md#backup-and-disaster-recovery),
+including explicit mapping for `AGENTS_DB_PATH` overrides and a restore drill.
+The creation-window and refused-chmod limitations above still apply; this policy
+does not change startup permissions or guarantee private-from-creation behavior.
+Configuration export currently can omit a failed Agents snapshot while returning
+a ZIP; verify `operator/agents.db` is present, and track the completeness fix in
+[#922](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/922).
+
 On v7.4 startup, a headless-safe compatibility bridge atomically imports legacy YAML Contexts into `agents.db` when the store is empty. A populated Agent store is never overwritten. After startup, runtime routing reads Agents only and fails closed if the database is absent or unreadable.
 
 ---

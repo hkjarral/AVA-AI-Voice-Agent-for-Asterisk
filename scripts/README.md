@@ -77,6 +77,11 @@ This document summarizes the utilities under `scripts/` and when to use them.
 
 ## Update Recovery
 
+- `scripts/backup_sqlite.py`
+  - Creates a verified standalone SQLite snapshot, including committed WAL data, without changing live file permissions. Run as the database owner or root; use an owned `0700` destination directory. Publishes a new `0600` file only after success and refuses overwrites.
+  - Usage: `python3 scripts/backup_sqlite.py /actual/host/path/agents.db /private/backup/agents.db`
+  - See [backup access policy](../docs/AGENTS.md#host-backup-access-policy) and [backup/restore procedure](../docs/PRODUCTION_DEPLOYMENT.md#backup-and-disaster-recovery).
+
 - `scripts/update-recover.sh`
   - Host-side recovery for Admin UI update planner failures, stale updater images, mixed `.git`/`.agent` ownership, and local tracked source edits that need an explicit retain/overwrite/abort decision.
   - Captures diagnostics under `/var/tmp/aava-update-recovery-*`, tracked-change patches, conflicted-file copies when a previous merge is unresolved, and a best-effort config/data backup before update. The script may repair `.git` and Git-tracked path ownership before inspection; later ownership repair is bounded to `.agent`, and it does not recursively chown the whole checkout.
