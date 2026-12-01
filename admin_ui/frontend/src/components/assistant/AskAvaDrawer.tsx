@@ -2,6 +2,7 @@ import HelpTooltip from '../ui/HelpTooltip';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import ProposalCard from './ProposalCard';
+import LightMarkup from './LightMarkup';
 import {validRef,type ProposalRef} from './proposalReview';
 import { Modal } from '../ui/Modal';
 import {TextArea} from '../ui/TextArea';
@@ -192,7 +193,7 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
             {answer && (
                 <section aria-label="Answer" aria-live="polite" className="mt-6 space-y-4 border-t pt-4">
                     {callId && <h3 className="font-semibold">Recorded finding</h3>}
-                    <p className="whitespace-pre-wrap">{answer.text}</p>
+                    <LightMarkup text={answer.text} />
                     {callId && !!answer.stages?.length && <ol className="list-inside list-decimal text-sm">
                         {answer.stages.map(stage => <li key={stage.name}>{stage.name.replace(/_/g, ' ')} — {stage.status.replace(/_/g, ' ')}</li>)}
                     </ol>}
