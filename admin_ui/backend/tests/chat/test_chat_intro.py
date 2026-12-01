@@ -52,7 +52,7 @@ async def test_full_profile_with_calls(profile, feed, calls):
     principal = actor()
     assert await chat_intro.intro(principal) == (
         "Hi Jane, I’m Max. I look after the phones for Tahoe Tram.\n"
-        "Today so far: 12 calls, 9 answered, 2 missed, 1 failed.\n"
+        "Today so far: *12 calls*, 9 answered, 2 missed, 1 failed.\n"
         "I’ll send you a short note when a call ends. Say /feed to change that, or privacy to see what I keep.\n"
         + CLOSING)
     tool.assert_awaited_once_with(principal, "call_stats", {"period": "today"})
@@ -74,9 +74,9 @@ async def test_first_line_variants(profile, feed, calls, fields, name, first):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("total,outcomes,line", [
     (0, {}, "No calls yet today, I’m listening."),
-    (1, {"handled": 1}, "Today so far: 1 call, 1 answered, 0 missed."),
-    (3, {"handled": 1, "missed": 2}, "Today so far: 3 calls, 1 answered, 2 missed."),
-    (4, {"handled": 1, "missed": 1, "failed": 2}, "Today so far: 4 calls, 1 answered, 1 missed, 2 failed."),
+    (1, {"handled": 1}, "Today so far: *1 call*, 1 answered, 0 missed."),
+    (3, {"handled": 1, "missed": 2}, "Today so far: *3 calls*, 1 answered, 2 missed."),
+    (4, {"handled": 1, "missed": 1, "failed": 2}, "Today so far: *4 calls*, 1 answered, 1 missed, 2 failed."),
 ])
 async def test_today_line(profile, feed, calls, total, outcomes, line):
     calls(total, **outcomes)

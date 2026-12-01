@@ -288,7 +288,7 @@ def test_welcome_preview_is_the_greeting_a_new_link_receives(site, monkeypatch):
     monkeypatch.setattr(chat_intro, "_outcomes", lambda start: Counter(handled=2, missed=1))
     assert client.get("/api/chat/me/welcome-preview").json() == {"text": (
         "Hi Jane, I’m Max. I look after the phones for Tahoe Tram.\n"
-        "Today so far: 3 calls, 2 answered, 1 missed.\n"
+        "Today so far: *3 calls*, 2 answered, 1 missed.\n"
         "I’ll send you a short note when a call ends. Say /feed to change that, or privacy to see what I keep.\n"
         "What would you like to know first? Calls, trunks, settings, anything in your own words.")}
 

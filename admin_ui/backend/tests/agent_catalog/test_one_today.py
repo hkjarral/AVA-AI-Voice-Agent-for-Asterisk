@@ -57,6 +57,6 @@ async def test_the_intro_counts_the_same_day_as_query_calls(site, business_zone,
     monkeypatch.setattr(chat_intro, "_outcomes", outcomes)
     line = await chat_intro._today(ADMIN)
     queried = await call_tool(ADMIN, "query_calls", {"period": "today", "routing_method": "ai_agent"})
-    assert line.startswith(f"Today so far: {queried['totals']['calls']} call")
+    assert line.startswith(f"Today so far: *{queried['totals']['calls']} call")  # The count is the bold figure.
     assert starts[0] == datetime.fromisoformat(queried["coverage"]["period_resolved"]["start"])
     assert starts[0].astimezone(timezone.utc) <= NOW

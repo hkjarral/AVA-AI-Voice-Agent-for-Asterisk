@@ -15,16 +15,16 @@ def test_privacy_describes_the_path_this_chat_takes(monkeypatch, routed):
     monkeypatch.setattr(agent_routing, "available", lambda principal=None: routed)
     text = chat_intro.privacy(_person())
     assert ("working log of each topic for 30 days" in text) is routed
-    assert ("last 10 exchanges" in text) and ("for replies it answers itself" in text) is routed
+    assert ("last 10 exchanges" in text) and ("For replies Core answers itself" in text) is routed
     # The notes sentences and the commands list stay in both variants.
-    assert "Core stores personal notes" in text and "3. Send “forget this conversation”" in text
+    assert "I keep your personal notes" in text and "\n- Send “forget this conversation”" in text
     assert text.endswith("Say /feed to change what I send.")
     assert text.startswith(chat_conversation.memory_notice(agent=routed))
 
 
 def test_the_core_variant_is_unchanged():
     assert chat_conversation.memory_notice() == chat_conversation.MEMORY_NOTICE
-    assert "caller details are never kept there" in chat_conversation.memory_notice(agent=True)
+    assert "never keep caller details there" in chat_conversation.memory_notice(agent=True)
 
 
 @pytest.mark.asyncio

@@ -63,7 +63,7 @@ def format_phone(number, *, full):
     if not international and len(digits) == 11 and digits.startswith("1"):
         international = True
     if not international:
-        shown = digits  # An extension or short code: shown as dialled.
+        shown = text.strip()  # An extension, short code or local number: shown as dialled.
     elif digits.startswith("1") and len(digits) == 11:
         shown = f"+1 {digits[1:4]} {digits[4:7]} {digits[7:]}"
     else:

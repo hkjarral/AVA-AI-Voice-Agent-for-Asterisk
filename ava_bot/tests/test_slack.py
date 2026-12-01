@@ -279,8 +279,10 @@ async def test_thread_scope_and_optional_proactive_delivery():
             assert sent.conversation == ROOM and sent.id == STAMP
             posted = h.api.writes[-1]
             assert posted["thread_ts"] == "2000.800000" and posted["channel"] == ROOM
-            assert posted["mrkdwn"] is False and posted["unfurl_links"] is False
-            assert "<!channel>" not in posted["text"]
+            # mrkdwn renders the chat style's bold and bullets; mentions stay escaped.
+            assert posted["mrkdwn"] is True and posted["unfurl_links"] is False
+            assert "<!channel>" not in posted["text"] and posted["text"] == "Value: &lt;!channel&gt; &amp;"
+            assert all(b["text"]["type"] == "mrkdwn" and "<!channel>" not in b["text"]["text"] for b in posted["blocks"])
             assert h.channel.capabilities.proactive is bool(additional)
             if additional:
                 assert await h.channel.open_direct("U00000001") == "D00000001"

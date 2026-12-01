@@ -19,6 +19,8 @@ import httpx
 
 from assistant.redaction import redact_for
 from services import call_summary, chat_authority
+from services.admin_state import AdminStateError
+from services.chat_style import format_duration, format_phone, format_time, zone_label
 from services.chat_report_events import _has_content, _history_enabled, _history_path, _reader
 from services.viewer_projection import display_id
 from src.core.admin_request_auth import MAX_BODY as ENGINE_REQUEST_BYTES
@@ -351,21 +353,30 @@ def read_classification(reference, viewer):
 
 
 def _time(value, zone):
+    """The chat style's time in the business zone (D137); the zone is named only when none is set."""
+    from services import business_profile
     from services.chat_subscriptions import _zone
 
     try:
-        stamp = datetime.fromisoformat(value)
-        stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
-        return stamp.astimezone(ZoneInfo(str(zone or _zone()))).strftime("%Y-%m-%d %H:%M %Z")
-    except (ValueError, TypeError, ZoneInfoNotFoundError, OverflowError):
+        tz, _, fallback = business_profile.report_zone()
+    except (ValueError, OSError, AdminStateError):
+        tz, fallback = None, True
+    try:
+        if fallback:
+            tz = ZoneInfo(str(zone or _zone()))  # No business zone: the zone the caller passed, else the server's.
+    except (ValueError, ZoneInfoNotFoundError):
         return Guidance.TIME
+    now = datetime.now(timezone.utc)
+    shown = format_time(value, tz, now=now) if isinstance(value, (str, datetime)) else ""
+    if not shown:
+        return Guidance.TIME
+    return f"{shown} ({zone_label(tz, now)})" if fallback else shown
 
 
 def _duration(value):
     if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 31_536_000:
         return Guidance.DURATION
-    minutes, seconds = divmod(int(value + 0.5), 60)
-    return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+    return format_duration(value)
 
 
 def build_card(call, viewer, *, zone=None, summary=None, fields=None):
@@ -400,13 +411,13 @@ def build_card(call, viewer, *, zone=None, summary=None, fields=None):
     if "time" in chosen:
         fields.append(["Time", _time(item["start_time"], zone)])
     if content:
-        caller = " · ".join(
-            item[key] for key in ("caller_name", "caller_number") if key in chosen and item.get(key)
-        )
+        parts = [item["caller_name"] if key == "caller_name" else format_phone(item[key], full=True)
+                 for key in ("caller_name", "caller_number") if key in chosen and item.get(key)]
+        caller = " · ".join(part for part in parts if part)
         if caller:
-            fields.append(["Caller", caller])
+            fields.append(["Caller", f"*{caller}*"])  # The card's one bold label.
         if "called_number" in chosen and item.get("called_number"):
-            fields.append(["Called number", item["called_number"]])
+            fields.append(["Called number", format_phone(item["called_number"], full=True) or item["called_number"]])
     if "agent" in chosen:
         fields.append(["Agent", item["agent"]])
     if "duration" in chosen:

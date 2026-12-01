@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 
+from . import markup
 from .base import ButtonPress, Capabilities, Card, Message, SentRef, register_channel
 from .managed import EventDelivery, ManagedChannel
 
@@ -213,14 +214,14 @@ class TelegramPeer:
             bindings = {secrets.token_urlsafe(18): b for b in value.buttons}
         else:
             text, bindings = value, {}
-        if not isinstance(text,str) or not 1 <= len(text) <= 4096:
+        if not isinstance(text,str) or not markup.clean(text) or markup.telegram_length(text) > markup.TELEGRAM_LIMIT:
             raise ValueError("invalid_message_length")
         keyboard = [[{"text": b.label, "callback_data": k}] for k,b in bindings.items()]
-        return text, keyboard, bindings
+        return markup.render_for_channel(text, "telegram"), keyboard, bindings
 
     async def _write(self, room, value, previous=None):
         text, keyboard, bindings = self._render(value)
-        params = {"chat_id": room, "text": text}
+        params = {"chat_id": room, "text": text, "parse_mode": "HTML"}
         if previous or keyboard:
             params["reply_markup"] = {"inline_keyboard": keyboard}
         if previous:
@@ -241,10 +242,24 @@ class TelegramPeer:
         return ref
 
     async def send(self, conversation, value):
-        return await self._write(conversation, value)
+        ref = None
+        for part in self._parts(value):
+            ref = await self._write(conversation, part)
+        return ref
 
     async def edit(self, ref, value):
-        return await self._write(ref.conversation, value, ref)
+        first, *rest = self._parts(value)
+        edited = await self._write(ref.conversation, first, ref)
+        for part in rest:
+            await self._write(ref.conversation, part)
+        return edited
+
+    @staticmethod
+    def _parts(value):
+        """A long text goes out as several messages in order, cut at line boundaries; a card stays one message."""
+        if isinstance(value, str) and markup.telegram_length(value) > markup.TELEGRAM_LIMIT:
+            return markup.split_for_telegram(value)
+        return [value]
 
 
 @register_channel

@@ -24,6 +24,7 @@ NOW = datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc)  # Mon 30 Nov, 14:00 in
     ("+15550101234;ext=7", True, "+1 555 010 1234 ext 7"),
     ("555-010-1234 ext. 12", False, "…1234"),
     ("1001", True, "1001"),
+    ("555-0199", True, "555-0199"),
     ("", True, ""),
     (None, True, ""),
     ("anonymous", True, ""),

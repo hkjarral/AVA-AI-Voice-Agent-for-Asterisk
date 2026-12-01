@@ -14,7 +14,7 @@ Core keeps up to ten recent exchanges per conversation. After 24 hours without a
 
 AVA answers first, in the first person, without a preamble or a "Note:" line under the answer, and offers at most one next step. A status, a count or a yes/no question gets one to three lines. Ask it to explain, to go step by step, for everything about something, or why, and you get the full detail. Send `more` after any reply to get the rest of that answer; it continues the same topic.
 
-A reply can show one key figure in bold, a short list with dashes and a blank line between topics. Phone numbers appear as `+1 555 010 1234` when your account can read call content, and as the last four digits (`…1234`) otherwise. Times are in the business time zone, such as `14:32` or `Mon 14:32`, and durations read `45 s` or `2 min 10 s`.
+A reply can show one key figure in bold, a short list with dashes and a blank line between topics. Telegram and Slack show the bold text and the list marks (Slack uses bullets); WhatsApp shows the same reply as plain text. A reply longer than Telegram's message limit arrives as several messages in order. Phone numbers appear as `+1 555 010 1234` when your account can read call content, and as the last four digits (`…1234`) otherwise. Times are in the business time zone, such as `14:32` or `Mon 14:32`, and durations read `45 s` or `2 min 10 s`.
 
 ## Save or forget a personal note
 
@@ -233,7 +233,7 @@ Each operator uses their own named AVA sign-in. Only a verified channel installa
 
 ## Your first message and chat commands
 
-The first message is a short plain-text note with no buttons:
+The first message is a short note with no buttons; today's call count is in bold:
 
 1. A greeting with your first name, the assistant’s name and your business name from the profile.
 2. Today’s calls so far, with how many were answered, missed and failed. This line appears only if your account can read call history. On a quiet day it says no calls have arrived yet.
@@ -399,7 +399,7 @@ Private job wording and results expire seven days after creation. The result pro
 
 ## Follow calls from chat
 
-A call card labels what AVA recorded as **Recorded outcome**. **AI summary** describes the conversation in the model’s words. Open **Full summary and transcript** to check what was said.
+A call card shows the caller in bold, the time in the business time zone and the duration as `2 min 10 s`. On WhatsApp, where choices expire, the card also says how to open it again with `/call open`. A call card labels what AVA recorded as **Recorded outcome**. **AI summary** describes the conversation in the model’s words. Open **Full summary and transcript** to check what was said.
 
 Newly linked administrators receive a card for each new call handled by an AVA agent. A viewer can opt in from their direct chat after an administrator grants call content access. To change what you receive, send `feed` in your AVA direct chat and choose **Every call**, **Only missed and failed**, or **Digest only**. Group reports use the audience set by the administrator. A counts-only group receives totals.
 

@@ -1,6 +1,6 @@
-"""D137: the agent's copy of Core's markup cleaner gives the same text for the same input.
+"""D137: the agent's and the bot's copies of Core's markup cleaner give the same text for the same input.
 
-Core's module is loaded by path, so the agent package never imports Admin code.
+Core's and the bot's modules are loaded by path, so neither product imports the other.
 """
 import importlib.util
 from pathlib import Path
@@ -20,6 +20,7 @@ def _load(name, path):
 
 
 CORE = _load("parity_core_chat_style", "admin_ui/backend/services/chat_style.py")
+BOT = _load("parity_bot_markup", "ava_bot/channels/markup.py")
 FIXTURES = [
     "**12 calls** today, *3 missed*",
     "# Status\n## Detail\nAll good ###",
@@ -39,3 +40,8 @@ FIXTURES = [
 @pytest.mark.parametrize("text", FIXTURES)
 def test_agent_clean_matches_core(text):
     assert render.clean(text) == CORE.clean(text)
+
+
+@pytest.mark.parametrize("text", FIXTURES)
+def test_bot_clean_and_plain_match_core(text):
+    assert BOT.clean(text) == CORE.clean(text) and BOT.plain(text) == CORE.plain(text)

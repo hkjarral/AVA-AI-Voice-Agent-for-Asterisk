@@ -13,19 +13,19 @@ from services.viewer_projection import call_reference
 from src.core.call_history import ordinary_call_predicate
 
 
-_CORE_KEEPS = "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
+_CORE_KEEPS = "I keep the last 10 exchanges in this conversation for 24 hours after your last message. "
 # When the assistant service answers this chat, its own log is what applies first.
 _AGENT_KEEPS = (
-    "AVA keeps a working log of each topic for 30 days (details of tool results for 7 days) in the assistant service "
-    "on this server; caller details are never kept there. Core keeps the last 10 exchanges for 24 hours for replies it "
-    "answers itself. "
+    "I keep a working log of each topic for 30 days (tool result details for 7 days) in the assistant service on "
+    "this server, and never keep caller details there. For replies Core answers itself, it keeps the last 10 "
+    "exchanges for 24 hours. "
 )
 _NOTES = (
-    "Core stores personal notes until you delete them or unlink your last chat. For model-assisted answers, AVA sends relevant history "
-    "to the configured model and includes your saved notes in direct chats. "
-    "1. Send “list notes” in your direct chat to see saved notes. "
-    "2. Send “forget note” and its number to delete one. "
-    "3. Send “forget this conversation” to clear recent messages."
+    "I keep your personal notes until you delete them or unlink your last chat. For model-assisted answers, I send the "
+    "relevant history to the configured model, with your saved notes in direct chats.\n"
+    "- Send “list notes” in your direct chat to see saved notes.\n"
+    "- Send “forget note” and its number to delete one.\n"
+    "- Send “forget this conversation” to clear recent messages."
 )
 MEMORY_NOTICE = _CORE_KEEPS + _NOTES
 

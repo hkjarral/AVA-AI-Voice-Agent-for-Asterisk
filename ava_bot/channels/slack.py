@@ -9,7 +9,7 @@ import re
 import secrets
 import time
 
-from . import feed
+from . import feed, markup
 from .base import (
     Button,
     ButtonPress,
@@ -34,8 +34,18 @@ def _ts(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}\.[0-9]{6}", value) is not None
 
 
-def _literal(text):
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+def _sections(text, limit=3000):
+    """Section texts within Slack's limit, never cutting an escaped entity such as &amp; in two."""
+    parts = []
+    while text:
+        cut = min(limit, len(text))
+        if cut < len(text):
+            amp = text.rfind("&", max(0, cut - 5), cut)
+            if amp != -1 and ";" not in text[amp:cut]:
+                cut = amp
+        parts.append(text[:cut])
+        text = text[cut:]
+    return parts
 
 
 @dataclass(frozen=True)
@@ -482,13 +492,15 @@ class SlackPeer:
             bindings = {secrets.token_urlsafe(18): b for b in value.buttons}
         if not isinstance(text, str) or not 0 < len(text) <= 4096:
             raise ValueError("invalid_slack_message")
-        safe = _literal(text)
-        # Slack's plain-text block has a 3000-character limit. Never expose
-        # raw markup, mentions or automatic previews in the fallback text.
-        params = {"channel": room, "text": safe, "mrkdwn": False}
+        # Only the chat style's bold and bullets render: mentions, links and other markup arrive
+        # escaped, and automatic previews stay off. Slack's section block has a 3000-character limit.
+        safe = markup.render_for_channel(text, "slack")
+        if not safe:
+            raise ValueError("invalid_slack_message")
+        params = {"channel": room, "text": safe, "mrkdwn": True}
         blocks = [
-            {"type": "section", "text": {"type": "plain_text", "text": part}}
-            for part in (text[i : i + 3000] for i in range(0, len(text), 3000))
+            {"type": "section", "text": {"type": "mrkdwn", "text": part}}
+            for part in _sections(safe)
         ]
         if bindings:
             for token, b in bindings.items():

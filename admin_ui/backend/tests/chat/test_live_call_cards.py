@@ -200,7 +200,7 @@ def test_card_renders_only_chosen_fields_and_defaults_match_today():
     assert set(everything) == {"Call", "Time", "Caller", "Agent", "Duration", "Recorded outcome", "AI summary"}
     assert "Sales desk" in everything["Recorded outcome"]
     assert _card(["caller_number", "called_number"]) == {
-        "Call": "Call finished", "Caller": "+15550100200", "Called number": "555-0199"}
+        "Call": "Call finished", "Caller": "*+1 555 010 0200*", "Called number": "555-0199"}
     trimmed = _card(["outcome"])
     assert set(trimmed) == {"Call", "Recorded outcome"} and "Sales desk" not in trimmed["Recorded outcome"]
     assert _card(["transfer_destination"])["Transferred to"] == "Sales desk"

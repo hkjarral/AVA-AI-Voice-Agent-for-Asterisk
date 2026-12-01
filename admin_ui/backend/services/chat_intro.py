@@ -1,4 +1,4 @@
-"""The AVA Bot's first message: one short plain-text introduction, no card and no list."""
+"""The AVA Bot's first message: one short introduction in the chat style, no card and no list."""
 import asyncio
 from datetime import datetime, timezone
 import re
@@ -58,7 +58,7 @@ def named_command(principal, text):
 def today_line(total, outcomes):
     if total == 0:
         return "No calls yet today, I’m listening."
-    text = (f"Today so far: {total} {'call' if total == 1 else 'calls'}, {outcomes['handled']} answered, "
+    text = (f"Today so far: *{total} {'call' if total == 1 else 'calls'}*, {outcomes['handled']} answered, "
             f"{outcomes['missed']} missed")
     if outcomes["failed"] > 0:
         text += f", {outcomes['failed']} failed"

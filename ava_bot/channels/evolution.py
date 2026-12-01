@@ -15,7 +15,7 @@ from uuid import UUID
 import aiohttp
 import socketio
 
-from . import feed
+from . import feed, markup
 from .base import ButtonPress, Capabilities, ChannelHealth, Message, SentRef, register_channel
 from .managed import EventDelivery, ManagedChannel
 from .delivery import DeliveryHeld, valid_template
@@ -561,6 +561,8 @@ class EvolutionPeer:
         return self._sent_ref(room, result)
 
     async def send(self, room, text):
+        # WhatsApp shows markup literally: every message goes out as the chat style's plain version.
+        text = markup.render_for_channel(text, "whatsapp") if isinstance(text, str) else text
         if not self._can_send(room) or not isinstance(text, str) or not 0 < len(text) <= 4096:
             raise ValueError("invalid_evolution_direct_message")
         if self._signed(room):

@@ -16,6 +16,7 @@ _PLAIN_ACTION = re.compile(r"call\s+(?:open|list|transcript|listen|note|share|sa
 UNAVAILABLE = "This call or card is no longer available in this chat. Open AVA Call History to find the call."
 HELP = "Use the call card to open the transcript, listen, or add a note. Send /feed to manage this chat’s feed."
 CHANNEL = {"telegram": "Telegram", "slack": "Slack", "whatsapp": "WhatsApp"}
+BUTTON_CHANNELS = frozenset({"telegram", "slack"})
 
 
 @dataclass(frozen=True)
@@ -145,7 +146,9 @@ def for_delivery(db, actor, card, occurrence, now):
     if available_recording:
         card["buttons"].append(button("call_listen", "Listen", token))
     card["buttons"].append(button("call_note", "Add note or follow-up", token))
-    card["fields"] = [*card["fields"], ["Open again", f"Send {command_hint(actor)} open {token} if these buttons expire."]]
+    if actor.channel not in BUTTON_CHANNELS:
+        # Telegram and Slack keep their buttons; numbered choices expire, so name the command there.
+        card["fields"] = [*card["fields"], ["Open again", f"Send {command_hint(actor)} open {token} if these choices expire."]]
     return card
 
 

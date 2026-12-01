@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+import re
 from pathlib import Path
 import sqlite3
 from unittest.mock import AsyncMock
@@ -79,8 +80,9 @@ def test_old_record_outcomes_and_distinct_first_lines(outcome, classification, w
     if classification in ("missed", "failed"):
         assert classification.title() in next(iter(fields.values()))
         assert any(not char.isascii() for char in next(iter(fields.values())))
-    assert fields["Time"] == "2026-02-06 18:15 PST"
-    assert fields["Duration"] == "1m 5s"
+    # Chat style: business zone (none set, so the passed zone, named once) and spaced units.
+    assert re.fullmatch(r"6 Feb (?:2026 )?18:15 \(PST\)", fields["Time"])
+    assert fields["Duration"] == "1 min 5 s"
 
 
 @pytest.mark.parametrize(
@@ -158,7 +160,7 @@ def test_stage_specific_failure_and_void_voicemail_claims():
 def test_current_audience_rechecked_at_card_and_model_boundaries():
     call = row(conversation_history=[{"role": "user", "content": "Can I change my appointment?"}])
     direct = field_map(call)
-    assert direct["Caller"] == "Mina Hale · +15550100200"
+    assert direct["Caller"] == "*Mina Hale · +1 555 010 0200*"  # The card's one bold label, number grouped.
     assert direct["AI summary"] == "Add an assistant model in AVA, Providers, to get a summary on each card."
     limited = actor(caps={"calls.read"})
     restricted = field_map(call, limited)
