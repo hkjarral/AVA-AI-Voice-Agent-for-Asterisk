@@ -452,6 +452,10 @@ in **Advanced → Barge-in → Show advanced settings → Pre-Greeting Input Sup
 (ms)**. Sessions without a configured greeting keep real caller audio, because
 Google is already listening for the caller's first words.
 
+This is a global Barge-in setting, so the provider form and setup wizard do not
+duplicate its control. Wizard provider saves preserve the effective base/local
+value, including 0 to disable it. An absent key keeps the engine's 8000 ms default.
+
 `barge_in.post_tts_end_protection_ms` also applies to these sessions on AudioSocket
 and the shared ExternalMedia/WebSocket input path (#850). The engine substitutes
 silence at the normal frame rate, then resumes real caller audio. Confirmed drain
