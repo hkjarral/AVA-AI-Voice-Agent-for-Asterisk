@@ -157,15 +157,15 @@ def test_restart_counts_carry_over():
 # -- render ------------------------------------------------------------------------------
 
 
-def test_plain_strips_markdown():
+def test_finish_keeps_light_markup_and_strips_markdown():
     text = "# Title\n**Bold** and `code` and [link](https://example.com)\n\n\n\n```py\nx\n```"
-    out = render.plain(text)
+    out = render.finish(text)
     assert "#" not in out and "**" not in out and "`" not in out and "\n\n\n" not in out
-    assert "Bold" in out and "link (https://example.com)" in out
+    assert "*Bold*" in out and "link (https://example.com)" in out
 
 
-def test_plain_caps_model_content():
-    assert len(render.plain("x" * 40000)) == 32000
+def test_finish_caps_model_content():
+    assert len(render.finish("x" * 40000)) == 32000
 
 
 @pytest.mark.parametrize("claim", [

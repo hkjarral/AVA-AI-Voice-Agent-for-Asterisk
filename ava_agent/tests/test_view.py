@@ -216,3 +216,8 @@ def test_measure_counts_bytes_and_tokens():
     m = view.measure([{"role": "user", "content": "é"}])
     assert m["messages"] == 1 and m["bytes"] == len(json.dumps([{"role": "user", "content": "é"}], ensure_ascii=False, separators=(",", ":")).encode())
     assert m["tokens"] == (m["bytes"] + 3) // 4
+
+
+def test_style_from_context_follows_the_authority_rules():
+    text = view.system_text({"character": "C", "authority": {"role": "admin"}, "style": "Chat style. Answer first."})
+    assert text.index(view.AUTHORITY_RULES) < text.index("Chat style. Answer first.") < text.index("authority: ")

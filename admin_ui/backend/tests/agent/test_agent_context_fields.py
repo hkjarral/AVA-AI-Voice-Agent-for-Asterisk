@@ -37,3 +37,13 @@ def test_recent_exchanges_come_only_on_the_first_turn_of_an_investigation(agent)
 def test_no_recent_block_for_a_new_chat(agent):
     post, turn, _, _ = agent
     assert "recent" not in post("context", env(turn)).json()
+
+
+def test_context_carries_the_chat_style_apart_from_the_character(agent):
+    from assistant.character import CHARACTER, VOICE
+    from services.chat_style import STYLE
+    post, turn, _, _ = agent
+    data = post("context", env(turn)).json()
+    assert data["style"] == STYLE and data["character"] == VOICE
+    assert STYLE not in VOICE and CHARACTER == VOICE + "\n\n" + STYLE  # Ask AVA keeps one prompt with both.
+    assert "numbered list" not in CHARACTER and "four short lines" not in CHARACTER

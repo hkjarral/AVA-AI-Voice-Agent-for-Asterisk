@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Elastic-2.0
-"""Plain-text replies, evidence ids, licence display and the unverified-claim rewrite."""
+"""Reply markup, evidence ids, licence display and the unverified-claim rewrite."""
 
 import re
 
@@ -36,18 +36,58 @@ _NO_ACTIONS = re.compile(
 )
 
 
-def plain(text):
-    """Strip markdown formatting the chat channels would show literally."""
+# -- markup: a verbatim copy of `services/chat_style.py` in Admin (clean); the agent image ships no Admin
+# code. `tests/test_chat_style_parity.py` asserts the two agree on a fixture set.
+
+_FENCE = re.compile(r"^\s*```[^\n]*$\n?", re.MULTILINE)
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$", re.MULTILINE)
+_RULE = re.compile(r"^\s{0,3}(?:[-*_]\s*){3,}$\n?", re.MULTILINE)
+_QUOTE = re.compile(r"^\s{0,3}>\s?", re.MULTILINE)
+_BULLET = re.compile(r"^(\s*)(?:[*+•·]|-(?!\s*-))\s+", re.MULTILINE)
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_LINK = re.compile(r"!?\[([^\]\n]+)\]\(([^)\s]+)\)")
+_STRONG = re.compile(r"\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*")
+_UNDER_STRONG = re.compile(r"__(?=\S)([^_\n]+?)(?<=\S)__")
+_ITALIC = re.compile(r"(?<![\w*])_(?=\S)([^_\n]+?)(?<=\S)_(?![\w*])")
+_BOLD = re.compile(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])")
+
+
+def _table_row(line):
+    cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+    return ", ".join(cell for cell in cells if cell)
+
+
+def clean(text):
+    """Keep `*bold*`, `- ` lists and blank lines; turn every other markdown construct into plain text."""
     if not isinstance(text, str):
         return ""
-    text = re.sub(r"```[a-zA-Z0-9_-]*\n?", "", text)
-    text = text.replace("`", "")
-    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
-    text = re.sub(r"__(.+?)__", r"\1", text)
-    text = re.sub(r"^\s{0,3}#{1,6}\s+", "", text, flags=re.MULTILINE)
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _FENCE.sub("", text).replace("`", "")
+    text = _HEADING.sub(r"\1", text)
+    text = _RULE.sub("", text)
+    text = _QUOTE.sub("", text)
+    lines = []
+    for line in text.split("\n"):
+        if line.strip().startswith("|") and line.strip().endswith("|") and line.count("|") >= 2:
+            if _TABLE_RULE.match(line):
+                continue
+            line = _table_row(line)
+        lines.append(line)
+    text = "\n".join(lines)
+    text = _LINK.sub(r"\1 (\2)", text)
+    text = _BULLET.sub(r"\1- ", text)
+    text = _STRONG.sub(r"*\1*", text)
+    text = _UNDER_STRONG.sub(r"\1", text)
+    text = _ITALIC.sub(r"\1", text)
+    text = "\n".join(line.rstrip() for line in text.split("\n"))
     text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()[:MODEL_CONTENT_CHARS]
+    return text.strip()
+
+
+
+def finish(text):
+    """A model reply as sent: the light markup kept, everything else plain, within the content cap."""
+    return clean(text)[:MODEL_CONTENT_CHARS]
 
 
 def rewrite_unverified(text):

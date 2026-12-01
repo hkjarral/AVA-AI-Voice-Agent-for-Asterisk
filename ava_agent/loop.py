@@ -264,7 +264,7 @@ class Runner:
         return await self.store.append(work.investigation, work.turn_id, kind, payload, **kw)
 
     async def _final(self, work, text, *, rewrite=True, budget_line=True, one_shot=False):
-        text = render.plain(text) or "I don't have an answer for that yet."
+        text = render.finish(text) or "I don't have an answer for that yet."
         if rewrite and not await self._executed_since_admission(work):
             text, changed = render.rewrite_unverified(text)
             if changed:
@@ -324,7 +324,7 @@ class Runner:
             bare = TIMEOUT if reason == "timeout" else TURN_STEPS if reason in TURN_LIMITS else limits.EXHAUSTED
             await self._final(work, bare, rewrite=False, budget_line=reason in TURN_LIMITS)
             return
-        summary = render.plain(summary) or self._found_so_far(work)
+        summary = render.finish(summary) or self._found_so_far(work)
         await self._event(work, "carryover", {"from": "budget", "stop": reason, "text": summary})
         line = limits.STOP_LINES.get(reason, limits.TOPIC_WARNING)
         await self._final(work, f"{summary}\n\n{line}\n{CONTINUE}", budget_line=False)
@@ -498,7 +498,7 @@ class Runner:
                 return "verified"
 
     async def _awaiting(self, work, content, card):
-        text, _ = render.rewrite_unverified(render.plain(content)) if content else ("", False)
+        text, _ = render.rewrite_unverified(render.finish(content)) if content else ("", False)
         text = text or AWAITING.format(name=card.get("title") or card.get("name") or "it")
         await self.outbox.send(work.turn, "interim", text, work.refs[: render.MAX_REFS], state="awaiting")
 
@@ -677,4 +677,4 @@ class Runner:
             text += " Observed: " + (observed if isinstance(observed, str) else json.dumps(observed, ensure_ascii=False))[:500] + "."
         if work.reads:
             text += " I read: " + ", ".join(dict.fromkeys(work.reads)) + "."
-        await self.outbox.send(turn, "final", render.plain(text), work.refs[: render.MAX_REFS], state="finished")
+        await self.outbox.send(turn, "final", render.finish(text), work.refs[: render.MAX_REFS], state="finished")

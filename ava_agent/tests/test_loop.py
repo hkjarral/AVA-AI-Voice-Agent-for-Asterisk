@@ -20,7 +20,7 @@ async def test_plain_answer_is_final_reply(harness):
     harness.fake.completions = [answer("**Twelve** calls today.")]
     await harness.turn()
     reply = final(harness)
-    assert reply["text"] == "Twelve calls today." and reply["reply_seq"] == 1
+    assert reply["text"] == "*Twelve* calls today." and reply["reply_seq"] == 1  # Bold is the one allowed mark.
     assert harness.store.turn("t1")["state"] == "finished"
     assert [e["kind"] for e in harness.events()] == ["user", "assistant"]
 

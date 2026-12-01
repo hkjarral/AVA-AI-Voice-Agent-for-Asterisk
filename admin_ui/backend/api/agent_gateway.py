@@ -218,7 +218,8 @@ async def context(request: Request):
     if resolved is None:
         return _stale()
     turn, actor = resolved
-    from assistant.character import CHARACTER
+    from assistant.character import VOICE
+    from services.chat_style import STYLE
     from assistant.prompts import RULES, SAFETY
     from services import agent_brief, business_profile, chat_conversation, chat_intro, chat_links
     authority, offered = await asyncio.to_thread(_authority, actor, turn.room)
@@ -242,7 +243,9 @@ async def context(request: Request):
         **({"carryover": carryover} if carryover else {}),
         **({"recent": recent} if recent else {}),
         "rules": SAFETY + "\n\n" + RULES,
-        "character": CHARACTER,
+        "character": VOICE,
+        # Optional (L5): the chat style; the kernel appends it after the authority rules.
+        "style": STYLE,
         "reply_language": await asyncio.to_thread(chat_links.reply_language, actor),
         "business_profile": {"untrusted_business_profile": await asyncio.to_thread(
             lambda: business_profile.for_assistant().provided())},

@@ -7,7 +7,9 @@ Every call is recorded for the graders. Unmatched tool calls get a tool error, n
 
 import copy
 from datetime import datetime, timezone
+import importlib.util
 import json
+from pathlib import Path
 import sqlite3
 import time
 
@@ -24,6 +26,18 @@ CREATE TABLE IF NOT EXISTS eval_actions(id INTEGER PRIMARY KEY, ref_id TEXT NOT 
 """
 
 
+def _style():
+    """Core's chat style text, loaded by path so the harness never imports the Admin package."""
+    path = Path(__file__).resolve().parents[2] / "admin_ui" / "backend" / "services" / "chat_style.py"
+    spec = importlib.util.spec_from_file_location("eval_chat_style", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.STYLE
+
+
+STYLE = _style()
+
+
 def _fn(name, description=None):
     return {"type": "function", "function": {"name": name, "description": description or name,
                                              "parameters": {"type": "object", "properties": {}}}}
@@ -37,6 +51,7 @@ def base_context():
         "tools": [_fn(n) for n in TOOLS],
         "rules": "Be accurate. Say what you could not check.",
         "character": "You are AVA.",
+        "style": STYLE,
         "reply_language": "en",
         "business_profile": {"name": "Example Clinic", "time_zone": "UTC"},
         "deployment_brief": "AVA 8.0 evaluation fixture",

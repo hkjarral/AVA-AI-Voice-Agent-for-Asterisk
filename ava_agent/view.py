@@ -168,6 +168,8 @@ def system_text(context, summary=None, notes=()):
             parts.append(value)
     if ctx.get("authority") is not None:
         parts.append(AUTHORITY_RULES)
+    if isinstance(ctx.get("style"), str) and ctx["style"]:
+        parts.append(ctx["style"])  # Core's chat style (L5): voice, length, markup and numbers.
     if ctx.get("commands"):
         parts.append(COMMAND_RULES)
     if isinstance(ctx.get("now"), str) and ctx["now"]:
