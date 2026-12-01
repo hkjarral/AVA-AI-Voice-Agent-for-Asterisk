@@ -98,6 +98,12 @@ See [Calendly](Calendly-calendar-tool.md) and [Pushover](Pushover.md).
 
 `agents.db` is a WAL-mode SQLite database. The Admin UI owns normal CRUD and optional legacy reconcile actions. The AI Engine owns the one-time startup import safety gate and reads the selected Agent per call — no restart is needed after editing an Agent.
 
+Each time the Admin UI opens the store, it sets `agents.db` to mode `0600` (owner-only) and does the same for `agents.db-wal` and `agents.db-shm` when they exist, where chmod is permitted. On a brand-new store the sidecars are created with SQLite's default `0644` with the umask applied (`0644` under umask `022`) while the schema is created, and they are set to `0600` before the Admin UI returns the open store. If chmod is refused, they keep that mode.
+
+Symlinked database paths are resolved once for each open. SQLite and permission updates use that resolved target, even if the configured link is retargeted during the open; a later open resolves the link again.
+
+Permission updates open files without following symlinks, verify the regular-file type, and change the mode through that same descriptor. Replacing a sidecar path with a symlink after verification cannot redirect the mode change to its target. File descriptors close even when a mode change is refused.
+
 On v7.4 startup, a headless-safe compatibility bridge atomically imports legacy YAML Contexts into `agents.db` when the store is empty. A populated Agent store is never overwritten. After startup, runtime routing reads Agents only and fails closed if the database is absent or unreadable.
 
 ---
