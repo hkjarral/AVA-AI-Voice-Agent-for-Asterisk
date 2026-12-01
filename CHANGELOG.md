@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Agents store permission updates use no-follow file descriptors to check and chmod the same regular inode, preventing a replacement sidecar symlink from redirecting the mode change to another file (#913).
 - The Admin UI pins each Agents store open to its resolved database target, keeping SQLite and permission updates on the same file if the configured database symlink is retargeted during the open (#913).
 - The Admin UI now sets `0600` on `agents.db-wal` and `agents.db-shm`, when they exist, each time it opens the Agents store, and removes every bit except owner read and write from an existing `agents.db` before SQLite opens it. This applies where chmod is permitted. A refused chmod leaves modes unchanged and the store still opens (#913).
 - Grok caller speech preserves a completed response's buffered blind-transfer handoff until playback drains; cancellation and transfer failure still release the pending action and restore normal interruption (#909).

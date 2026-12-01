@@ -245,6 +245,7 @@ def _refuse_chmod(monkeypatch):
         raise PermissionError("chmod refused")
 
     monkeypatch.setattr(os, "chmod", refusing)
+    monkeypatch.setattr(os, "fchmod", refusing)
 
 
 def test_chmod_refused_on_a_new_store_still_opens(tmp_path, open_store, monkeypatch):
@@ -338,3 +339,61 @@ def test_symlinked_sidecar_does_not_change_an_unrelated_file(tmp_path, helper_na
     link.symlink_to(unrelated)
     getattr(agents_store, helper_name)(str(link))
     assert _mode(unrelated) == WORLD_READABLE
+
+
+@pytest.mark.parametrize("helper_name", ["_drop_extra_mode_bits", "_make_private"])
+def test_sidecar_replaced_after_stat_does_not_redirect_chmod(tmp_path, monkeypatch, helper_name):
+    """A replacement link cannot redirect chmod away from the verified regular inode."""
+    sidecar = tmp_path / "agents.db-wal"
+    sidecar.write_text("original")
+    os.chmod(sidecar, WORLD_READABLE)
+    before = sidecar.stat()
+    displaced = tmp_path / "original-wal"
+    unrelated = tmp_path / "unrelated.txt"
+    unrelated.write_text("unrelated")
+    os.chmod(unrelated, WORLD_READABLE)
+    real_lstat, real_fstat = os.lstat, os.fstat
+    swapped = False
+
+    def replace_after_stat(info):
+        nonlocal swapped
+        if not swapped and (info.st_dev, info.st_ino) == (before.st_dev, before.st_ino):
+            sidecar.rename(displaced)
+            sidecar.symlink_to(unrelated)
+            swapped = True
+        return info
+
+    monkeypatch.setattr(os, "lstat", lambda *args, **kwargs: replace_after_stat(real_lstat(*args, **kwargs)))
+    monkeypatch.setattr(os, "fstat", lambda *args, **kwargs: replace_after_stat(real_fstat(*args, **kwargs)))
+    getattr(agents_store, helper_name)(str(sidecar))
+
+    assert swapped
+    assert _mode(unrelated) == WORLD_READABLE
+    assert _mode(displaced) == OWNER_ONLY
+
+
+@pytest.mark.parametrize("helper_name", ["_drop_extra_mode_bits", "_make_private"])
+@pytest.mark.parametrize("refused", [False, True], ids=["chmod-succeeds", "chmod-refused"])
+def test_private_mode_helpers_close_opened_files(tmp_path, monkeypatch, helper_name, refused):
+    """Permission helper descriptors close after both successful and refused mode changes."""
+    import errno
+
+    path = tmp_path / "agents.db-wal"
+    path.write_text("original")
+    opened = []
+    real_open = os.open
+
+    def record_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, "open", record_open)
+    if refused:
+        _refuse_chmod(monkeypatch)
+    getattr(agents_store, helper_name)(str(path))
+
+    assert len(opened) == 1
+    with pytest.raises(OSError) as error:
+        os.fstat(opened[0])
+    assert error.value.errno == errno.EBADF

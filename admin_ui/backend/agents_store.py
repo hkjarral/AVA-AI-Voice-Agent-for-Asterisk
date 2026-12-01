@@ -55,6 +55,20 @@ def slugify(name: str) -> str:
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+def _set_private_regular_mode(path: str, *, remove_extra_only: bool) -> None:
+    """Check and chmod the same regular inode without following a replacement symlink."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            mode = os.fstat(fd).st_mode
+            if stat.S_ISREG(mode):
+                private_mode = stat.S_IMODE(mode) & _PRIVATE_MODE if remove_extra_only else _PRIVATE_MODE
+                os.fchmod(fd, private_mode)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
 def _drop_extra_mode_bits(path: str) -> None:
     """Keep only owner read and write on ``path`` when it is an existing regular file.
 
@@ -63,12 +77,7 @@ def _drop_extra_mode_bits(path: str) -> None:
     A path that is missing, is a symlink or is otherwise not a regular file, and a refused
     chmod, leave the mode unchanged.
     """
-    try:
-        mode = os.lstat(path).st_mode
-        if stat.S_ISREG(mode):
-            os.chmod(path, stat.S_IMODE(mode) & _PRIVATE_MODE)
-    except OSError:
-        pass
+    _set_private_regular_mode(path, remove_extra_only=True)
 
 def _make_private(path: str) -> None:
     """Set ``path`` to 0600 when it is an existing regular file.
@@ -76,11 +85,7 @@ def _make_private(path: str) -> None:
     A path that is missing, is a symlink or is otherwise not a regular file, and a refused
     chmod, leave the mode unchanged.
     """
-    try:
-        if stat.S_ISREG(os.lstat(path).st_mode):
-            os.chmod(path, _PRIVATE_MODE)
-    except OSError:
-        pass
+    _set_private_regular_mode(path, remove_extra_only=False)
 
 class AgentsStore:
     COLUMNS = ["id","slug","display_name","extension","role_label","provider","voice",

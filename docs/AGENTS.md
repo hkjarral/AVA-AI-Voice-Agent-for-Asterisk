@@ -102,6 +102,8 @@ Each time the Admin UI opens the store, it sets `agents.db` to mode `0600` (owne
 
 Symlinked database paths are resolved once for each open. SQLite and permission updates use that resolved target, even if the configured link is retargeted during the open; a later open resolves the link again.
 
+Permission updates open files without following symlinks, verify the regular-file type, and change the mode through that same descriptor. Replacing a sidecar path with a symlink after verification cannot redirect the mode change to its target. File descriptors close even when a mode change is refused.
+
 On v7.4 startup, a headless-safe compatibility bridge atomically imports legacy YAML Contexts into `agents.db` when the store is empty. A populated Agent store is never overwritten. After startup, runtime routing reads Agents only and fails closed if the database is absent or unreadable.
 
 ---
