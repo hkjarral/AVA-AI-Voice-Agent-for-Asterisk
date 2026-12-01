@@ -14,6 +14,8 @@ from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
+from services.sqlite_files import ensure_private_database
+
 
 _LABEL_KEY = os.urandom(32)
 
@@ -138,8 +140,7 @@ def known_login_origin(path: Path, username: str, address: str, *, now=None) -> 
 
 def remember_login_origin(path: Path, username: str, address: str, *, now=None) -> None:
     now = time.time() if now is None else now
-    fd = os.open(path, os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    os.close(fd)
+    ensure_private_database(path, tighten_existing=False)
     with closing(sqlite3.connect(path, timeout=1)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS login_origins(origin BLOB PRIMARY KEY, last_login REAL NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS origins_expiry ON login_origins(last_login)")

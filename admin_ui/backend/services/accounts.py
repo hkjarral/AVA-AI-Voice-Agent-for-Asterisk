@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+from services.sqlite_files import ensure_private_database
 import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -133,11 +134,7 @@ class AccountStore:
         self.path = Path(db_path) if db_path else account_db_path()
         if db_path or os.environ.get("AAVA_ADMIN_STATE_DIR") is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-        finally:
-            os.close(fd)
+        ensure_private_database(self.path)
         with closing(self._connect()) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] >= _SCHEMA_VERSION:
                 return

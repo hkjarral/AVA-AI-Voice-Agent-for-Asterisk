@@ -1,6 +1,6 @@
 """Sliding-window ask quotas and short-lived slots shared by all Admin workers."""
-import os
 import sqlite3
+from services.sqlite_files import ensure_private_database
 import time
 from contextlib import closing
 from uuid import uuid4
@@ -30,11 +30,7 @@ class AskLimits:
 
     def acquire(self, user, *, evaluation=False):
         now, slot = self.clock(), uuid4().hex
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-        finally:
-            os.close(fd)
+        ensure_private_database(self.path)
         with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(CREATE_ASKS)

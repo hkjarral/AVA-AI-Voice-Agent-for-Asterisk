@@ -1,6 +1,5 @@
 """Qualification records belong to the selected provider/model and the admin-only volume."""
 import json
-import os
 import re
 import sqlite3
 from contextlib import closing
@@ -8,6 +7,7 @@ from pathlib import Path
 
 from assistant.settings import settings
 from services.accounts import account_db_path
+from services.sqlite_files import ensure_private_database
 from src.core.assistant_providers import qualification_id
 
 SHIPPED = Path(__file__).with_name("evaluated_models.json")
@@ -45,8 +45,7 @@ def record(result, qualification):
     path = _path()
     if not isinstance(qualification, str) or not re.fullmatch("[0-9a-f]{64}", qualification):
         raise ValueError("Missing model qualification identity")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    os.close(fd)
+    ensure_private_database(path, tighten_existing=False)
     with closing(sqlite3.connect(path, timeout=2)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS qualified_evaluations (

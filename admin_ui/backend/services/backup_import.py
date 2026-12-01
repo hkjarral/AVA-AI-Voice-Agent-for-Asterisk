@@ -13,6 +13,7 @@ import re
 import os
 from pathlib import Path
 import sqlite3
+from services.sqlite_files import ensure_private_database
 import stat
 import uuid
 
@@ -122,13 +123,7 @@ def _create_file(history, *, private_only=False):
             continue
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-            try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise OSError
-                os.fchmod(fd, 0o600)
-            finally:
-                os.close(fd)
+            ensure_private_database(path)
             _sync_directory(path.parent)
             return path
         except OSError:

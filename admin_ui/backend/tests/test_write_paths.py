@@ -226,6 +226,14 @@ _PBX_JOURNAL_OPS = {
     "_settle": {"(folder / (kind + '.before')).unlink(missing_ok=True)", "pending.unlink()"},
 }
 _PATH_HELPER_CALLS = {
+    "ensure_private_database": {
+        ("services/accounts.py", "__init__", "self.path"),
+        ("assistant/limits.py", "acquire", "self.path"),
+        ("services/alerts.py", "_db", "path"),
+        ("services/backup_import.py", "_create_file", "path"),
+        ("assistant/gate.py", "record", "path"),
+        ("services/login_throttle.py", "remember_login_origin", "path"),
+    },
     # Only fixed updater leases and this validated job record may enter these
     # private helpers. Their low-level write operations are separately reviewed.
     "file_lock": {
@@ -304,7 +312,6 @@ _KNOWLEDGE_OPS = {
 
 
 _IMPORT_RECOVERY_OPS = {
-    "_create_file": {"os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"},
     "_publish_if_absent": {"os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)",
                            "os.fdopen(fd, 'wb')", "os.link(stage, target)", "stage.unlink(missing_ok=True)"},
     "_restore": {"os.rename(target, held)", "target.open('r+b')", "os.link(held, target)", "held.unlink()",
@@ -473,6 +480,12 @@ class WriteVisitor(ast.NodeVisitor):
             path = _arg(node, 0, 'base_path' if method == '_rotate_backups' else 'path')
             if path is None or (self.file, scope, ast.unparse(path)) not in _PATH_HELPER_CALLS[method]:
                 problem = 'private helper must receive the journal-owned target'
+            elif method == 'ensure_private_database':
+                preserve = self.file in {'assistant/gate.py', 'services/login_throttle.py'}
+                expected = ('ensure_private_database(' + ast.unparse(path)
+                            + (', tighten_existing=False)' if preserve else ')'))
+                if ast.unparse(node) != expected or self.live(path):
+                    problem = 'SQLite helper must preserve its reviewed target and mode policy'
             elif self.file == 'services/update_job_control.py' and method in {'file_lock', '_atomic_write'}:
                 required = ({"root": "Path(os.getenv('PROJECT_ROOT', '/app/project'))"}
                             if scope == 'serialized_submission.wrapped' else
@@ -508,6 +521,10 @@ class WriteVisitor(ast.NodeVisitor):
                            "os.unlink(held, dir_fd=directory)"}
                 if scope != "acknowledge_copy" or ast.unparse(node) not in allowed:
                     problem = "unreviewed knowledge recovery operation or directory descriptor"
+            elif destinations and self.file == 'services/sqlite_files.py':
+                if (scope != 'ensure_private_database' or ast.unparse(node) !=
+                        'os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)'):
+                    problem = 'SQLite creation must exclusively open the reviewed new inode'
             elif destinations and self.file == 'services/backup_import.py':
                 if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
                     problem = 'unreviewed backup recovery operation'
@@ -689,7 +706,10 @@ def test_home_state_only_opens_private_sibling_database():
                   and ast.unparse(node.func) == "os.open"]
     assert path_source == "return account_db_path().with_name('alerts.db')"
     assert ast.unparse(functions["_db"].body[0]) == "path = _path()"
-    assert open_calls == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
+    assert open_calls == []
+    helpers = [ast.unparse(node) for node in ast.walk(functions["_db"])
+               if isinstance(node, ast.Call) and ast.unparse(node.func) == "ensure_private_database"]
+    assert helpers == ["ensure_private_database(path)"]
 
 
 @pytest.mark.parametrize('operation', [
@@ -724,7 +744,10 @@ def test_model_check_only_writes_its_private_database():
     assert ast.unparse(funcs["record"].body[0]) == "path = _path()"
     opens = [ast.unparse(node) for node in ast.walk(funcs["record"])
              if isinstance(node, ast.Call) and ast.unparse(node.func) == "os.open"]
-    assert opens == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
+    assert opens == []
+    helpers = [ast.unparse(node) for node in ast.walk(funcs["record"])
+               if isinstance(node, ast.Call) and ast.unparse(node.func) == "ensure_private_database"]
+    assert helpers == ["ensure_private_database(path, tighten_existing=False)"]
 
 
 @pytest.mark.parametrize("call", [
@@ -830,3 +853,27 @@ def test_whatsapp_service_lock_only_opens_the_reviewed_private_state_file(tmp_pa
     assert inspect_writes(path, tmp_path) == []
     path.write_text(source.replace(before, after))
     assert len(inspect_writes(path, tmp_path)) == 1
+
+
+@pytest.mark.parametrize("operation", [
+    "os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)",
+    "os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_TRUNC, 0o600)",
+    "os.open(other, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)",
+])
+def test_sqlite_creation_guard_requires_exact_exclusive_new_inode(tmp_path, operation):
+    module = tmp_path / 'services' / 'sqlite_files.py'
+    module.parent.mkdir()
+    module.write_text('import os\ndef ensure_private_database(path):\n ' + operation)
+    assert inspect_writes(module, tmp_path)
+
+
+@pytest.mark.parametrize("operation", [
+    "ensure_private_database(other)",
+    "ensure_private_database(path, tighten_existing=False)",
+    "ensure_private_database(path, extra=True)",
+])
+def test_sqlite_helper_guard_pins_target_and_mode_policy(tmp_path, operation):
+    module = tmp_path / 'services' / 'alerts.py'
+    module.parent.mkdir()
+    module.write_text('def _db():\n ' + operation)
+    assert inspect_writes(module, tmp_path)

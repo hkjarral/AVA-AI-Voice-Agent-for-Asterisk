@@ -10,6 +10,7 @@ import time
 import uuid
 
 from services.accounts import account_db_path
+from services.sqlite_files import ensure_private_database
 from services.alert_providers import ProviderScope, configured_scope, provider_facts
 from services.viewer_projection import display_id
 
@@ -127,11 +128,7 @@ def _db():
     path = _path()
     if os.environ.get("AAVA_ADMIN_STATE_DIR") is None:
         path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-    finally:
-        os.close(fd)
+    ensure_private_database(path)
     with closing(sqlite3.connect(path, timeout=3)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
