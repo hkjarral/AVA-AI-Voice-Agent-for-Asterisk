@@ -237,10 +237,10 @@ def set_state(turn_id, state, *, from_states=LIVE):
     with agent_store.store().transaction() as db:
         marks = ",".join("?" * len(from_states))
         finished = _now() if state in {"finished", "failed", "revoked"} else None
-        # A finished turn keeps no question text: its answer was recorded in chat memory or never came.
+        # A finished turn keeps no question text (its answer was recorded or never came) and no late card.
         changed = db.execute(f"""UPDATE agent_turns SET state=?,finished_at=coalesce(?,finished_at),
-            question=CASE WHEN ? IS NULL THEN question END WHERE turn_id=? AND state IN ({marks})""",
-                             (state, finished, finished, turn_id, *from_states)).rowcount
+            question=CASE WHEN ? IS NULL THEN question END,late_card=CASE WHEN ? IS NULL THEN late_card END
+            WHERE turn_id=? AND state IN ({marks})""", (state, finished, finished, finished, turn_id, *from_states)).rowcount
         return bool(changed)
 
 

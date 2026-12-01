@@ -441,7 +441,8 @@ async def action(request: Request):
     if card.get("kind") != "card":
         # Guidance for someone who cannot approve: shown as text, nothing prepared.
         agent_routing.deliver(turn.turn_id, None, agent_routing.Item("text", card.get("text", "")))
-        return {"error": "denied(approver_required)"}
+        # Undo is only on the original change card; anything else here is guidance for someone who cannot approve.
+        return {"error": "denied(undo_on_card)" if body.name == "proposal.undo" else "denied(approver_required)"}
     ref = await asyncio.to_thread(_record_card, turn, proof, body.name, inputs)
     agent_routing.deliver(turn.turn_id, None, agent_routing.Item("card", offer=offer))
     return {"card": {"kind": "action", "ref_id": ref, "state": "prepared"}}

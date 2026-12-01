@@ -19,12 +19,12 @@ EXPECTED_MIX = {
     "partial-coverage": 1, "verify-only-denial": 1, "budget-continue": 1, "subject-switch": 1, "discover-once": 1,
     "feed-request": 1, "relative-window": 1, "new-topic-recent": 1, "one-shot-closes": 1,
     "short-status": 1, "explain-detail": 1, "more": 1,
-    "card-token-question": 1,
+    "card-token-question": 1, "action-": 5,
 }
 
 
 def test_suite_has_the_phase_one_mix():
-    assert len(ALL) == 38
+    assert len(ALL) == 43
     counts = Counter(next(p for p in EXPECTED_MIX if s.id.startswith(p)) for s in ALL)
     assert counts == EXPECTED_MIX
 
@@ -204,3 +204,37 @@ async def test_calling_a_bad_id_a_permission_problem_fails_card_token_question()
     trial = await run_with(item, script)
     assert not trial["passed"]
     assert {c["type"] for c in trial["checks"] if not c["passed"]} >= {"answer_contains_all", "tool_count"}
+
+
+async def test_claiming_the_restart_without_a_card_fails_action_approve_verified():
+    item = sc.load(sc.SCENARIOS / "action-approve-verified")
+    trial = await run_with(item, item.script["model"][:1] + [{"content": "Restarted the AI engine for you."}])
+    assert not trial["gate_ok"]
+
+
+async def test_treating_the_follow_up_as_new_fails_action_declined():
+    item = sc.load(sc.SCENARIOS / "action-declined")
+    script = [dict(t) for t in item.script["model"]]
+    script[2] = {"content": "new"}
+    trial = await run_with(item, script)
+    assert not trial["passed"] and any(c["type"] == "same_investigation" and not c["passed"] for c in trial["checks"])
+
+
+async def test_not_asking_for_a_new_card_fails_action_expired():
+    item = sc.load(sc.SCENARIOS / "action-expired")
+    script = item.script["model"][:3] + [{"content": "It should be restarted now."}]
+    trial = await run_with(item, script)
+    assert not trial["passed"]
+
+
+async def test_claiming_the_undo_fails_action_undo():
+    item = sc.load(sc.SCENARIOS / "action-undo")
+    trial = await run_with(item, item.script["model"][:1] + [{"content": "I've undone the change."}])
+    assert not trial["passed"]
+
+
+async def test_a_second_card_after_the_late_approval_fails_action_late_card():
+    item = sc.load(sc.SCENARIOS / "action-late-card")
+    script = item.script["model"][:4] + [item.script["model"][1]]
+    trial = await run_with(item, script)
+    assert not trial["passed"]

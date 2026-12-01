@@ -40,7 +40,7 @@ PROGRESS = "Checking {what}…"
 TURN_LIMITS = frozenset({"turn_rounds", "turn_tools", "timeout"})
 OUTCOME = {
     "denied": "The request was declined, so nothing changed.",
-    "expired": "The approval expired, so nothing changed.",
+    "expired": "The approval card expired, so nothing changed. Ask again and I'll prepare a new one.",
     "deferred": "It's queued and hasn't run yet. I'll check it once it runs.",
     "failed": "It didn't run: the action failed, so nothing changed.",
 }
@@ -734,8 +734,8 @@ class Runner:
         await self._event(work, "verification", {"result": result, "observed": observed, "reads": work.reads,
                                                  "ref_id": resume["ref_id"], "kind": resume["kind"]})
         text = VERDICT[result]
-        if observed is not None:
+        if observed is not None and observed not in VERDICT:
             text += " Observed: " + (observed if isinstance(observed, str) else json.dumps(observed, ensure_ascii=False))[:500] + "."
         if work.reads:
-            text += " I read: " + ", ".join(dict.fromkeys(work.reads)) + "."
+            text += " I checked " + ", ".join(dict.fromkeys(tools.plain(name) for name in work.reads)) + "."
         await self.outbox.send(turn, "final", render.finish(text), work.refs[: render.MAX_REFS], state="finished")

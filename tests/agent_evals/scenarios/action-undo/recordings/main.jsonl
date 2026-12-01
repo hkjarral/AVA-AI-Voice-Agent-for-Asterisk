@@ -1,0 +1,1 @@
+{"action": "proposal.undo", "inputs": "*", "response": {"error": "denied(undo_on_card)"}}

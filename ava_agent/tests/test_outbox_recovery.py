@@ -168,7 +168,7 @@ async def test_recovery_reruns_persisted_resume(harness):
     agent = await new_agent(harness)
     await agent.reconcile()
     await drain(agent)
-    assert harness.fake.replies()[-1]["text"].startswith("The approval expired")
+    assert harness.fake.replies()[-1]["text"].startswith("The approval card expired")
     assert agent.store.sync.turn("t1")["meta"]["resume"] is None
 
 

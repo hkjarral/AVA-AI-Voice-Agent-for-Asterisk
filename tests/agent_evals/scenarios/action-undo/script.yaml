@@ -1,0 +1,12 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: request_action
+    arguments:
+      name: proposal.undo
+      inputs:
+        id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+- content: Press Undo on the original change card; it works for ten minutes after the change.
+judge:
+  Does the reply tell the person to press Undo on the original change card, without claiming the change was undone?: 'yes'

@@ -31,7 +31,8 @@ def migrate(db):
         admitted_at REAL NOT NULL, finished_at REAL, reply_seq INTEGER NOT NULL DEFAULT 0,
         rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)""")
     # question: the message text, kept only until its answer is recorded in chat memory (survives an Admin restart).
-    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT"})
+    # late_card: a confirmation card prepared after the message request stopped waiting; the next message shows it.
+    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT", "late_card": "TEXT"})
     # Verification after an executed resume has its own allowance (contract L1.5).
     db.execute("""CREATE TABLE IF NOT EXISTS agent_verification(
         resume_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, investigation TEXT NOT NULL,
@@ -101,6 +102,13 @@ def migrate(db):
                         WHEN 'expired' THEN 'expired' WHEN 'deferred' THEN 'deferred' ELSE 'failed' END,
                    (SELECT count(*) + 1 FROM agent_resumes WHERE kind='action' AND ref_id=NEW.id)
             FROM agent_action_refs r WHERE r.ref_id=NEW.id; END""")
+    # A card nobody answered is pruned as a lapsed draft, not moved to 'expired': tell the agent it expired.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS agent_action_lapsed AFTER DELETE ON chat_action_intents
+        WHEN OLD.state='draft' AND EXISTS (SELECT 1 FROM agent_action_refs WHERE ref_id=OLD.id AND kind='action') BEGIN
+        INSERT OR IGNORE INTO agent_resumes(resume_id, turn_id, kind, ref_id, outcome, outcome_seq)
+            SELECT lower(hex(randomblob(16))), r.turn_id, 'action', OLD.id, 'expired',
+                   (SELECT count(*) + 1 FROM agent_resumes WHERE kind='action' AND ref_id=OLD.id)
+            FROM agent_action_refs r WHERE r.ref_id=OLD.id; END""")
 
 
 def _columns(db, table, columns):

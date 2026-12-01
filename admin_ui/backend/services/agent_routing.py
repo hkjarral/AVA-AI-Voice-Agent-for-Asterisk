@@ -37,7 +37,7 @@ TIMED_OUT = "I couldn't finish this in time, and nothing changed. Send it again 
 QUEUED = "I'm finishing your previous request first. I'll answer this one next."
 QUEUE_FULL = "I'm still working on earlier requests. Send this again in a few minutes."
 DROPPED = "I couldn't get to a queued request in time. Send it again."
-CARD_LATE = "I prepared a confirmation card for this. Send the request again to see it here."
+CARD_LATE = "I prepared a confirmation card for this. Send me any message and I'll show it here."
 PROGRESS_SEQ = 0
 PROGRESS_AFTER = 5
 PROGRESS_CHARS = 80
@@ -193,6 +193,9 @@ def deliver(turn_id, reply_seq, item):
     with agent_store.store().transaction() as db:
         if mode == "sync":
             _take_question(db, turn_id)  # The message request records this exchange itself.
+        elif item.kind == "card" and item.offer is not None:
+            # The bot can only show a card in answer to a message: keep it for the next one.
+            db.execute("UPDATE agent_turns SET late_card=? WHERE turn_id=?", (json.dumps(list(item.offer)), turn_id))
         if reply_seq is None:
             db.execute("""INSERT INTO agent_replies(turn_id,reply_seq,kind,text,created,delivery,handle)
                 VALUES(?,(SELECT coalesce(max(reply_seq),0)+1000000 FROM agent_replies WHERE turn_id=?),'notice',?,?,?,?)""",
@@ -203,16 +206,35 @@ def deliver(turn_id, reply_seq, item):
     return mode
 
 
+def take_late_card(principal, conversation):
+    """The confirmation card this sender's waiting turn prepared after its message request gave up, once."""
+    with agent_store.store().transaction() as db:
+        row = db.execute("""SELECT turn_id,late_card FROM agent_turns WHERE conversation=? AND sender_link_id=?
+            AND state='awaiting' AND late_card IS NOT NULL ORDER BY admitted_at DESC LIMIT 1""",
+                         (conversation, principal.link_id)).fetchone()
+        if row is None:
+            return None
+        db.execute("UPDATE agent_turns SET late_card=NULL WHERE turn_id=?", (row["turn_id"],))
+    card, proof = json.loads(row["late_card"])
+    return card, proof
+
+
 async def route(principal, conversation, request_id, text, language):
-    """Admit and hand off a message. Returns an Item, or None when Core should answer itself."""
+    """Admit and hand off a message. Returns an Item, or None when Core should answer itself.
+
+    A card that arrived after the previous message stopped waiting is shown now; this message waits its turn.
+    """
     from services import agent_client
     budget = (await asyncio.to_thread(agent_config))["budget"]
+    late = await asyncio.to_thread(take_late_card, principal, conversation)
     try:
         admitted = await asyncio.to_thread(agent_turns.admit_turn, principal, conversation, request_id,
                                            {"text": text, "language": language, "link": principal.link_id},
                                            budget=budget)
     except agent_turns.Stale:
         return None
+    if late is not None:
+        return Item("card", offer=late)
     if isinstance(admitted, agent_turns.Queued):
         return Item("text", QUEUED)
     if isinstance(admitted, agent_turns.Full):

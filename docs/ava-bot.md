@@ -358,7 +358,7 @@ Open **AVA Bot → Operations**. Each action shows its risk, who can approve it,
 
 ### Restart a service or change an agent
 
-In **AVA Bot → Operations**, turn on the action you want to use. Open your linked direct chat and ask, for example, “Restart Admin” or “Can we stop the reception agent for now?” Read the service or agent name on the card before selecting **Confirm**. Disabling the current default can promote another agent. The card shows which agent will receive those calls.
+In **AVA Bot → Operations**, turn on the action you want to use. Open your linked direct chat and ask, for example, “Restart Admin” or “Can we stop the reception agent for now?” Read the service or agent name on the card before selecting **Confirm**. If the card is ready only after the chat stopped waiting, AVA says “I prepared a confirmation card for this. Send me any message and I'll show it here.” Send any message and the card appears; your message is answered after the card. A card you leave unanswered expires after ten minutes and AVA says so; ask again for a new one. To undo an applied change, press **Undo** on its result card; asking AVA to undo it points you to that button. Disabling the current default can promote another agent. The card shows which agent will receive those calls.
 
 For a restart, AVA checks the AI engine for active calls. If calls are active it waits up to five minutes. If AVA cannot read call activity, open **Home** and check the engine connection. A restart request can show as pending while Admin comes back. AVA checks that the service has a fresh start time and is healthy before reporting it as complete. If the outcome is unknown, check **Home** and **Docker Services** before making another request.
 

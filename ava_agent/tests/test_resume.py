@@ -38,7 +38,7 @@ async def test_executed_resume_relays_cores_verified_result(harness):
     assert await run_resume(harness, resume()) == "accepted"
     reply = harness.fake.replies()[-1]
     assert reply["kind"] == "final" and reply["text"].startswith(loop.VERDICT["verified"])
-    assert "ai_engine ready" in reply["text"] and "system_health" in reply["text"]
+    assert "ai_engine ready" in reply["text"] and "I checked the system's health." in reply["text"]
     assert "definitely" not in reply["text"]
     verification = [e for e in harness.events() if e["kind"] == "verification"][0]["payload"]
     assert verification["result"] == "verified" and verification["reads"] == ["system_health"]
@@ -207,3 +207,19 @@ async def test_verification_tool_allowance_is_six(harness):
     assert len(harness.fake.bodies("tool")) == 6
     cut = [e for e in harness.events() if e["kind"] == "tool_result" and e["payload"].get("error") == "tool_budget"]
     assert len(cut) == 2
+
+
+async def test_a_verdict_word_from_core_is_not_repeated_as_an_observation(harness):
+    from ava_agent.tests.conftest import answer, tool_call
+    harness.fake.completions = [answer("", [tool_call("request_action", {"name": "service.restart",
+                                                                        "inputs": {"service": "ai_engine"}})])]
+    await harness.turn("Restart the AI engine")
+    harness.fake.context = {**harness.fake.context, "turn": {**harness.fake.context["turn"], "verify_only": True}}
+    harness.fake.tool_handler = lambda name, args: {"result": {"components": []}, "sensitive": False,
+                                                    "postcondition_result": {"ok": True, "observed": "verified"}}
+    harness.fake.completions = [answer("", [tool_call("system_health")]), answer("ok")]
+    from ava_agent.server import ResumeBody
+    await harness.agent.accept_resume(ResumeBody(resume_id="r1", turn_id="t1", investigation="inv1", kind="action",
+                                                 ref_id="a1", outcome="executed", outcome_seq=1))
+    await harness.settle()
+    assert harness.fake.replies()[-1]["text"] == "It ran and AVA confirmed the result. I checked the system's health."
