@@ -95,7 +95,8 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
 
 - **Admin credentials and cleanup:** reads expose credential presence/projections;
   signed placeholders retain credentials only at their saved destination. Backup
-  exports require the current operator password. Trust login proxy origins
+  exports require the current operator password and a verified existing Agents
+  snapshot; missing stores are explicit in export metadata and UI warnings. Trust login proxy origins
   explicitly. Docker cleanup is an asynchronous, persisted job; a lost response
   requires status reconciliation rather than replay. See [v7.7.5 migration](docs/MIGRATION.md#v774-to-v775)
   and [cleanup API](docs/contributing/api-reference.md#docker-cleanup-jobs).
