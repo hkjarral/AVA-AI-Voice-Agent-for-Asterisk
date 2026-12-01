@@ -1,4 +1,4 @@
-"""A fake Core for the `ava_agent` kernel: replayed tool answers, Core-side policy, a state DB.
+"""A fake Core for the `ava_bot.harness` kernel: replayed tool answers, Core-side policy, a state DB.
 
 It implements the duck-typed client the kernel calls (`context`, `complete`, `tool`, `action`,
 `reply`, `investigation`, `ack`) in process, so no HTTP, signing or Admin backend is needed.
@@ -13,7 +13,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from ava_agent.core_client import CoreUnavailable, StaleTurn
+from ava_bot.harness.core_client import CoreUnavailable, StaleTurn
 
 from .recordings import Recordings
 

@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from ava_agent.store import BLOB_TTL_S, EVENT_TTL_S, Store
+from ava_bot.harness.store import BLOB_TTL_S, EVENT_TTL_S, Store
 
 
 class Clock:

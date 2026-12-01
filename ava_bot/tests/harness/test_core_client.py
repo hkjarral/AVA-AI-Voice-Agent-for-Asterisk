@@ -5,10 +5,10 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 import pytest
 
-from ava_agent import AGENT_API_VERSION
-from ava_agent.core_client import CoreClient, CoreRejected, CoreUnavailable, Envelope, StaleTurn
-from ava_agent.signing import AgentKey
-from ava_agent.tests.conftest import make_dirs
+from ava_bot.harness import AGENT_API_VERSION
+from ava_bot.harness.core_client import CoreClient, CoreRejected, CoreUnavailable, Envelope, StaleTurn
+from ava_bot.harness.signing import AgentKey
+from ava_bot.tests.harness.conftest import make_dirs
 
 
 @pytest.mark.parametrize("host", ["example.invalid", "8.8.8.8", "127.0.0.1", "169.254.1.1"])

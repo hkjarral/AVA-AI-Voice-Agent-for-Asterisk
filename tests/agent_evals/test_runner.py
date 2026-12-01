@@ -1,4 +1,4 @@
-"""End to end through the real `ava_agent` loop against the replay Core."""
+"""End to end through the real `ava_bot.harness` loop against the replay Core."""
 
 from tests.agent_evals import scenario as sc
 from tests.agent_evals.conftest import minimal, turn

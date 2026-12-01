@@ -3,8 +3,8 @@
 
 import time
 
-from ava_agent.tests.conftest import answer, context_block, tool_call
-from ava_agent.tests.test_compaction_subject import seed_history
+from ava_bot.tests.harness.conftest import answer, context_block, tool_call
+from ava_bot.tests.harness.test_compaction_subject import seed_history
 
 
 def _final(harness):
@@ -67,7 +67,7 @@ async def test_a_few_rows_answered_in_full_still_close(harness):
 
 
 def test_offer_markers_are_the_kernels_own():
-    from ava_agent import budget, loop, render
+    from ava_bot.harness import budget, loop, render
     for text in ("Five calls.\nWant the missed one?", f"So far five.\n\n{loop.CONTINUE}", loop.TURN_STEPS,
                  f"Five calls.\n\n{budget.TOPIC_WARNING}", budget.EXHAUSTED, "Which day do you mean?"):
         assert render.offers_more(text), text

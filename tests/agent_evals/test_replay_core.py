@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from ava_agent.core_client import CoreUnavailable, Envelope, StaleTurn
+from ava_bot.harness.core_client import CoreUnavailable, Envelope, StaleTurn
 from tests.agent_evals import scenario as sc
 from tests.agent_evals.conftest import minimal
 from tests.agent_evals.models import ScriptedModel

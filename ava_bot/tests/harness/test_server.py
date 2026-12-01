@@ -6,8 +6,8 @@ import secrets
 
 import pytest
 
-from ava_agent.main import parse_listen
-from ava_agent.tests.conftest import CoreSigner, answer, tool_call
+from ava_bot.harness.main import parse_listen
+from ava_bot.tests.harness.conftest import CoreSigner, answer, tool_call
 
 TURN = {"turn_id": "t1", "investigation": "inv1", "conversation": "conv1", "conversation_epoch": 1,
         "text": "How many calls today?", "attachments": [], "reply_language": "en"}

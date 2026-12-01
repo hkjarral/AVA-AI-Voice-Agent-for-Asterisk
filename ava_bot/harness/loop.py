@@ -13,7 +13,7 @@ from .budget import Budget
 from .core_client import CoreRejected, CoreUnavailable, Envelope, StaleTurn
 from .store import digest
 
-log = logging.getLogger("ava_agent.loop")
+log = logging.getLogger("ava_bot.harness.loop")
 EVICT_BYTES = 8 * 1024
 DISCOVER_PER_TURN = 2
 SUMMARY_WINDOW = 64 * 1024

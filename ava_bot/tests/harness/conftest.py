@@ -14,13 +14,13 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 import pytest
 
-from ava_agent.agent import Agent
-from ava_agent.core_client import CoreClient
-from ava_agent.server import TurnBody, make_app
-from ava_agent.signing import (
+from ava_bot.harness.agent import Agent
+from ava_bot.harness.core_client import CoreClient
+from ava_bot.harness.server import TurnBody, make_app
+from ava_bot.harness.signing import (
     AGENT_PATHS, AgentKey, RequestVerifier, TrustStore, key_document, key_id, now_timestamp, parse_keys, wire,
 )
-from ava_agent.store import Store
+from ava_bot.harness.store import Store
 
 ENVELOPE = ("turn_id", "investigation", "conversation_epoch", "seq")
 
@@ -285,3 +285,11 @@ def answer(text="Done reading.", calls=None, usage=None):
 
 def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def private_test_mount(tmp_path, monkeypatch):
+    """Unit tests model a persistent private mount without requiring mount privileges."""
+    from ava_bot.harness import signing
+    monkeypatch.setattr(signing, "PRIVATE_MOUNT", tmp_path)
+    monkeypatch.setattr(signing, "_mounts", lambda: [(tmp_path, ["rw"], "ext4")])

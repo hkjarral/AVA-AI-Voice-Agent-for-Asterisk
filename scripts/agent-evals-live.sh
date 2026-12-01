@@ -47,7 +47,7 @@ grep -qx "$service" <<<"$running" || fail "The admin_ui container is not running
 in_admin test -f tests/agent_evals/run.py || fail "The project is not mounted at $project inside admin_ui."
 in_admin python3 -c 'import venv, ensurepip' || fail "Python in admin_ui cannot create a virtual environment."
 
-stamp=$(in_admin sh -c 'cat tests/agent_evals/requirements.txt ava_agent/requirements.txt | sha256sum | cut -c1-16') \
+stamp=$(in_admin sh -c 'cat tests/agent_evals/requirements.txt ava_bot/harness/requirements.txt | sha256sum | cut -c1-16') \
     || fail "The evaluation requirements could not be read inside admin_ui."
 if [[ "$dry" -eq 0 ]]; then
     # Admin's own packages stay visible (--system-site-packages); the eval requirements go on top.

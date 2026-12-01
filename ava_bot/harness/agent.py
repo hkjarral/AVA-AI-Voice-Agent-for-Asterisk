@@ -9,7 +9,7 @@ from .core_client import CoreUnavailable
 from .loop import Outbox, Runner
 from .store import AsyncStore, LIVE_STATES
 
-log = logging.getLogger("ava_agent")
+log = logging.getLogger("ava_bot.harness")
 HEALTH_EVERY_S = 15
 SWEEP_EVERY_S = 3600
 CORE_DONE = frozenset({"finished", "failed", "revoked", "closed"})

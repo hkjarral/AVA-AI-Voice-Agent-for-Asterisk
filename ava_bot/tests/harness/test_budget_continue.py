@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Elastic-2.0
 """A budget stop summarises and leaves a carryover the next turn starts from; the subject check."""
 
-from ava_agent import budget, loop
-from ava_agent.tests.conftest import answer, context_block, tool_call
+from ava_bot.harness import budget, loop
+from ava_bot.tests.harness.conftest import answer, context_block, tool_call
 
 FOUND = "The AI engine has been degraded since 09:00 and two calls failed. Next I would read its error logs."
 

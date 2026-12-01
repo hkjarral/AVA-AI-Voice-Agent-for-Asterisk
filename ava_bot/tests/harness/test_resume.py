@@ -3,9 +3,9 @@
 
 import pytest
 
-from ava_agent import loop
-from ava_agent.server import ResumeBody
-from ava_agent.tests.conftest import answer, tool_call
+from ava_bot.harness import loop
+from ava_bot.harness.server import ResumeBody
+from ava_bot.tests.harness.conftest import answer, tool_call
 
 ACTION_ROUND = answer("", [tool_call("request_action", {"name": "service.restart", "inputs": {"service": "ai_engine"}}, "c1")])
 
@@ -173,7 +173,7 @@ async def test_verification_has_its_own_three_rounds_after_a_full_turn(harness):
 
 async def test_verification_rounds_still_count_toward_investigation_ceiling(harness):
     await awaiting(harness)
-    from ava_agent.tests.conftest import context_block
+    from ava_bot.tests.harness.conftest import context_block
     ctx = context_block()
     ctx["turn"]["budgets_remaining"]["rounds"] = 1
     harness.fake.context = ctx
@@ -210,7 +210,7 @@ async def test_verification_tool_allowance_is_six(harness):
 
 
 async def test_a_verdict_word_from_core_is_not_repeated_as_an_observation(harness):
-    from ava_agent.tests.conftest import answer, tool_call
+    from ava_bot.tests.harness.conftest import answer, tool_call
     harness.fake.completions = [answer("", [tool_call("request_action", {"name": "service.restart",
                                                                         "inputs": {"service": "ai_engine"}})])]
     await harness.turn("Restart the AI engine")
@@ -218,7 +218,7 @@ async def test_a_verdict_word_from_core_is_not_repeated_as_an_observation(harnes
     harness.fake.tool_handler = lambda name, args: {"result": {"components": []}, "sensitive": False,
                                                     "postcondition_result": {"ok": True, "observed": "verified"}}
     harness.fake.completions = [answer("", [tool_call("system_health")]), answer("ok")]
-    from ava_agent.server import ResumeBody
+    from ava_bot.harness.server import ResumeBody
     await harness.agent.accept_resume(ResumeBody(resume_id="r1", turn_id="t1", investigation="inv1", kind="action",
                                                  ref_id="a1", outcome="executed", outcome_seq=1))
     await harness.settle()

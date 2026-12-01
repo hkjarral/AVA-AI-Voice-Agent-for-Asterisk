@@ -5,3 +5,7 @@
 !channels/*.py
 !requirements.txt
 !LICENSE
+!harness/
+!harness/*.py
+!harness/requirements.txt
+!harness/LICENSE

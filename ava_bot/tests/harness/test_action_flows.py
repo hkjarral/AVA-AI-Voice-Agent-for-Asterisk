@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Elastic-2.0
 """The kernel's part in the chat action flows (AG1-H §H4): decline, undo, deferred across a restart, revoke."""
 
-from ava_agent import loop, render
-from ava_agent.agent import Agent
-from ava_agent.tests.conftest import answer, tool_call
-from ava_agent.tests.test_resume import awaiting, resume, run_resume
+from ava_bot.harness import loop, render
+from ava_bot.harness.agent import Agent
+from ava_bot.tests.harness.conftest import answer, tool_call
+from ava_bot.tests.harness.test_resume import awaiting, resume, run_resume
 
 
 async def test_a_declined_card_keeps_the_topic_open(harness):

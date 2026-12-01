@@ -4,9 +4,9 @@
 import json
 import time
 
-from ava_agent import loop
-from ava_agent.tests.conftest import answer, context_block, tool_call
-from ava_agent.tests.test_view import SUMMARY_OK
+from ava_bot.harness import loop
+from ava_bot.tests.harness.conftest import answer, context_block, tool_call
+from ava_bot.tests.harness.test_view import SUMMARY_OK
 
 
 def seed_history(harness, n, size=20, at=None, investigation="inv1"):
@@ -200,7 +200,7 @@ async def test_failed_switch_still_finalises(harness):
     ctx["turn"]["budgets_remaining"]["rounds"] = 0
     harness.fake.context = ctx
     await harness.turn()
-    from ava_agent import budget
+    from ava_bot.harness import budget
     assert harness.fake.replies()[-1]["text"] == budget.EXHAUSTED
     assert harness.store.turn("t1")["investigation"] == "inv1"
 
@@ -215,7 +215,7 @@ async def test_tools_come_only_from_context(harness):
 
 
 def test_verify_only_filters_writes_from_core_list():
-    from ava_agent import tools
+    from ava_bot.harness import tools
     names = [tools.name(t) for t in tools.offered(context_block(), verify_only=True)]
     assert "request_action" not in names and "propose_setting_change" not in names and "system_health" in names
     assert tools.offered({"tools": "bad"}) == [] and tools.offered(None) == []

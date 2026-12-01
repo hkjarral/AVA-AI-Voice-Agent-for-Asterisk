@@ -3,8 +3,8 @@
 
 import pytest
 
-from ava_agent import render, view
-from ava_agent.tests.conftest import answer, context_block
+from ava_bot.harness import render, view
+from ava_bot.tests.harness.conftest import answer, context_block
 
 AUTHORITY = {"role": "admin", "audience": "direct", "capabilities_hash": "h",
              "actions_available": [{"name": "service.restart", "title": "Restart a service"},

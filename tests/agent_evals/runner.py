@@ -1,4 +1,4 @@
-"""Run one scenario for k trials through the real `ava_agent` loop against `ReplayCore`.
+"""Run one scenario for k trials through the real `ava_bot.harness` loop against `ReplayCore`.
 
 Each trial gets a fresh temp dir: its own `agent.db`, a copy of the scenario's call-history
 snapshot (plus the eval card/action tables), a fresh model and a fresh Core. The trial record
@@ -14,9 +14,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ava_agent.agent import Agent
-from ava_agent.server import ResumeBody, TurnBody
-from ava_agent.store import Store
+from ava_bot.harness.agent import Agent
+from ava_bot.harness.server import ResumeBody, TurnBody
+from ava_bot.harness.store import Store
 
 from . import grading, models
 from .judge import FakeJudge

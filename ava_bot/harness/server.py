@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from .signing import MAX_BODY, Rejected
 
-log = logging.getLogger("ava_agent.server")
+log = logging.getLogger("ava_bot.harness.server")
 Id = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 
 

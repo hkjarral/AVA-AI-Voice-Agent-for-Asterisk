@@ -3,8 +3,8 @@
 
 import json
 
-from ava_agent import render, view
-from ava_agent.tests.conftest import answer, context_block, tool_call
+from ava_bot.harness import render, view
+from ava_bot.tests.harness.conftest import answer, context_block, tool_call
 
 TOKEN = "ab" * 16
 LATEST = "1764000041.41:" + "cd" * 16

@@ -13,7 +13,7 @@ def load():
 def test_runs_on_prs_touching_the_agent_surface():
     _, on = load()
     paths = on["pull_request"]["paths"]
-    for path in ("ava_agent/**", "admin_ui/backend/assistant/**", "admin_ui/backend/catalog/**",
+    for path in ("ava_bot/**", "admin_ui/backend/assistant/**", "admin_ui/backend/catalog/**",
                  "config/agent-policy.yaml", "tests/agent_evals/**"):
         assert path in paths
 

@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from ava_agent import view
-from ava_agent.tests.conftest import context_block
+from ava_bot.harness import view
+from ava_bot.tests.harness.conftest import context_block
 
 SUMMARY_OK = (
     "Goal: find slow calls\nConstraints and preferences: none\nProgress (done / in progress / blocked): done\n"

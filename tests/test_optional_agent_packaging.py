@@ -62,8 +62,8 @@ def test_admin_mounts_and_volume_ownership():
     # The bot keeps its own address and volumes; the agent never touches them.
     assert services["ava_bot"]["networks"]["bot_bridge"]["ipv4_address"] == "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
     assert not any(v.startswith("bot_") for v in services["ava_agent"]["volumes"])
-    df = (ROOT / "ava_agent/Dockerfile").read_text()
-    assert "USER 1000:1000" in df and "-m 0700 /var/lib/ava-agent" in df and "-m 0755 /run/ava-agent-public" in df
+    df = (ROOT / "ava_bot/Dockerfile").read_text()
+    assert "USER 1000:1000" in df and "-m 0700 /var/lib/ava-bot/harness" in df and "-m 0755 /run/ava-agent-public" in df
     admin_df = (ROOT / "admin_ui/Dockerfile").read_text()
     assert "/run/ava-agent-public" in admin_df and "/run/ava-agent-trust" in admin_df
 

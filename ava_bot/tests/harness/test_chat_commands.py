@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Elastic-2.0
 """A request a fixed chat command fulfils is answered by naming the command, with no tool call."""
 
-from ava_agent import view
-from ava_agent.tests.conftest import answer, context_block
+from ava_bot.harness import view
+from ava_bot.tests.harness.conftest import answer, context_block
 
 COMMANDS = [{"command": "/feed", "does": "choose which call cards you get (every call, only missed and failed, or a "
                                          "daily digest) and set quiet hours"},
@@ -25,7 +25,7 @@ async def test_a_feed_request_names_feed_without_a_tool(harness):
 
 
 async def test_a_command_answer_makes_no_tool_call(harness):
-    from ava_agent.tests.conftest import answer, context_block
+    from ava_bot.tests.harness.conftest import answer, context_block
     harness.fake.context = context_block(commands=[{"command": "/feed", "does": "choose which call cards you get"}])
     harness.fake.completions = [answer("Say /feed and pick Only missed and failed.")]
     await harness.turn("From now on only tell me about missed calls")
@@ -35,7 +35,7 @@ async def test_a_command_answer_makes_no_tool_call(harness):
 
 
 def test_the_offer_rule_comes_with_the_style():
-    from ava_agent import view
-    from ava_agent.tests.conftest import context_block
+    from ava_bot.harness import view
+    from ava_bot.tests.harness.conftest import context_block
     assert view.OFFER_RULE in view.system_text(context_block(style="Chat style."))
     assert view.OFFER_RULE not in view.system_text(context_block())

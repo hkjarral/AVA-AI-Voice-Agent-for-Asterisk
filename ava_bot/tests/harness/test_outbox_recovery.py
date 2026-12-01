@@ -3,10 +3,10 @@
 
 import asyncio
 
-from ava_agent.agent import Agent
-from ava_agent.core_client import CoreClient
-from ava_agent.store import Store
-from ava_agent.tests.conftest import answer, tool_call
+from ava_bot.harness.agent import Agent
+from ava_bot.harness.core_client import CoreClient
+from ava_bot.harness.store import Store
+from ava_bot.tests.harness.conftest import answer, tool_call
 
 
 async def test_reply_persisted_before_delivery_and_retried(harness):
@@ -56,7 +56,7 @@ async def test_restart_resends_same_reply_seq(harness, tmp_path):
 async def test_interim_then_final_reply_seqs_increase(harness):
     harness.fake.completions = [answer("", [tool_call("request_action", {"name": "service.restart"}, "c1")])]
     await harness.turn()
-    from ava_agent.server import ResumeBody
+    from ava_bot.harness.server import ResumeBody
     await harness.agent.accept_resume(ResumeBody.model_validate({
         "resume_id": "r1", "turn_id": "t1", "investigation": "inv1", "kind": "action", "ref_id": "a1",
         "outcome": "denied", "outcome_seq": 1}))
@@ -83,7 +83,7 @@ async def test_rejected_reply_is_not_retried_forever(harness):
 async def test_core_unreachable_mid_turn_queues_honest_reply(harness):
     harness.fake.unavailable_paths.add("complete")
     await harness.turn()
-    from ava_agent import loop
+    from ava_bot.harness import loop
     assert harness.fake.replies()[-1]["text"] == loop.NO_CORE
     assert any(e["kind"] == "error" and e["payload"]["code"] == "core_unavailable" for e in harness.events())
 

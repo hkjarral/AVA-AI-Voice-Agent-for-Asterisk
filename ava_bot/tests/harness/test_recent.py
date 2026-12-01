@@ -3,9 +3,9 @@
 
 import time
 
-from ava_agent import view
-from ava_agent.tests.conftest import answer, context_block
-from ava_agent.tests.test_compaction_subject import seed_history
+from ava_bot.harness import view
+from ava_bot.tests.harness.conftest import answer, context_block
+from ava_bot.tests.harness.test_compaction_subject import seed_history
 
 RECENT = [{"role": "user", "text": "Tell me about the last missed call"},
           {"role": "assistant", "text": "Call 1764000041.41 rang for 30 seconds and nobody answered."}]

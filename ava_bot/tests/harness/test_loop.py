@@ -6,8 +6,8 @@ import sqlite3
 
 import pytest
 
-from ava_agent import budget, loop, render
-from ava_agent.tests.conftest import answer, context_block, tool_call
+from ava_bot.harness import budget, loop, render
+from ava_bot.tests.harness.conftest import answer, context_block, tool_call
 
 
 def final(harness):
@@ -326,7 +326,7 @@ async def test_cancel_mid_turn_stops_without_reply(harness):
         await asyncio.sleep(30)
         return answer("late")
     harness.fake.completions = [hang]
-    from ava_agent.server import TurnBody
+    from ava_bot.harness.server import TurnBody
     await harness.agent.accept_turn(TurnBody(turn_id="t1", investigation="inv1", conversation="c", conversation_epoch=1, text="x"))
     await entered.wait()
     assert await harness.agent.cancel("t1", "core timeout")

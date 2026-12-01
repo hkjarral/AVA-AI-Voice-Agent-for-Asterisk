@@ -3,8 +3,8 @@
 
 import pytest
 
-from ava_agent import budget, render, stuck
-from ava_agent.budget import Budget
+from ava_bot.harness import budget, render, stuck
+from ava_bot.harness.budget import Budget
 
 
 def ev(seq, kind, payload):

@@ -10,12 +10,12 @@ import stat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import pytest
 
-from ava_agent.signing import (
+from ava_bot.harness.signing import (
     AGENT_PATHS, AgentKey, AgentKeyError, MAX_BODY, Rejected, RequestVerifier, SERVER_PATHS,
     TrustStore, encode, key_id, sign_bytes, wire,
 )
-from ava_agent.signing import key_document, parse_keys
-from ava_agent.tests.conftest import CoreSigner, make_dirs, write_trust
+from ava_bot.harness.signing import key_document, parse_keys
+from ava_bot.tests.harness.conftest import CoreSigner, make_dirs, write_trust
 
 SEED = bytes(range(32))
 TS = "1700000000.000000000"

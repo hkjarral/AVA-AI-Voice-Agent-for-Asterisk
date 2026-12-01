@@ -1,7 +1,7 @@
 """Inspect AI task: `inspect eval tests/agent_evals/task.py --model mockllm/model`.
 
 Dataset = scenario folders, solver = the harness runner (one trial per sample epoch, through
-the real `ava_agent` loop against the replay Core), scorer = the code graders plus the judge,
+the real `ava_bot.harness` loop against the replay Core), scorer = the code graders plus the judge,
 with a pass^k epoch reducer. Offline it uses each scenario's scripted model, so the Inspect
 `--model` is not called; `-T live=true` (with AVA_EVAL_LIVE=1) uses the engine completion path.
 Logs land in Inspect's log dir and open with `inspect view`.

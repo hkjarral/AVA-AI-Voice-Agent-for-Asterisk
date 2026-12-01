@@ -23,7 +23,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-STATE = Path("/var/lib/ava-agent")
+STATE = Path(os.environ.get("AVA_AGENT_STATE", "/var/lib/ava-bot/harness"))
+PRIVATE_MOUNT = Path(os.environ.get("AVA_PRIVATE_MOUNT", "/var/lib/ava-bot"))
 PUBLIC = Path("/run/ava-agent-public")
 TRUST = Path("/run/ava-agent-trust")
 AGENT_PATHS = frozenset(
@@ -101,17 +102,65 @@ def encode(payload):
     return raw
 
 
-def _mounted_rw(directory):
+def _mounts():
+    """Read mountpoints, per-mount options and filesystem types from Linux."""
+    def unescape(value):
+        return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)
+
     try:
         with Path("/proc/self/mountinfo").open(encoding="ascii") as stream:
-            matches = [
-                fields[5].split(",")
-                for line in stream
-                if len(fields := line.split()) >= 7 and fields[4] == str(directory)
-            ]
+            entries = []
+            for line in stream:
+                fields = line.split()
+                if len(fields) < 10 or "-" not in fields:
+                    continue
+                separator = fields.index("-")
+                if separator + 3 >= len(fields):
+                    continue
+                entries.append((Path(unescape(fields[4])), fields[5].split(","), fields[separator + 1]))
+            return entries
     except OSError:
-        return False
+        return []
+
+
+def _mounted_rw(directory):
+    matches = [options for path, options, _ in _mounts() if path == directory]
     return bool(matches and "rw" in matches[-1])
+
+
+def _validate_state_mount(state, public):
+    private = PRIVATE_MOUNT
+    if not state.is_absolute() or not private.is_absolute() or ".." in state.parts or ".." in private.parts:
+        raise AgentKeyError()
+    resolved = state.resolve()
+    if not resolved.is_relative_to(private) or any(
+        resolved.is_relative_to(path.resolve()) for path in (PUBLIC, TRUST, public)
+    ):
+        raise AgentKeyError()
+    mounts = _mounts()
+    covering = [(path, options, fs) for path, options, fs in mounts if resolved.is_relative_to(path)]
+    if not covering:
+        raise AgentKeyError()
+    # Reject any intervening mount, even a writable bind mount on the same device.
+    path, options, filesystem = max(covering, key=lambda entry: len(entry[0].parts))
+    if path != private or "rw" not in options or filesystem in {"tmpfs", "ramfs"}:
+        raise AgentKeyError()
+
+
+def _open_components(path):
+    """Open each directory relative to its pinned parent, refusing every symlink."""
+    if not path.is_absolute() or ".." in path.parts:
+        raise AgentKeyError()
+    fd = os.open("/", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        for part in path.parts[1:]:
+            child = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _read_exact(directory, name, mode, size):
@@ -230,14 +279,13 @@ class AgentKey:
     @contextmanager
     def _open(self, exclusive):
         try:
-            if (self.state == STATE and not _mounted_rw(self.state)) or (
-                self.public == PUBLIC and not _mounted_rw(self.public)
-            ):
+            _validate_state_mount(self.state, self.public)
+            if self.public == PUBLIC and not _mounted_rw(self.public):
                 raise AgentKeyError()
             with ExitStack() as stack:
 
                 def directory(path):
-                    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+                    fd = _open_components(path)
                     stack.callback(os.close, fd)
                     return fd, os.fstat(fd)
 

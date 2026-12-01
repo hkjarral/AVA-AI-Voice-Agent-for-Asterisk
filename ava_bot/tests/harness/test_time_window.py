@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Elastic-2.0
 """The prompt states the current time so relative windows become absolute ones."""
 
-from ava_agent import view
-from ava_agent.tests.conftest import context_block
+from ava_bot.harness import view
+from ava_bot.tests.harness.conftest import context_block
 
 
 def test_the_prompt_carries_now_and_the_zone():

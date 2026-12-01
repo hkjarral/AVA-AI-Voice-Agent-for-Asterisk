@@ -1,10 +1,16 @@
-# AVA agent
+# AVA Bot reasoning harness
 
 The AVA agent is the optional reasoning service behind AVA Bot conversations. Core admits each turn, holds the authority, taint and budget state, and runs every read and action. The agent builds the prompt, runs the loop and sends the reply back to Core. It has no direct database, shell or network access beyond Core.
 
+The harness is packaged under `ava_bot.harness` in the AVA Bot image.
+`AVA_AGENT_STATE` defaults to `/var/lib/ava-bot/harness`; `AVA_PRIVATE_MOUNT`
+defaults to `/var/lib/ava-bot` and must name the exact writable persistent mount.
+The state directory must be owned by the process user with mode 0700. Symlinks,
+unmounted state, nested mounts, tmpfs, and public or trust state paths are refused.
+
 ## Keys and signing
 
-The agent owns `/var/lib/ava-agent/agent.key` (32 raw Ed25519 seed bytes, mode 0600) on its private 0700 volume. It publishes `/run/ava-agent-public/agent.json` (mode 0644) as `{"keys":[{"key_id","public_key","created_at"}]}`, with the raw 32-byte public key in base64. Core reads the public key and admits the agent through `/internal/agent/bootstrap`. This is separate from linking a person to a chat.
+The agent owns `/var/lib/ava-bot/harness/agent.key` (32 raw Ed25519 seed bytes, mode 0600) on its private 0700 volume. It publishes `/run/ava-agent-public/agent.json` (mode 0644) as `{"keys":[{"key_id","public_key","created_at"}]}`, with the raw 32-byte public key in base64. Core reads the public key and admits the agent through `/internal/agent/bootstrap`. This is separate from linking a person to a chat.
 
 Core signs its requests to the agent with its own agent-command key. Core writes the public half to `/run/ava-agent-trust/keys.json` in the same shape, which the agent mounts read-only. During rotation the file lists two keys. The agent accepts a key only while its optional `not_after` is absent or in the future. Both files are rewritten atomically.
 
@@ -52,7 +58,7 @@ The agent never starts a trial or reads a licence key. It shows the licence stat
 Run from the repository root:
 
 ```
-python -m pytest -q ava_agent/tests
+python -m pytest -q ava_bot/tests
 ```
 
 The tests use an in-process fake Core that verifies the agent's signatures.

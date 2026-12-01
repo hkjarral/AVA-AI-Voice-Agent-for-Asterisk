@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ava_agent import render
+from ava_bot.harness import render
 
 ROOT = Path(__file__).resolve().parents[1]
 
