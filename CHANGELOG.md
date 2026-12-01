@@ -323,6 +323,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 
 ### Fixed
+- After an approved action ran, the agent's verification round was rejected by the engine because its history cited the action tool that the round no longer offers; the verdict then came back "couldn't confirm". The engine now validates historical tool calls against its tool allowlist.
 - An approved Admin restart from chat always ended as "AVA cannot confirm whether this action happened": the readiness check probed port 8000 instead of the port the Admin server listens on.
 - AVA Bot stopped delivering replies, call cards and card updates after Core restarted while someone was writing to it; delivery polling now resumes on its own.
 - Restart requests from chat were always refused ("cannot identify a running service") because the Docker lookup used the SDK client as a context manager, which the pinned SDK does not support; the Admin restart identity check had the same bug.

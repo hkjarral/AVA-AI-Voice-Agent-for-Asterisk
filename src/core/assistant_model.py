@@ -138,7 +138,9 @@ def _validate(body):
             if not isinstance(calls, list) or len(calls) > 12 or (not content and not calls):
                 raise InvalidRequest()
             for call in calls:
-                parsed = _call(call, schemas, incoming=True)
+                # History may cite a known tool that this request no longer offers (a verification
+                # round offers reads only); the provider accepts that, so validate against the allowlist.
+                parsed = _call(call, _MODEL_TOOLS, incoming=True)
                 if parsed["id"] in ids:
                     raise InvalidRequest()
                 ids[parsed["id"]] = parsed["name"]

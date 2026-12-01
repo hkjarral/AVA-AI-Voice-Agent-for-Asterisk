@@ -560,3 +560,23 @@ def test_operator_model_override_rejects_unsafe_ids():
     from src.config import AppConfig
     with pytest.raises(ValidationError):
         AppConfig.model_fields['operator_assistant'].annotation(model='bad model')
+
+
+def test_history_may_cite_a_known_tool_that_is_no_longer_offered():
+    """A verification round offers reads only, but its history still holds the earlier request_action call."""
+    from src.core.assistant_model import _validate, InvalidRequest
+    read = {"type": "function", "function": {"name": "query_calls", "description": "", "parameters": {"type": "object"}}}
+    messages = [
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "Restart the Admin service."},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "function": {"name": "request_action", "arguments": "{\"name\": \"service.restart\"}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "{\"card\": \"prepared\"}"},
+        {"role": "system", "content": "Approval outcome from Core: executed"},
+    ]
+    turn = _validate({"messages": messages, "tools": [read], "max_tokens": 100})
+    assert [m["role"] for m in turn["messages"]] == ["system", "user", "assistant", "tool", "system"]
+    assert list(turn.schemas) == ["query_calls"]
+    unknown = dict(messages[2], tool_calls=[{"id": "call_2", "function": {"name": "not_a_tool", "arguments": "{}"}}])
+    with pytest.raises(InvalidRequest):
+        _validate({"messages": [messages[0], messages[1], unknown], "tools": [read], "max_tokens": 100})
