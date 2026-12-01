@@ -108,7 +108,9 @@ class AgentsStore:
             # owner read and write on an existing file before it connects. A file that
             # does not exist yet cannot be tightened first.
             _drop_extra_mode_bits(real_path)
-        self.conn = sqlite3.connect(db_path)
+        # The configured symlink may move after the permission pass. Open the
+        # same resolved target that the permission updates use.
+        self.conn = sqlite3.connect(real_path if real_path is not None else db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")

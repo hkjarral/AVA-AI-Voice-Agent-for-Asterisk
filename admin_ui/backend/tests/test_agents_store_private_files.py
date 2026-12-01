@@ -181,6 +181,40 @@ def test_symlinked_store_tightens_the_real_file_and_sidecars(tmp_path, open_stor
     assert not os.path.exists(str(link) + "-shm")
 
 
+@pytest.mark.parametrize("existing_target", [False, True], ids=["new-target", "existing-target"])
+def test_symlink_retarget_during_open_keeps_original_target_private(tmp_path, open_store, monkeypatch, existing_target):
+    """Retargeting the configured link cannot separate SQLite's open from permission updates."""
+    original = tmp_path / "original.db"
+    replacement = tmp_path / "replacement.db"
+    if existing_target:
+        open_store(original).close()
+        os.chmod(original, WORLD_READABLE)
+    open_store(replacement).close()
+    os.chmod(replacement, WORLD_READABLE)
+    replacement_bytes = replacement.read_bytes()
+    link = tmp_path / "agents.db"
+    link.symlink_to(original)
+    new_link = tmp_path / "replacement-link"
+    new_link.symlink_to(replacement)
+    real_connect = sqlite3.connect
+
+    def retarget_then_connect(*args, **kwargs):
+        """Atomically replace the link after path resolution, immediately before SQLite opens."""
+        new_link.replace(link)
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(agents_store.sqlite3, "connect", retarget_then_connect)
+    store = open_store(link)
+
+    opened_path = store.conn.execute("PRAGMA database_list").fetchone()["file"]
+    assert os.path.samefile(opened_path, original)
+    _assert_owner_only(original)
+    assert link.resolve() == replacement
+    assert _mode(replacement) == WORLD_READABLE
+    assert replacement.read_bytes() == replacement_bytes
+    assert all(not os.path.exists(sidecar) for sidecar in _sidecars(replacement))
+
+
 def test_dangling_symlink_ends_with_an_owner_only_target_and_real_sidecars(tmp_path, open_store):
     """A symlink to a missing file still ends with an owner-only target and real sidecars."""
     real_dir = tmp_path / "real"
