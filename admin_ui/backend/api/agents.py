@@ -1,7 +1,7 @@
 """Agents CRUD + stats + dialplan generator (A2) + templates (A3) + migration status."""
 import json, os, sqlite3, sys
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from typing import Literal
 from agent_appearance import normalize_avatar
 from agents_store import AgentsStore, slugify
@@ -20,6 +20,7 @@ if settings.PROJECT_ROOT not in sys.path:
     sys.path.insert(0, settings.PROJECT_ROOT)
 from src.utils.email_validator import EmailValidator
 from services.agent_secrets import is_opaque_marker, public_agent_row, restore_agent_fields
+from services.private_inputs import PrivateInputRoute
 from src.tools.runtime_config import (
     ToolConfigPolicyError,
     dump_agent_tool_configs,
@@ -127,6 +128,10 @@ class AgentIn(AgentAppearance):
             raise ValueError(str(exc)) from exc
 
 class AgentPatch(AgentAppearance):
+    # Reject undeclared keys so an unsupported or read-only field name fails
+    # with 422 instead of being dropped.
+    model_config = ConfigDict(extra="forbid")
+
     display_name: str | None = None
     provider: str | None = None
     prompt: str | None = None
@@ -545,12 +550,19 @@ def create_agent(body: AgentIn, request: Request):
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
-@router.patch("/agents/{slug}", response_model=AgentOut)
 def patch_agent(slug: str, body: AgentPatch):
     store = _store_for_agent_write()
     with store.conn:
         store.conn.execute("BEGIN IMMEDIATE")
         return _apply_agent_patch(store, slug, body)
+
+
+# Registered with PrivateInputRoute so a request validation error keeps the field
+# location and error type but does not echo the submitted value back to the client.
+router.add_api_route(
+    "/agents/{slug}", patch_agent, methods=["PATCH"], response_model=AgentOut,
+    route_class_override=PrivateInputRoute,
+)
 
 
 def _apply_agent_patch(store, slug, body):
