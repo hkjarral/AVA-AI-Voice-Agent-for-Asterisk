@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from assistant.dispatcher import CurrentValues, ToolError, call_tool, tool_schemas
 from assistant.prompts import LANGUAGE_CODE, instruction_messages
-from assistant.model_results import model_result
+from assistant.model_results import DISPLAY_TOOLS, display_view, model_result
 from assistant.settings import settings
 from assistant.tools import actions as action_cards
 from assistant.limits import AskLimits, Limited
@@ -714,7 +714,9 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             }
                         frogman_data_seen = True
                     trace.append(ToolTrace(name=call.name, ok=ok))
-                    messages.append({"role": "tool", "tool_call_id": call.id, "content": model_result(call.name, value, call.arguments)})
+                    display = await display_view(principal) if ok and call.name in DISPLAY_TOOLS else None
+                    messages.append({"role": "tool", "tool_call_id": call.id,
+                                     "content": model_result(call.name, value, call.arguments, display=display)})
                     if ok and not call_id and call.name not in evidence:
                         evidence.append(call.name)
                 if len(accepted) < len(requested):

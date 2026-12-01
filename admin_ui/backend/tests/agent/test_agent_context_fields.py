@@ -47,3 +47,17 @@ def test_context_carries_the_chat_style_apart_from_the_character(agent):
     assert data["style"] == STYLE and data["character"] == VOICE
     assert STYLE not in VOICE and CHARACTER == VOICE + "\n\n" + STYLE  # Ask AVA keeps one prompt with both.
     assert "numbered list" not in CHARACTER and "four short lines" not in CHARACTER
+
+
+def test_tool_results_carry_display_fields_for_the_agent(agent, monkeypatch):
+    from assistant import dispatcher
+    post, turn, _, _ = agent
+    raw = {"calls": [{"call_id": "a", "start_time": "2026-11-30T20:32:00+00:00", "duration_seconds": 130,
+                      "caller_number": "••••0101"}]}
+
+    async def call_tool(actor, name, args, *, turn=None):
+        return raw
+    monkeypatch.setattr(dispatcher, "call_tool", call_tool)
+    row = post("tool", env(turn, name="list_calls", arguments={})).json()["result"]["calls"][0]
+    assert row["duration_display"] == "2 min 10 s" and row["caller_display"] == "…0101" and row["time_display"]
+    assert row["duration_seconds"] == 130  # The raw field stays beside it.

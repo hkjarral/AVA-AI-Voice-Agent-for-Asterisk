@@ -381,7 +381,10 @@ async def tool(request: Request):
         await asyncio.to_thread(agent_turns.set_investigation, turn.investigation, taint=1)
     await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, "allow", turn=turn,
                             result=result, latency_ms=int((time.monotonic() - started) * 1000))
-    response = {"result": result, "sensitive": body.name in SENSITIVE_TOOLS and actor.has("calls.content"),
+    from assistant.model_results import display_fields, display_view
+    # The agent's model copy gains the display fields (D137); audit and postconditions keep the raw result.
+    shown = display_fields(body.name, result, body.arguments, **await display_view(actor))
+    response = {"result": shown, "sensitive": body.name in SENSITIVE_TOOLS and actor.has("calls.content"),
                 "taint_added": taint and not turn.taint}
     if turn.verify_only:
         response["postcondition_result"] = await asyncio.to_thread(_postcondition_result, turn, body.name, result)
