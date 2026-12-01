@@ -155,6 +155,14 @@ class AgentPatch(AgentAppearance):
     _check_emails = field_validator("email_recipient", "email_from")(
         _validate_patch_email)
 
+    @field_validator("display_name", "prompt")
+    @classmethod
+    def _reject_null_required(cls, value, info):
+        """Reject an explicit null for a NOT NULL column, since omitting the field leaves it unchanged."""
+        if value is None:
+            raise ValueError(f"{info.field_name} cannot be null. Omit the field to leave it unchanged.")
+        return value
+
     @field_validator("tool_configs_json")
     @classmethod
     def _check_tool_configs(cls, value):
