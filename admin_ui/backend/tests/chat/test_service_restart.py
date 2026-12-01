@@ -240,3 +240,30 @@ def test_docker_client_is_never_used_as_a_context_manager():
         if "with docker.from_env" in path.read_text()
     ]
     assert offenders == []
+
+
+@pytest.mark.parametrize("port", [None, "4010"])
+def test_admin_readiness_probes_the_port_the_server_listens_on(monkeypatch, port):
+    if port:
+        monkeypatch.setenv("UVICORN_PORT", port)
+    else:
+        monkeypatch.delenv("UVICORN_PORT", raising=False)
+    seen = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url):
+            seen.append(url)
+            return Mock(status_code=200, json=lambda: {"status": "healthy"})
+
+    monkeypatch.setattr(restart.httpx, "Client", Client)
+    assert restart._ready("admin_ui", {"health_present": False}) is True
+    assert seen == [f"http://127.0.0.1:{port or '3003'}/health"]

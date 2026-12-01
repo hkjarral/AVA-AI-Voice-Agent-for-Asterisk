@@ -1,5 +1,6 @@
 """Allowlisted restart requests, bound to the observed container incarnation."""
 
+import os
 from datetime import datetime
 from typing import Literal
 
@@ -171,7 +172,7 @@ def _ready(service, state):
     urls = (
         system._ai_engine_health_urls("/ready")
         if service == "ai_engine"
-        else ["http://127.0.0.1:8000/health"]
+        else [f"http://127.0.0.1:{os.environ.get('UVICORN_PORT', '3003')}/health"]
     )
     with httpx.Client(timeout=2, trust_env=False) as client:
         for url in urls[:4]:
