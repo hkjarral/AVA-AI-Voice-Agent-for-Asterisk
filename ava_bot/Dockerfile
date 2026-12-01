@@ -11,4 +11,5 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && install -d -o 1000 -g 1000 -m 0755 /run/ava-agent-public /run/ava-agent-trust
 COPY . /opt/ava/ava_bot/
 USER 1000:1000
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 CMD test "$(find /tmp/ava-bot-alive -mmin -1 2>/dev/null)"
 CMD ["python", "-m", "ava_bot.main"]

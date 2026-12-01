@@ -3,31 +3,74 @@
 
 import asyncio
 import os
+import logging
 import signal
 
 from .core_client import CoreClient
 from .pairing import BotPairing
 from .runtime import Runtime
+from .harness.main import run as run_harness
+from .startup import harness_startup
+from .supervisor import Supervisor
 
 
-async def run(*, pairing, stop, core_factory=CoreClient, runtime_factory=Runtime):
+async def run(*, pairing, stop, core_factory=CoreClient, runtime_factory=Runtime,
+              on_runtime=None):
     if os.getenv("AVA_BOT_ENABLED", "true").strip().lower() not in {"true", "1", "yes", "on"}:
         await stop.wait()
         return
     await asyncio.to_thread(pairing.ensure)
     core = core_factory(pairing)
     try:
-        await runtime_factory(core).run(stop)
+        runtime = runtime_factory(core)
+        if on_runtime is not None:
+            on_runtime(runtime)
+        await runtime.run(stop)
     finally:
         await core.close()
 
 
+async def run_package(stop, *, pairing=None):
+    runtime = agent = None
+    disabled = os.getenv("AVA_BOT_ENABLED", "true").strip().lower() not in {"true", "1", "yes", "on"}
+
+    def observe(value):
+        nonlocal runtime
+        runtime = value
+
+    async def channels(end):
+        nonlocal runtime
+        runtime = None
+        await run(pairing=pairing or BotPairing(), stop=end, on_runtime=observe)
+
+    def healthy():
+        return disabled or (runtime is not None and runtime.healthy)
+
+    def observe_agent(value):
+        nonlocal agent
+        agent = value
+        if stop.is_set():
+            agent.quiesce()
+
+    async def harness(end):
+        nonlocal agent
+        agent = None
+        await run_harness(end, on_agent=observe_agent)
+
+    supervisor = Supervisor(channels, harness, harness_gate=harness_startup,
+                            channels_healthy=healthy,
+                            harness_healthy=lambda: agent is not None and agent.status == "bootstrapped",
+                            quiesce_harness=lambda: agent.quiesce() if agent is not None else None)
+    await supervisor.run(stop)
+
+
 async def _main():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, stop.set)
-    await run(pairing=BotPairing(), stop=stop)
+    await run_package(stop)
 
 
 def main():

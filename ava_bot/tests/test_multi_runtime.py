@@ -239,7 +239,8 @@ async def test_normal_run_polls_verified_installations_independently_and_cancels
         assert cancellations == {"slack"}
     finally:
         stop.set()
-        await asyncio.wait_for(running, 1)
+        # Active native attempts receive the package delivery grace before cancellation.
+        await asyncio.wait_for(running, 12)
     assert cancellations == {"slack", "whatsapp", "telegram"}
 
 

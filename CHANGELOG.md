@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- AVA Bot supervises channels and the reasoning harness independently, gates each harness start on committed installation intent, bounds recovery and shutdown cleanup, and reports channel-only container liveness.
 - AVA Bot now includes the reasoning harness and its pinned dependencies in one image; harness state uses `AVA_AGENT_STATE` inside the validated `AVA_PRIVATE_MOUNT` persistent volume.
 - `scripts/agent-evals-live.sh` runs the AVA agent evaluation suite against the real model on an installed stack, from inside the `admin_ui` container: `--dry-run` checks the environment without calling the model, and a run installs the evaluation requirements into `data/agent-evals/venv` (ignored by git) and writes `data/agent-evals/live-<UTC time>.json`. It never reads or writes a key; the engine uses the provider chosen for Ask AVA. `python -m tests.agent_evals.run --check` performs the same check, and live model calls now carry that provider. See docs/contributing/agent-evals.md.
 

@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import hashlib
+import os
 import re
 import secrets
 import time
@@ -338,14 +339,19 @@ class ChannelSession:
             if self.runtime.operator_buttons_supported:
                 from .channels.feed import operator_buttons
                 presentation["operator_buttons"] = operator_buttons(getattr(self.runtime,"operator_buttons_version",1))
-            await self.runtime.scheduler.poll(
-                channel, authority, current=current, licensed=licensed, **presentation
-            )
+            task = asyncio.current_task()
+            self.runtime.delivery_inflight.add(task)
+            try:
+                await self.runtime.scheduler.poll(
+                    channel, authority, current=current, licensed=licensed, **presentation
+                )
+            finally:
+                self.runtime.delivery_inflight.discard(task)
 
         keep_typing = getattr(self.runtime.scheduler, "keep_typing", None)
         typing = asyncio.create_task(keep_typing(channel, current)) if keep_typing else None
         try:
-            while self.current(authority):
+            while self.runtime.running and self.current(authority):
                 try:
                     await self.runtime._advance_clock(self.binding["install_id"])
                     if current():
@@ -358,7 +364,7 @@ class ChannelSession:
                 ticks = max(1, int(POLL_SECONDS // LIVE_POLL_SECONDS))
                 for _ in range(ticks):
                     await asyncio.sleep(POLL_SECONDS / ticks)
-                    if not self.current(authority):
+                    if not self.runtime.running or not self.current(authority):
                         return
                     await self._poll_live(channel, authority, current, licensed)
                     busy = getattr(self.runtime.scheduler, "busy", None)
@@ -376,10 +382,14 @@ class ChannelSession:
         poll_live = getattr(self.runtime.scheduler, "poll_live", None)
         if poll_live is None or not current():
             return
+        task = asyncio.current_task()
+        self.runtime.delivery_inflight.add(task)
         try:
             await poll_live(channel, authority, current=current, licensed=licensed)
         except Exception:
             pass  # Best effort; the normal feed still delivers the end-of-call card.
+        finally:
+            self.runtime.delivery_inflight.discard(task)
 
     async def health(self, **extra):
         if self.channel is None:
@@ -433,6 +443,14 @@ class ChannelSession:
         return await channel.send_text(event.conversation, value)
 
     async def _handle(self, channel, event):
+        task = asyncio.current_task()
+        self.runtime.inflight.add(task)
+        try:
+            return await self._handle_admitted(channel, event)
+        finally:
+            self.runtime.inflight.discard(task)
+
+    async def _handle_admitted(self, channel, event):
         authority = self.authority
         if channel is not self.channel or authority is None:
             return
@@ -719,6 +737,10 @@ class Runtime:
         self.membership_lock = asyncio.Lock()
         self.scheduler = scheduler or DeliveryScheduler(core)
         self.running = False
+        self.stopping = False
+        self.inflight = set()
+        self.delivery_inflight = set()
+        self.last_poll = 0
         self.clock, self.monotonic = clock, monotonic
         self.observe_time = observe_time or getattr(core, "observe_time", None)
         self.clock_install = None
@@ -726,6 +748,10 @@ class Runtime:
         self.clock_lock = asyncio.Lock()
         self.first = self.key = None
         self.invalid_key = False
+
+    @property
+    def healthy(self):
+        return self.running and self.monotonic() - self.last_poll < 30
 
     @property
     def channel(self):
@@ -848,6 +874,7 @@ class Runtime:
         async def poll():
             while not stop.is_set():
                 await self.refresh()
+                self.last_poll = self.monotonic()
                 await asyncio.sleep(POLL_SECONDS)
 
         polling = asyncio.create_task(poll())
@@ -857,4 +884,33 @@ class Runtime:
             self.running = False
             polling.cancel()
             await asyncio.gather(polling, return_exceptions=True)
-            await self.close()
+            await self.shutdown()
+
+    async def shutdown(self):
+        self.stopping = True
+        sessions = list(self.sessions.values())
+        for session in sessions:
+            quiesce = getattr(session.channel, "quiesce", None)
+            if quiesce is not None:
+                await quiesce()
+        # Delivery workers are allowed to finish their current poll, but admit no
+        # new work after the runtime stops. Native attempts keep lease semantics.
+        async def drain():
+            waits = []
+            for session in sessions:
+                method = getattr(session.channel, "drain", None)
+                if method is not None:
+                    waits.append(method())
+            await asyncio.gather(*waits)
+            while self.inflight or self.delivery_inflight:
+                await asyncio.sleep(.01)
+
+        draining = asyncio.create_task(drain())
+        await asyncio.wait({draining}, timeout=10)
+        draining.cancel()
+        await asyncio.gather(draining, return_exceptions=True)
+        closing = asyncio.create_task(self.close())
+        done, _ = await asyncio.wait({closing}, timeout=5)
+        if not done:
+            os._exit(1)
+        closing.result()

@@ -29,25 +29,50 @@ def parse_listen(value):
     return str(address), port
 
 
-async def run(stop, *, key=None, store=None, core=None, verifier=None, listen=None):
+async def run(stop, *, key=None, store=None, core=None, verifier=None, listen=None, on_agent=None):
     if os.getenv("AVA_AGENT_ENABLED", "true").strip().lower() not in {"true", "1", "yes", "on"}:
         await stop.wait()
         return
+    # Own resources from their first successful acquisition, including setup failure.
     key = key or AgentKey()
-    await asyncio.to_thread(key.ensure)
-    store = store or await asyncio.to_thread(Store, STATE / "agent.db")
-    core = core or CoreClient(key)
-    agent = Agent(key, store, core)
-    host, port = parse_listen(listen or os.getenv("AVA_AGENT_LISTEN"))
-    runner = web.AppRunner(make_app(agent, verifier or RequestVerifier(TrustStore())), access_log=None)
-    await runner.setup()
-    await web.TCPSite(runner, host, port).start()
+    runner = agent = None
     try:
+        await asyncio.to_thread(key.ensure)
+        store = store or await asyncio.to_thread(Store, STATE / "agent.db")
+        core = core or CoreClient(key)
+        agent = Agent(key, store, core)
+        if on_agent is not None:
+            on_agent(agent)
+        host, port = parse_listen(listen or os.getenv("AVA_AGENT_LISTEN"))
+        runner = web.AppRunner(make_app(agent, verifier or RequestVerifier(TrustStore())), access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, host, port).start()
         await agent.run(stop)
     finally:
-        await runner.cleanup()
-        await core.close()
-        await asyncio.to_thread(store.close)
+        async def cleanup():
+            if agent is not None:
+                agent.status = "stopping"
+                await agent.cleanup()
+            if runner is not None:
+                await runner.cleanup()
+            if agent is not None:
+                await agent.store.settle()
+            if store is not None:
+                await asyncio.to_thread(store.close)
+            if core is not None:
+                await core.close()
+
+        # A stuck task/thread must never coexist with a new generation.
+        task = asyncio.create_task(cleanup())
+        elapsed = (asyncio.get_running_loop().time() - agent.cleanup_started
+                   if agent is not None and agent.cleanup_started is not None else 0)
+        done, _ = await asyncio.wait({task}, timeout=max(0, 30 - elapsed))
+        if not done:
+            os._exit(1)
+        try:
+            task.result()
+        except BaseException:
+            os._exit(1)
 
 
 async def _main():

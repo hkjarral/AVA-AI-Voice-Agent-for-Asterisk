@@ -190,10 +190,12 @@ async def test_health_loop_marks_degraded_when_core_down(harness):
 
     async def stopper():
         await asyncio.sleep(0.2)
+        assert agent.status == "degraded"
         stop.set()
     asyncio.create_task(stopper())
     await agent.run(stop)
-    assert agent.status == "degraded"
+    assert agent.status == "stopping"
+    assert not agent.ready
     await agent.core.close()
 
 

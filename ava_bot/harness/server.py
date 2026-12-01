@@ -61,6 +61,16 @@ def _json(status, body):
 
 def make_app(agent, verifier):
     async def dispatch(request):
+        task = asyncio.current_task()
+        agent.request_tasks.add(task)
+        try:
+            return await admitted(request)
+        finally:
+            agent.request_tasks.discard(task)
+
+    async def admitted(request):
+        if agent.stopping:
+            return _json(503, {"error": "not_ready"})
         raw = await request.content.read(MAX_BODY + 1)
         try:
             await asyncio.to_thread(
@@ -80,6 +90,8 @@ def make_app(agent, verifier):
             body = model.model_validate(data)
         except ValidationError:
             return _json(400, {"error": "bad_request"})
+        if agent.stopping:
+            return _json(503, {"error": "not_ready"})
         return await handler(agent, body)
 
     app = web.Application(client_max_size=MAX_BODY + 1)

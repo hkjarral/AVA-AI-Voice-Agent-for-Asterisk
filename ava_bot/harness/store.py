@@ -305,11 +305,24 @@ class AsyncStore:
 
     def __init__(self, store):
         self.sync = store
+        self.pending = set()
+
+    async def settle(self):
+        """Cancellation of an await cannot stop an already running SQLite thread."""
+        while self.pending:
+            await asyncio.gather(*self.pending, return_exceptions=True)
 
     def __getattr__(self, name):
         method = getattr(self.sync, name)
 
         @functools.wraps(method)
         async def call(*args, **kwargs):
-            return await asyncio.to_thread(method, *args, **kwargs)
+            task = asyncio.create_task(asyncio.to_thread(method, *args, **kwargs))
+            self.pending.add(task)
+            def finished(done):
+                self.pending.discard(done)
+                if not done.cancelled():
+                    done.exception()  # Retrieve failures even if the caller was cancelled.
+            task.add_done_callback(finished)
+            return await asyncio.shield(task)
         return call

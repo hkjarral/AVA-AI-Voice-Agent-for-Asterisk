@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+import os
 
 from . import AGENT_API_VERSION, BUILD
 from .core_client import CoreUnavailable
@@ -23,12 +24,21 @@ class Agent:
         self.outbox = Outbox(self.store, core)
         self.runner = Runner(self.store, core, self.outbox)
         self.status = "starting"
+        self.stopping = False
         self.agent_id = None
         self.tasks = {}
+        self.owned_tasks = set()
+        self.request_tasks = set()
+        self.outbox_task = None
+        self.cleanup_started = None
 
     @property
     def ready(self):
-        return self.status != "starting"
+        return not self.stopping and self.status in {"bootstrapped", "degraded"}
+
+    def quiesce(self):
+        self.stopping = True
+        self.status = "stopping"
 
     # -- lifecycle ----------------------------------------------------------------------
 
@@ -74,7 +84,7 @@ class Agent:
 
     async def run(self, stop, *, backoff=(1, 2, 5, 10, 30)):
         attempt = 0
-        while not stop.is_set() and not self.ready:
+        while not stop.is_set() and not self.ready and not self.stopping:
             try:
                 await self.bootstrap()
             except (CoreUnavailable, OSError, ValueError, RuntimeError) as exc:
@@ -85,12 +95,19 @@ class Agent:
                     await asyncio.wait_for(stop.wait(), delay)
                 except TimeoutError:
                     pass
-        if stop.is_set():
+        if stop.is_set() or self.stopping:
+            await stop.wait()
             return
-        outbox = asyncio.create_task(self.outbox.run(stop))
+        self.outbox_task = asyncio.create_task(self.outbox.run(stop))
         ticks = 0
         try:
             while not stop.is_set():
+                if self.stopping:
+                    await stop.wait()
+                    break
+                if self.outbox_task.done():
+                    self.outbox_task.result()
+                    raise RuntimeError("outbox_stopped")
                 try:
                     await self.reconcile()
                     self.status = "bootstrapped"
@@ -104,9 +121,28 @@ class Agent:
                 except TimeoutError:
                     pass
         finally:
-            outbox.cancel()
-            for task in list(self.tasks.values()):
-                task.cancel()
+            task = asyncio.create_task(self.cleanup())
+            done, _ = await asyncio.wait({task}, timeout=30)
+            if not done:
+                os._exit(1)
+            task.result()
+
+    async def cleanup(self):
+        """Refuse inbound work before cancelling and joining every owned task."""
+        self.quiesce()
+        if self.cleanup_started is None:
+            self.cleanup_started = asyncio.get_running_loop().time()
+        tasks = list(set(self.tasks.values()) | self.owned_tasks | self.request_tasks)
+        if self.outbox_task is not None:
+            tasks.append(self.outbox_task)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            done, pending = await asyncio.wait(tasks, timeout=15)
+            if pending:
+                raise RuntimeError("harness_tasks_did_not_stop")
+            await asyncio.gather(*done, return_exceptions=True)
+        await self.store.settle()
 
     def _spawn(self, turn_id, body):
         previous = self.tasks.get(turn_id)
@@ -115,12 +151,18 @@ class Agent:
             if previous is not None and not previous.done():
                 try:
                     await previous
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
                 except BaseException:
                     pass
-            await body(turn_id)
+            if not self.stopping:
+                await body(turn_id)
 
         task = asyncio.create_task(run())
         self.tasks[turn_id] = task
+        self.owned_tasks.add(task)
+        task.add_done_callback(self.owned_tasks.discard)
         task.add_done_callback(lambda t: self.tasks.pop(turn_id, None) if self.tasks.get(turn_id) is t else None)
         return task
 

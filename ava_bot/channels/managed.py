@@ -39,6 +39,8 @@ class SenderWork:
         self.size = 0
         self.space = asyncio.Event()
         self.space.set()
+        self.empty = asyncio.Event()
+        self.empty.set()
 
     async def admit(self, event):
         if len(self.lanes.get(event.user, ())) >= 4:
@@ -53,6 +55,7 @@ class SenderWork:
             self.ready.put_nowait(event.user)
         lane.append(event)
         self.size += 1
+        self.empty.clear()
         if self.size == 64:
             self.space.clear()
 
@@ -64,6 +67,8 @@ class SenderWork:
         lane = self.lanes[event.user]
         lane.popleft()
         self.size -= 1
+        if not self.size:
+            self.empty.set()
         self.space.set()
         if lane:
             self.ready.put_nowait(event.user)
@@ -83,6 +88,11 @@ class ManagedChannel:
         self._sleep = sleep
         self._health = ChannelHealth("stopped")
         self._task: asyncio.Task | None = None
+        self._quiescing = False
+        self._work = None
+        self._admissions = 0
+        self._admission_idle = asyncio.Event()
+        self._admission_idle.set()
 
     def health(self) -> ChannelHealth:
         return self._health
@@ -92,6 +102,20 @@ class ManagedChannel:
             raise RuntimeError("already_started")
         self._health = ChannelHealth("connecting")
         self._task = asyncio.create_task(self._run(self._clock(), on_event))
+
+    async def quiesce(self):
+        """Stop native admission while already admitted handlers finish."""
+        self._quiescing = True
+
+    async def drain(self):
+        # An acknowledgment may have succeeded remotely before its await returns.
+        # Keep ownership across that await until work.submit owns the event.
+        while True:
+            await self._admission_idle.wait()
+            if self._work is not None:
+                await self._work.empty.wait()
+            if not self._admissions and (self._work is None or not self._work.size):
+                return
 
     async def stop(self) -> None:
         task = self._task
@@ -112,6 +136,19 @@ class ManagedChannel:
         return await self._peer.edit(ref, value)
 
     async def _deliver(self, delivery, activated, seen, work):
+        if self._quiescing:
+            # Keep the peer available for in-flight sends; leave new work unacked.
+            await asyncio.Event().wait()
+        self._admissions += 1
+        self._admission_idle.clear()
+        try:
+            await self._admit_delivery(delivery, activated, seen, work)
+        finally:
+            self._admissions -= 1
+            if not self._admissions:
+                self._admission_idle.set()
+
+    async def _admit_delivery(self, delivery, activated, seen, work):
         now = self._clock()
         while seen and next(iter(seen.values())) < now - self._max_age - 60:
             seen.popitem(last=False)
@@ -131,6 +168,8 @@ class ManagedChannel:
             # Never acknowledge unseen work when the dedupe window is full.
             raise ConnectionError
         admitted = await work.admit(delivery.event)
+        if self._quiescing:
+            return  # No acknowledgment was attempted; native delivery remains recoverable.
         await delivery.acknowledge()
         seen[delivery.id] = now
         # An overloaded sender's repeats must not refill a lane or starve another sender.
@@ -157,7 +196,7 @@ class ManagedChannel:
                 work.finish(event)
 
     async def _run(self, activated, on_event):
-        work = SenderWork()
+        work = self._work = SenderWork()
         async with asyncio.TaskGroup() as group:
             for _ in range(4):
                 group.create_task(self._process(on_event, work))
