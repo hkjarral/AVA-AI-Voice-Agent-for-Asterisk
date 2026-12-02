@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Calls requested from chat accept any active agent with the hang-up tool, including the default agent, and say whether an agent is missing, inactive or has no hang-up tool. A selected agent without tool settings no longer fails at admission.
+- The calling controls list every agent with whether it can place chat calls, why not, and its tools, and suggest the default agent (or the first eligible one) until an agent is saved.
 - The licence-boundary check lets Core's own test suite exercise the optional AVA Bot package; shipped Core code still never imports it.
 - Agent evaluation dry-runs check local engine signing as the app user without sending a request. Unknown pre-restart Telegram and Slack confirmation buttons return the existing expired-card guidance without executing an action. The AVA Bot guide describes one optional service with a separately reported agent lane. AVA Bot's container memory limit is now 256 MB, based on measured use.
 - Upgrade and contributor guides describe the one optional ELv2 AVA Bot package, separate channel and agent-lane readiness, and supported pre-release missing-definition recovery; MIT Core remains independent.

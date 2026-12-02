@@ -38,9 +38,9 @@ def _accounts():
     return AccountStore().list()
 
 
-def _eligible_agents():
+def _agents():
     from services.agent_writes import _agent_reader
-    from src.core.oneshot_content import validate_agent
+    from src.core.oneshot_content import agent_tools, validate_agent
 
     result = []
     with _agent_reader() as db:
@@ -48,10 +48,30 @@ def _eligible_agents():
             agent = dict(row)
             try:
                 validate_agent(agent)
-            except ValueError:
-                continue
-            result.append({"slug": agent["slug"], "name": agent.get("display_name") or agent["slug"]})
+                reason = None
+            except ValueError as exc:
+                reason = str(exc)
+            result.append(
+                {
+                    "slug": agent["slug"],
+                    "name": agent.get("display_name") or agent["slug"],
+                    "eligible": reason is None,
+                    "reason": reason,
+                    "tools": agent_tools(agent),
+                    "is_default": bool(agent.get("is_default")),
+                }
+            )
     return result
+
+
+def _eligible_agents():
+    return [{"slug": agent["slug"], "name": agent["name"]} for agent in _agents() if agent["eligible"]]
+
+
+def _suggested(agents):
+    eligible = [agent for agent in agents if agent["eligible"]]
+    default = [agent for agent in eligible if agent["is_default"]]
+    return (default or eligible or [{"slug": None}])[0]["slug"]
 
 
 def _path():
@@ -134,6 +154,7 @@ def view():
         for account in _accounts()
         if not account.is_recovery and not account.disabled and "outbound.call" in account.capabilities
     ]
+    agents = _agents()
     with connection() as db:
         values = core.read_in(db)
         overrides = dict(db.execute("SELECT account_id,daily_cap FROM chat_calling_caps"))
@@ -144,7 +165,9 @@ def view():
                 row[0] for row in db.execute("SELECT number FROM chat_calling_dnc ORDER BY number LIMIT 1000")
             ],
             "suppressed_total": total,
-            "eligible_agents": _eligible_agents(),
+            "eligible_agents": [{"slug": agent["slug"], "name": agent["name"]} for agent in agents if agent["eligible"]],
+            "agents": agents,
+            "suggested_agent_slug": None if values["outbound_agent_slug"] else _suggested(agents),
             "accounts": [
                 {
                     "id": account.id,

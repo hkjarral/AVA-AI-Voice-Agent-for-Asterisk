@@ -6,6 +6,8 @@ import pytest
 
 from services import oneshot_controls as facade
 REAL_FLUSH = facade.flush_audit
+REAL_AGENTS = facade._agents
+REAL_ELIGIBLE = facade._eligible_agents
 
 
 @pytest.fixture
@@ -14,6 +16,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(facade, "_zone", lambda: "America/Los_Angeles")
     monkeypatch.setattr(facade, "flush_audit", lambda: None)
     monkeypatch.setattr(facade, "_eligible_agents", lambda: [])
+    monkeypatch.setattr(facade, "_agents", lambda: [])
     monkeypatch.setattr(facade, "_accounts", lambda: [SimpleNamespace(id="caller", username="Caller", disabled=False,
         is_recovery=False, capabilities={"outbound.call"})])
     return SimpleNamespace(id="admin", name="Operator")
@@ -75,3 +78,54 @@ def test_periodic_flush_never_creates_missing_history_db(settings, tmp_path, mon
     monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(path))
     REAL_FLUSH()
     assert not path.parent.exists()
+
+
+def _roster(tmp_path, monkeypatch, *rows, name="agents.db"):
+    path = tmp_path / name
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE agents(slug TEXT,display_name TEXT,is_active INTEGER,is_default INTEGER,tools_json TEXT)")
+        db.executemany("INSERT INTO agents VALUES(?,?,?,?,?)", rows)
+    monkeypatch.setenv("AGENTS_DB_PATH", str(path))
+    monkeypatch.setattr(facade, "_agents", REAL_AGENTS)
+    monkeypatch.setattr(facade, "_eligible_agents", REAL_ELIGIBLE)
+
+
+def test_view_lists_every_agent_with_reason_and_suggests_default(settings, tmp_path, monkeypatch):
+    _roster(tmp_path, monkeypatch,
+            ("main", "Main", 1, 1, '["hangup_call","blind_transfer"]'),
+            ("sales", "Sales", 1, 0, '["hangup_call"]'),
+            ("old", None, 0, 0, '["hangup_call"]'),
+            ("quiet", "Quiet", 1, 0, '["blind_transfer"]'))
+    view = facade.view()
+    assert view["agents"] == [
+        {"slug": "main", "name": "Main", "eligible": True, "reason": None,
+         "tools": ["blind_transfer", "hangup_call"], "is_default": True},
+        {"slug": "sales", "name": "Sales", "eligible": True, "reason": None, "tools": ["hangup_call"], "is_default": False},
+        {"slug": "old", "name": "old", "eligible": False, "reason": "Agent is not active.",
+         "tools": ["hangup_call"], "is_default": False},
+        {"slug": "quiet", "name": "Quiet", "eligible": False, "reason": "Agent has no hang-up tool.",
+         "tools": ["blind_transfer"], "is_default": False},
+    ]
+    assert view["eligible_agents"] == [{"slug": "main", "name": "Main"}, {"slug": "sales", "name": "Sales"}]
+    assert view["suggested_agent_slug"] == "main"
+
+
+def test_suggestion_falls_back_to_first_eligible_or_none(settings, tmp_path, monkeypatch):
+    _roster(tmp_path, monkeypatch,
+            ("main", "Main", 1, 1, "[]"),
+            ("sales", "Sales", 1, 0, '["hangup_call"]'))
+    assert facade.view()["suggested_agent_slug"] == "sales"
+    _roster(tmp_path, monkeypatch, ("main", "Main", 0, 1, '["hangup_call"]'), name="inactive.db")
+    assert facade.view()["suggested_agent_slug"] is None
+
+
+def test_saved_agent_suppresses_suggestion_and_save_rechecks_eligibility(settings, tmp_path, monkeypatch):
+    _roster(tmp_path, monkeypatch,
+            ("main", "Main", 1, 1, '["hangup_call"]'),
+            ("quiet", "Quiet", 1, 0, "[]"))
+    values = {key: facade.view()["settings"][key] for key in facade.SETTING_FIELDS}
+    with pytest.raises(ValueError, match="eligible"):
+        facade.configure({**values, "outbound_agent_slug": "quiet"}, {}, expected=1, actor=settings)
+    saved = facade.configure({**values, "outbound_agent_slug": "main"}, {}, expected=1, actor=settings)
+    assert saved["settings"]["outbound_agent_slug"] == "main"
+    assert saved["suggested_agent_slug"] is None
