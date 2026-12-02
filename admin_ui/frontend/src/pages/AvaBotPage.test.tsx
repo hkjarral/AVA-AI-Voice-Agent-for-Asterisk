@@ -370,6 +370,21 @@ it('shows the agent beside the bot and offers retry when only the agent did not 
     expect(await screen.findByText(/The assistant upgrade installs in the background/)).toBeVisible();
 });
 
+it('offers repair after a failed package refresh while the previous package remains online', async () => {
+    window.history.replaceState(null, '', '/ava-bot');
+    vi.mocked(axios.post).mockReset().mockResolvedValue({data:{status:'running'}});
+    const summary = {...actualSummary.not_installed,
+        connection:{channel:'telegram',status:'online',last_report_at:null,install_error:'failed',install_error_detail:'Package refresh failed.'},
+        agent:{status:'online',lane:'enabled'}};
+    vi.mocked(axios.get).mockImplementation(async path => ({data:path === '/api/ava-bot/summary' ? summary
+        : path.endsWith('approval-settings') ? {enabled:false,version:1} : {generation:1,channel_state:'ready',installation_epoch:1}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText('Package refresh failed.')).toBeVisible();
+    expect(card('Connection')).toHaveTextContent('Online');
+    fireEvent.click(screen.getByRole('button',{name:'Retry optional installation'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/chat/bot/retry',{}));
+});
+
 it('offers the agent switch under Tools only where the agent exists',async()=>{
     window.history.replaceState(null,'','/ava-bot#operations');
     const summary=(status:string)=>({connection:{channel:'telegram',status:'online',last_report_at:null},today:{requests:0,replies_delivered:null},lifetime:{requests:null,replies_delivered:0},
@@ -404,7 +419,7 @@ it('preserves the installer refusal and recovery reading after Retry without cla
 it.each(['online','offline'])('shows an off lane with %s channels and one explicit opt-in action, without repair or changing Tools', async connection => {
     window.history.replaceState(null, '', '/ava-bot');
     vi.mocked(axios.post).mockReset().mockResolvedValue({data:{status:'installing'}});
-    const summary = {connection:{channel:'telegram',status:'online',last_report_at:null},today:{requests:0},lifetime:{replies_delivered:0},
+    const summary = {connection:{channel:'telegram',status:'online',last_report_at:null,install_error:'failed'},today:{requests:0},lifetime:{replies_delivered:0},
         approvals:{enabled:false,used_today:0,limit:5,undo_available:false},license:{state:'trial'},agent:{status:'offline',lane:'off'}};
     summary.connection.status=connection;
     vi.mocked(axios.get).mockImplementation(async path => ({data:path === '/api/ava-bot/summary' ? summary

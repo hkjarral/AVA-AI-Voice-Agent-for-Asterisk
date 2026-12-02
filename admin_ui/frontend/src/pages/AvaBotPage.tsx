@@ -221,7 +221,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const lastReport=summary?.connection.last_report_at || (status?.last_seen_at != null ? new Date(status.last_seen_at*1000).toISOString() : null);
     const lifetimeReplies=summary?.lifetime.replies_delivered ?? status?.exchange_count;
     // Retry repairs the one package while preserving captured lane intent.
-    const canRetry=summary?.agent?.lane !== 'off' && (status?.channel_state === 'offline' || (online && agentNeedsRetry(summary?.agent)));
+    const canRetry=summary?.agent?.lane !== 'off' && (summary?.connection.install_error === 'failed' || status?.channel_state === 'offline' || (online && agentNeedsRetry(summary?.agent)));
     const [setupStep,setSetupStep]=useState<1|2|null>(null);
     // A started flow stays on screen until Done or Close, even after the bot comes online mid-flow.
     const [flowStarted,setFlowStarted]=useState(()=>{try{return sessionStorage.getItem(ONBOARDING_KEY)!==null;}catch{return false;}});
