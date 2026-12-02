@@ -57,7 +57,8 @@ NUMBER = "15555550123"
     (observed(("Provider a", "registered")), calling_route.Match(False, custom=True),
      "unknown", "A custom dialplan rule handles this number before the outbound routes; place a test call to check it.", None),
     (observed(("Main line", "unregistered"), ("Backup", "rejected")), None,
-     "no_registered_trunk", "No working trunk for 15555550123: no trunk is registered. Check the trunk in FreePBX, Connectivity → Trunks.", None),
+     "unknown", "AVA could not read the outbound routes from the PBX, and no registered trunk was found. "
+     "If calls use a registered trunk, check it in FreePBX, Connectivity → Trunks, then test again.", None),
     (observed(("Main line", "registered")), None,
      "unknown", "AVA could not read the outbound routes from the PBX. Try again shortly.", None),
     (observed(coverage="unknown", reason="busy"), None,
@@ -125,7 +126,7 @@ def test_route_test_endpoint_contract_and_session_only_authority(monkeypatch):
     client = TestClient(app)
     answer = client.post("/api/chat/bot/calling/route-test", json={"number": "+1 555 555 0123"})
     assert answer.status_code == 200 and answer.headers["cache-control"] == "no-store"
-    assert answer.json()["verdict"] == "no_registered_trunk"
+    assert answer.json()["verdict"] == "unknown"
     assert client.post("/api/chat/bot/calling/route-test", json={"number": "SIP/7"}).status_code == 422
     assert client.post("/api/chat/bot/calling/route-test", json={"number": "7", "trunk": "x"}).status_code == 422
     for denied in (Principal("token", "token", "Token", actor.capabilities, True),
@@ -168,3 +169,11 @@ async def test_plus_number_reads_no_route(monkeypatch):
     monkeypatch.setattr(calling_route, "_match", match)
     assert (await calling_route.check("+44 555 0100")).verdict == "unknown"
     match.assert_not_awaited()
+
+
+def test_a_long_trunk_label_still_reads_the_route():
+    label = "SIP/" + "a" * 77
+    assert len(label) == 81
+    evidence = {"matched": True, "custom": False, "context": "outrt-1", "name": "primary",
+                "trunks": [{"id": "5", "name": label, "disabled": False}]}
+    assert calling_route._evidence(evidence) is not None

@@ -55,6 +55,7 @@ TRUNKS_PAGE = "FreePBX, Connectivity → Trunks"
 ROUTES_PAGE = "FreePBX, Connectivity → Outbound Routes"
 _CONTEXT = re.compile(r"outrt-[0-9]{1,6}")
 _LABEL = re.compile(r"[\x20-\x7e]{1,64}")
+_TRUNK_LABEL = re.compile(r"[\x20-\x7e]{1,81}")  # matches the helper's trunk pattern
 _TRUNK_ID = re.compile(r"[0-9]{1,6}")
 
 
@@ -114,8 +115,11 @@ def verdict(number, observation, match):
             "Trunk checks are off. Turn on Check outgoing trunks in AVA Bot → Alerts, then test the route again."
         )
     if trunks and not any(trunk.state == "registered" for trunk in trunks):
-        return "no_registered_trunk", trunks, Route(), (
-            f"No working trunk for {number}: no trunk is registered. Check the trunk in {TRUNKS_PAGE}."
+        # Without the route, unrelated registrations cannot prove this number has no
+        # working trunk (an IP-authenticated trunk has no registration), so never block.
+        return "unknown", trunks, Route(), (
+            "AVA could not read the outbound routes from the PBX, and no registered trunk was found. "
+            f"If calls use a registered trunk, check it in {TRUNKS_PAGE}, then test again."
         )
     return "unknown", trunks, Route(), "AVA could not read the outbound routes from the PBX. Try again shortly."
 
@@ -133,7 +137,7 @@ def _evidence(result):
         return None
     if any(not isinstance(row, dict) or set(row) != {"id", "name", "disabled"}
            or type(row["disabled"]) is not bool or not isinstance(row["id"], str) or not _TRUNK_ID.fullmatch(row["id"])
-           or not isinstance(row["name"], str) or not _LABEL.fullmatch(row["name"]) for row in trunks):
+           or not isinstance(row["name"], str) or not _TRUNK_LABEL.fullmatch(row["name"]) for row in trunks):
         return None
     if matched:
         if custom or not trunks or not isinstance(context, str) or not _CONTEXT.fullmatch(context) or not _label(name):
