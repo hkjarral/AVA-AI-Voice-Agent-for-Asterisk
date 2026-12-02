@@ -416,6 +416,10 @@ def chat_decision(request: Request):
         return {"kind": "text", "text": text, "receipt": receipt} if receipt else withheld()
     if cmd.action == "apply":
         bound = {"action": "undo", "id": result["id"], "version": rev, "hash": result["hash"]}
+        from services.agent_card_recovery import stamp_in, Proof as ChatProof
+        from services import chat_links
+        with chat_links._store().transaction() as db:
+            bound = ChatProof(bound, stamp_in(db, person, cmd.delivery_room, bound['id']))
         fields = [
             ["Result", "Applied"],
             ["Revision", str(rev)],

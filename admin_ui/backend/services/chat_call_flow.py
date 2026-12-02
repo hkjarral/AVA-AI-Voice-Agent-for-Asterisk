@@ -185,37 +185,68 @@ def result_for_native(person,room,native,proof=None):
         return result_for_intent(found[0],person) if found else None
 
 
-def observe_boot_in(db,channel,generation,installation_binding,boot_id,now,ready=True):
+def check_boot_order_in(db,channel,generation,installation_binding,boot_id,order_ns=None):
+    key=(channel,generation,installation_binding)
+    if db.execute('SELECT 1 FROM chat_retired_boots WHERE channel=? AND generation=? AND binding=? AND boot_id=?',(*key,boot_id)).fetchone():
+        raise ValueError('retired channel boot')
+    if order_ns is None:
+        return True
+    if type(order_ns) is not int or not 0<=order_ns<2**63:
+        raise ValueError('invalid verified channel order')
+    floor=db.execute('SELECT timestamp_ns FROM chat_boot_orders WHERE channel=? AND generation=? AND binding=?',key).fetchone()
+    if floor:
+        current=db.execute('SELECT boot_id FROM chat_call_boots WHERE channel=? AND generation=? AND binding=?',key).fetchone()
+        if order_ns<floor[0] or (order_ns==floor[0] and current and current[0]!=boot_id):
+            raise ValueError('stale channel health')
+        if order_ns==floor[0]:
+            return False
+    return True
+
+
+def observe_boot_in(db,channel,generation,installation_binding,boot_id,now,ready=True,order_ns=None):
     """A verified adapter heartbeat fences approvals from an earlier bot process."""
     db.execute("""CREATE TABLE IF NOT EXISTS chat_call_boots(
         channel TEXT NOT NULL,generation INTEGER NOT NULL,binding TEXT NOT NULL,
         boot_id TEXT NOT NULL,last_seen INTEGER NOT NULL,ready INTEGER NOT NULL,
         PRIMARY KEY(channel,generation,binding))""")
     key=(channel,generation,installation_binding)
+    if not check_boot_order_in(db,*key,boot_id,order_ns):
+        return
     previous=db.execute("SELECT boot_id FROM chat_call_boots WHERE channel=? AND generation=? AND binding=?",key).fetchone()
     if previous is not None and previous[0]!=boot_id:
+        db.execute('INSERT OR IGNORE INTO chat_retired_boots VALUES(?,?,?,?)',(*key,previous[0]))
+        from services.agent_card_recovery import settle_drafts_in, consume_legacy_in, retire_origin_cards_in
         from src.core import oneshot_jobs as jobs
         action=chat_actions.ACTIONS.get("call.place")
-        intents=db.execute("SELECT * FROM chat_action_intents WHERE channel=? AND generation=? AND binding=? AND name='call.place'",key).fetchall()
+        intents=db.execute("""SELECT i.* FROM chat_action_intents i LEFT JOIN chat_card_origins o ON o.item=i.id AND o.scope=i.scope
+            WHERE i.channel=? AND i.generation=? AND i.binding=? AND i.name='call.place' AND i.state='draft'
+            AND (o.boot_id=? OR EXISTS (SELECT 1 FROM agent_legacy_cards l WHERE l.item=i.id
+                AND l.channel=i.channel AND l.generation=i.generation AND l.binding=i.binding AND l.consumed=0)
+                OR EXISTS (SELECT 1 FROM agent_legacy_native_cards n WHERE n.item=i.id AND n.scope=i.scope
+                    AND n.channel=i.channel AND n.generation=i.generation AND n.binding=i.binding AND n.consumed=0))""",(*key,previous[0])).fetchall()
         scoped={}
         for intent in intents:
             try:
-                bound=dispatch._stored_inputs(action,intent["payload"])
+                bound=dispatch._stored_inputs(action,intent['payload'])
             except (ValueError,TypeError):
                 continue
-            if bound.binding==intent["scope"]:
+            if bound.binding==intent['scope']:
                 scoped.setdefault(bound.binding,[]).append((intent,bound))
+        consume_legacy_in(db,channel,generation,installation_binding,now)
+        settle_drafts_in(db,bindings=[installation_binding],now=now,boot=(*key,previous[0]))
+        retire_origin_cards_in(db,(*key,previous[0]))
         for scope,entries in scoped.items():
-            jobs.reset_unclaimed(scope)
+            jobs.reset_drafts(scope,[bound.job_id for _,bound in entries])
             for intent,bound in entries:
-                job=jobs.get(bound.job_id)
-                if job and job["binding"]==scope and job["state"]=="draft":
-                    db.execute("UPDATE chat_decision_cards SET used=1 WHERE item=? AND action='confirm'",(intent["id"],))
-                    db.execute("""UPDATE chat_action_intents SET state='refused',home_pending=0,
-                        result='The bot restarted. Review the call draft again before approving.',updated=?
-                        WHERE id=? AND state IN ('draft','reserved','deferred','dispatching','observing')""",(now,intent["id"]))
+                db.execute("UPDATE chat_decision_cards SET used=1,expires=0 WHERE item=? AND action='confirm'",(intent['id'],))
+                db.execute("""UPDATE chat_action_intents SET state='refused',home_pending=0,
+                    result='The bot restarted. Review the call draft again before approving.',updated=?
+                    WHERE id=? AND state='draft'""",(now,intent['id']))
     db.execute("""INSERT INTO chat_call_boots VALUES(?,?,?,?,?,?) ON CONFLICT(channel,generation,binding)
         DO UPDATE SET boot_id=excluded.boot_id,last_seen=excluded.last_seen,ready=excluded.ready""",(*key,boot_id,now,int(bool(ready))))
+    if order_ns is not None:
+        db.execute("""INSERT INTO chat_boot_orders VALUES(?,?,?,?) ON CONFLICT(channel,generation,binding)
+            DO UPDATE SET timestamp_ns=max(timestamp_ns,excluded.timestamp_ns)""",(*key,order_ns))
 
 
 def boot_current(person):

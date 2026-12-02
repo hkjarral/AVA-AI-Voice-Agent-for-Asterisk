@@ -126,7 +126,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 47
+_SCHEMA_VERSION = 48
 
 
 class AccountStore:
@@ -139,7 +139,8 @@ class AccountStore:
             if db.execute("PRAGMA user_version").fetchone()[0] >= _SCHEMA_VERSION:
                 return
         with self.transaction() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= _SCHEMA_VERSION:
+            previous_version = db.execute("PRAGMA user_version").fetchone()[0]
+            if previous_version >= _SCHEMA_VERSION:
                 return
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS accounts(
@@ -408,7 +409,10 @@ class AccountStore:
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(46,?)", (self._now(),))
             from services import bot_removal
             bot_removal.migrate(db)
+            from services import agent_card_recovery
+            agent_card_recovery.migrate(db, legacy=previous_version == 47)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(47,?)", (self._now(),))
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(48,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

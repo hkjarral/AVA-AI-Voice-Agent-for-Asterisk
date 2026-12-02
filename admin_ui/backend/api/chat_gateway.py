@@ -18,7 +18,7 @@ from services import assistant_actions, bot_control, chat_approval, chat_authori
 from services.chat_operator_cards import Supported as OperatorButtons
 from services import agent_routing
 from services.admin_state import AdminStateError
-from services.chat_boundary import verified_chat_body
+from services.chat_boundary import verified_chat_body, verified_chat_timestamp
 from services.route_policy import CHAT_SIGNED, policy
 
 router = APIRouter(prefix="/internal/chat")
@@ -538,7 +538,8 @@ async def message(request: Request):
 async def control(request: Request):
     try:
         payload = verified_chat_body(request)
-        response = await asyncio.to_thread(bot_control.control, payload)
+        order = verified_chat_timestamp(request) if payload.get("op") == "health" and payload.get("boot_id") else None
+        response = await asyncio.to_thread(bot_control.control, payload, verified_order_ns=order)
         if payload.get("op") == "connected" and payload.get("channel") == "telegram":
             # Outside the control transaction, after it committed; never delays the bot.
             from services import telegram_admin

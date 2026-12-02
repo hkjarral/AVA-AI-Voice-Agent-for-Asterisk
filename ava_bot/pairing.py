@@ -202,11 +202,37 @@ class BotPairing:
         ).encode("utf-8")
         if len(raw) > MAX_BODY:
             raise ValueError("invalid_chat_request")
-        with self._open(False) as (state, public):
+        health = path == "/internal/chat/control" and isinstance(payload, dict) and payload.get("op") == "health"
+        install = payload.get("install_id") if health else None
+        if health and (not isinstance(install, str) or not re.fullmatch(r"[0-9a-f]{32}", install)):
+            raise PairingError
+        with self._open(health) as (state, public):
             seed = _read(state, "bot.key", 0o600)
             if seed is None or _public(seed) != _read(public, "bot.pub", 0o644):
                 raise PairingError
             now_ns = time.time_ns()
+            if health:
+                # Reserve raw wall time durably before a signature can escape.
+                # The installation scope survives key rotation and old-key grace.
+                # Both files absent initializes an upgraded/first-time signer.
+                # The marker detects a lost initialized floor, not deliberate
+                # deletion of both private metadata files.
+                name = "health-time." + install
+                marker_name = "health-time-initialized." + install
+                expected = hashlib.sha256(b"ava-chat-health-time-v1:" + install.encode("ascii")).digest()
+                marker = _read(state, marker_name, 0o600)
+                old = _read(state, name, 0o600)
+                if ((marker is not None and marker != expected)
+                        or (marker is not None and old is None)):
+                    raise PairingError
+                previous = int.from_bytes(old, "big") if old is not None else None
+                if (type(now_ns) is not int or not 0 < now_ns < 10**21
+                        or (previous is not None and
+                            (not 0 < previous < 10**21 or now_ns <= previous))):
+                    raise PairingError
+                _write(state, name, now_ns.to_bytes(32, "big"), 0o600)
+                if marker is None:
+                    _write(state, marker_name, expected, 0o600)
             sec, ns = divmod(now_ns, 1_000_000_000)
             headers = sign_bytes(seed, method, path, raw, f"{sec}.{ns:09d}", secrets.token_hex(16))
         return raw, headers

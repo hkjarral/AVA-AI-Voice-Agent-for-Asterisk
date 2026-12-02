@@ -64,7 +64,7 @@ async def test_boot_id_is_sent_only_after_core_feature_negotiation(advertised):
         health=[body for _,body in core.calls if body.get("op")=="health"]
         assert health and all(("boot_id" in body)==advertised for body in health)
         if advertised:
-            assert health[-1]["boot_id"]==runtime.boot_id
+            assert health[-1]["boot_id"]==runtime.sessions["telegram"].boot_id
     finally:
         await runtime.close()
 

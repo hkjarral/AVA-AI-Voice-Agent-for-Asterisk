@@ -100,7 +100,7 @@ def test_previous_schema_gains_journal_without_rewriting_operator_state(chat_sit
         db.execute('PRAGMA user_version=45')
     AccountStore()
     with store.transaction() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == _SCHEMA_VERSION == 47
+        assert db.execute('PRAGMA user_version').fetchone()[0] == _SCHEMA_VERSION == 48
         assert tuple(db.execute('SELECT generation,enabled,draining,draining_operation_id FROM agent_install').fetchone()) == (17, 1, 0, None)
         operation = begin(db)
         optional_migrations.set_draining(db, operation['id'])

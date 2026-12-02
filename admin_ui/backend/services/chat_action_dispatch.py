@@ -133,7 +133,9 @@ def _issue_bound(person, room, name, inputs, *, operator_quotes=None, db=None):
                    (ident, name, version, digest, person.on_behalf_of.id, payload, chat_approval._scope(person, room), person.link_id,
                     room, person.channel, person.generation, person.installation_binding, action.title,
                     now, now, now + chat_approval.TTL))
-    return {"action":"confirm", "id":ident, "version":version, "hash":digest}
+        from services.agent_card_recovery import stamp_in, Proof
+        origin = stamp_in(db, person, room, ident)
+    return Proof({"action":"confirm", "id":ident, "version":version, "hash":digest}, origin)
 
 
 def _stored_inputs(action, payload):

@@ -147,6 +147,9 @@ class ChannelSession:
             "api_version": API_VERSION,
         }
         self.channel = None
+        self.boot_id = secrets.token_hex(16)
+        self.connection_registered = False
+        self.health_lock = asyncio.Lock()
         self.authority = None
         self.slack_pins = {}
         self.denied = OrderedDict()
@@ -159,6 +162,8 @@ class ChannelSession:
         self.waiting = 0  # messages sent to Core and not yet answered
 
     async def start(self, config):
+        self.boot_id = secrets.token_hex(16)
+        self.connection_registered = False
         if self.name == "telegram":
             self.channel = self.runtime.make_channel(config["token"], self.telegram_connected)
         elif self.name == "slack":
@@ -192,6 +197,12 @@ class ChannelSession:
         channel.on_group = lambda *change: self.group_changed(channel, *change)
         if self.name in {"slack", "whatsapp"}:
             channel.on_membership_sync = lambda groups: self.membership_sync(channel, groups)
+        # Register this package boot before a native transport can consume or
+        # acknowledge work. Core resolves the saved installation from the binding.
+        if self.runtime.boot_supported:
+            await self.health()
+            if self.channel is not channel or self.runtime.stopping:
+                raise ConnectionError("expired_channel")
         await channel.start(lambda event: self._handle(channel, event))
 
     async def telegram_connected(self, username, bot_id):
@@ -227,8 +238,18 @@ class ChannelSession:
         )
 
     async def connected(self, facts):
+        # Keep periodic reports ordered with cache rotation and its registration.
+        async with self.health_lock:
+            await self._connected(facts)
+
+    async def _connected(self, facts):
         if self.channel is None:
             raise ValueError("expired_channel")
+        # Slack/Evolution clear native button bindings on disconnect or identity
+        # loss. Telegram retains its cache across peer reconnects.
+        if self.connection_registered and self.name in {"slack", "whatsapp"}:
+            self.boot_id = secrets.token_hex(16)
+            self.connection_registered = False
         self.attempt += 1
         attempt = self.attempt
         self.authority = None
@@ -245,6 +266,14 @@ class ChannelSession:
             or not re.fullmatch("[0-9a-f]{32}", scope)
         ):
             raise ValueError("invalid_connection_ack")
+        # A first connection may establish an installation that did not exist
+        # during the pre-start report. Keep admission gated in the native connect
+        # callback until Core has recorded its boot too.
+        if self.runtime.boot_supported:
+            await self._health()
+            if self.channel is None or attempt != self.attempt or self.runtime.stopping:
+                raise ConnectionError("expired_channel")
+        self.connection_registered = True
         self.runtime.first = first
         self.authority = {
             "channel": self.name,
@@ -393,16 +422,20 @@ class ChannelSession:
             self.runtime.delivery_inflight.discard(task)
 
     async def health(self, **extra):
+        async with self.health_lock:
+            await self._health(**extra)
+
+    async def _health(self, **extra):
         if self.channel is None:
             return
         health = self.channel.health()
         status = self.runtime._license()
-        await self.runtime.core.post(
+        posting = asyncio.create_task(self.runtime.core.post(
             CONTROL,
             {
                 **self.binding,
                 "op": "health",
-                **({"boot_id":self.runtime.boot_id} if self.runtime.boot_supported else {}),
+                **({"boot_id":self.boot_id} if self.runtime.boot_supported else {}),
                 "state": health.state,
                 "last_error": (
                     "invalid_license"
@@ -417,7 +450,24 @@ class ChannelSession:
                 "warn": status.warn,
                 **extra,
             },
-        )
+        ))
+        try:
+            reply = await asyncio.shield(posting)
+        except asyncio.CancelledError:
+            # A queued request may not have signed yet. Do not release the lock
+            # and let a successor register before that signing work finishes.
+            while not posting.done():
+                try:
+                    await asyncio.shield(posting)
+                except asyncio.CancelledError:
+                    continue
+            # Retrieve a failed request too; cancellation still owns this call.
+            if not posting.cancelled():
+                posting.exception()
+            raise
+
+        if self.runtime.boot_supported and reply.get("ok") is not True:
+            raise ConnectionError("boot_registration_failed")
 
     async def qr(self, png):
         if self.channel is None:
@@ -435,6 +485,10 @@ class ChannelSession:
         await self.stop_worker()
         if channel:
             await channel.stop()
+        # None blocks new callbacks; draining prevents old queued Health from
+        # obtaining a fresh signature after a replacement has registered.
+        async with self.health_lock:
+            pass
 
     async def reply(self, channel, event, value):
         if self.name == "slack":

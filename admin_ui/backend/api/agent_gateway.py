@@ -408,10 +408,43 @@ def _record_card(turn, decision, name, inputs):
     if not isinstance(ref, str):
         return None
     with agent_store.store().transaction() as db:
+        from services import bot_removal, agent_card_recovery
+        incoming = getattr(decision, 'origin', None)
+        incoming_stale = agent_card_recovery.stale_origin_in(db, incoming)
+        existing = db.execute('SELECT * FROM agent_card_origins WHERE turn_id=? AND item=?',(turn.turn_id,ref)).fetchone()
+        if incoming_stale and existing and existing['boot_id'] != incoming['boot_id']:
+            return None  # An older handler cannot retire a newer mint of the same proposal.
+        agent_card_recovery.remember_in(db, turn.turn_id, decision)
+        stale_boot = incoming_stale or agent_card_recovery.stale_boot_in(db,turn.turn_id,ref)
+        removal = bot_removal.card_fenced_in(db, turn.turn_id)
+        # A pending proposal can be reviewed again after its originating chat closes.
+        # Preserve result/resume ownership whenever the earlier work has an outcome.
+        if kind == "proposal":
+            db.execute("""DELETE FROM agent_action_refs WHERE ref_id=? AND kind='proposal'
+                AND turn_id IN (SELECT turn_id FROM agent_turns WHERE state IN ('failed','revoked','finished'))
+                AND NOT EXISTS (SELECT 1 FROM agent_resumes WHERE ref_id=?)""",(ref,ref))
         db.execute("INSERT OR IGNORE INTO agent_action_refs VALUES(?,?,?,?,?,?)",
                    (ref, turn.turn_id, kind, name, json.dumps(inputs, sort_keys=True), time.time()))
-    agent_turns.set_investigation(turn.investigation, state="awaiting_approval")
-    agent_turns.set_state(turn.turn_id, "awaiting")
+        owner=db.execute('SELECT turn_id FROM agent_action_refs WHERE ref_id=?',(ref,)).fetchone()
+        if owner is None or owner[0]!=turn.turn_id:
+            # A later/different chat already owns this pending proposal. This
+            # rejected handler must not create an awaiting turn with no ref.
+            if not db.execute('SELECT 1 FROM agent_action_refs WHERE turn_id=?',(turn.turn_id,)).fetchone() and not db.execute('SELECT 1 FROM agent_resumes WHERE turn_id=?',(turn.turn_id,)).fetchone():
+                db.execute("UPDATE agent_turns SET state='failed',finished_at=coalesce(finished_at,?),question=NULL,late_card=NULL WHERE turn_id=? AND state IN ('admitted','running','awaiting')",(time.time(),turn.turn_id))
+                db.execute("UPDATE agent_investigations SET state='closed',closed_at=coalesce(closed_at,?),close_reason='abandoned_card' WHERE id=? AND state IN ('active','awaiting_approval')",(time.time(),turn.investigation))
+            return None
+        db.execute("UPDATE agent_investigations SET state='awaiting_approval' WHERE id=? AND state IN ('active','awaiting_approval')", (turn.investigation,))
+        db.execute("UPDATE agent_turns SET state='awaiting' WHERE turn_id=? AND state IN ('admitted','running','awaiting')", (turn.turn_id,))
+        if removal or stale_boot:
+            if removal:
+                bindings=[r[0] for r in db.execute('SELECT binding FROM bot_removal_turns WHERE turn_id=?',(turn.turn_id,))]
+                agent_card_recovery.settle_drafts_in(db,bindings=bindings,now=time.time())
+                # Erase already revoked the turn; still lapse the late action draft.
+                if kind == "action":
+                    bot_removal.lapse_late_card_in(db,turn.turn_id,ref)
+            else:
+                agent_card_recovery.settle_drafts_in(db,bindings=[stale_boot[2]],now=time.time(),boot=stale_boot)
+            return None
     return ref
 
 
@@ -450,7 +483,10 @@ async def action(request: Request):
         # Undo is only on the original change card; anything else here is guidance for someone who cannot approve.
         return {"error": "denied(undo_on_card)" if body.name == "proposal.undo" else "denied(approver_required)"}
     ref = await asyncio.to_thread(_record_card, turn, proof, body.name, inputs)
-    agent_routing.deliver(turn.turn_id, None, agent_routing.Item("card", offer=offer))
+    if proof is not None and ref is None:
+        return _stale()
+    if agent_routing.deliver(turn.turn_id, None, agent_routing.Item("card", offer=offer)) == "withheld":
+        return _stale()
     return {"card": {"kind": "action", "ref_id": ref, "state": "prepared"}}
 
 

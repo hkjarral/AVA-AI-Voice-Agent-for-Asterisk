@@ -87,12 +87,12 @@ class TelegramPeer:
                 or type(identity.get("id")) is not int or not 0 < identity["id"] < 2**52):
             raise ConnectionError("telegram_identity_unavailable")
         self.bot_id = identity["id"]
-        await self._poll(0, self.offset)
         if self.on_connected is not None:
             username = identity.get("username")
             if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{1,28}[bB][oO][tT]", username):
                 username = None
             await self.on_connected(username, identity["id"])
+        await self._poll(0, self.offset)
 
     async def close(self):
         await self.api.close()

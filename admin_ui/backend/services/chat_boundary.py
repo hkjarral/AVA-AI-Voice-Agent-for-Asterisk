@@ -38,6 +38,13 @@ def verified_chat_body(request):
     return request.scope["ava.chat"][2]
 
 
+def verified_chat_timestamp(request):
+    """The existing signed header, available only after boundary verification."""
+    verified_chat_body(request)
+    from src.core.admin_request_auth import _timestamp_ns
+    return _timestamp_ns(request.headers['x-ava-timestamp'])
+
+
 class ChatVerifier(AdminRequestVerifier):
     def __init__(self, path=CHAT_PUBLIC_KEY, **options):
         super().__init__(path, **options)

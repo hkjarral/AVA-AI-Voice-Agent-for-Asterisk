@@ -5,6 +5,10 @@ An administrator starts the guided setup from **AVA Bot**, the Dashboard card or
 
 In **How AVA thinks**, choose an eligible saved API key and model, then run the quick check before **Continue**. **Skip for now** keeps the built-in findings available. Adding a key or enabling tools on a shared Groq provider may need an engine restart; AVA waits for calls to finish. The proposals check remains a separate, explicit action and can make up to 72 requests.
 
+## Update and restart the preview
+
+Cards waiting for approval when you update are closed; ask again. The first channel restart after this update also releases those chat waits. Pending proposals stay pending in Admin; Core proposal state and history are preserved. Later package or channel restarts close cards from the previous channel session; restarting only the agent lane preserves cards while the channel session keeps its card bindings. Already approved actions and completed results keep their existing recovery rules.
+
 ## Remove and reinstall
 
 Select **Remove** on the AVA Bot page and choose one of the two options:
@@ -12,7 +16,7 @@ Select **Remove** on the AVA Bot page and choose one of the two options:
 - **Remove, keep data** is selected by default. It stops AVA Bot chat and the agent lane, keeping the service definition, volumes, token, installation identity, licence clock, keys, chat links and memory. The page and Home show **Not installed, data kept**. Select **Reinstall AVA Bot** to resume that installation with a fresh harness bootstrap.
 - **Remove and erase** revokes links and groups and asks a running agent to acknowledge its purge. It then stops the package and deletes optional agent storage, token, bot private/public state, harness state and setup progress. For an already stopped or crashed package, or after the live acknowledgement deadline, verified physical deletion of the entire optional store supplies the acknowledgement. Reinstall starts fresh onboarding with a new installation identity and keys; operators must link again. Core retains the original trial clock, so erase alone cannot grant another trial or reuse a licence signed for the old identity.
 
-Both choices retain Core audit, call records, delivered cards, proposals, revisions and Home history. Erase itself is audited. Completed execution results retain their ordinary delivery and retention rules; removing a pending card does not undo an executed action. Core pending intents lapse by their existing TTL.
+Both choices retain Core audit, call records, delivered cards, proposals, revisions and Home history. Erase itself is audited. Completed execution results retain their ordinary delivery and retention rules; removing a pending card does not undo an executed action. Removal closes pending chat approval cards and their waits, even when a removal notice cannot be sent. Unapproved action drafts lapse; pending proposals stay pending and reviewable in Admin. Queued requests for the removed installation are cleared.
 
 Before stop, the running package removes pending card buttons where editing is supported and tells each affected direct chat once. Groups receive no notice. A package already stopped or crashed has no active cards to notify. The Admin notification bell records removal for administrators. After a keep reinstall, the first direct message that passes normal link, account and current-binding authorization receives a reply prefixed once with **AVA is back. Your links and settings were kept.** Later replies are plain. Administrators receive the corresponding bell record on reinstall. Unlinked or disabled chats receive no return notice. Native sends are recorded before dispatch; a crash or ambiguous channel response is not replayed, so delivery cannot be guaranteed in that case.
 

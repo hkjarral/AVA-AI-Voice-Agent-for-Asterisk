@@ -459,11 +459,13 @@ class Installer:
         intent=json.loads(operation['intent_json'])
         remaining=max(0,operation['started_at']+max(0,float(os.getenv('AAVA_AGENT_DRAIN_TIMEOUT','900')))-time.time())
         deadline=time.monotonic()+remaining
+        # Re-establish the removal-owned admission fence on every recovery phase,
+        # including journals created before captured-turn fencing was installed.
+        self.core('drain',id=operation['id'])
         if phase=='started':
             self.worker('invalidate')
             self.worker('removal',value={'operation_id':operation['id'],
                         'mode':'erase' if erase else 'keep','at':time.time()})
-            self.core('drain',id=operation['id'])
             self.core('removal-prepare',id=operation['id'])
             while not intent['bot']['disabled'] and any(row['State']['Running'] for row in self.b.containers('ava_bot')):
                 ack=self.worker('removal-ack')
@@ -489,6 +491,10 @@ class Installer:
         self.b.stop('ava_agent')
         if any(row['State']['Running'] for name in ('ava_bot','ava_agent') for row in self.b.containers(name)):
             raise RuntimeError('AVA Bot is still running; removal is incomplete.')
+        # A turn admitted before drain may have minted a card while draining.
+        # Repeat the idempotent Core settlement after both writers stopped, even
+        # on stopped/deleted recovery; native notice delivery is irrelevant.
+        self.core('removal-prepare',id=operation['id'])
         if phase=='notified':
             operation=self.core('removal-phase',id=operation['id'],phase='stopped')
             phase='stopped'

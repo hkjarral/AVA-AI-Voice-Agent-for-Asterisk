@@ -1,5 +1,6 @@
 """Core half of locked package removal. Never deletes execution or audit truth."""
 import time
+import json
 from contextlib import closing
 
 
@@ -13,22 +14,25 @@ def migrate(db):
         investigation TEXT PRIMARY KEY, acknowledged INTEGER NOT NULL DEFAULT 0)""")
     db.execute('CREATE TABLE IF NOT EXISTS bot_removal_erased(operation_id TEXT PRIMARY KEY)')
     db.execute('CREATE TABLE IF NOT EXISTS bot_removal_settlements(operation_id TEXT NOT NULL,investigation TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(operation_id,investigation))')
+    db.execute('CREATE TABLE IF NOT EXISTS bot_removal_fences(operation_id TEXT PRIMARY KEY)')
+    db.execute('CREATE TABLE IF NOT EXISTS bot_removal_turns(operation_id TEXT NOT NULL,turn_id TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(operation_id,turn_id,binding))')
     db.execute('CREATE TABLE IF NOT EXISTS bot_removal_scope(operation_id TEXT NOT NULL,investigation TEXT NOT NULL,PRIMARY KEY(operation_id,investigation))')
 
 
 def prepare(db, *, erase, operation_id=None):
     migrate(db)
-    # Never rewrite delivered history, proposals, execution results,
-    # dispatch/observation state or the delivery leases of completed results.
-    # Pending intents retain their existing TTL. Native held cards are voided
-    # by the package's local removal handshake, without changing Core outcomes.
+    # Called once when drain starts and again after both package writers stop.
+    # The second pass catches cards minted by already-admitted turns.
+    row=db.execute('SELECT intent_json FROM optional_migrations WHERE id=?',(operation_id,)).fetchone() if operation_id else None
+    bindings=json.loads(row[0]).get('removal_bindings',[]) if row else [r[0] for r in db.execute('SELECT binding FROM chat_installations')]
+    from services.agent_card_recovery import settle_drafts_in
+    settle_drafts_in(db, bindings=bindings, now=time.time())
+    for binding in bindings:
+        db.execute('DELETE FROM agent_queue WHERE conversation IN (SELECT epoch FROM chat_memory_rooms WHERE binding=?)',(binding,))
     install = db.execute('SELECT install_id FROM bot_install WHERE id=1').fetchone()[0]
     db.execute("INSERT OR IGNORE INTO bot_removal_notices VALUES(?,?,?,?)",
                ('removed:'+(operation_id or install), 'AVA Bot removed', 'Pending cards have expired. '+EXPIRED, time.time()))
     if erase:
-        import json
-        row=db.execute('SELECT intent_json FROM optional_migrations WHERE id=?',(operation_id,)).fetchone() if operation_id else None
-        bindings=json.loads(row[0]).get('removal_bindings',[]) if row else [r[0] for r in db.execute('SELECT binding FROM chat_installations')]
         # Existing DELETE triggers retire rooms and revoke their investigations.
         # Capture the same binding scope first, including closed turns whose room
         # already retired; older, unrelated installation bindings stay untouched.
@@ -42,6 +46,59 @@ def prepare(db, *, erase, operation_id=None):
             for table in ('chat_links','chat_groups','chat_link_codes'):
                 db.execute(f'DELETE FROM {table} WHERE installation_binding=?',(binding,))
             db.execute('DELETE FROM chat_memory_rooms WHERE binding=?',(binding,))
+
+
+def capture_turns_in(db, operation):
+    """Freeze the population under the same write lock that blocks new admission."""
+    if db.execute('SELECT 1 FROM bot_removal_fences WHERE operation_id=?',(operation['id'],)).fetchone():
+        return
+    bindings=json.loads(operation['intent_json']).get('removal_bindings',[])
+    for binding in bindings:
+        db.execute("""INSERT OR IGNORE INTO bot_removal_turns
+            SELECT ?,t.turn_id,? FROM agent_turns t JOIN chat_memory_rooms m ON m.epoch=t.conversation
+            WHERE m.binding=?""",(operation['id'],binding,binding))
+        # A schema47 erase may already have retired every room/link. Its durable
+        # purge scope still proves turn ownership. Here binding is an allowed
+        # captured removal binding, not a reconstructed exact original source;
+        # late-draft cleanup additionally matches the actual intent binding.
+        if operation['kind']=='remove_erase':
+            db.execute("""INSERT OR IGNORE INTO bot_removal_turns
+                SELECT ?,t.turn_id,? FROM agent_turns t JOIN bot_removal_scope s ON s.investigation=t.investigation
+                WHERE s.operation_id=?""",(operation['id'],binding,operation['id']))
+    db.execute('INSERT INTO bot_removal_fences VALUES(?)',(operation['id'],))
+
+
+def card_fenced_in(db, turn_id):
+    """A removal owns the captured turn, even after its rooms are erased/reinstalled."""
+    return db.execute("""SELECT 1 FROM bot_removal_turns t JOIN optional_migrations m ON m.id=t.operation_id
+        WHERE t.turn_id=? AND m.state!='failed' AND m.kind IN ('remove_keep','remove_erase') LIMIT 1""",
+        (turn_id,)).fetchone() is not None
+
+
+def lapse_late_card_in(db, turn_id, ref):
+    """Reject an accepted handler's late draft; never revise dispatched effects."""
+    row=db.execute("""SELECT a.* FROM chat_action_intents a JOIN bot_removal_turns t ON t.binding=a.binding
+        JOIN optional_migrations m ON m.id=t.operation_id WHERE t.turn_id=? AND a.id=?
+        AND a.state='draft' AND m.state!='failed' LIMIT 1""",(turn_id,ref)).fetchone()
+    if row is None:
+        return
+    prior=db.execute("SELECT 1 FROM agent_resumes WHERE turn_id=?",(turn_id,)).fetchone()
+    other=db.execute("""SELECT 1 FROM agent_action_refs r LEFT JOIN chat_action_intents a ON a.id=r.ref_id
+        WHERE r.turn_id=? AND (r.kind!='action' OR a.state IS NULL OR a.state!='draft' OR a.binding!=?) LIMIT 1""",(turn_id,row['binding'])).fetchone()
+    db.execute("INSERT OR IGNORE INTO agent_action_refs VALUES(?,?,'action',?,?,?)",
+               (ref,turn_id,row['name'],'{}',time.time()))
+    refs=[ref]
+    if prior is None and other is None:
+        refs=[r[0] for r in db.execute("SELECT ref_id FROM agent_action_refs WHERE turn_id=? AND kind='action'",(turn_id,))]
+    for ident in refs:
+        db.execute("UPDATE chat_decision_cards SET used=1 WHERE item=? AND action='confirm'",(ident,))
+        db.execute("DELETE FROM chat_action_intents WHERE id=? AND state='draft' AND binding=?",(ident,row['binding']))
+    if prior is None and other is None:
+        now=time.time()
+        db.execute("""UPDATE agent_turns SET state='failed',finished_at=coalesce(finished_at,?),question=NULL,late_card=NULL
+            WHERE turn_id=? AND state IN ('admitted','running','awaiting')""",(now,turn_id))
+        db.execute("""UPDATE agent_investigations SET state='closed',closed_at=coalesce(closed_at,?),close_reason='abandoned_card'
+            WHERE id=(SELECT investigation FROM agent_turns WHERE turn_id=?) AND state IN ('active','awaiting_approval')""",(now,turn_id))
 
 
 async def purge(store,operation_id=None):

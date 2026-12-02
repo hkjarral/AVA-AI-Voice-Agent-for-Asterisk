@@ -184,13 +184,19 @@ def remember_answer(turn, actor, text):
 
 def deliver(turn_id, reply_seq, item):
     """Hand a reply to the waiting message request, or queue it for the delivery poll."""
-    waiter = _waiters.get(turn_id)
-    if waiter is not None and not waiter.done():
-        waiter.set_result(item)
-        mode = "sync"
-    else:
-        mode = "due"
     with agent_store.store().transaction() as db:
+        if item.kind == "card":
+            from services import bot_removal
+            from services import agent_card_recovery
+            proof=item.offer[1] if item.offer else None
+            if bot_removal.card_fenced_in(db, turn_id) or (proof and agent_card_recovery.stale_boot_in(db,turn_id,proof['id'])):
+                return "withheld"
+        waiter = _waiters.get(turn_id)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(item)
+            mode = "sync"
+        else:
+            mode = "due"
         if mode == "sync":
             _take_question(db, turn_id)  # The message request records this exchange itself.
         elif item.kind == "card" and item.offer is not None:

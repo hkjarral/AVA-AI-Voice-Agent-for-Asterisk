@@ -338,12 +338,12 @@ def configure(payload, *, actor, account_id=None):
     return public(account_id)
 
 
-def control(payload):
+def control(payload, *, verified_order_ns=None):
     cmd = _COMMAND.validate_python(payload)
     if isinstance(cmd, GroupScope):
         return _group_event(cmd)
     try:
-        return _control(cmd)
+        return _control(cmd, verified_order_ns=verified_order_ns)
     except Mismatch:
         # The refused connection rolls back; the mismatch itself stays visible to the administrator.
         with chat_links._store().transaction() as db:
@@ -369,7 +369,7 @@ def _group_event(cmd):
     return result
 
 
-def _control(cmd):
+def _control(cmd, *, verified_order_ns=None):
     if isinstance(cmd, Handshake):
         from services import business_profile
         bot_name = business_profile.for_assistant().bot_name or "AVA"
@@ -407,6 +407,12 @@ def _control(cmd):
             return result
         if removal in ('kept','erased') or cmd.api_version != API_VERSION or cmd.install_id != row["install_id"]:
             raise Stale
+        if isinstance(cmd,Health) and cmd.boot_id:
+            installation=chat_links.active(db,cmd.channel,generation=cmd.generation)
+            if installation:
+                from services.chat_call_flow import check_boot_order_in
+                if not check_boot_order_in(db,cmd.channel,cmd.generation,installation['binding'],cmd.boot_id,verified_order_ns):
+                    return {'ok':True}  # Equal signed same-boot report is an idempotent no-op.
         if cmd.channel != "telegram":
             from services import chat_channels
             result=chat_channels.observe(db, cmd, row, now, core_time)
@@ -414,7 +420,7 @@ def _control(cmd):
                 installation=chat_links.active(db,cmd.channel,generation=cmd.generation)
                 if installation:
                     from services.chat_call_flow import observe_boot_in
-                    observe_boot_in(db,cmd.channel,cmd.generation,installation["binding"],cmd.boot_id,now,cmd.state=="ready")
+                    observe_boot_in(db,cmd.channel,cmd.generation,installation["binding"],cmd.boot_id,now,cmd.state=="ready",order_ns=verified_order_ns)
             return result
         if isinstance(cmd, Health) and "qr_png" in cmd.model_fields_set:
             raise ValueError("Invalid Telegram health report.")
@@ -433,7 +439,7 @@ def _control(cmd):
             installation=chat_links.active(db,cmd.channel,generation=cmd.generation)
             if installation:
                 from services.chat_call_flow import observe_boot_in
-                observe_boot_in(db,cmd.channel,cmd.generation,installation["binding"],cmd.boot_id,now,cmd.state=="ready")
+                observe_boot_in(db,cmd.channel,cmd.generation,installation["binding"],cmd.boot_id,now,cmd.state=="ready",order_ns=verified_order_ns)
         health = cmd.model_dump(include={"state","last_error","count","license_state","days_remaining","warn"})
         db.execute("UPDATE bot_install SET health=?,last_seen_at=? WHERE id=1",(json.dumps(health),now))
         return {"ok":True}

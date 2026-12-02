@@ -198,6 +198,8 @@ def stage(db, person, room, receipt, turn, ref):
             now + TTL,
         ),
     )
+    from services.agent_card_recovery import stage_origin_in
+    stage_origin_in(db,person,room,_receipt(receipt),ref)
     db.execute("""DELETE FROM chat_decision_cards WHERE rowid <=
         (SELECT rowid FROM chat_decision_cards ORDER BY rowid DESC LIMIT 1 OFFSET 4096)""")
 
@@ -744,7 +746,7 @@ def review_card(person, room, refs):
         if not eligible(person, db) or not chat_authority.current_in(db, store, person):
             return None
         _grant(db, person, _scope(person, room), item)
-    return _offered(person, item)
+    return _offered(person, item, room)
 
 
 def review_exact(person, room, item_id):
@@ -773,7 +775,7 @@ def review_many(person, room, item_ids):
     offers = {}
     for item in proposals.pending_many({key[0] for key in grants}):
         if (item["id"], item["version"], item["content_hash"]) in grants:
-            offer = _offer(person, item, shown)
+            offer = _offer(person, item, shown, room)
             if offer:
                 offers[item["id"]] = offer
     return offers
@@ -786,12 +788,12 @@ def _privacy_shown(db, person):
     ).fetchone() is not None
 
 
-def _offered(person, item):
+def _offered(person, item, room):
     with closing(chat_links._store()._connect()) as db:
-        return _offer(person, item, _privacy_shown(db, person))
+        return _offer(person, item, _privacy_shown(db, person), room)
 
 
-def _offer(person, item, shown):
+def _offer(person, item, shown, room):
     if not shown:
         company = {"telegram": "Telegram", "slack": "Slack", "whatsapp": "WhatsApp"}[person.channel]
         return {
@@ -799,7 +801,13 @@ def _offer(person, item, shown):
             "text": f"Change text, including agent prompt and greeting wording, is sent to and stored by {company}. "
             f"To view this change here, ask again to see proposal {item['id']}.",
         }, None
-    return _render(item)
+    with chat_links._store().transaction() as db:
+        from services.agent_card_recovery import stamp_in, Proof
+        origin = stamp_in(db,person,room,item['id'])
+    offer = _render(item)
+    if offer:
+        return offer[0], Proof(offer[1], origin)
+    return offer
 
 
 def _render(item):

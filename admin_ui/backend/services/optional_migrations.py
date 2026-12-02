@@ -169,6 +169,11 @@ def set_draining(db, operation_id):
     if owner not in (None, operation_id):
         raise Conflict('another optional operation owns drain')
     db.execute('UPDATE agent_install SET draining=1,draining_operation_id=? WHERE id=1', (operation_id,))
+    # Journal-only callers need no assistant tables; AccountStore's normal
+    # additive migration installs these before runtime admission can be used.
+    if operation['kind'].startswith('remove_') and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_removal_fences'").fetchone():
+        from services.bot_removal import capture_turns_in
+        capture_turns_in(db, operation)
 
 
 def clear_draining(db, operation_id):

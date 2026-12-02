@@ -755,3 +755,30 @@ def test_removal_restart_reuses_persisted_image_after_retag(tmp_path):
     optional_install.Installer(backend).run(remove=True,erase=True)
     assert images and set(images)=={'sha256:'+'b'*64}
     assert journal.latest(backend.db)['state']=='completed'
+
+
+@pytest.mark.parametrize('phase', ['started', 'notified', 'stopped', 'deleted'])
+def test_removal_settles_late_cards_after_stop_on_every_recovery_phase(tmp_path, phase):
+    backend = Backend(tmp_path, installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    original = backend.core
+    class Death(BaseException):
+        pass
+    def interrupt(request):
+        result = original(request)
+        if request['action'] == 'removal-phase' and request['phase'] == phase:
+            raise Death()
+        return result
+    if phase != 'started':
+        backend.core = interrupt
+        with pytest.raises(Death):
+            optional_install.Installer(backend).run(remove=True, erase=True)
+        backend.core = original
+    backend.events = []
+    optional_install.Installer(backend).run(remove=True, erase=True)
+    stop = max(backend.events.index('stop:ava_bot'), backend.events.index('stop:ava_agent'))
+    prepares = [i for i, event in enumerate(backend.events) if event == 'core:removal-prepare']
+    assert prepares and max(prepares) > stop
+    assert max(prepares) < backend.events.index('core:removed')
+    if 'erase' in backend.events:
+        assert max(prepares) < backend.events.index('erase')

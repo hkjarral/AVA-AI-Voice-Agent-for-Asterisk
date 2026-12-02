@@ -105,7 +105,7 @@ def test_bot_boot_change_resets_only_this_installation_and_revokes_old_controls(
     from services.chat_call_flow import observe_boot_in
     store,owner,_,job,events,_,proof=call_card
     resets=[]
-    monkeypatch.setattr(jobs,"reset_unclaimed",lambda binding:resets.append(binding),raising=False)
+    monkeypatch.setattr(jobs,"reset_drafts",lambda binding,ids:resets.append(binding),raising=False)
     with store.transaction() as db:
         observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,"0"*32,100)
         observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,"0"*32,101)
@@ -173,3 +173,17 @@ def test_concurrent_same_version_review_mints_only_one_native_card(call_card):
     assert sum(bool(reply and reply[0].get("kind")=="card") for reply in replies)==1
     with store.transaction() as db:
         assert db.execute("SELECT count(*) FROM chat_action_intents WHERE name='call.place' AND state='draft'").fetchone()[0]==1
+
+
+@pytest.mark.parametrize('state',['reserved','deferred','dispatching','observing','done'])
+def test_new_boot_preserves_approved_call_intent_even_if_job_still_draft(call_card,monkeypatch,state):
+    from src.core import oneshot_jobs as jobs
+    from services.chat_call_flow import observe_boot_in
+    store,owner,_,job,_,_,proof=call_card
+    resets=[]
+    monkeypatch.setattr(jobs,'reset_unclaimed',lambda binding:resets.append(binding))
+    with store.transaction() as db:
+        db.execute('UPDATE chat_action_intents SET state=? WHERE id=?',(state,proof['id']))
+        observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,'2'*32,int(time.time()))
+        assert db.execute('SELECT state FROM chat_action_intents WHERE id=?',(proof['id'],)).fetchone()[0]==state
+        assert not resets

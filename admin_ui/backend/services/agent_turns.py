@@ -169,6 +169,12 @@ def admit_turn(principal, conversation, request_id, request=None, *, budget=None
         # settling while the installer drains. Serialize with the drain writer.
         if external_admission and db.execute('SELECT draining FROM agent_install WHERE id=1').fetchone()[0]:
             raise Stale()
+        # Removal discards this installation's FIFO, including a request already
+        # popped by maintenance. Migration drain still permits queued settlement.
+        removal = db.execute("""SELECT m.intent_json FROM agent_install i JOIN optional_migrations m ON m.id=i.draining_operation_id
+            WHERE i.id=1 AND i.draining=1 AND m.kind IN ('remove_keep','remove_erase') AND m.state!='failed'""").fetchone()
+        if removal and principal.installation_binding in json.loads(removal[0]).get("removal_bindings", []):
+            raise Stale()
         if not chat_authority.current_in(db, store, principal):
             raise Stale()
         room = db.execute("SELECT room FROM chat_memory_rooms WHERE epoch=?", (conversation,)).fetchone()

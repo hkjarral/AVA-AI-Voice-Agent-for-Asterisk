@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot closes stale chat approval waits on removal and channel restarts, including when a removal notice cannot be sent. Cards waiting for approval when you update are closed; ask again. Pending proposals stay pending in Admin, and approved actions keep their recovery rules.
 - AVA Bot offers Retry after a failed optional-package refresh even when the previous package remains online, while keeping an intentionally off agent lane unchanged.
 - Opening an existing Admin SQLite store preserves concurrent writer locks while retaining private file permissions and refusing non-regular database paths.
 - AVA Bot no longer risks a busy loop while finishing its assistant storage work during a restart.
