@@ -68,11 +68,11 @@ it('lists every agent, disables ineligible ones with a reason and shows the sele
     expect(screen.getByRole('option',{name:'Main · 2 tools'})).toBeEnabled();
     expect(screen.getByRole('option',{name:'Old · 1 tool (not active)'})).toBeDisabled();
     expect(screen.getByRole('option',{name:'Quiet · 0 tools (no hang-up tool)'})).toBeDisabled();
-    expect(screen.getByText('Tools: hangup_call')).toBeVisible();
+    expect(screen.getByText('Tools: Hangup')).toBeVisible();
     expect(screen.getByLabelText('Calling hours start')).toHaveValue('08:00');
     expect(screen.queryByText('Review and Save to enable the agent.')).not.toBeInTheDocument();
     fireEvent.change(select,{target:{value:'main'}});
-    expect(screen.getByText('Tools: blind_transfer, hangup_call')).toBeVisible();
+    expect(screen.getByText('Tools: Blind Transfer, Hangup')).toBeVisible();
 });
 it('tests the route with the entered number and shows the message',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,settings:{...snapshot.settings,window_start:'09:00',window_end:'17:00'}}});

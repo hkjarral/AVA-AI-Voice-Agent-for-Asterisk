@@ -6,6 +6,8 @@ import {Button,Select,TextInput} from '../ui';
 import {SaveBar} from '../ui/SaveBar';
 import CallingAttempts from './CallingAttempts';
 import CallDraftReview from './CallDraftReview';
+import {toolSections} from '../config/toolSections';
+import {toolLabel} from '../agents/agentSummary';
 
 type Settings={id:number;timezone:string;window_start:string|null;window_end:string|null;daily_cap:number;outbound_agent_slug:string|null;
     ring_timeout_seconds:number;connected_cap_seconds:number;version:number};
@@ -13,6 +15,7 @@ type Agent={slug:string;name:string;eligible:boolean;reason:string|null;tools:st
 type Snapshot={settings:Settings;suppressed:string[];suppressed_total?:number;eligible_agents?:{slug:string;name:string}[];agents?:Agent[];suggested_agent_slug?:string|null;accounts:{id:string;name:string;daily_cap:number}[]};
 const url='/api/chat/calling';
 const shortReason=(reason:string|null)=>(reason??'').replace(/^Agent (is |has )?/,'').replace(/\.$/,'');
+const toolName=(name:string)=>toolSections.find(section=>section.key===name)?.title??toolLabel(name);
 const toolCount=(agent:Agent)=>agent.tools.length===1?'1 tool':`${agent.tools.length} tools`;
 
 export default function CallingControls(){
@@ -88,14 +91,14 @@ export default function CallingControls(){
                 <h3 id="calling-when" className={sectionTitle}>When and how</h3>
                 <div className="grid gap-4 md:grid-cols-2">
                     <div><div className="flex items-center gap-1"><label>Outbound agent<Select className="mt-1" aria-label="Outbound agent" value={value.settings.outbound_agent_slug??''} disabled={form.saving||dncBusy} onChange={e=>change('outbound_agent_slug',e.target.value||null)}><option value="">Select an eligible outbound agent</option>{agents.map(agent=><option key={agent.slug} value={agent.slug} disabled={!agent.eligible}>{agent.name} · {toolCount(agent)}{agent.eligible?'':` (${shortReason(agent.reason)})`}</option>)}</Select></label><HelpTooltip content="Any active agent with the hang-up tool can place calls requested from chat, including the default agent. The call can use the agent’s tools, so check the list below. Inactive agents and agents without the hang-up tool are shown but cannot be selected; change them in Agents."/></div>
-                        {selected&&<p className="mt-1 text-sm text-muted-foreground">Tools: {selected.tools.length?selected.tools.join(', '):'none'}</p>}
+                        {selected&&<p className="mt-1 text-sm text-muted-foreground">Tools: {selected.tools.length?selected.tools.map(toolName).join(', '):'none'}</p>}
                         {!form.savedValue?.settings.outbound_agent_slug&&value.settings.outbound_agent_slug&&<p className="mt-1 text-sm text-muted-foreground">Review and Save to enable the agent.</p>}</div>
                     <div className="flex items-center gap-1"><label>Time zone<TextInput className="mt-1" aria-label="Time zone" value={value.settings.timezone} disabled={form.saving||dncBusy} onChange={e=>change('timezone',e.target.value)}/></label><HelpTooltip content="Time zone used for calling hours and each account’s daily cap reset at midnight."/></div>
                     <div className="flex items-center gap-1"><label>Calling hours start<TextInput type="time" className="mt-1" aria-label="Calling hours start" value={value.settings.window_start??''} disabled={form.saving||dncBusy} onChange={e=>change('window_start',e.target.value||null)}/></label><HelpTooltip content="Earliest local time when calls may be placed. Calling hours apply every day in the saved time zone."/></div>
                     <div className="flex items-center gap-1"><label>Calling hours end<TextInput type="time" className="mt-1" aria-label="Calling hours end" value={value.settings.window_end??''} disabled={form.saving||dncBusy} onChange={e=>change('window_end',e.target.value||null)}/></label><HelpTooltip content="End of the daily calling window; an end earlier than the start continues into the next day."/></div>
                     {([['daily_cap','Default daily cap',1,50],['ring_timeout_seconds','Ring timeout (seconds)',5,60],['connected_cap_seconds','Connected-call limit (seconds)',15,600]] as const).map(([key,label,min,max])=><div key={key} className="flex items-center gap-1"><label key={key}>{label}<TextInput type="number" min={min} max={max} aria-label={label} className="mt-1" value={value.settings[key]} disabled={form.saving||dncBusy} onChange={e=>change(key,Number(e.target.value))}/></label><HelpTooltip content={key==='daily_cap'?'Default maximum calls per account each day.':key==='ring_timeout_seconds'?'Maximum time to wait for the destination to answer.':'Maximum connected time before the call ends.'}/></div>)}
                 </div>
-                <div className="flex flex-wrap items-center gap-2"><div className="flex items-center gap-1"><label>Number to test<TextInput className="ml-2" aria-label="Number to test" value={routeNumber} disabled={routeBusy} onChange={e=>setRouteNumber(e.target.value)}/></label><HelpTooltip content="Enter a number you own, such as your mobile. AVA reads the trunk status from the PBX without placing a call or changing FreePBX. Trunk checks must be on in Alerts."/></div>
+                <div className="flex flex-wrap items-center gap-2"><div className="flex items-center gap-1"><label>Number to test<TextInput className="ml-2" aria-label="Number to test" value={routeNumber} disabled={routeBusy} onChange={e=>setRouteNumber(e.target.value)}/></label><HelpTooltip content="Enter a number you own, such as your mobile. AVA reads the outbound routes and trunk status from the PBX without placing a call or changing FreePBX. Trunk checks must be on in Alerts."/></div>
                     <Button variant="secondary" disabled={!routeNumber.trim()||routeBusy} onClick={()=>void testRoute()}>Test the route</Button></div>
                 {routeMessage&&<p role="status" className="text-sm">{routeMessage}</p>}
             </section>
