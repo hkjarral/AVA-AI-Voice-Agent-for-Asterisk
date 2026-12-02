@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restarting AVA Bot keeps an in-progress agent turn and its pending replies recoverable, so it resumes after the restart instead of waiting for the turn deadline; an explicit cancel, revocation or timeout still ends the turn.
 
 ### Changed
-- Calls requested from chat accept any active agent with the hang-up tool, including the default agent, and say whether an agent is missing, inactive or has no hang-up tool. A selected agent without tool settings no longer fails at admission.
+- Calls requested from chat accept any active agent with the hang-up tool, including the default agent, and say whether an agent is missing, inactive or has no hang-up tool. A selected agent without tool settings, such as a starter agent with only hang-up, now starts its call with the installation's tool settings instead of failing at admission or call start.
 - The calling controls list every agent with whether it can place chat calls, why not, and its tools, and suggest the default agent (or the first eligible one) until an agent is saved.
 - An untouched prefilled Calling form no longer warns about unsaved changes or blocks do-not-call edits; both apply once a field is changed.
 - AVA Bot → Calling shows every agent in the Outbound agent list, greys out inactive agents and agents without the hang-up tool, lists the selected agent's tools, and starts a never-saved form with the suggested agent and 09:00–17:00 calling hours for review before Save.

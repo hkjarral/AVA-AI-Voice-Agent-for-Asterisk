@@ -154,6 +154,25 @@ async def test_hangup_only_agent_without_tool_scope_admits(fixture):
     e._handle_caller_stasis_start_hybrid.assert_awaited_once_with(
         ATTEMPT, event()["channel"], oneshot=True
     )
+    from src.core.models import CallSession
+    from src.tools.registry import ToolRegistry
+    from src.tools.runtime_config import resolve_agent_tool_config
+
+    bound = (await e.session_store.oneshot(ATTEMPT))["override"]
+    e._tool_generation = SimpleNamespace(
+        generation_id=1,
+        config_hash="snapshot",
+        registry=ToolRegistry.isolated(),
+        for_agent=lambda policy: resolve_agent_tool_config({"tools": {}}, policy),
+    )
+    session = CallSession(
+        call_id=ATTEMPT,
+        caller_channel_id=ATTEMPT,
+        oneshot_attempt_id=ATTEMPT,
+        oneshot_tool_configs=bound["agent_tool_configs"],
+    )
+    Engine._resolve_session_tool_runtime(e, session)
+    assert session.tool_runtime_config["tools"]["hangup_call"]["policy"]
     await admission.close(e)
 
 
