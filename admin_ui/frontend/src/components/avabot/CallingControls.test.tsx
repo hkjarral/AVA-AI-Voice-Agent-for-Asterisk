@@ -5,6 +5,7 @@ import {MemoryRouter} from 'react-router-dom';
 import axios from 'axios';
 import {afterEach,expect,it,vi} from 'vitest';
 import CallingControls from './CallingControls';
+import {hasPendingSettings} from '../../hooks/settingsNavigation';
 
 vi.mock('axios');
 vi.mock('./CallingAttempts',()=>({default:()=>null}));
@@ -27,7 +28,7 @@ it('shows unset-hours guidance and saves bounded controls with account caps',asy
         daily_cap:5,ring_timeout_seconds:25,connected_cap_seconds:180,outbound_agent_slug:null,account_caps:{one:3},expected:1});
 });
 it('edits do-not-call through a versioned request and refreshes after uncertain writes',async()=>{
-    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,settings:{...snapshot.settings,window_start:'09:00',window_end:'17:00'}}});
+    vi.mocked(axios.get).mockResolvedValue({data:snapshot});
     vi.mocked(axios.put).mockRejectedValue(new Error('lost response'));
     render(<MemoryRouter><CallingControls/></MemoryRouter>);
     fireEvent.change(await screen.findByLabelText('Phone number'),{target:{value:'+15559999999'}});
@@ -84,4 +85,18 @@ it('tests the route with the entered number and shows the message',async()=>{
     fireEvent.click(button);
     expect(await screen.findByText('Registered trunks: Main line · route matching is not available on this PBX.')).toBeVisible();
     expect(axios.post).toHaveBeenCalledWith('/api/chat/bot/calling/route-test',{number:'555-555-0123'});
+});
+it('treats the untouched prefilled draft as no pending edit until a field changes',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,agents,suggested_agent_slug:'main'}});
+    render(<MemoryRouter><CallingControls/></MemoryRouter>);
+    expect(await screen.findByText('Review and Save to enable the agent.')).toBeVisible();
+    expect(screen.getByRole('button',{name:'Save Changes'})).toBeEnabled();
+    expect(hasPendingSettings()).toBe(false);
+    fireEvent.change(screen.getByLabelText('Phone number'),{target:{value:'+15550100'}});
+    expect(screen.getByRole('button',{name:'Add to do-not-call'})).toBeEnabled();
+    expect(screen.getByRole('button',{name:'Refresh Calling'})).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Calling hours end'),{target:{value:'18:00'}});
+    expect(hasPendingSettings()).toBe(true);
+    expect(screen.getByRole('button',{name:'Add to do-not-call'})).toBeDisabled();
+    expect(screen.getByRole('button',{name:'Refresh Calling'})).toBeDisabled();
 });

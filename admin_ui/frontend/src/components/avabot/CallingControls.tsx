@@ -19,6 +19,8 @@ export default function CallingControls(){
     const accepted=useRef<Snapshot|undefined>(undefined);
     const loaded=useRef<Snapshot|undefined>(undefined);
     const prefilled=useRef<Snapshot|undefined>(undefined);
+    // True while the only unsaved change is the untouched starting draft.
+    const [prefillOnly,setPrefillOnly]=useState(false);
     const [number,setNumber]=useState('');
     const [dncError,setDncError]=useState('');
     const [dncBusy,setDncBusy]=useState(false);
@@ -37,6 +39,7 @@ export default function CallingControls(){
         },
         acceptedValue:value=>accepted.current??value,
         invalidate:['changes'],
+        active:!prefillOnly,
     });
     const value=form.value;
     const setValue=form.setValue;
@@ -48,16 +51,19 @@ export default function CallingControls(){
         const {settings}=snapshot;
         const hours=settings.window_start===null&&settings.window_end===null;
         const agent=settings.outbound_agent_slug===null?snapshot.suggested_agent_slug??null:null;
+        setPrefillOnly(hours||!!agent);
         if(hours||agent)setValue(old=>({...old,settings:{...old.settings,
             ...(hours?{window_start:'09:00',window_end:'17:00'}:{}),...(agent?{outbound_agent_slug:agent}:{})}}));
     },[value,setValue]);
     const agents=value?.agents??[];
     const selected=agents.find(agent=>agent.slug===value?.settings.outbound_agent_slug);
+    const edited=form.dirty&&!prefillOnly;
     function change(key:keyof Settings,next:string|number|null){
+        setPrefillOnly(false);
         form.setValue(old=>({...old,settings:{...old.settings,[key]:next}}));
     }
     async function suppress(next:string,remove=false){
-        if(!value||form.dirty||form.saving||dncBusy)return;
+        if(!value||edited||form.saving||dncBusy)return;
         setDncBusy(true);setDncError('');
         try{
             await axios.put(url+'/suppression',{number:next,expected:value.settings.version,remove});
@@ -97,23 +103,23 @@ export default function CallingControls(){
                 <h3 id="calling-who" className={"flex items-center gap-1 "+sectionTitle}>Who may ask<HelpTooltip ariaLabel="About who may ask" content="An administrator can enable “Place calls from chat” for an operator in Users. The operator reviews and approves each call before AVA dials."/></h3>
                 <p className="text-sm text-muted-foreground">Accounts allowed to request calls · <a className="underline" href="/users">Users</a></p>
                 {!value.accounts.length&&<p className="text-sm">No one has permission to place calls from chat yet. Choose an operator in <a href="/users" className="underline">Users</a>.</p>}
-                {value.accounts.map(account=><div key={account.id} className="flex items-center gap-1"><label className="block" key={account.id}>{account.name} daily cap<TextInput type="number" min={1} max={50} aria-label={account.name+' daily cap'} className="ml-2" value={account.daily_cap} disabled={form.saving||dncBusy} onChange={e=>form.setValue(old=>({...old,accounts:old.accounts.map(row=>row.id===account.id?{...row,daily_cap:Number(e.target.value)}:row)}))}/></label><HelpTooltip content="Maximum calls this account may request each day in the saved time zone."/></div>)}
+                {value.accounts.map(account=><div key={account.id} className="flex items-center gap-1"><label className="block" key={account.id}>{account.name} daily cap<TextInput type="number" min={1} max={50} aria-label={account.name+' daily cap'} className="ml-2" value={account.daily_cap} disabled={form.saving||dncBusy} onChange={e=>{setPrefillOnly(false);form.setValue(old=>({...old,accounts:old.accounts.map(row=>row.id===account.id?{...row,daily_cap:Number(e.target.value)}:row)}));}}/></label><HelpTooltip content="Maximum calls this account may request each day in the saved time zone."/></div>)}
                 <SaveBar dirty={form.dirty} saving={form.saving} disabled={!value.settings.window_start||!value.settings.window_end||value.settings.window_start===value.settings.window_end} error={form.error} lastResult={form.lastResult} onSave={()=>void form.save()} onReset={form.reset}/>
             </section>
             <section aria-labelledby="calling-dnc" className="space-y-3">
                 <h3 id="calling-dnc" className={"flex items-center gap-1 "+sectionTitle}>Do-not-call list<HelpTooltip ariaLabel="About the do-not-call list" content="AVA checks this system list before it dials. Save or discard changes to the calling limits before editing the list."/></h3>
                 <div className="flex items-center gap-1"><label>Phone number<TextInput aria-label="Phone number" className="ml-2" value={number} onChange={e=>setNumber(e.target.value)} disabled={dncBusy}/></label><HelpTooltip content="Enter the phone number to add to or remove from the system do-not-call list."/></div>
                 <div className="flex flex-wrap gap-2">
-                    <Button disabled={!number||form.dirty||form.saving||dncBusy} onClick={()=>void suppress(number)}>Add to do-not-call</Button>
-                    <Button variant="secondary" disabled={!number||form.dirty||form.saving||dncBusy} onClick={()=>void suppress(number,true)}>Remove from do-not-call</Button>
+                    <Button disabled={!number||edited||form.saving||dncBusy} onClick={()=>void suppress(number)}>Add to do-not-call</Button>
+                    <Button variant="secondary" disabled={!number||edited||form.saving||dncBusy} onClick={()=>void suppress(number,true)}>Remove from do-not-call</Button>
                 </div>
                 {!value.suppressed.length&&<p className="text-sm text-muted-foreground">Your do-not-call list is empty.</p>}
-                <ul className="space-y-2">{value.suppressed.map(item=><li key={item}>{item} <Button variant="secondary" disabled={form.dirty||form.saving||dncBusy} onClick={()=>void suppress(item,true)}>Remove {item}</Button></li>)}</ul>
+                <ul className="space-y-2">{value.suppressed.map(item=><li key={item}>{item} <Button variant="secondary" disabled={edited||form.saving||dncBusy} onClick={()=>void suppress(item,true)}>Remove {item}</Button></li>)}</ul>
                 {(value.suppressed_total??0)>value.suppressed.length&&<p className="text-sm">Showing the first {value.suppressed.length} of {value.suppressed_total} numbers. Enter a number above to manage it directly.</p>}
             </section>
         </>}
         {dncError&&<p role="alert">{dncError}</p>}
         {!value&&form.error!=null&&<p role="alert">Calling controls are unavailable. Refresh Calling before requesting a call.</p>}
-        <Button variant="secondary" disabled={form.dirty||form.saving||dncBusy} onClick={()=>{setDncError('');void form.reload();}}>Refresh Calling</Button>
+        <Button variant="secondary" disabled={edited||form.saving||dncBusy} onClick={()=>{setDncError('');void form.reload();}}>Refresh Calling</Button>
     </section><CallingAttempts/></div>;
 }
