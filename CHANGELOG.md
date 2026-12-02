@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Opening an existing Admin SQLite store preserves concurrent writer locks while retaining private file permissions and refusing non-regular database paths.
+- AVA Bot no longer risks a busy loop while finishing its assistant storage work during a restart.
 
 ### Changed
 - Upgrade and contributor guides describe the one optional ELv2 AVA Bot package, separate channel and agent-lane readiness, and supported pre-release missing-definition recovery; MIT Core remains independent.

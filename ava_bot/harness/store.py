@@ -310,7 +310,8 @@ class AsyncStore:
     async def settle(self):
         """Cancellation of an await cannot stop an already running SQLite thread."""
         while self.pending:
-            await asyncio.gather(*self.pending, return_exceptions=True)
+            await asyncio.wait(self.pending)
+            self.pending = {task for task in self.pending if not task.done()}
 
     def __getattr__(self, name):
         method = getattr(self.sync, name)
