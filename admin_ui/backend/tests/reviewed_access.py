@@ -23,7 +23,7 @@ NON_READ_CAPABILITIES = {
     ("POST", "/api/chat/actions/engine-check/{name}"): "Administrator starts a bounded, configured engine session check without caller content or a call.",
     ("PUT", "/api/chat/calling"): "Administrator saves version-checked calling hours, limits and the eligible outbound agent through audited controls.",
     ("PUT", "/api/chat/calling/suppression"): "Administrator changes the system do-not-call list with a matching controls version and number-free audit.",
-    ("POST", "/api/chat/bot/calling/route-test"): "Administrator runs a read-only trunk registration check for one entered number; no PBX change, no call and no audit write.",
+    ("POST", "/api/chat/bot/calling/route-test"): "Administrator with configuration read access runs a read-only check of outbound routes and trunk status for one entered number; no PBX change, no call and no audit write.",
     ("POST", "/api/chat/calling/drafts/{job_id}/approve"): "Only the original currently linked administrator with explicit outbound.call may approve the exact version/hash through the shared action switch, ceiling and single-attempt mechanism.",
     ("PUT", "/api/chat/approval-settings"): "Administrator changes the installation chat approval policy.",
     ("POST", "/api/chat/proposal-review"): "Administrator permits one exact proposal in their own linked direct chat.",

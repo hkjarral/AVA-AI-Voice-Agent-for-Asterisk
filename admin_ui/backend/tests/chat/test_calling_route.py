@@ -118,7 +118,7 @@ def test_route_test_endpoint_contract_and_session_only_authority(monkeypatch):
     from services.principal import Principal, get_principal
     monkeypatch.setattr(pbx_commands, "_read_enabled", AsyncMock(return_value=observed(("Main line", "unregistered"))))
     monkeypatch.setattr(calling_route, "_match", AsyncMock(return_value=None))
-    actor = Principal("user", "admin", "Operator", frozenset({"config.approve"}), True)
+    actor = Principal("user", "admin", "Operator", frozenset({"config.approve", "config.read"}), True)
     app = FastAPI()
     app.include_router(router, prefix="/api/chat")
     app.dependency_overrides[get_principal] = lambda: actor
@@ -129,6 +129,7 @@ def test_route_test_endpoint_contract_and_session_only_authority(monkeypatch):
     assert client.post("/api/chat/bot/calling/route-test", json={"number": "SIP/7"}).status_code == 422
     assert client.post("/api/chat/bot/calling/route-test", json={"number": "7", "trunk": "x"}).status_code == 422
     for denied in (Principal("token", "token", "Token", actor.capabilities, True),
+                   Principal("user", "admin", "Operator", frozenset({"config.approve"}), True),
                    Principal("user", "viewer", "Viewer", frozenset({"config.read"}), False)):
         app.dependency_overrides[get_principal] = lambda: denied
         assert client.post("/api/chat/bot/calling/route-test", json={"number": "7"}).status_code == 403

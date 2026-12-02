@@ -116,6 +116,8 @@ class RouteTest(BaseModel):
 @policy(SESSION_APPROVAL)
 async def route_test(body: RouteTest, response: Response, principal: Principal = Depends(approval_admin)):
     from services import calling_route
+    if not principal.has("config.read"):
+        raise HTTPException(403, "Configuration read permission is required.")
     response.headers["Cache-Control"] = "no-store"
     try:
         return (await calling_route.check(body.number)).model_dump()
