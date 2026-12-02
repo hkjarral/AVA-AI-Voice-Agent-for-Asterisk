@@ -73,3 +73,15 @@ it('lists every agent, disables ineligible ones with a reason and shows the sele
     fireEvent.change(select,{target:{value:'main'}});
     expect(screen.getByText('Tools: blind_transfer, hangup_call')).toBeVisible();
 });
+it('tests the route with the entered number and shows the message',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,settings:{...snapshot.settings,window_start:'09:00',window_end:'17:00'}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{checked_at:1,trunks:[],route:{matched:null,context:null,trunk:null},verdict:'unknown',
+        message:'Registered trunks: Main line · route matching is not available on this PBX.'}});
+    render(<MemoryRouter><CallingControls/></MemoryRouter>);
+    const button=await screen.findByRole('button',{name:'Test the route'});
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Number to test'),{target:{value:'555-555-0123'}});
+    fireEvent.click(button);
+    expect(await screen.findByText('Registered trunks: Main line · route matching is not available on this PBX.')).toBeVisible();
+    expect(axios.post).toHaveBeenCalledWith('/api/chat/bot/calling/route-test',{number:'555-555-0123'});
+});

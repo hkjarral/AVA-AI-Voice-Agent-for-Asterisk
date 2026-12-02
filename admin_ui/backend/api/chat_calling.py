@@ -105,3 +105,19 @@ def approve_call_draft(job_id: str, body: DraftApproval, response: Response, pri
     from services import chat_call_web
     with operation(response):
         return chat_call_web.approve(principal,job_id,body.version,body.content_hash)
+
+
+class RouteTest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    number: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/bot/calling/route-test")
+@policy(SESSION_APPROVAL)
+async def route_test(body: RouteTest, response: Response, principal: Principal = Depends(approval_admin)):
+    from services import calling_route
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return (await calling_route.check(body.number)).model_dump()
+    except ValueError:
+        raise HTTPException(422, "Enter the phone number to test, digits only.") from None

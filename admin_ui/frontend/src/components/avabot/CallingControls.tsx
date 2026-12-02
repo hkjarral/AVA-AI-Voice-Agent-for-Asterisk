@@ -22,6 +22,9 @@ export default function CallingControls(){
     const [number,setNumber]=useState('');
     const [dncError,setDncError]=useState('');
     const [dncBusy,setDncBusy]=useState(false);
+    const [routeNumber,setRouteNumber]=useState('');
+    const [routeBusy,setRouteBusy]=useState(false);
+    const [routeMessage,setRouteMessage]=useState('');
     const form=useSettingsForm<Snapshot>({
         load:async()=>(loaded.current=(await axios.get<Snapshot>(url)).data),
         canSave:value=>!!value.settings.window_start&&!!value.settings.window_end&&value.settings.window_start!==value.settings.window_end,
@@ -62,6 +65,12 @@ export default function CallingControls(){
         }catch{setDncError('AVA could not confirm the do-not-call change. Refresh Calling and check the saved list before trying again.');}
         finally{setDncBusy(false);}
     }
+    async function testRoute(){
+        setRouteBusy(true);setRouteMessage('');
+        try{setRouteMessage((await axios.post<{message:string}>('/api/chat/bot/calling/route-test',{number:routeNumber})).data.message);}
+        catch{setRouteMessage('AVA could not test the route. Check the number and try again.');}
+        finally{setRouteBusy(false);}
+    }
     const draftId=new URLSearchParams(window.location.search).get('draft');
     const sectionTitle='text-sm font-semibold';
     return <div className="space-y-4">{draftId&&<CallDraftReview draftId={draftId}/>}<section className="space-y-5" aria-labelledby="calling-title">
@@ -80,6 +89,9 @@ export default function CallingControls(){
                     <div className="flex items-center gap-1"><label>Calling hours end<TextInput type="time" className="mt-1" aria-label="Calling hours end" value={value.settings.window_end??''} disabled={form.saving||dncBusy} onChange={e=>change('window_end',e.target.value||null)}/></label><HelpTooltip content="End of the daily calling window; an end earlier than the start continues into the next day."/></div>
                     {([['daily_cap','Default daily cap',1,50],['ring_timeout_seconds','Ring timeout (seconds)',5,60],['connected_cap_seconds','Connected-call limit (seconds)',15,600]] as const).map(([key,label,min,max])=><div key={key} className="flex items-center gap-1"><label key={key}>{label}<TextInput type="number" min={min} max={max} aria-label={label} className="mt-1" value={value.settings[key]} disabled={form.saving||dncBusy} onChange={e=>change(key,Number(e.target.value))}/></label><HelpTooltip content={key==='daily_cap'?'Default maximum calls per account each day.':key==='ring_timeout_seconds'?'Maximum time to wait for the destination to answer.':'Maximum connected time before the call ends.'}/></div>)}
                 </div>
+                <div className="flex flex-wrap items-center gap-2"><div className="flex items-center gap-1"><label>Number to test<TextInput className="ml-2" aria-label="Number to test" value={routeNumber} disabled={routeBusy} onChange={e=>setRouteNumber(e.target.value)}/></label><HelpTooltip content="Enter a number you own, such as your mobile. AVA reads the trunk status from the PBX without placing a call or changing FreePBX. Trunk checks must be on in Alerts."/></div>
+                    <Button variant="secondary" disabled={!routeNumber.trim()||routeBusy} onClick={()=>void testRoute()}>Test the route</Button></div>
+                {routeMessage&&<p role="status" className="text-sm">{routeMessage}</p>}
             </section>
             <section aria-labelledby="calling-who" className="space-y-3">
                 <h3 id="calling-who" className={"flex items-center gap-1 "+sectionTitle}>Who may ask<HelpTooltip ariaLabel="About who may ask" content="An administrator can enable “Place calls from chat” for an operator in Users. The operator reviews and approves each call before AVA dials."/></h3>
