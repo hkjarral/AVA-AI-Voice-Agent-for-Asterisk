@@ -572,14 +572,18 @@ def lifecycle_business_prepare():
         settings=json.loads(row['settings'])
     owner=store.get_by_username('synthetic-business') or store.create('synthetic-business',secrets.token_urlsafe(24),'admin')
     chat_channels.configure('whatsapp',{'expected':row['generation'],'enabled':True,**settings,'mode':'WHATSAPP-BUSINESS'},actor=owner.id)
+    # Ready only once the reconfigured adapter answers a native inbound: an earlier mode's
+    # stale 'ready' health must not count.
+    started=time.time()
     for _ in range(35):
         lifecycle_business_send('Synthetic cloud readiness')
         time.sleep(2)
         with store._connect() as db:
             current=db.execute("SELECT health FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()[0]
-        if current and json.loads(current).get('state')=='ready':break
+        answered=any(m['channel']=='whatsapp' and m['at']>=started for m in peers()['messages'])
+        if current and json.loads(current).get('state')=='ready' and answered:break
     else:raise AssertionError('synthetic Business adapter did not verify native inbound')
-    lifecycle_business_send('/start '+chat_links.issue(owner.id,'whatsapp')['code'])
+    lifecycle_business_send(chat_links.issue(owner.id,'whatsapp')['code'])
     wait(lambda:chat_links.resolve_account('whatsapp','12025550102@s.whatsapp.net'))
     peers({'control':{'mode':'action','action_name':'agent.set_enabled','action_inputs':toggle_secondary()}})
     for _ in range(3):

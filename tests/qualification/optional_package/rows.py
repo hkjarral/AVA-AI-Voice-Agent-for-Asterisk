@@ -387,7 +387,8 @@ def i3(rig, boundaries=None, upgraded=None):
         needs = (bool(agent) and agent.get('lane') != 'off' and agent.get('status') not in ('installing', 'online', 'unavailable')
                  and agent.get('install_error') != 'disabled')
         online = connection['status'] == 'online'
-        retry_shown = agent.get('lane') != 'off' and (connection['status'] == 'offline' or (online and needs))
+        retry_shown = (agent.get('lane') != 'off' and not connection.get('data_kept')
+                       and (connection.get('install_error') == 'failed' or connection['status'] == 'offline' or (online and needs)))
         journal = rig.query('SELECT id,kind,direction,epoch,state,authoritative FROM optional_migrations ORDER BY id')
         cases.append({'boundary': label, 'installer_exit': outcome, 'installer_error': output,
                       'package_recreated': serving['id'] != before['id'] or serving['started_at'] != before['started_at'],
@@ -575,7 +576,7 @@ def f4_import(rig):
 
 def i3_core(rig):
     """Core image replaced first (the same Admin image under a new local tag), then the optional refresh fails."""
-    tag = 'ava-ag2-p7-i3-admin-upgrade:local'
+    tag = 'ava-qualification-i3-admin-upgrade:' + rig.project.rsplit('-', 1)[-1]
     current = rig.config['services']['admin_ui']['image']
     rig.docker('tag', current, tag)
     before = container(rig, 'admin_ui')
@@ -653,7 +654,9 @@ def main():
         started = time.time()
         try:
             # Every row starts from the neutral fixture state; a previous row's faults never leak.
-            control(rig, mode='answer', completion_delay=0, send_delay=0, hold_queue=False)
+            # K4 and K5 run on the volume copy; K3 has stopped this source rig by then.
+            if name not in ('K4', 'K5'):
+                control(rig, mode='answer', completion_delay=0, send_delay=0, hold_queue=False)
             row = ROWS[name](rig)
         except Exception as exc:
             row = {'result': 'fail', 'layer': 'compose', 'error': type(exc).__name__ + ': ' + str(exc),

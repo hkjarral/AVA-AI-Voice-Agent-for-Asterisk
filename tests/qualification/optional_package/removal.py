@@ -130,13 +130,17 @@ def k2(rig):
 def clone(rig, name='removal-volume-copy'):
     """Quiescent physical volume copies in a new owned project; originals retained."""
     rig.compose('stop','-t','60')
-    clone=Rig(rig.directory/name,rig.config['services']['admin_ui']['image'],rig.config['services']['ava_bot']['image'])
+    # Each copy needs its own private /29 so it can coexist with the source and other rigs.
+    prefixes=os.environ.get('QUALIFICATION_COPY_PREFIXES','').split(',')
+    prefix=prefixes[0 if name=='removal-volume-copy' else -1].strip() or '10.253.240'
+    clone=Rig(rig.directory/name,rig.config['services']['admin_ui']['image'],rig.config['services']['ava_bot']['image'],prefix=prefix)
     clone.compose('create','--no-build',*clone.config['services'])
-    for name in clone.config['volumes']:
-        if name not in rig.config['volumes']:continue
-        source=rig.config['volumes'][name]['name'];destination=clone.config['volumes'][name]['name']
+    for volume in clone.config['volumes']:
+        if volume not in rig.config['volumes']:continue
+        source=rig.config['volumes'][volume]['name'];destination=clone.config['volumes'][volume]['name']
         if not rig.docker('volume','ls','-q','--filter','name=^'+source+'$'):continue
         clone.docker('run','--rm','--network','none','--user','0:0','--cap-drop','ALL','--cap-add','CHOWN','--cap-add','FOWNER',
+            '--cap-add','DAC_OVERRIDE','--cap-add','DAC_READ_SEARCH',
             '--label','com.ava.qualification.project='+clone.project,
             '--mount','type=volume,src='+source+',dst=/source,readonly',
             '--mount','type=volume,src='+destination+',dst=/target',
