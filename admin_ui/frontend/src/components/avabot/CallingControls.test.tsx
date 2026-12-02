@@ -27,11 +27,49 @@ it('shows unset-hours guidance and saves bounded controls with account caps',asy
         daily_cap:5,ring_timeout_seconds:25,connected_cap_seconds:180,outbound_agent_slug:null,account_caps:{one:3},expected:1});
 });
 it('edits do-not-call through a versioned request and refreshes after uncertain writes',async()=>{
-    vi.mocked(axios.get).mockResolvedValue({data:snapshot});
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,settings:{...snapshot.settings,window_start:'09:00',window_end:'17:00'}}});
     vi.mocked(axios.put).mockRejectedValue(new Error('lost response'));
     render(<MemoryRouter><CallingControls/></MemoryRouter>);
     fireEvent.change(await screen.findByLabelText('Phone number'),{target:{value:'+15559999999'}});
     fireEvent.click(screen.getByRole('button',{name:'Add to do-not-call'}));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Refresh Calling/);
     expect(axios.put).toHaveBeenCalledWith('/api/chat/calling/suppression',{number:'+15559999999',expected:1,remove:false});
+});
+const agents=[
+    {slug:'main',name:'Main',eligible:true,reason:null,tools:['blind_transfer','hangup_call'],is_default:true},
+    {slug:'sales',name:'Sales',eligible:true,reason:null,tools:['hangup_call'],is_default:false},
+    {slug:'old',name:'Old',eligible:false,reason:'Agent is not active.',tools:['hangup_call'],is_default:false},
+    {slug:'quiet',name:'Quiet',eligible:false,reason:'Agent has no hang-up tool.',tools:[],is_default:false},
+];
+it('prefills a never-saved form with the suggested agent and default hours until saved',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,agents,suggested_agent_slug:'main'}});
+    vi.mocked(axios.put).mockResolvedValue({data:{...snapshot,agents,suggested_agent_slug:null,
+        settings:{...snapshot.settings,window_start:'09:00',window_end:'17:00',outbound_agent_slug:'main',version:2}}});
+    render(<MemoryRouter><CallingControls/></MemoryRouter>);
+    expect(await screen.findByText('Review and Save to enable the agent.')).toBeVisible();
+    expect(screen.getByLabelText('Outbound agent')).toHaveValue('main');
+    expect(screen.getByLabelText('Calling hours start')).toHaveValue('09:00');
+    expect(screen.getByLabelText('Calling hours end')).toHaveValue('17:00');
+    expect(screen.getByLabelText('Time zone')).toHaveValue('America/Los_Angeles');
+    expect(screen.getByText(/Calling hours are not configured/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    expect(await screen.findByText(/^Saved( ·|$)/)).toBeVisible();
+    expect(axios.put).toHaveBeenCalledWith('/api/chat/calling',{timezone:'America/Los_Angeles',window_start:'09:00',window_end:'17:00',
+        daily_cap:5,ring_timeout_seconds:25,connected_cap_seconds:180,outbound_agent_slug:'main',account_caps:{one:3},expected:1});
+    expect(screen.queryByText('Review and Save to enable the agent.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Calling hours are not configured/)).not.toBeInTheDocument();
+});
+it('lists every agent, disables ineligible ones with a reason and shows the selected tools',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,agents,suggested_agent_slug:null,
+        settings:{...snapshot.settings,window_start:'08:00',window_end:'18:00',outbound_agent_slug:'sales'}}});
+    render(<MemoryRouter><CallingControls/></MemoryRouter>);
+    const select=await screen.findByLabelText('Outbound agent');
+    expect(screen.getByRole('option',{name:'Main · 2 tools'})).toBeEnabled();
+    expect(screen.getByRole('option',{name:'Old · 1 tool (not active)'})).toBeDisabled();
+    expect(screen.getByRole('option',{name:'Quiet · 0 tools (no hang-up tool)'})).toBeDisabled();
+    expect(screen.getByText('Tools: hangup_call')).toBeVisible();
+    expect(screen.getByLabelText('Calling hours start')).toHaveValue('08:00');
+    expect(screen.queryByText('Review and Save to enable the agent.')).not.toBeInTheDocument();
+    fireEvent.change(select,{target:{value:'main'}});
+    expect(screen.getByText('Tools: blind_transfer, hangup_call')).toBeVisible();
 });

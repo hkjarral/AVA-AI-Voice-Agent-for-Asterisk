@@ -1,6 +1,6 @@
 import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
-import {useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button,Select,TextInput} from '../ui';
 import {SaveBar} from '../ui/SaveBar';
@@ -9,16 +9,21 @@ import CallDraftReview from './CallDraftReview';
 
 type Settings={id:number;timezone:string;window_start:string|null;window_end:string|null;daily_cap:number;outbound_agent_slug:string|null;
     ring_timeout_seconds:number;connected_cap_seconds:number;version:number};
-type Snapshot={settings:Settings;suppressed:string[];suppressed_total?:number;eligible_agents?:{slug:string;name:string}[];accounts:{id:string;name:string;daily_cap:number}[]};
+type Agent={slug:string;name:string;eligible:boolean;reason:string|null;tools:string[];is_default:boolean};
+type Snapshot={settings:Settings;suppressed:string[];suppressed_total?:number;eligible_agents?:{slug:string;name:string}[];agents?:Agent[];suggested_agent_slug?:string|null;accounts:{id:string;name:string;daily_cap:number}[]};
 const url='/api/chat/calling';
+const shortReason=(reason:string|null)=>(reason??'').replace(/^Agent (is |has )?/,'').replace(/\.$/,'');
+const toolCount=(agent:Agent)=>agent.tools.length===1?'1 tool':`${agent.tools.length} tools`;
 
 export default function CallingControls(){
     const accepted=useRef<Snapshot|undefined>(undefined);
+    const loaded=useRef<Snapshot|undefined>(undefined);
+    const prefilled=useRef<Snapshot|undefined>(undefined);
     const [number,setNumber]=useState('');
     const [dncError,setDncError]=useState('');
     const [dncBusy,setDncBusy]=useState(false);
     const form=useSettingsForm<Snapshot>({
-        load:async()=>(await axios.get<Snapshot>(url)).data,
+        load:async()=>(loaded.current=(await axios.get<Snapshot>(url)).data),
         canSave:value=>!!value.settings.window_start&&!!value.settings.window_end&&value.settings.window_start!==value.settings.window_end,
         save:async value=>{
             const {id:_,version,...settings}=value.settings;
@@ -31,6 +36,20 @@ export default function CallingControls(){
         invalidate:['changes'],
     });
     const value=form.value;
+    const setValue=form.setValue;
+    useEffect(()=>{
+        // A never-saved form starts from visible defaults; nothing is enabled until the operator saves.
+        const snapshot=loaded.current;
+        if(!value||value!==snapshot||prefilled.current===snapshot)return;
+        prefilled.current=snapshot;
+        const {settings}=snapshot;
+        const hours=settings.window_start===null&&settings.window_end===null;
+        const agent=settings.outbound_agent_slug===null?snapshot.suggested_agent_slug??null:null;
+        if(hours||agent)setValue(old=>({...old,settings:{...old.settings,
+            ...(hours?{window_start:'09:00',window_end:'17:00'}:{}),...(agent?{outbound_agent_slug:agent}:{})}}));
+    },[value,setValue]);
+    const agents=value?.agents??[];
+    const selected=agents.find(agent=>agent.slug===value?.settings.outbound_agent_slug);
     function change(key:keyof Settings,next:string|number|null){
         form.setValue(old=>({...old,settings:{...old.settings,[key]:next}}));
     }
@@ -49,11 +68,13 @@ export default function CallingControls(){
         <h2 id="calling-title" className="flex items-center gap-1 text-base font-semibold">Calling controls<HelpTooltip ariaLabel="About calling controls" content="Defaults are 5 calls per account each day, 25 seconds to ring, and 180 connected seconds. These limits keep accidental use small while allowing a short conversation. Caller ID is fixed by the engine’s outbound configuration and cannot be supplied from chat."/></h2>
         {form.loading&&<p role="status">Loading Calling…</p>}
         {value&&<>
-            {!value.settings.window_start&&<p role="status">Calling hours are not configured. 1. Confirm the time zone. 2. Set calling hours. 3. Save before requesting a call.</p>}
+            {!form.savedValue?.settings.window_start&&<p role="status">Calling hours are not configured. 1. Confirm the time zone. 2. Set calling hours. 3. Save before requesting a call.</p>}
             <section aria-labelledby="calling-when" className="space-y-3">
                 <h3 id="calling-when" className={sectionTitle}>When and how</h3>
                 <div className="grid gap-4 md:grid-cols-2">
-                    <div className="flex items-center gap-1"><label>Outbound agent<Select className="mt-1" aria-label="Outbound agent" value={value.settings.outbound_agent_slug??''} disabled={form.saving||dncBusy} onChange={e=>change('outbound_agent_slug',e.target.value||null)}><option value="">Select an eligible outbound agent</option>{(value.eligible_agents??[]).map(agent=><option key={agent.slug} value={agent.slug}>{agent.name}</option>)}</Select></label><HelpTooltip content="Choose an active agent other than the default. For outgoing calls, the agent must be set up only to check extensions, transfer calls, use the calendar and hang up. Select its transfer and calendar destinations in Agents."/></div>
+                    <div><div className="flex items-center gap-1"><label>Outbound agent<Select className="mt-1" aria-label="Outbound agent" value={value.settings.outbound_agent_slug??''} disabled={form.saving||dncBusy} onChange={e=>change('outbound_agent_slug',e.target.value||null)}><option value="">Select an eligible outbound agent</option>{agents.map(agent=><option key={agent.slug} value={agent.slug} disabled={!agent.eligible}>{agent.name} · {toolCount(agent)}{agent.eligible?'':` (${shortReason(agent.reason)})`}</option>)}</Select></label><HelpTooltip content="Any active agent with the hang-up tool can place calls requested from chat, including the default agent. The call can use the agent’s tools, so check the list below. Inactive agents and agents without the hang-up tool are shown but cannot be selected; change them in Agents."/></div>
+                        {selected&&<p className="mt-1 text-sm text-muted-foreground">Tools: {selected.tools.length?selected.tools.join(', '):'none'}</p>}
+                        {!form.savedValue?.settings.outbound_agent_slug&&value.settings.outbound_agent_slug&&<p className="mt-1 text-sm text-muted-foreground">Review and Save to enable the agent.</p>}</div>
                     <div className="flex items-center gap-1"><label>Time zone<TextInput className="mt-1" aria-label="Time zone" value={value.settings.timezone} disabled={form.saving||dncBusy} onChange={e=>change('timezone',e.target.value)}/></label><HelpTooltip content="Time zone used for calling hours and each account’s daily cap reset at midnight."/></div>
                     <div className="flex items-center gap-1"><label>Calling hours start<TextInput type="time" className="mt-1" aria-label="Calling hours start" value={value.settings.window_start??''} disabled={form.saving||dncBusy} onChange={e=>change('window_start',e.target.value||null)}/></label><HelpTooltip content="Earliest local time when calls may be placed. Calling hours apply every day in the saved time zone."/></div>
                     <div className="flex items-center gap-1"><label>Calling hours end<TextInput type="time" className="mt-1" aria-label="Calling hours end" value={value.settings.window_end??''} disabled={form.saving||dncBusy} onChange={e=>change('window_end',e.target.value||null)}/></label><HelpTooltip content="End of the daily calling window; an end earlier than the start continues into the next day."/></div>
