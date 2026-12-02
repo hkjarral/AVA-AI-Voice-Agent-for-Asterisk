@@ -127,3 +127,13 @@ def test_overlength_never_truncated(field, size):
     data = dict(number="7", recipient="A", message="M", greeting="Hi", prompt="Help")
     with pytest.raises(ValueError):
         content.CallContent(**{**data, field: "x" * size})
+
+
+def test_destination_keys_with_spaces_follow_the_tools_page_rule():
+    from src.tools.runtime_config import normalize_agent_tool_configs
+
+    scope = {"transfer": {"destination_policy": "selected", "destination_keys": ["front desk"]}}
+    row = {**agent(), "tool_configs_json": json.dumps(scope)}
+    content.validate_agent(row)
+    assert content.agent_hash(row)
+    assert normalize_agent_tool_configs(scope)["transfer"]["destination_keys"] == ["front desk"]

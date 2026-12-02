@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Unticking a transfer, calendar, Calendly or voicemail tool on an agent removes that tool's saved access scope, so ticking it again starts from the inherited default instead of a stale selection. Transfer destination names with spaces are accepted for chat-requested calls, as on the Tools page.
 - AVA Bot offers Retry after a failed optional-package refresh even when the previous package remains online, while keeping an intentionally off agent lane unchanged.
 - Opening an existing Admin SQLite store preserves concurrent writer locks while retaining private file permissions and refusing non-regular database paths.
 - AVA Bot no longer risks a busy loop while finishing its assistant storage work during a restart.
