@@ -465,9 +465,9 @@ def f4(rig):
                 '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'FOWNER',
                 '--cap-add', 'DAC_OVERRIDE', '--cap-add', 'DAC_READ_SEARCH']
         script = []
-        for index, (src, dst) in enumerate(pairs):
-            args += ['--mount', 'type=volume,src=' + src + ',dst=/s' + str(index) + ',readonly',
-                     '--mount', 'type=volume,src=' + dst + ',dst=/d' + str(index)]
+        for index, (src, dst, src_kind, dst_kind) in enumerate(pairs):
+            args += ['--mount', 'type=' + src_kind + ',src=' + src + ',dst=/s' + str(index) + ',readonly',
+                     '--mount', 'type=' + dst_kind + ',src=' + dst + ',dst=/d' + str(index)]
             script.append('find /d{0} -mindepth 1 -delete && cp -a /s{0}/. /d{0}/'.format(index))
         rig.docker(*args, '--entrypoint', 'sh', image, '-c', ' && '.join(script))
 
@@ -478,11 +478,13 @@ def f4(rig):
                 'drafts': rig.query("SELECT id,state,deadline FROM chat_action_intents WHERE state='draft' ORDER BY id"),
                 'harness_turns': harness, 'agent_generation': one(rig, 'SELECT generation FROM agent_install')['generation']}
 
+    from rig import physical_copy_pairs
+
     scenario(rig, 'f4-pending-card', 'combined_result_prepare')
     before = facts()
     services = list(rig.config['services'])
     rig.compose('stop', '-t', '60', *services)
-    copy([(rig.config['volumes'][n]['name'], rig.config['volumes'][n + '_physical_copy']['name']) for n in names])
+    copy(physical_copy_pairs(rig.config, rig.directory, names))
     started = time.time()
     rig.compose('start', 'namespace', 'peers', 'docker_proxy', 'engine', 'admin_ui', 'ava_bot')
     rig.wait(lambda: core_health(rig), timeout=60)
@@ -493,7 +495,7 @@ def f4(rig):
     ask(rig, 'f4-drift', 10211, 'F4 change after the physical copy', timeout=120)
     drift = facts()
     rig.compose('stop', '-t', '60', *services)
-    copy([(rig.config['volumes'][n + '_physical_copy']['name'], rig.config['volumes'][n]['name']) for n in names])
+    copy(physical_copy_pairs(rig.config, rig.directory, names, restore=True))
     started = time.time()
     rig.compose('start', 'namespace', 'peers', 'docker_proxy', 'engine', 'admin_ui', 'ava_bot')
     rig.wait(lambda: core_health(rig), timeout=60)

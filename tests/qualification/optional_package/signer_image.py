@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from rig import project_mount_option
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -23,7 +25,7 @@ def main():
         command = ['docker', 'run', '--rm', '--network', 'none', '--user', user,
             '--label', 'com.ava.qualification.project=' + project,
             '--mount', 'type=bind,src=' + binds[0]['source'] + ',dst=/source,readonly',
-            '--mount', 'type=volume,src=' + config['volumes']['project']['name'] + ',dst=/app/project,readonly',
+            '--mount', project_mount_option(config, args.compose.parent, readonly=True),
             '-e', 'PYTHONPATH=/source:/app', '-e', 'PROJECT_ROOT=/app/project',
             '-e', 'AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin', '-e', 'AI_ENGINE_HEALTH_URL=http://127.0.0.1:15000']
         if paired:

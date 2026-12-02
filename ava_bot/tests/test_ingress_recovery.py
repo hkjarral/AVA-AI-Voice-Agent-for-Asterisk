@@ -479,3 +479,126 @@ async def test_authoritative_refresh_rejection_still_retires_native_session(erro
         h['core'].post = post
         await h['runtime'].refresh()
         assert 'telegram' not in h['runtime'].sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['slack', 'whatsapp'])
+@pytest.mark.parametrize('authority_state', ['reverified', 'none'])
+async def test_early_ack_native_authority_loss_preserves_unsent_deadline_and_fixed_notice(name, authority_state):
+    async with native(name, 'healthy') as h:
+        session, baseline = h['runtime'].sessions[name], h['core'].post
+        original_authority = session.authority.copy()
+        async def post(path, payload):
+            if path == MESSAGE and 'want_receipt' in payload and not h['attempts']:
+                h['attempts'].append(payload.copy())
+                session.authority = original_authority.copy() if authority_state == 'reverified' else None
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        h['offer']()
+        expected = UNREACHABLE
+        await until(lambda: h['replies']() == [expected])
+        if authority_state == 'reverified':
+            assert len(h['attempts']) == 1 and h['tick'][0] < 30
+        else:
+            assert len(h['attempts']) == 1 and h['tick'][0] == pytest.approx(30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['slack', 'whatsapp'])
+@pytest.mark.parametrize('retirement', ['binding', 'quiesce', 'close'])
+async def test_early_ack_authority_retirement_never_posts_or_notifies_old_binding(name, retirement):
+    async with native(name, 'healthy') as h:
+        session, baseline = h['runtime'].sessions[name], h['core'].post
+        async def post(path, payload):
+            if path == MESSAGE and 'want_receipt' in payload:
+                h['attempts'].append(payload.copy())
+                if retirement == 'binding':
+                    session.authority = {**session.authority, 'installation_binding': 'd' * 32}
+                elif retirement == 'quiesce':
+                    await session.channel.quiesce()
+                    session.authority = None
+                else:
+                    # Session replacement fences the old adapter before its stop yields.
+                    h['runtime'].sessions.pop(name)
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        h['offer']()
+        await until(lambda: h['attempts'])
+        for _ in range(30):
+            await asyncio.sleep(0)
+        assert len(h['attempts']) == 1 and not h['replies']()
+        if retirement == 'close':
+            await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['slack', 'whatsapp'])
+@pytest.mark.parametrize('rejected_op', ['connected', 'health'])
+@pytest.mark.parametrize('rejection', [core_client.CoreRejected, core_client.StaleConfiguration, core_client.CoreUnavailable])
+async def test_reverification_failure_distinguishes_rejection_from_transport_until_success(name, rejected_op, rejection):
+    async with native(name, 'healthy') as h:
+        session, baseline = h['runtime'].sessions[name], h['core'].post
+        retrying, release = asyncio.Event(), asyncio.Event()
+        original_sleep, reject = h['runtime'].ingress_sleep, [False]
+        async def sleep(delay):
+            await original_sleep(delay)
+            retrying.set()
+            await release.wait()
+        h['runtime'].ingress_sleep = sleep
+        async def post(path, payload):
+            if payload.get('op') == rejected_op and reject[0]:
+                raise rejection()
+            if path == MESSAGE and payload.get('text') == 'one':
+                h['attempts'].append(payload.copy())
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        h['runtime'].boot_supported = True
+        h['offer']()
+        try:
+            await asyncio.wait_for(retrying.wait(), 1)
+            reject[0] = True
+            with pytest.raises(rejection):
+                await session.connected({})
+            assert session.authority is None
+            release.set()
+            await until(lambda: session.channel._work.size == 0)
+            expected_notices = [UNREACHABLE] if rejection is core_client.CoreUnavailable else []
+            assert len(h['attempts']) == 1 and h['replies']() == expected_notices
+            # Only successful registration (including its Health) clears refusal.
+            reject[0] = False
+            await session.connected({})
+            h['offer']('two', 2)
+            await until(lambda: h['replies']() == expected_notices + ['scoped reply'])
+            assert len(h['attempts']) == 2 and h['attempts'][1]['text'] == 'two'
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['slack', 'whatsapp'])
+async def test_definitive_rejection_during_fixed_notice_stops_later_native_attempts(name):
+    async with native(name, 'healthy') as h:
+        session, baseline, native_attempts = h['runtime'].sessions[name], h['core'].post, []
+        async def post(path, payload):
+            if payload.get('op') == 'connected':
+                raise core_client.CoreRejected()
+            if path == MESSAGE and 'want_receipt' in payload:
+                h['attempts'].append(payload.copy())
+                session.authority = None
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        async def fail_notice(channel, event, value):
+            native_attempts.append(value)
+            with pytest.raises(core_client.CoreRejected):
+                await session.connected({})
+            raise ConnectionError('synthetic native notice failure')
+        session.reply = fail_notice
+        h['offer']()
+        await until(lambda: native_attempts)
+        await until(lambda: session.channel._work.size == 0)
+        assert native_attempts == [UNREACHABLE] and not h['replies']()
+        assert len(h['attempts']) == 1

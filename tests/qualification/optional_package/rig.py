@@ -55,7 +55,7 @@ def configuration(project, directory, source, admin_image, package_image, prefix
                      volume('agent_trust', '/run/ava-agent-trust'),
                      volume('engine_trust', '/var/lib/ava-engine-trust'),
                      volume('phone_trust', '/var/lib/ava-phone-trust'),
-                     volume('project', '/app/project')]
+                     bind(str(Path(directory).resolve() / 'project'), '/app/project', False)]
     common = {'AVA_CHAT_CORE_HOST': '10.253.240.4', 'AVA_CHAT_CORE_PORT': '3003',
               'AVA_AGENT_ENABLED': 'true', 'AVA_CHAT_BOT_PEER_IP': '10.253.240.2'}
     config = {'name': project, 'services': {
@@ -68,7 +68,7 @@ def configuration(project, directory, source, admin_image, package_image, prefix
             'volumes': shared + [volume('engine_trust', '/var/lib/ava-engine-trust', True)]},
         'admin_ui': {'image': admin_image, 'container_name':project+'-admin-ui', 'user': '1000:1000', 'entrypoint': [],
                      'command': ['python', '/fixture/core.py'],
-                     'environment': {'AAVA_ADMIN_UI_CONTAINER_NAME':project+'-admin-ui', 'HOSTNAME':'synthetic-host-not-a-container', 'PYTHONPATH': '/app:/source', 'PROJECT_ROOT': '/app/project', 'AAVA_ADMIN_STATE_DIR': '/var/lib/ava-admin',
+                     'environment': {'AAVA_ADMIN_UI_CONTAINER_NAME':project+'-admin-ui', 'HOSTNAME':'synthetic-host-not-a-container', 'PYTHONPATH': '/app:/source', 'PROJECT_ROOT': '/app/project', 'HOST_PROJECT_ROOT':str(Path(directory).resolve() / 'project'), 'AAVA_ADMIN_STATE_DIR': '/var/lib/ava-admin',
                         'AGENTS_DB_PATH': '/app/project/data/operator/agents.db',
                         'CALL_HISTORY_DB_PATH': '/app/project/data/call_history.db',
                         'AAVA_MEDIA_DIR': '/app/project/media',
@@ -104,6 +104,41 @@ def configuration(project, directory, source, admin_image, package_image, prefix
     for name in ('admin_ui', 'engine', 'ava_bot', 'peers'):
         config['services'][name].setdefault('environment', {})['QUALIFICATION_PEER_ORIGIN'] = 'http://10.253.240.5:9090'
     return json.loads(json.dumps(config).replace('10.253.240.', prefix + '.'))
+
+
+def project_store(config, directory):
+    """Resolve only this retained rig's actual project store, including legacy volumes."""
+    mounts = [m for m in config['services']['admin_ui']['volumes'] if m['target'] == '/app/project']
+    if len(mounts) != 1 or mounts[0].get('read_only'):
+        raise ValueError('invalid qualification project store')
+    mount = mounts[0]
+    if mount['type'] == 'bind':
+        source = str(Path(directory).resolve() / 'project')
+        path = Path(source)
+        if (mount['source'] != source or config['services']['admin_ui']['environment'].get('HOST_PROJECT_ROOT') != source
+                or path.is_symlink() or path.resolve() != path):
+            raise ValueError('project bind is not owned by this rig')
+    elif mount['type'] == 'volume':
+        source = config['volumes'][mount['source']]['name']
+        if mount['source'] != 'project' or source != config['name'] + '_project':
+            raise ValueError('project volume is not owned by this rig')
+    else:
+        raise ValueError('invalid qualification project mount type')
+    return mount['type'], source
+
+
+def physical_copy_pairs(config, directory, names, *, restore=False):
+    pairs = []
+    for name in names:
+        kind, source = project_store(config, directory) if name == 'project' else ('volume', config['volumes'][name]['name'])
+        backup = config['volumes'][name + '_physical_copy']['name']
+        pairs.append((backup, source, 'volume', kind) if restore else (source, backup, kind, 'volume'))
+    return pairs
+
+
+def project_mount_option(config, directory, target='/app/project', readonly=False):
+    kind, source = project_store(config, directory)
+    return 'type=' + kind + ',src=' + source + ',dst=' + target + (',readonly' if readonly else '')
 
 
 def docker(*args):

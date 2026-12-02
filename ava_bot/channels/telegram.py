@@ -95,6 +95,10 @@ class TelegramPeer:
             if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{1,28}[bB][oO][tT]", username):
                 username = None
             await self.on_connected(username, identity["id"])
+        # A callback acknowledgement or membership report can fail after the
+        # receiver popped its raw update. Rebuild only unhandled native work;
+        # ManagedChannel deduplicates entries already owned by active workers.
+        self.pending = deque(state[0] for state in self._updates.values() if not state[1])
         await self._poll(0, self.offset)
 
     async def close(self):
@@ -229,22 +233,26 @@ class TelegramPeer:
         return occurred, sender["is_bot"], event
 
     async def receive(self):
+        duplicate_delay = .25
         while True:
             if not self.pending:
                 if len(self._updates) >= 100 and self._frontier() <= (self.offset or 0):
                     self._changed.clear()
                     await self._changed.wait()
                     continue
-                added = await self._poll(1)
+                previous = self.offset
+                added = await self._poll(1 if self._updates else 25)
+                if added or self.offset != previous:
+                    duplicate_delay = .25
                 if not added and not self.pending:
                     # Telegram immediately returns an old unacknowledged batch.
                     # Coalesce duplicate-only polling instead of a network hot loop.
                     self._changed.clear()
                     try:
-                        async with asyncio.timeout(.25):
+                        async with asyncio.timeout(duplicate_delay):
                             await self._changed.wait()
                     except TimeoutError:
-                        pass
+                        duplicate_delay = min(duplicate_delay * 2, 2)
                 continue
             update = self.pending.popleft()
             if not isinstance(update,dict) or type(update.get("update_id")) is not int:

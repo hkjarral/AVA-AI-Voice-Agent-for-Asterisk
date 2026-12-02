@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from rig import configuration, GATE, complete_gate
+from rig import configuration, GATE, complete_gate, project_store, project_mount_option
 
 SOURCE = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(SOURCE / 'scripts'))
@@ -25,6 +25,9 @@ class Rig:
                   for image in (admin_image, package_image)]
         self.config = configuration(self.project, str(self.directory), str(SOURCE), *images, prefix=prefix)
         self.compose_path = self.directory / 'compose.json'
+        kind, source = project_store(self.config, self.directory)
+        if kind == 'bind':
+            Path(source).mkdir(mode=0o755, exist_ok=False)
         self.save_config()
         shim = self.directory / 'compose'
         # Arguments are fixed paths produced here, not shell-interpolated operator data.
@@ -46,6 +49,7 @@ class Rig:
             raise ValueError('only an owned disposable qualification project may be attached')
         if any(not value['name'].startswith(rig.project + '_') for value in rig.config['volumes'].values()):
             raise ValueError('qualification volume ownership mismatch')
+        project_store(rig.config, rig.directory)
         rig.shim = rig.directory / 'compose'
         rig.results = {}
         return rig
@@ -97,6 +101,9 @@ class Rig:
         for name in names:
             args += ['--mount', 'type=volume,src=' + self.config['volumes'][name]['name'] + ',dst=/vol/' + name]
         code = 'import os;' + ';'.join("os.chown('/vol/" + name + "',1000,1000);os.chmod('/vol/" + name + "',0o" + ('700' if name in ('admin_state', 'bot_private', 'agent_private') else '755') + ')' for name in names)
+        if project_store(self.config, self.directory)[0] == 'bind':
+            args += ['--mount', project_mount_option(self.config, self.directory, '/vol/project-store')]
+            code += ";os.chown('/vol/project-store',1000,1000);os.chmod('/vol/project-store',0o755)"
         self.docker(*args, '--entrypoint', 'python', self.config['services']['ava_bot']['image'], '-c', code)
         self.compose('start', 'namespace', 'peers', 'docker_proxy', 'engine', 'admin_ui')
         self.wait(lambda: self.exec('admin_ui', "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:3003/health').status)") == '200')

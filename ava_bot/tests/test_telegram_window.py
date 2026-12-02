@@ -302,3 +302,102 @@ async def test_restart_may_redeliver_completed_higher_update_behind_unhandled_fr
         assert recovered == ['10', '30']
     finally:
         await restarted.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['callback', 'membership'])
+async def test_reconnect_requeues_popped_native_work_and_drains_more_than_one_window(kind):
+    from ava_bot.tests.test_telegram import membership
+    api, handled, changes = RetainingAPI(), [], []
+    native = channel(api)
+    failures = [1]
+    baseline = api.call
+    async def call(method, **params):
+        if kind == 'callback' and method == 'answerCallbackQuery' and failures[0]:
+            failures[0] -= 1
+            raise ConnectionError('synthetic callback acknowledgement outage')
+        return await baseline(method, **params)
+    api.call = call
+    async def changed(*change):
+        if failures[0]:
+            failures[0] -= 1
+            raise ConnectionError('synthetic membership report outage')
+        changes.append(change)
+    native.on_group = changed
+    if kind == 'callback':
+        api.updates[1] = {'update_id': 1, 'callback_query': {
+            'id': 'expired-fixture', 'data': 'missing-fixture-binding',
+            'from': {'id': 77, 'is_bot': False},
+            'message': {'message_id': 1, 'chat': {'id': 77, 'type': 'private'}}}}
+    else:
+        api.updates[1] = membership(1, 'left', 'member')
+    for uid in range(2, 131):
+        api.offer(uid, 1000 + uid)
+    async def handle(event):
+        handled.append(int(event.text))
+    await native.start(handle)
+    try:
+        await until(lambda: len(api.acked) == 130)
+        assert sorted(handled) == list(range(2, 131))
+        assert len(handled) == len(set(handled))
+        assert len(api.sent) == (1 if kind == 'callback' else 0)
+        assert len(changes) == (1 if kind == 'membership' else 0)
+        assert api.acked == list(range(1, 131))
+    finally:
+        await native.stop()
+
+
+@pytest.mark.asyncio
+async def test_idle_uses_long_poll_and_completion_during_active_poll_flushes_exact_frontier():
+    api, native = RetainingAPI(), None
+    active_poll, release_poll, handling, release_handler = (asyncio.Event() for _ in range(4))
+    baseline = api.call
+    async def call(method, **params):
+        if method == 'getUpdates' and params['timeout'] == 1 and handling.is_set() and not release_poll.is_set():
+            active_poll.set()
+            await release_poll.wait()
+        return await baseline(method, **params)
+    api.call = call
+    native = channel(api)
+    async def handle(event):
+        handling.set()
+        await release_handler.wait()
+    await native.start(handle)
+    try:
+        await until(lambda: any(params['timeout'] == 25 for params in api.requests))
+        api.offer(10)
+        await asyncio.wait_for(active_poll.wait(), 1)
+        release_handler.set()
+        await until(lambda: native._peer._updates[10][1])
+        assert not api.acked  # In-progress native poll still owns the request lock.
+        assert all(params.get('offset', 0) <= 10 for params in api.requests)
+        release_poll.set()
+        await until(lambda: api.acked == [10])
+        assert any(params.get('offset') == 11 for params in api.requests)
+        assert not native._peer._updates
+    finally:
+        release_handler.set()
+        release_poll.set()
+        await native.stop()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_only_pending_polling_backs_off_until_work_completes():
+    api, native, handling, release = RetainingAPI(), None, asyncio.Event(), asyncio.Event()
+    native = channel(api)
+    async def handle(event):
+        handling.set()
+        await release.wait()
+    api.offer(10)
+    await native.start(handle)
+    try:
+        await asyncio.wait_for(handling.wait(), 1)
+        before = len(api.requests)
+        await asyncio.sleep(.85)
+        assert len(api.requests) - before <= 3
+        assert not api.acked
+        release.set()
+        await until(lambda: api.acked == [10])
+    finally:
+        release.set()
+        await native.stop()

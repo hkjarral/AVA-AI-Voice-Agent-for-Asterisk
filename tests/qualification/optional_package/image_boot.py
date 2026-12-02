@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 from run import Rig
+from rig import project_store, project_mount_option
 
 
 def admin_environment(settings, container):
@@ -30,6 +31,9 @@ def boot(directory, admin_image, package_image, preceding, preceding_schema=45):
         for name, volume in zip(('admin_state', 'bot_public', 'agent_public', 'agent_trust', 'engine_trust', 'phone_trust', 'project'), made):
             prepare += ['--mount', 'type=volume,src=' + volume + ',dst=/vol/' + name]
         code = 'import os;' + ';'.join("os.chown('/vol/" + name + "',1000,1000);os.chmod('/vol/" + name + "',0o" + ('700' if name == 'admin_state' else '755') + ')' for name in ('admin_state', 'bot_public', 'agent_public', 'agent_trust', 'engine_trust', 'phone_trust', 'project'))
+        if project_store(rig.config, rig.directory)[0] == 'bind':
+            prepare += ['--mount', project_mount_option(rig.config, rig.directory, '/vol/project-store')]
+            code += ";os.chown('/vol/project-store',1000,1000);os.chmod('/vol/project-store',0o755)"
         rig.docker('run', '--rm', '--network', 'none', '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'FOWNER', *prepare,
                    '--entrypoint', 'python', rig.config['services']['ava_bot']['image'], '-c', code)
         env = []

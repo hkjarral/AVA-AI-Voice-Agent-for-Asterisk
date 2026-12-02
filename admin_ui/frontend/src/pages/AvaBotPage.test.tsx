@@ -480,3 +480,20 @@ it.each([
         expect(screen.getByText(/Restore the original private backup/)).toBeVisible();
     }
 });
+
+
+it('renders the exact paused retry conflict and keeps the pause visible without another Retry',async()=>{
+    const pause='Chat is paused. Complete the clock or signing-metadata recovery shown under AVA Bot Connection before retrying.';
+    let paused=false;
+    vi.mocked(axios.isAxiosError).mockReturnValue(true);
+    const summary={...actualSummary.offline,connection:{...actualSummary.offline.connection,status:'not_ready',
+        clock:{reason:'clock_moved_back',resume_at:'2026-12-02T12:30:00+00:00'}},agent:{status:'online',lane:'enabled'}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:
+        path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:paused?'ready':'offline',installation_epoch:1}}));
+    vi.mocked(axios.post).mockImplementation(async()=>{paused=true;throw {response:{status:409,data:{detail:pause}}};});
+    render(<AvaBotPage named/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Retry optional installation'}));
+    expect(await screen.findByText(pause)).toBeVisible();
+    expect(screen.getByText(/The server clock moved back; chat resumes at/)).toBeVisible();
+    await waitFor(()=>expect(screen.queryByRole('button',{name:'Retry optional installation'})).toBeNull());
+});

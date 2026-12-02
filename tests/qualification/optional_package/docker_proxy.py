@@ -111,6 +111,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.command == 'GET' and self.path in ('/version', '/_ping'):
                 status, body = daemon('GET', self.path)
+            elif self.command == 'GET' and re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/' + re.escape(
+                    os.environ['QUALIFICATION_PROJECT'] + '-admin-ui') + '/json', self.path):
+                # Admin's configured own-container lookup (AAVA_ADMIN_UI_CONTAINER_NAME): read-only, label-checked.
+                status, body = daemon('GET', '/containers/' + os.environ['QUALIFICATION_PROJECT'] + '-admin-ui/json')
+                labels = (json.loads(body).get('Config', {}).get('Labels', {}) or {}) if status == 200 else {}
+                if (labels.get('com.docker.compose.project') != os.environ['QUALIFICATION_PROJECT']
+                        or labels.get('com.docker.compose.service') != 'admin_ui'):
+                    raise Denied()
             elif self.command == 'GET' and not re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/(admin_ui|ai_engine|local_ai_server)/json', self.path) and (
                     re.search(r'/containers/json\?', self.path) or re.search(r'/archive\?', self.path)
                     or re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12}/json', self.path)
@@ -119,7 +127,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 identifier, operation, query = allowed(self.command, self.path)
                 project = os.environ['QUALIFICATION_PROJECT']
-                name = project + '-' + identifier + '-1' if len(identifier) != 64 else identifier
+                # The rig names Admin explicitly (container_name <project>-admin-ui); other services keep Compose names.
+                name = (project + '-admin-ui' if identifier == 'admin_ui' else project + '-' + identifier + '-1') if len(identifier) != 64 else identifier
                 status, raw = daemon('GET', '/containers/' + name + '/json')
                 if status != 200:
                     raise Denied()

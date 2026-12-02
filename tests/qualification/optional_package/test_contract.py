@@ -152,3 +152,58 @@ def test_standalone_image_boot_selects_its_own_admin_name():
     assert actual['AAVA_ADMIN_UI_CONTAINER_NAME']=='standalone-admin'
     assert actual['HOSTNAME']=='synthetic-host'
     assert settings['AAVA_ADMIN_UI_CONTAINER_NAME']=='compose-admin'
+
+
+def test_rig_uses_the_owned_writable_project_bind_as_its_checkout_authority():
+    config = module('rig').configuration('ava-qualification-synthetic-test', '/tmp/synthetic',
+                                        '/tmp/source', 'sha256:' + 'a'*64, 'sha256:' + 'b'*64)
+    admin = config['services']['admin_ui']
+    mounts = [m for m in admin['volumes'] if m['target'] == '/app/project']
+    assert mounts == [{'type':'bind','source':str(Path('/tmp/synthetic').resolve()/'project'),'target':'/app/project','read_only':False}]
+    assert admin['environment']['PROJECT_ROOT'] == '/app/project'
+    assert admin['environment']['HOST_PROJECT_ROOT'] == str(Path('/tmp/synthetic').resolve()/'project')
+    assert admin['environment']['AGENTS_DB_PATH'].startswith('/app/project/')
+
+
+def test_project_store_signer_and_physical_backup_follow_actual_mount_and_legacy_volume():
+    import copy
+    import pytest
+    helper = module('rig')
+    project = 'ava-qualification-synthetic-test'
+    config = helper.configuration(project, '/tmp/synthetic', '/tmp/source', 'sha256:'+'a'*64, 'sha256:'+'b'*64)
+    config['volumes']['project_physical_copy'] = {'name':project+'_project_physical_copy'}
+    assert helper.project_mount_option(config, '/tmp/synthetic', readonly=True) == 'type=bind,src='+str(Path('/tmp/synthetic').resolve()/'project')+',dst=/app/project,readonly'
+    assert helper.physical_copy_pairs(config, '/tmp/synthetic', ['project']) == [(str(Path('/tmp/synthetic').resolve()/'project'), project+'_project_physical_copy', 'bind', 'volume')]
+    assert helper.physical_copy_pairs(config, '/tmp/synthetic', ['project'], restore=True) == [(project+'_project_physical_copy', str(Path('/tmp/synthetic').resolve()/'project'), 'volume', 'bind')]
+    bad = copy.deepcopy(config)
+    next(m for m in bad['services']['admin_ui']['volumes'] if m['target']=='/app/project')['source'] = '/unrelated/store'
+    with pytest.raises(ValueError): helper.project_store(bad, '/tmp/synthetic')
+    legacy = copy.deepcopy(config)
+    mounts = legacy['services']['admin_ui']['volumes']
+    mounts[:] = [m for m in mounts if m['target']!='/app/project'] + [{'type':'volume','source':'project','target':'/app/project','read_only':False}]
+    assert helper.project_store(legacy, '/tmp/synthetic') == ('volume', project+'_project')
+    assert helper.physical_copy_pairs(legacy, '/tmp/synthetic', ['project'], restore=True) == [(project+'_project_physical_copy', project+'_project', 'volume', 'volume')]
+
+
+def test_rig_cleanup_retains_owned_host_project_evidence(tmp_path):
+    run = module('run')
+    rig = run.Rig.__new__(run.Rig)
+    rig.directory = tmp_path
+    rig.project = 'ava-qualification-synthetic-test'
+    kept = tmp_path/'project'; kept.mkdir(); (kept/'synthetic-state').write_text('retained')
+    commands = []
+    rig.compose = lambda *args: commands.append(('compose', args))
+    rig.docker = lambda *args: (commands.append(('docker', args)) or '')
+    rig.cleanup()
+    assert (kept/'synthetic-state').read_text() == 'retained'
+    assert commands[0] == ('compose', ('down','--volumes','--remove-orphans'))
+    assert all('prune' not in args for _, args in commands)
+
+
+def test_project_bind_cannot_redirect_restore_through_a_symlink(tmp_path):
+    import pytest
+    helper=module('rig')
+    config=helper.configuration('ava-qualification-synthetic-test',str(tmp_path),'/tmp/source','sha256:'+'a'*64,'sha256:'+'b'*64)
+    unrelated=tmp_path/'unrelated';unrelated.mkdir()
+    (tmp_path/'project').symlink_to(unrelated, target_is_directory=True)
+    with pytest.raises(ValueError): helper.project_store(config,tmp_path)

@@ -24,7 +24,7 @@ def _restart(call_card, monkeypatch):
 def _cmd(owner, **kwargs):
     return SimpleNamespace(channel=owner.channel, generation=owner.generation, installation_binding=owner.installation_binding, **kwargs)
 
-def test_restart_refusal_is_once_outcome_with_existing_fresh_review_offer(call_card, monkeypatch):
+def test_restart_refusal_is_once_outcome_accepted_by_real_package_decoder(call_card, monkeypatch):
     store, owner, job, proof = _restart(call_card, monkeypatch)
     with store.transaction() as db:
         assert dispatch.notice_items(db, _cmd(owner)) == [{'handle': proof['id'], 'state': 'due'}]
@@ -36,7 +36,9 @@ def test_restart_refusal_is_once_outcome_with_existing_fresh_review_offer(call_c
         assert attempt['destination'] == owner.external_id
         assert attempt['destination_kind'] == 'direct'
         assert ['Status', REFUSAL] in attempt['card']['fields']
-        assert f'call review {job["job_id"]}' in str(attempt['card'])
+        assert len(attempt['card']['fields']) == 2
+        assert job['job_id'] not in str(attempt['card'])
+        assert 'call review' not in str(attempt['card'])
         assert attempt['card']['buttons'] == []
         dispatch.notice_exchange(db, store, _cmd(owner, op='finish', receipt=claim['receipt'], outcome='sent'))
         chat_call_flow.observe_boot_in(db, owner.channel, owner.generation, owner.installation_binding, '9'*32, int(time.time()))
@@ -81,7 +83,7 @@ def test_restart_outcome_never_offers_an_ineligible_draft(call_card, monkeypatch
         assert 'call review' not in str(card)
 
 
-def test_restart_review_command_requires_new_confirmation_and_old_tap_has_no_effect(call_card, monkeypatch, signed):
+def test_restart_old_approval_tap_cannot_authorize_a_call(call_card, monkeypatch, signed):
     from .test_apply import wire
     from src.core import oneshot_jobs as jobs
     store, owner, job, proof = _restart(call_card, monkeypatch)
@@ -93,8 +95,45 @@ def test_restart_review_command_requires_new_confirmation_and_old_tap_has_no_eff
     })
     assert response.status_code == 200
     assert job['state'] == 'draft' and job['claimed'] is None
+
+
+def test_never_approved_draft_closes_old_card_without_refusal_or_notice(call_card, monkeypatch):
+    from src.core import oneshot_jobs as jobs
+    store, owner, _, job, _, _, proof = call_card
+    resets = []
+    monkeypatch.setattr(jobs, 'reset_unclaimed', resets.append)
+    with store.transaction() as db:
+        before = dict(db.execute('SELECT * FROM chat_action_intents WHERE id=?', (proof['id'],)).fetchone())
+        for receipt, scope, version, digest in (
+            ('newer-receipt', before['scope'], before['version'] + 1, before['digest']),
+            ('other-digest', before['scope'], before['version'], 'e' * 64),
+            ('other-scope', 'f' * 64, before['version'], before['digest']),
+        ):
+            db.execute("INSERT INTO chat_decision_cards VALUES(?,?,'synthetic-turn','confirm',?,?,?,?,?,0)",
+                       (receipt, scope, proof['id'], version, digest, int(time.time()) + 600, receipt))
+        outsiders = [tuple(row) for row in db.execute("SELECT * FROM chat_decision_cards WHERE receipt IN ('newer-receipt','other-digest','other-scope') ORDER BY receipt")]
+        chat_call_flow.observe_boot_in(db, owner.channel, owner.generation, owner.installation_binding, '9'*32, int(time.time()))
+        after = dict(db.execute('SELECT * FROM chat_action_intents WHERE id=?', (proof['id'],)).fetchone())
+        assert after == before
+        assert after['state'] == 'draft' and after['notice'] is None
+        assert db.execute('SELECT used,expires FROM chat_decision_cards WHERE item=?', (proof['id'],)).fetchone()[:] == (1, 0)
+        assert dispatch.notice_items(db, _cmd(owner)) == []
+        assert resets == [job['binding']]
+        assert [tuple(row) for row in db.execute("SELECT * FROM chat_decision_cards WHERE receipt IN ('newer-receipt','other-digest','other-scope') ORDER BY receipt")] == outsiders
+
+
+def test_silently_closed_draft_can_be_reviewed_again_after_job_epoch_changes(call_card, monkeypatch):
+    from src.core import oneshot_jobs as jobs
+    store, owner, _, job, _, _, proof = call_card
+    def reset(binding):
+        assert binding == job['binding']
+        job.update(version=job['version'] + 1, content_hash='c' * 64)
+    monkeypatch.setattr(jobs, 'reset_unclaimed', reset)
+    with store.transaction() as db:
+        chat_call_flow.observe_boot_in(db, owner.channel, owner.generation, owner.installation_binding, '9'*32, int(time.time()))
+        assert db.execute('SELECT state,notice FROM chat_action_intents WHERE id=?', (proof['id'],)).fetchone()[:] == ('draft', None)
     card, fresh = chat_call_flow.review_existing(owner, owner.external_id, f'call review {job["job_id"]}')
     assert fresh and fresh['id'] != proof['id']
     assert card['card']['kind'] == 'action_review'
-    assert any(button['action'] == 'confirm' for button in card['card']['buttons'])
-    assert job['state'] == 'draft'
+    assert ['Version', '2'] in card['card']['fields']
+    assert job['state'] == 'draft' and job.get('claimed') is None

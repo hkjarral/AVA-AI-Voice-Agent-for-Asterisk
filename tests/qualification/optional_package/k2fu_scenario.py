@@ -57,6 +57,49 @@ def page_summary():
           'connection': value.get('connection'), 'at': started})
 
 
+RETRY_GENERIC = ('AVA could not confirm the optional service started. Select Refresh bot status. '
+                 'If it stays offline, ask the host operator to check the ava_bot service before retrying.')
+
+
+def page_retry():
+    """The AVA Bot page's Retry: POST /api/chat/bot/retry with {} (AvaBotPage.tsx retryPackage).
+
+    Also reports whether the page offers Retry at that moment (its canRetry predicate over
+    /api/ava-bot/summary and /api/chat/bot) and the text its catch branch renders.
+    """
+    auth = _session()
+    _, raw = _call('/api/ava-bot/summary', headers=auth)
+    summary = json.loads(raw)
+    _, raw = _call('/api/chat/bot', headers=auth)
+    bot = json.loads(raw)
+    c, agent = summary.get('connection') or {}, summary.get('agent') or None
+    online = c.get('status') == 'online'
+    needs = bool(agent) and agent.get('lane') != 'off' and agent.get('status') not in ('installing', 'online', 'unavailable') \
+        and agent.get('install_error') != 'disabled'
+    can_retry = (agent or {}).get('lane') != 'off' and not c.get('data_kept') and (
+        c.get('install_error') == 'failed' or bot.get('channel_state') == 'offline' or (online and needs))
+    started = time.time()
+    status, raw = _call('/api/chat/bot/retry', b'{}', {**auth, 'Content-Type': 'application/json'})
+    try:
+        detail = json.loads(raw).get('detail')
+    except ValueError:
+        detail = raw.decode(errors='replace')[:300]
+    # AvaBotPage.tsx retryPackage(): catch renders detail for 409 and 503, else the fixed generic text.
+    rendered = (detail if status in (409, 503) and detail else RETRY_GENERIC) if status >= 400 else 'success'
+    _out({'case': 'page-retry', 'http': status, 'detail': detail, 'elapsed': round(time.time() - started, 3),
+          'channel_state': bot.get('channel_state'), 'connection': c, 'agent': agent, 'page_offers_retry': can_retry,
+          'page_text_after_retry': rendered, 'page_pause_visible': bool(c.get('clock') or c.get('signing')), 'at': started})
+
+
+def unlink(room):
+    """Remove one Telegram room's chat link through the product store."""
+    from services.chat_links import remove_link
+    with AccountStore()._connect() as db:
+        row = db.execute("SELECT id FROM chat_links WHERE channel='telegram' AND external_id=?", (str(room),)).fetchone()
+    removed = bool(row) and remove_link(row[0])
+    _out({'case': 'unlink', 'room': int(room), 'removed': bool(removed)})
+
+
 def call_setup(number):
     """Configure an eligible outbound agent, calling hours and the call.place action."""
     from agents_store import AgentsStore
@@ -119,7 +162,7 @@ def call_state():
     """Core and one-shot job truth for every call.place draft (no message content)."""
     from src.core import oneshot_jobs as jobs
     with AccountStore()._connect() as db:
-        intents = [dict(r) for r in db.execute("SELECT id,state,result,payload,created,updated,deadline FROM chat_action_intents WHERE name='call.place' ORDER BY created")]
+        intents = [dict(r) for r in db.execute("SELECT id,state,result,notice,payload,created,updated,deadline FROM chat_action_intents WHERE name='call.place' ORDER BY created")]
         cards = [dict(r) for r in db.execute("SELECT c.receipt,c.item,c.action,c.used,c.expires FROM chat_decision_cards c JOIN chat_action_intents i ON i.id=c.item WHERE i.name='call.place'")]
         approvals = [dict(r) for r in db.execute('SELECT * FROM chat_call_approvals')] if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='chat_call_approvals'").fetchone() else []

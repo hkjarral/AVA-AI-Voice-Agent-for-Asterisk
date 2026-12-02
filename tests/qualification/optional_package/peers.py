@@ -26,14 +26,16 @@ async def telegram(request):
     if method == 'getMe':
         result = {'id': 90001, 'is_bot': True, 'username': 'SyntheticQualificationBot'}
     elif method == 'getUpdates':
+        received = time.time()
         offset = body.get('offset', 0)
         updates[:] = [u for u in updates if u['update_id'] >= offset]
         if not updates:
             await asyncio.sleep(min(body.get('timeout', 0), 1))
-        result = updates[:1]
+        # Bot API semantics: up to `limit` (1-100, default 100) pending updates in id order.
+        result = sorted(updates, key=lambda u: u['update_id'])[:max(1, min(100, int(body.get('limit', 100))))]
         # Offset evidence (acknowledgment) only when it changes or an update is handed out.
         if result or not polls or polls[-1]['offset'] != offset:
-            polls.append({'offset': offset, 'returned': [u['update_id'] for u in result], 'at': time.time()})
+            polls.append({'offset': offset, 'returned': [u['update_id'] for u in result], 'at': time.time(), 'received': received})
     elif method in {'sendMessage', 'editMessageText'}:
         # Optional synthetic native latency keeps a delivery in flight for shutdown tests.
         await asyncio.sleep(control.get('send_delay', 0))

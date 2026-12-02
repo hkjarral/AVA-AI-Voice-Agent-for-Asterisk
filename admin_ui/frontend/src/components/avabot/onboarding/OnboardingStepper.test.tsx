@@ -573,3 +573,12 @@ it.each([
     fireEvent.click(profileLink);
     expect(onOpenProfile).toHaveBeenCalledTimes(1);
 });
+
+
+it('shows the exact paused conflict from an installation retry', async () => {
+    const pause='Chat is paused. Complete the clock or signing-metadata recovery shown under AVA Bot Connection before retrying.';
+    base({'POST /api/chat/bot/retry': fail(409, pause)});
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({step: 2}));
+    page();
+    expect(await screen.findByText(pause)).toBeVisible();
+});

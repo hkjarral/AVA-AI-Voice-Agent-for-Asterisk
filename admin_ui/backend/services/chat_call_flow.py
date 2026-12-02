@@ -164,10 +164,7 @@ def result_for_intent(row,person):
         if not job or job["account_id"]!=person.on_behalf_of.id or job["binding"]!=row["scope"]:
             return None
         if row["state"]=="refused" and row["result"]==BOOT_REFUSAL:
-            card=dispatch._card(row)
-            if job["state"]=="draft" and jobs._clock()<job["expires"]:
-                card["card"]["fields"].append(["Review",f"Send call review {bound.job_id} to review the current draft. A new confirmation is required before any call."])
-            return card
+            return dispatch._card(row)
         if (job["version"],job["content_hash"])!=(bound.version,bound.content_hash):
             return None
         from services.chat_call_results import result_card
@@ -246,14 +243,19 @@ def observe_boot_in(db,channel,generation,installation_binding,boot_id,now,ready
         for scope,entries in scoped.items():
             jobs.reset_unclaimed(scope)
             for intent,bound in entries:
-                if intent['state'] not in ('draft','reserved','deferred','dispatching','observing'):
+                if intent['state']=='draft':
+                    # Never-approved calls close silently; retain their draft truth.
+                    db.execute("UPDATE chat_decision_cards SET used=1,expires=0 WHERE item=? AND scope=? AND version=? AND digest=? AND action='confirm'",
+                               (intent['id'],scope,intent['version'],intent['digest']))
+                    continue
+                if intent['state'] not in ('reserved','deferred','dispatching','observing'):
                     continue
                 job=jobs.get(bound.job_id)
                 if job and job['binding']==scope and job['state']=='draft' and job.get('claimed') is None:
                     db.execute("UPDATE chat_decision_cards SET used=1,expires=0 WHERE item=? AND action='confirm'",(intent['id'],))
                     db.execute("""UPDATE chat_action_intents SET state='refused',home_pending=0,notice='due',
                         result='The bot restarted. Review the call draft again before approving.',updated=?
-                        WHERE id=? AND state IN ('draft','reserved','deferred','dispatching','observing')""",(now,intent['id']))
+                        WHERE id=? AND state IN ('reserved','deferred','dispatching','observing')""",(now,intent['id']))
     db.execute("""INSERT INTO chat_call_boots VALUES(?,?,?,?,?,?) ON CONFLICT(channel,generation,binding)
         DO UPDATE SET boot_id=excluded.boot_id,last_seen=excluded.last_seen,ready=excluded.ready""",(*key,boot_id,now,int(bool(ready))))
     if order_ns is not None:

@@ -209,7 +209,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                 'Installation retry completed. Waiting for the bot to report its status.');
             await Promise.allSettled([refresh(),refreshSummary()]);
         } catch (failure) {
-            setInstallResult((httpStatus(failure) === 503 && detail(failure)) || 'AVA could not confirm the optional service started. Select Refresh bot status. If it stays offline, ask the host operator to check the ava_bot service before retrying.');
+            setInstallResult(([409,503].includes(httpStatus(failure) ?? 0) && detail(failure)) || 'AVA could not confirm the optional service started. Select Refresh bot status. If it stays offline, ask the host operator to check the ava_bot service before retrying.');
             await Promise.allSettled([refresh(),refreshSummary()]);
         }
         finally {setRetrying(false);}

@@ -42,6 +42,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onOpenProfile, o
     const [summary, setSummary] = useState<Summary | null>(null);
     const installAsked = useRef(false);
     const [retryDetail, setRetryDetail] = useState<string | null>(null);
+    const [retryConflict, setRetryConflict] = useState<string | null>(null);
     const top = useRef<HTMLElement>(null);
     const {step, channel} = state;
 
@@ -57,9 +58,13 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onOpenProfile, o
 
     useEffect(() => { reportStep(step, 'entered', step >= 3 ? channel : null); }, [step, channel]);
     const install = useCallback(async () => {
-        // 409 means the bot is already running or an install is under way: not a failure. Only 503 is.
+        // Conflicts can explain a recovery pause without claiming installation failed.
+        setRetryConflict(null);
         try { await retryInstall(); setRetryDetail(null); }
-        catch (error) { setRetryDetail(httpStatus(error) === 503 ? detail(error) ?? '' : null); }
+        catch (error) {
+            setRetryConflict(httpStatus(error) === 409 ? detail(error) ?? null : null);
+            setRetryDetail(httpStatus(error) === 503 ? detail(error) ?? '' : null);
+        }
         await Promise.allSettled([readSummary(), refresh()]);
     }, [readSummary, refresh]);
     useEffect(() => {
@@ -111,6 +116,7 @@ function Stepper({named, initialStep, onFinish, onOpenChannels, onOpenProfile, o
                 </li>;
             })}
         </ol>
+        {retryConflict && <p role="status" className="mb-3 text-sm">{retryConflict}</p>}
         {error && step >= 3 && <p role="alert" className="mb-3 text-sm text-danger">{error}</p>}
         {step === 1 && <StepModel onDone={() => go(2)}/>}
         {step === 2 && <StepChannel channel={channel} onChannel={value => update({channel: value})} onBack={back} onNext={next}

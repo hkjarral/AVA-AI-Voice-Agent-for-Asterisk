@@ -39,6 +39,9 @@ LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it i
 NO_ACCESS = "This chat has no access. Link your account in AVA or ask your administrator."
 LINK = re.compile(r"avl_[a-zA-Z0-9_-]{22}")
 CALL_CONTROLS={"call_edit","call_cancel","call_refresh","call_page_next","call_page_retry"}
+TYPED_REPLIES = {"apply": "apply", "approve": "apply", "undo": "undo", "confirm": "confirm",
+                 "approve and call": "confirm", "edit wording": "call_edit", "cancel": "call_cancel",
+                 "refresh": "call_refresh", "next page": "call_page_next", "send again": "call_page_retry"}
 HANDLE = re.compile(r"cc_[a-z]{24}")
 LANGUAGE = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 
@@ -157,6 +160,7 @@ class ChannelSession:
         self.channel = None
         self.boot_id = secrets.token_hex(16)
         self.connection_registered = False
+        self.registration_rejected = False
         self.health_lock = asyncio.Lock()
         self.authority = None
         self.slack_pins = {}
@@ -258,7 +262,11 @@ class ChannelSession:
     async def connected(self, facts):
         # Keep periodic reports ordered with cache rotation and its registration.
         async with self.health_lock:
-            await self._connected(facts)
+            try:
+                await self._connected(facts)
+            except (CoreRejected, StaleConfiguration):
+                self.registration_rejected = True
+                raise
 
     async def _connected(self, facts):
         if self.channel is None:
@@ -302,6 +310,7 @@ class ChannelSession:
             "installation_binding": scope,
         }
 
+        self.registration_rejected = False
         self.ensure_worker()
 
     async def group_changed(self, channel, joined, group_id, title, added_by):
@@ -444,7 +453,11 @@ class ChannelSession:
 
     async def health(self, **extra):
         async with self.health_lock:
-            await self._health(**extra)
+            try:
+                await self._health(**extra)
+            except (CoreRejected, StaleConfiguration):
+                self.registration_rejected = True
+                raise
 
     async def _health(self, **extra):
         if self.channel is None:
@@ -488,6 +501,7 @@ class ChannelSession:
             raise
 
         if self.runtime.boot_supported and reply.get("ok") is not True:
+            self.registration_rejected = True
             raise ConnectionError("boot_registration_failed")
 
     async def qr(self, png):
@@ -548,14 +562,18 @@ class ChannelSession:
         return (self.channel is channel and self.runtime.sessions.get(self.name) is self
                 and not self.runtime.stopping and not getattr(channel, "_quiescing", False))
 
-    async def _ingress_notice(self, channel, event, authority, text, *, unsent_native=False):
+    async def _ingress_notice(self, channel, event, authority, text, *, unsent_native=False, unsent_binding=None):
         terminal = getattr(channel, "mark_ingress_terminal", None)
         if terminal is not None:
             terminal(event)
         deadline = self.runtime.monotonic() + 10
         error_kind = "TimeoutError"
         for attempt in range(3):
-            if (not self._native_ingress_live(channel) if unsent_native
+            if self.name != "telegram" and self.registration_rejected:
+                raise asyncio.CancelledError
+            native_scope = (self._native_ingress_live(channel) and self.binding == unsent_binding
+                            and (self.name == "telegram" or self.authority is None or self.authority == authority))
+            if (not native_scope if unsent_native
                     else not self.current(authority) or self.runtime.stopping):
                 raise asyncio.CancelledError
             remaining = deadline - self.runtime.monotonic()
@@ -582,17 +600,21 @@ class ChannelSession:
         captured_binding = self.binding.copy()
         delay, first = 1, True
         while True:
+            if self.name != "telegram" and self.registration_rejected:
+                return None, authority  # A definitive rejection is not a transport-only diagnostic.
             if self.runtime.stopping:
                 raise asyncio.CancelledError  # Telegram must leave unaccepted input unacknowledged.
             if not self.current(authority):
                 live_adapter = self._native_ingress_live(channel)
                 same_adapter = live_adapter and self.binding == captured_binding
-                if self.name == "telegram" and same_adapter and self.authority is None:
+                if same_adapter and self.authority is None:
                     remaining = deadline - self.runtime.monotonic()
                     if remaining <= 0:
                         break
                     await self.runtime.ingress_sleep(min(.1, remaining))
                     continue
+                if self.name != "telegram" and same_adapter and self.authority == authority:
+                    break  # Fixed diagnostic only; do not reinterpret/repost captured work.
                 if self.name == "telegram" and same_adapter and self.authority == authority:
                     # Only at a proven-before-post boundary: retain the original
                     # payload/proof/deadline while refreshing transport ownership.
@@ -602,7 +624,7 @@ class ChannelSession:
                         break  # Proven unsent: fixed diagnostic only, never reinterpret the payload.
                     raise asyncio.CancelledError  # Retirement leaves native input unacknowledged.
                 else:
-                    return None, authority
+                    return None, authority  # Already early-ACKed; a rebound destination cannot receive a notice.
             if not first and self.runtime.monotonic() >= deadline:
                 break
             first = False
@@ -622,10 +644,11 @@ class ChannelSession:
                 if self.current(authority):
                     await self._ingress_notice(channel, event, authority, INGRESS_UNCERTAIN)
                 return None, authority
-        if self.name == "telegram" and not self.current(authority):
-            if not self._native_ingress_live(channel):
+        if not self.current(authority):
+            if (not self._native_ingress_live(channel) or self.binding != captured_binding
+                    or (self.name != "telegram" and self.authority is not None and self.authority != authority)):
                 raise asyncio.CancelledError
-            await self._ingress_notice(channel, event, authority, INGRESS_UNREACHABLE, unsent_native=True)
+            await self._ingress_notice(channel, event, authority, INGRESS_UNREACHABLE, unsent_native=True, unsent_binding=captured_binding)
         elif self.current(authority):
             await self._ingress_notice(channel, event, authority, INGRESS_UNREACHABLE)
         return None, authority
@@ -661,8 +684,7 @@ class ChannelSession:
         preboot = getattr(channel, "preboot_message", lambda _: False)(event)
         old_text = getattr(event, "text", "").strip().casefold()
         if (preboot and not event.reply_to
-                and (old_text in {"apply", "approve", "undo", "confirm", "approve and call", "cancel",
-                                  "edit wording", "refresh", "next page", "send again"}
+                and (old_text in TYPED_REPLIES
                      or (self.name == "whatsapp" and old_text.isdigit()))):
             from .channels.base import EXPIRED_CARD
             await self.reply(channel, event, EXPIRED_CARD)
@@ -686,9 +708,7 @@ class ChannelSession:
                     return
         else:
             text = event.text.strip()
-            action = {"apply": "apply", "approve": "apply", "undo": "undo", "confirm": "confirm",
-                      "approve and call":"confirm","edit wording":"call_edit","cancel":"call_cancel","refresh":"call_refresh",
-                      "next page":"call_page_next","send again":"call_page_retry"}.get(text.casefold())
+            action = TYPED_REPLIES.get(text.casefold())
             if (action in CALL_CONTROLS or text.casefold()=="approve and call") and not event.reply_to:
                 await self.reply(channel,event,UNAVAILABLE_CHANGE)
                 return

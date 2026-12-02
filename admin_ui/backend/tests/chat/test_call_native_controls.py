@@ -113,7 +113,7 @@ def test_bot_boot_change_resets_only_this_installation_and_revokes_old_controls(
         observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,"2"*32,102)
         assert resets==[job["binding"]]
         assert db.execute("SELECT used FROM chat_decision_cards WHERE item=?",(proof["id"],)).fetchone()[0]==1
-        assert db.execute("SELECT state FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()[0]=="refused"
+        assert db.execute("SELECT state FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()[0]=="draft"
 
 
 def test_pending_edit_requires_delivered_prompt_and_exact_reply_target(call_card,signed):

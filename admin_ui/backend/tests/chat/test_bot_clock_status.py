@@ -75,6 +75,8 @@ def test_archive_worker_reads_exact_existing_supervisor_file_shape(tmp_path, mon
     (tmp_path/'docker.py').write_text('''
 from pathlib import Path
 class Container:
+    id='synthetic-admin'
+    attrs={'Mounts':[{'Type':'bind','Source':'/synthetic/checkout','Destination':'/app/project'}]}
     labels={'com.docker.compose.project':'synthetic-project','com.docker.compose.service':'admin_ui'}
     def get_archive(self,path,chunk_size):
         assert chunk_size==4096
@@ -94,6 +96,7 @@ def from_env(timeout):
 ''')
     monkeypatch.setenv('PYTHONPATH',str(tmp_path))
     monkeypatch.setenv('HOSTNAME','synthetic-admin')
+    monkeypatch.setenv('HOST_PROJECT_ROOT','/synthetic/checkout')
     monkeypatch.setattr(clock,'_cache',(None,0,None))
     assert clock.read(INSTALL,now=105,verifier_started_ns=0)=={'reason':'clock_moved_back','resume_at':130}
 
@@ -106,7 +109,7 @@ def test_valid_report_without_clock_uses_health_but_invalid_report_is_uncertain(
         assert clock._decode(raw,INSTALL,now=105,verifier_started_ns=0) is clock.UNAVAILABLE
 
 
-@pytest.mark.parametrize('lookup',['configured','default','hostname','wrong_service','wrong_project'])
+@pytest.mark.parametrize('lookup',['configured','default','hostname','wrong_service','wrong_project','wrong_mount','ambiguous','foreign_first'])
 def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch,lookup):
     """The real installed SDK talks to a synthetic HTTP API, never a daemon."""
     import base64
@@ -122,7 +125,7 @@ def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch,lookup):
         info=tarfile.TarInfo('ava-bot-status.json'); info.size=len(payload)
         tar.addfile(info,io.BytesIO(payload))
     requests=[]
-    admin_name={'configured':'custom-admin','default':'admin_ui'}.get(lookup,'synthetic-admin')
+    admin_name={'configured':'custom-admin','default':'admin_ui','ambiguous':'custom-admin','foreign_first':'custom-admin'}.get(lookup,'synthetic-admin')
     project='' if lookup=='wrong_project' else 'synthetic-project'
     class DockerAPI(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
@@ -131,11 +134,15 @@ def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch,lookup):
             headers={}
             if url.path=='/version':
                 data={'ApiVersion':'1.45','MinAPIVersion':'1.24'}
-            elif url.path in (f'/v1.45/containers/{admin_name}/json','/v1.45/containers/synthetic-bot/json'):
+            elif url.path in (f'/v1.45/containers/{admin_name}/json','/v1.45/containers/synthetic-bot/json') or (lookup in ('ambiguous','foreign_first') and url.path=='/v1.45/containers/admin_ui/json'):
                 bot='synthetic-bot' in url.path
                 service='ava_bot' if bot else 'engine' if lookup=='wrong_service' else 'admin_ui'
-                data={'Id':'synthetic-bot' if bot else admin_name,
-                      'Config':{'Labels':{'com.docker.compose.project':project,'com.docker.compose.service':service}},'State':{'Running':True}}
+                name=url.path.split('/')[-2]
+                foreign=lookup=='foreign_first' and name=='custom-admin'
+                source='/other/checkout' if lookup=='wrong_mount' or foreign else '/synthetic/checkout'
+                data={'Id':'synthetic-bot' if bot else name,
+                      'Mounts':[{'Type':'bind','Source':source,'Destination':'/app/project'}],
+                      'Config':{'Labels':{'com.docker.compose.project':'foreign-project' if foreign else project,'com.docker.compose.service':service}},'State':{'Running':True}}
             elif url.path=='/v1.45/containers/json':
                 data=[{'Id':'synthetic-bot'}]
             elif url.path=='/v1.45/containers/synthetic-bot/archive':
@@ -157,11 +164,13 @@ def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch,lookup):
         monkeypatch.delenv('DOCKER_CERT_PATH',raising=False)
         monkeypatch.setenv('HOSTNAME','host-machine' if lookup in ('configured','default') else admin_name)
         monkeypatch.delenv('COMPOSE_PROJECT_NAME',raising=False)
-        if lookup=='configured':monkeypatch.setenv('AAVA_ADMIN_UI_CONTAINER_NAME',admin_name)
+        monkeypatch.setenv('HOST_PROJECT_ROOT','/synthetic/checkout')
+        monkeypatch.setenv('PROJECT_ROOT','/app/project')
+        if lookup in ('configured','ambiguous','foreign_first'):monkeypatch.setenv('AAVA_ADMIN_UI_CONTAINER_NAME',admin_name)
         else:monkeypatch.delenv('AAVA_ADMIN_UI_CONTAINER_NAME',raising=False)
         monkeypatch.setattr(clock,'_cache',(None,0,None))
         value=clock.read(INSTALL,now=105,verifier_started_ns=0)
-        if lookup in ('wrong_service','wrong_project'):
+        if lookup in ('wrong_service','wrong_project','wrong_mount','ambiguous'):
             assert value is clock.UNAVAILABLE
             assert not any(path.endswith('/archive') or path=='/v1.45/containers/json' for _,path,_ in requests)
             return

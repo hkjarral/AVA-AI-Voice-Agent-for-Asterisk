@@ -19,7 +19,11 @@ _READER = r'''
 import docker, io, json, os, tarfile
 from contextlib import closing
 with closing(docker.from_env(timeout=1)) as client:
-    own = None
+    host_root = (os.getenv('HOST_PROJECT_ROOT') or '').strip()
+    project_root = os.getenv('PROJECT_ROOT', '/app/project')
+    if not os.path.isabs(host_root) or not os.path.isabs(project_root):
+        raise ValueError('unavailable')
+    matches = {}
     names = [os.getenv('AAVA_ADMIN_UI_CONTAINER_NAME'), 'admin_ui', os.getenv('HOSTNAME')]
     for name in dict.fromkeys(value.strip() for value in names if value and value.strip()):
         try:
@@ -28,11 +32,15 @@ with closing(docker.from_env(timeout=1)) as client:
             continue
         labels = candidate.labels or {}
         project = labels.get('com.docker.compose.project')
-        if labels.get('com.docker.compose.service') == 'admin_ui' and isinstance(project, str) and project.strip():
-            own = candidate
-            break
-    if own is None:
+        mounts = candidate.attrs.get('Mounts') or []
+        if (labels.get('com.docker.compose.service') == 'admin_ui' and isinstance(project, str) and project.strip()
+                and any(mount.get('Type') == 'bind' and mount.get('Source') == host_root
+                        and mount.get('Destination') == project_root for mount in mounts)):
+            matches[candidate.id] = candidate
+    if len(matches) != 1:
         raise ValueError('unavailable')
+    own = next(iter(matches.values()))
+    project = own.labels['com.docker.compose.project']
     rows = client.containers.list(filters={'label': [
         'com.docker.compose.project='+project, 'com.docker.compose.service=ava_bot']})
     if len(rows) != 1:
