@@ -11,6 +11,7 @@ import time
 
 from . import feed, markup
 from .base import (
+    EXPIRED_CARD,
     Button,
     ButtonPress,
     Capabilities,
@@ -67,6 +68,12 @@ class BoundButton:
     thread_ts: str | None
     audience_user: str | None
     button: Button
+
+
+@dataclass(frozen=True)
+class UnknownConfirmation:
+    room: str
+    thread_ts: str | None
 
 
 @dataclass(frozen=True)
@@ -345,6 +352,10 @@ class SlackPeer:
             return
         bound = self.buttons.get(token)
         if not bound:
+            thread = msg.get('thread_ts')
+            if (action.get('action_id') in {'apply', 'undo', 'confirm', 'call_edit', 'call_cancel', 'call_refresh'}
+                    and _id(room, 'D') and (thread is None or _ts(thread))):
+                return UnknownConfirmation(room, thread)
             return
         button = bound.button
         if button.action not in {"pick_contact", "apply", "undo", "confirm", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"} and (
@@ -407,6 +418,20 @@ class SlackPeer:
                     data = self._message(p, e) if e else None
                 elif frame.get("type") == "interactive":
                     data = self._button(p)
+            if isinstance(data, UnknownConfirmation):
+                # The native installation was checked above. This fixed refusal carries
+                # no authority and does not mint a new card or renew any Core TTL.
+                params = {'channel': data.room, 'text': EXPIRED_CARD, 'unfurl_links': False,
+                          'unfurl_media': False, 'parse': 'none'}
+                if data.thread_ts is not None:
+                    params['thread_ts'] = data.thread_ts
+                await socket.ack(key)
+                try:
+                    async with asyncio.timeout(2):
+                        await self._connected().chat_postMessage(**params)
+                except Exception:
+                    pass  # Best effort: a failed refusal never stops receiving.
+                continue
             if data is None or isinstance(data, WrongRecipient):
                 await socket.ack(key)
                 if isinstance(data, WrongRecipient) and data.click not in self.notified_clicks:

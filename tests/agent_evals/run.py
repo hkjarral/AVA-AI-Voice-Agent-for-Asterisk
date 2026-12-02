@@ -15,11 +15,36 @@ from . import report, scenario
 from .runner import run_scenario
 
 
+def _signer_check(uid):
+    """Construct and discard one signature; never create keys or contact the engine."""
+    from services import engine_pairing, pairing_checks
+
+    missing = (f"the Admin's engine pairing material is unavailable to uid {uid} "
+               "(the live run must run as the Admin app user; use scripts/agent-evals-live.sh)")
+    unusable = f"pairing material exists but cannot be used as uid {uid}"
+    state = engine_pairing.pairing_status()
+    if state == "not_paired":
+        return missing
+    if state != "paired":
+        return unusable
+    try:
+        targets = pairing_checks.model_loopback_targets("/assistant/complete")
+        if not targets:
+            return unusable
+        engine_pairing.signed_json_request("POST", targets[0], {
+            "messages": [{"role": "user", "content": "Synthetic signer check."}],
+            "tools": [], "max_tokens": 1, "model_binding": "auto",
+        })
+    except (engine_pairing.PairingUnavailable, OSError):
+        return unusable
+    return None
+
+
 def check(args):
     """Validate a live run's environment without calling the model; exit 0 when it can run."""
     from .replay_core import TOOLS
 
-    problems, facts = [], {}
+    problems, facts = [], {"uid": os.geteuid(), "gid": os.getegid()}
     selected = scenario.load_all(args.scenarios, tags=args.tags, ids=args.ids)
     facts["scenarios"] = len(selected)
     try:
@@ -37,6 +62,14 @@ def check(args):
             problems.append("Ask AVA's model is not switched on in Admin, so the engine has no provider to call")
     except ImportError:
         problems.append("the Admin backend could not be imported (run inside the admin_ui container)")
+    try:
+        signer_problem = _signer_check(facts["uid"])
+    except ImportError:
+        signer_problem = "the Admin backend could not be imported (run inside the admin_ui container)"
+        if signer_problem in problems:
+            signer_problem = None
+    if signer_problem:
+        problems.append(signer_problem)
     for problem in problems:
         print(f"  not ready: {problem}")
     print(f"check {'ok' if not problems else 'failed'}: " + ", ".join(f"{k} {v}" for k, v in facts.items()))

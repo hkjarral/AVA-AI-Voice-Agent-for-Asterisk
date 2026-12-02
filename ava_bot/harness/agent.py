@@ -130,6 +130,7 @@ class Agent:
     async def cleanup(self):
         """Refuse inbound work before cancelling and joining every owned task."""
         self.quiesce()
+        self.runner.interrupt_runtime()
         if self.cleanup_started is None:
             self.cleanup_started = asyncio.get_running_loop().time()
         tasks = list(set(self.tasks.values()) | self.owned_tasks | self.request_tasks)

@@ -24,7 +24,7 @@ def test_agent_service_is_vendored_in_one_optional_package():
     assert agent["build"] == {"context": "./ava_bot", "dockerfile": "Dockerfile"}
     assert agent["environment"]["AVA_AGENT_LISTEN"] == "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}:3010"
     assert agent["environment"]["AVA_CHAT_BOT_PEER_IP"] == "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
-    assert agent["stop_grace_period"] == "60s" and agent["mem_limit"] == "768m"
+    assert agent["stop_grace_period"] == "60s" and agent["mem_limit"] == "256m"
     assert agent["tmpfs"] == ["/tmp:size=64m"]
     assert "agent_public:/run/ava-agent-public:rw" in agent["volumes"]
     assert "agent_trust:/run/ava-agent-trust:ro" in agent["volumes"]

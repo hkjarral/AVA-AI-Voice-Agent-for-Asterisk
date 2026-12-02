@@ -180,7 +180,7 @@ services:
       whatsapp_client: {}
     tmpfs: ["/tmp:size=64m"]
     stop_grace_period: 60s
-    mem_limit: 768m
+    mem_limit: 256m
     restart: unless-stopped
 
   admin_ui:

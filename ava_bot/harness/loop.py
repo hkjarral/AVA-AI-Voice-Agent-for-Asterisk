@@ -241,6 +241,11 @@ class Runner:
         self.core = core
         self.outbox = outbox
         self.entitlement = None
+        self._runtime_interrupted = False
+
+    def interrupt_runtime(self):
+        """Retire this generation without cancelling its recoverable durable work."""
+        self._runtime_interrupted = True
 
     # -- entry points -----------------------------------------------------------------
 
@@ -269,7 +274,8 @@ class Runner:
             await self.store.set_state(turn_id, "failed")
             await self.store.append(turn["investigation"], turn_id, "error", {"code": "timeout"})
         except asyncio.CancelledError:
-            await asyncio.shield(self._cancelled(turn))
+            if not self._runtime_interrupted:
+                await asyncio.shield(self._cancelled(turn))
             raise
         except CoreUnavailable:
             await self.store.append(turn["investigation"], turn_id, "error", {"code": "core_unavailable"})

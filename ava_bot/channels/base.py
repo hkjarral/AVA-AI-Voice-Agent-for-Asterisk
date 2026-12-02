@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Literal, Protocol, runtime_checkable
 
 
+EXPIRED_CARD = "That card is for another chat or has expired. Repeat your request to get a new one."
+
+
 @dataclass(frozen=True)
 class Capabilities:
     buttons: bool

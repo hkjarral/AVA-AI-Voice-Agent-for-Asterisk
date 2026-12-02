@@ -1,18 +1,25 @@
 # SPDX-License-Identifier: Elastic-2.0
 """Telegram's long-polling Bot API, with opaque message-bound callback buttons."""
+import asyncio
 from collections import OrderedDict, deque
+from dataclasses import dataclass
 import json
 import re
 import secrets
 import time
 
 from . import markup
-from .base import ButtonPress, Capabilities, Card, Message, SentRef, register_channel
+from .base import EXPIRED_CARD, ButtonPress, Capabilities, Card, Message, SentRef, register_channel
 from .managed import EventDelivery, ManagedChannel
 
 
 class CallbackExpired(Exception):
     """Telegram no longer accepts the callback interaction."""
+
+
+@dataclass(frozen=True)
+class UnknownCallback:
+    room: str
 
 
 class BotAPI:
@@ -148,6 +155,9 @@ class TelegramPeer:
             key = query.get("data")
             bound = self.buttons.get(key) if isinstance(key,str) else None
             if not bound:
+                if (isinstance(key, str) and 0 < len(key) <= 64 and not sender['is_bot']
+                        and type(message.get('message_id')) is int and message['message_id'] > 0):
+                    return UnknownCallback(room)
                 return None
             expiry, ref, button = bound
             if expiry <= self.clock() or ref != SentRef(room, str(message.get("message_id"))):
@@ -200,6 +210,15 @@ class TelegramPeer:
                 await self._ack(uid)
                 continue
             data = self._event(update)
+            if isinstance(data, UnknownCallback):
+                # Only a fixed refusal; no callback proof reaches Core or the model.
+                await self._ack(uid)
+                try:
+                    async with asyncio.timeout(2):
+                        await self.api.call('sendMessage', chat_id=data.room, text=EXPIRED_CARD, parse_mode='HTML')
+                except Exception:
+                    pass  # Best effort: a failed refusal never stops receiving.
+                continue
             if data:
                 async def acknowledge():
                     await self._ack(uid)

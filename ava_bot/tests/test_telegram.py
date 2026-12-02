@@ -245,3 +245,61 @@ async def test_sender_language_code_is_carried_on_the_event():
         assert [e.language for e in events] == ["de", None]
     finally:
         await chan.stop()
+
+
+@pytest.mark.asyncio
+async def test_unknown_pre_restart_confirmation_replies_expired_without_handoff():
+    api = Api()
+    old = TelegramChannel(api=api, clock=lambda: 100)
+    await old.start(lambda event: asyncio.sleep(0))
+    await until(lambda: old.health().state == 'ready')
+    card = Card('action_review', (('Action', 'Synthetic action'),),
+                (Button('Confirm', 'confirm', 'e' * 32, 1, 'f' * 64),))
+    ref = await old.send_card('77', card)
+    token = api.replies[-1]['reply_markup']['inline_keyboard'][0][0]['callback_data']
+    await old.stop()
+    seen = []
+    async def handle(event):
+        seen.append(event)
+    restarted = TelegramChannel(api=api, clock=lambda: 101)
+    await restarted.start(handle)
+    try:
+        await until(lambda: restarted.health().state == 'ready')
+        api.incoming.put_nowait({'update_id': 99, 'callback_query': {'id': 'synthetic-old-click',
+            'from': {'id': 77, 'is_bot': False}, 'data': token,
+            'message': {'message_id': int(ref.id), 'chat': {'id': 77, 'type': 'private'}}}})
+        await until(lambda: len(api.replies) == 2)
+        assert api.replies[-1]['chat_id'] == '77'
+        assert api.replies[-1]['text'] == 'That card is for another chat or has expired. Repeat your request to get a new one.'
+        assert seen == []
+        await until(lambda: any(m == 'getUpdates' and p.get('offset') == 100 for m, p in api.requests))
+    finally:
+        await restarted.stop()
+
+
+@pytest.mark.asyncio
+async def test_unknown_callback_refusal_failure_still_acks_and_keeps_receiving():
+    api = Api()
+    original = api.call
+
+    async def call(method, **params):
+        if method == 'sendMessage' and params.get('text', '').startswith('That card is for another chat'):
+            raise ConnectionError('synthetic send failure')
+        return await original(method, **params)
+    api.call = call
+    seen = []
+    async def handle(event):
+        seen.append(event)
+    chan = TelegramChannel(api=api, clock=lambda: 101)
+    await chan.start(handle)
+    try:
+        await until(lambda: chan.health().state == 'ready')
+        api.incoming.put_nowait({'update_id': 99, 'callback_query': {'id': 'synthetic-unknown-click',
+            'from': {'id': 77, 'is_bot': False}, 'data': 'Z' * 24,
+            'message': {'message_id': 5, 'chat': {'id': 77, 'type': 'private'}}}})
+        await until(lambda: any(m == 'getUpdates' and p.get('offset') == 100 for m, p in api.requests))
+        api.incoming.put_nowait(message(100, 101))
+        await until(lambda: len(seen) == 1)
+        assert seen[0].text == 'hello'
+    finally:
+        await chan.stop()

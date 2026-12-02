@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Opening an existing Admin SQLite store preserves concurrent writer locks while retaining private file permissions and refusing non-regular database paths.
 - AVA Bot no longer risks a busy loop while finishing its assistant storage work during a restart.
+- Restarting AVA Bot keeps an in-progress agent turn and its pending replies recoverable, so it resumes after the restart instead of waiting for the turn deadline; an explicit cancel, revocation or timeout still ends the turn.
 
 ### Changed
+- Agent evaluation dry-runs check local engine signing as the app user without sending a request. Unknown pre-restart Telegram and Slack confirmation buttons return the existing expired-card guidance without executing an action. The AVA Bot guide describes one optional service with a separately reported agent lane. AVA Bot's container memory limit is now 256 MB, based on measured use.
 - Upgrade and contributor guides describe the one optional ELv2 AVA Bot package, separate channel and agent-lane readiness, and supported pre-release missing-definition recovery; MIT Core remains independent.
 - Admin shows AVA Bot as one optional service with separate channel and agent-lane status. Retry preserves lane intent and recovery guidance; explicit lane activation keeps the Tools routing policy unchanged.
 - AVA Bot installs and retries now share one locked installer, with captured installation intent, generation-based harness repair, and channel-only readiness when the harness is off.
@@ -22,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Added
+- Disposable offline optional-package qualification fixtures and a bounded-drain/current-state rollback runbook.
 - AVA Bot supervises channels and the reasoning harness independently, gates each harness start on committed installation intent, bounds recovery and shutdown cleanup, and reports channel-only container liveness.
 - AVA Bot now includes the reasoning harness and its pinned dependencies in one image; harness state uses `AVA_AGENT_STATE` inside the validated `AVA_PRIVATE_MOUNT` persistent volume.
 - `scripts/agent-evals-live.sh` runs the AVA agent evaluation suite against the real model on an installed stack, from inside the `admin_ui` container: `--dry-run` checks the environment without calling the model, and a run installs the evaluation requirements into `data/agent-evals/venv` (ignored by git) and writes `data/agent-evals/live-<UTC time>.json`. It never reads or writes a key; the engine uses the provider chosen for Ask AVA. `python -m tests.agent_evals.run --check` performs the same check, and live model calls now carry that provider. See docs/contributing/agent-evals.md.

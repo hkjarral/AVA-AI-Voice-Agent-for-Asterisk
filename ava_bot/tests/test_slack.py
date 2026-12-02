@@ -755,3 +755,57 @@ async def test_user_locale_is_cached_for_a_day_and_null_on_failure():
         assert calls == ["U00000001", "U00000009", "U00000001"]
     finally:
         await h.stop()
+
+
+async def test_unknown_pre_restart_confirmation_replies_expired_without_handoff():
+    h = Harness()
+    await h.start()
+    try:
+        await h.bind()
+        card = Card('action_review', (('Action', 'Synthetic action'),),
+                    (Button('Confirm', 'confirm', 'e' * 32, 1, 'f' * 64),))
+        await h.channel.reply(h.events[-1], card)
+        controls = next(block['elements'] for block in h.api.writes[-1]['blocks'] if 'elements' in block)
+        token = controls[0]['value']
+        await h.stop()
+        await h.start()
+        await until(lambda: h.channel.health().state == 'ready')
+        before = len(h.events)
+        press = envelope('bound-button')
+        payload = press['payload']
+        payload['channel']['id'] = 'D00000001'
+        payload['container']['channel_id'] = 'D00000001'
+        payload['actions'][0].update(action_id='confirm', value=token)
+        await h.feed(press)
+        assert h.api.writes[-1]['channel'] == 'D00000001'
+        assert h.api.writes[-1]['text'] == 'That card is for another chat or has expired. Repeat your request to get a new one.'
+        assert len(h.events) == before
+    finally:
+        await h.stop()
+
+
+async def test_unknown_confirmation_refusal_failure_still_acks_and_keeps_receiving():
+    h = Harness()
+    await h.start()
+    try:
+        await h.bind()
+        async def broken(**params):
+            raise ConnectionError('synthetic post failure')
+        h.api.chat_postMessage = broken
+        press = envelope('bound-button')
+        payload = press['payload']
+        payload['channel']['id'] = 'D00000001'
+        payload['container']['channel_id'] = 'D00000001'
+        payload['actions'][0].update(action_id='confirm', value='Z' * 24)
+        await h.feed(press)
+        assert press['envelope_id'] in h.api.acks
+        assert h.channel.health().state == 'ready'
+        before = len(h.events)
+        follow = envelope('dm')
+        follow['envelope_id'] = 'dm-after-refusal'
+        follow['payload']['event_id'] = 'EvDirectAfterRefusal'
+        follow['payload']['event']['ts'] = '2001.500000'
+        await h.feed(follow)
+        await until(lambda: len(h.events) > before)
+    finally:
+        await h.stop()
