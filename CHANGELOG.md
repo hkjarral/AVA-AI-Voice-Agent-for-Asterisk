@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Added
+- AVA Bot offers removal with retained data or explicit erasure through Admin and the shared locked installer. Keep and reinstall preserve identity, links, keys, memory and the licence clock; erase requires agent purge acknowledgement or verified offline deletion, clears optional stores and setup, and preserves Core history and the original trial clock. Removal chat notices and Admin records survive retries without replaying ambiguous sends; the return notice prefixes the next normally authorized inbound reply once, without a proactive recipient snapshot.
 - Disposable offline optional-package qualification fixtures and a bounded-drain/current-state rollback runbook.
 - AVA Bot supervises channels and the reasoning harness independently, gates each harness start on committed installation intent, bounds recovery and shutdown cleanup, and reports channel-only container liveness.
 - AVA Bot now includes the reasoning harness and its pinned dependencies in one image; harness state uses `AVA_AGENT_STATE` inside the validated `AVA_PRIVATE_MOUNT` persistent volume.

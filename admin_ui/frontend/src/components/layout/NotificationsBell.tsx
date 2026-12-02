@@ -8,7 +8,7 @@ import { formatAgo } from '../../utils/formatDate';
 
 export interface Notice {
     id: string;
-    kind: 'agents_attention' | 'providers_attention' | 'update' | 'whats_new';
+    kind: 'agents_attention' | 'providers_attention' | 'update' | 'whats_new' | 'bot_lifecycle';
     title: string;
     detail: string;
     href: string;
@@ -21,7 +21,7 @@ function noticesPayload(value: unknown): Notices {
     const data = value as Notices;
     if (!data || !Number.isInteger(data.unread) || data.unread < 0 || !Array.isArray(data.items) ||
         !data.items.every(item => item && typeof item.id === 'string' &&
-            ['agents_attention','providers_attention','update','whats_new'].includes(item.kind) &&
+            ['agents_attention','providers_attention','update','whats_new','bot_lifecycle'].includes(item.kind) &&
             typeof item.title === 'string' && typeof item.detail === 'string' &&
             typeof item.href === 'string' && item.href.startsWith('/') && !item.href.startsWith('//') &&
             ['info','warn'].includes(item.severity) && (item.created_at === null || typeof item.created_at === 'string') && typeof item.read === 'boolean')) {

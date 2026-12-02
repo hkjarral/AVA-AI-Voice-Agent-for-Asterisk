@@ -265,8 +265,27 @@ it.each(Object.entries(actualSummary))('renders the captured summary response %s
     const connection=card('Connection');
     expect(connection).not.toHaveTextContent('null');
     if(summary.connection.channel===null) expect(within(connection).getByText('No channel configured')).toBeVisible();
-    expect(figure(connection,'Status')?.toLowerCase()).toBe(summary.connection.status.replace(/_/g,' '));
+    expect(figure(connection,'Status')?.toLowerCase()).toBe(summary.license.state==='expired' ? 'licence expired, data kept' : summary.connection.status.replace(/_/g,' '));
     expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('shows retained removal and offers explicit reinstall without opening fresh onboarding',async()=>{
+    const summary={...actualSummary.zero_today_lifetime,connection:{channel:'telegram',status:'not_installed',last_report_at:null,data_kept:true},
+        onboarding:{last_step:2,completed_at:null}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'offline',first_connected_at:1}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByRole('button',{name:'Reinstall AVA Bot'})).toBeVisible();
+    expect(screen.getByText('Telegram · Not installed, data kept')).toBeVisible();
+    expect(screen.queryByRole('button',{name:'Retry optional installation'})).not.toBeInTheDocument();
+});
+
+it('shows expired retained data and offers Remove and Enter a key',async()=>{
+    const summary={...actualSummary.zero_today_lifetime,license:{state:'expired',expires_at:null}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:path.endsWith('approval-settings')?{enabled:false,version:1}:{generation:1,channel_state:'offline',first_connected_at:1}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText('Telegram · Licence expired, data kept')).toBeVisible();
+    expect(screen.getByRole('button',{name:'Remove'})).toBeVisible();
+    expect(screen.getByRole('link',{name:'Enter a key'})).toHaveAttribute('href','#ava-license');
 });
 
 it.each(['online','offline'])('describes the grace deadline without overriding the actual %s connection',async connection=>{

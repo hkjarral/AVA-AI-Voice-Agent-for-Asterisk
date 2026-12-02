@@ -19,6 +19,9 @@ const notConnected = (status:BotStatus) => status.installation_epoch === null
     && (['slack','whatsapp'] as const).every(channel=>status.channels?.[channel]?.installation_epoch == null);
 const licenses: Record<string,string> = {idle:'Not activated',trial:'Trial active',licensed:'Active',grace:'Extension needed',lapsed:'Expired'};
 function connection(status:BotStatus) {
+    if(status.removal==='kept')return {title:'Not installed, data kept',guidance:'Open AVA Bot to reinstall with the retained links and settings.'};
+    if(status.removal==='removing')return {title:'Removing',guidance:'Open AVA Bot to check removal.'};
+    if(status.license_state==='lapsed')return {title:'Licence expired, data kept',guidance:'Open AVA Bot to Remove or Enter a key.'};
     if(notConnected(status)) return {title:'Put AVA in your chat app',guidance:'Link your account to ask about calls in your chat app.'};
     if(!status.enabled) return {title:'Turned off',guidance:'Open AVA Bot to enable a chat channel.'};
     return states[status.channel_state] ?? {title:'Status unknown',guidance:'Open AVA Bot to check its current status.'};

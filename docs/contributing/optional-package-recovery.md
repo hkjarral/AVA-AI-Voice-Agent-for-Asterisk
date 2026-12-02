@@ -1,5 +1,19 @@
 # Optional package recovery and offline qualification
 
+## Removal qualification
+
+The removal rows are runnable through the same owned, offline fixture:
+
+The native notice legs include Telegram delivery and WhatsApp Business removal skip-and-log with the Admin record. Return notices prefix only the first normally authorized inbound reply after keep, followed by plain replies, including WhatsApp Business. A chat unlinked during keep receives no return notice. No proactive return path, recipient snapshot, new lease or admission proof is created.
+
+```sh
+python tests/qualification/optional_package/rows.py --directory /tmp/owned-synthetic-rig K1 K2 K3 K4 K5
+```
+
+Run these rows in order on a disposable rig that you own. K1 prepares a native pending card and a real undelivered result, removes keeping data, and records the retained-state comparison. K2 reinstalls and checks identity, clock, keys, fresh bootstrap, the first authorized reply prefix followed by a plain second reply, a chat unlinked during keep receiving no notice, the Admin record and result delivery. K3 stops that rig and creates quiescent physical volume copies in a separate owned project before erasing the copy; it retains the original volumes. K4 checks fresh onboarding, identity and keys with the original entitlement clock. K5 uses only synthetic entitlement state to exercise expiration without deletion and both removal choices. Each row writes its own pass/fail record; an unrun or failed row never counts as acceptance. Retain both rig directories on failure. These are composed proofs, separate from unit tests and the manual dialog-copy review.
+
+Removal has its own journal kinds and recovery branch. It never enters copy-back. Its phases are started, notified, stopped, deleted (erase only), completed. Both choices invalidate the startup receipt before publishing the private notification request and setting drain. Native sends use a private dispatch ledger written before sending; an ambiguous attempt is never replayed. Erase asks a live agent to acknowledge all scoped investigation purge batches within the original operation's drain budget. If the package was already stopped or crashed, or that budget expires, verified whole-state deletion by the unprivileged offline worker supplies the acknowledgement. The worker never loads harness code and runs only after verified stop. A durable pre-deletion size manifest and erase receipt survive interruption; Core stores the verified receipt and settles captured installation tombstones with the operation identity, then the receipt file is deleted last. New removals refuse missing or unsupported optional layouts before journal or mount/image mutation. New removals also require a local image that advertises the complete removal protocol. The installer resolves and records its immutable image ID, rejects declared image volumes, and probes it with no state mounts, network, writable root filesystem, build or pull. An older worker refuses cleanly before a journal is opened; update the optional package before removing it. Every worker in that operation uses the recorded image ID, including restart recovery after a tag changes. Recovery of an existing operation uses its phase and erase proof, not that new-request preflight. A crash after deletion resumes the same operation and Core identity reset is idempotent. Core history, completed results and delivery leases are not deletion targets. See [the operator guide](../ava-bot.md#remove-and-reinstall) for the exact keep/erase boundary.
+
 AVA Bot owns chat transport and the optional reasoning harness. Core owns approval,
 execution and verification truth. A rollback copies the **current** harness store;
 it never revives an old pre-upgrade snapshot. Core's `accounts.db` (including

@@ -167,6 +167,7 @@
     "POST /api/call-ava/regenerate-pin",
     "POST /api/chat/actions/engine-check/{name}",
     "POST /api/chat/bot/channels/whatsapp/service",
+    "POST /api/chat/bot/remove",
     "POST /api/chat/bot/retry",
     "POST /api/chat/bot/telegram/check",
     "POST /api/chat/calling/drafts/{job_id}/approve",

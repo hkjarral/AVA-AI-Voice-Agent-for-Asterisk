@@ -126,7 +126,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 46
+_SCHEMA_VERSION = 47
 
 
 class AccountStore:
@@ -406,6 +406,9 @@ class AccountStore:
             from services import optional_migrations
             optional_migrations.migrate(db)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(46,?)", (self._now(),))
+            from services import bot_removal
+            bot_removal.migrate(db)
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(47,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

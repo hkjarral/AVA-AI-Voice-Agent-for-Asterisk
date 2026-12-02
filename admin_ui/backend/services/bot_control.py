@@ -174,6 +174,10 @@ def home_progress():
             first, enabled, version, last, health = db.execute(
                 "SELECT first_connected_at,enabled,api_version,last_seen_at,health FROM bot_install WHERE id=1"
             ).fetchone()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='optional_migrations'").fetchone():
+                latest=db.execute('SELECT kind,state,authoritative FROM optional_migrations ORDER BY epoch DESC LIMIT 1').fetchone()
+                if latest and ((latest[0].startswith('remove_') and latest[1]!='failed') or latest[2].startswith('removed:')):
+                    return first is not None,False
             native = []
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_channel_settings'").fetchone():
                 native = db.execute("""SELECT c.last_seen_at,c.health,i.binding
@@ -212,7 +216,14 @@ def public(account_id=None):
                            (midnight.astimezone(timezone.utc).isoformat(),now.isoformat())).fetchone()[0]
         channels = chat_channels.public(db)
         setup = chat_links.setup_state(db)
-    return {**_public(row, total, mine, tests, today, install), "channels":channels,
+        from services import bot_removal
+        removal = bot_removal.state(db)
+    projected=_public(row, total, mine, tests, today, install)
+    if removal:
+        projected['channel_state']='stopped'
+        channels={name:{**value,'channel_state':'stopped'} for name,value in channels.items()}
+    return {**projected, "channels":channels,
+            **({'removal':removal} if removal else {}),
             "telegram_name_sync": setup["telegram_name_sync"],
             "telegram_name_sync_error": setup["telegram_name_sync_error"], "groups_paused": bool(setup["groups_paused"])}
 
@@ -247,15 +258,19 @@ def summary():
     # The service heartbeats before any chat app is set up; that is installed, not missing.
     seen = status["last_seen_at"]
     reporting = seen is not None and now - seen <= 60
+    if status.get('removal'):reporting=False
     license_state = _LICENSE.get(status["license_state"], "awaiting")
     expires = None
     if license_state in ("trial", "licensed", "grace") and status["days_remaining"] is not None and status["last_seen_at"]:
         expires = _iso(status["last_seen_at"] + status["days_remaining"] * 86400)
+    connection_status = ('installing' if _installing() else 'installed' if reporting else 'not_installed') if view is None else 'online' if view['channel_state']=='ready' else 'offline'
+    if status.get('removal'):
+        connection_status = 'removing' if status['removal']=='removing' else 'not_installed'
     return {
         "generated_at": _iso(now), "day": day.isoformat(), "day_basis": "UTC",
         "connection": {"channel": channel,
-                       "status": "installing" if _installing() else ("installed" if reporting else "not_installed")
-                       if view is None else "online" if view["channel_state"] == "ready" else "offline",
+                       **({'data_kept':True} if status.get('removal')=='kept' else {}),
+                       "status": connection_status,
                        "bot_reporting": reporting,
                        "last_report_at": _iso(view["last_seen_at"]) if view else None,
                        "install_error": setup["install_error"],
@@ -296,6 +311,8 @@ def configure(payload, *, actor, account_id=None):
     store = chat_links._store()
     with store.transaction() as db:
         row = db.execute("SELECT * FROM bot_install WHERE id=1").fetchone()
+        from services import bot_removal
+        if bot_removal.state(db)=='removing':raise Stale
         if body.expected != row["generation"]:
             raise Stale
         enabled = body.enabled if body.enabled is not None else bool(row["enabled"])
@@ -363,6 +380,8 @@ def _control(cmd):
     now = int(_now())
     with chat_links._store().transaction() as db:
         row = db.execute("SELECT * FROM bot_install WHERE id=1").fetchone()
+        from services import bot_removal
+        removal = bot_removal.state(db)
         db.execute("UPDATE bot_clock SET latest=? WHERE id=1 AND latest<?", (now, now))
         core_time = db.execute("SELECT latest FROM bot_clock WHERE id=1").fetchone()[0]
         if isinstance(cmd, Handshake):
@@ -372,6 +391,8 @@ def _control(cmd):
                       "install_id":row["install_id"], "generation":row["generation"],"channels":{},
                       "first_connected_at":row["first_connected_at"], "core_time":core_time, "features":["call_boot_id", "operator_alert_buttons_v1", "operator_alert_buttons_v2", "chat_language"]}
             if not compatible:
+                return result
+            if removal in ('kept','erased'):
                 return result
             supported = cmd.supported_channels or ["telegram"]
             if "telegram" in supported and row["enabled"] and row["telegram_token"]:
@@ -384,7 +405,7 @@ def _control(cmd):
             if result["channels"] and row["license_key"]:
                 result["license_key"] = row["license_key"]
             return result
-        if cmd.api_version != API_VERSION or cmd.install_id != row["install_id"]:
+        if removal in ('kept','erased') or cmd.api_version != API_VERSION or cmd.install_id != row["install_id"]:
             raise Stale
         if cmd.channel != "telegram":
             from services import chat_channels
@@ -645,6 +666,24 @@ def _captured_package_intent(db):
     return json.loads(row["intent_json"]) if row and row["state"] in ("completed","failed") else None
 
 
+def remove_package(*, erase=False):
+    """Run the same locked removal used by the host CLI; no license is required."""
+    from api import system
+    try:
+        host = system._project_host_root_from_admin_ui_container()
+        runner_env = {'PROJECT_ROOT':host}
+        if project := os.getenv('COMPOSE_PROJECT_NAME'):
+            runner_env['COMPOSE_PROJECT_NAME'] = project
+        code, output = system._run_updater_ephemeral(host,env=runner_env,
+            command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh" --remove'+(' --erase' if erase else ''),
+            timeout_sec=1800)
+    except Exception as exc:
+        raise PackageUnavailable(None,type(exc).__name__) from None
+    if code:
+        raise PackageUnavailable(code,sanitize_output(output))
+    return {'status':'erased' if erase else 'data_kept'}
+
+
 def retry_install(*, enable_harness=False, force_repair=False):
     """One installer action, with enabled-harness freshness in the retry gate."""
     from fastapi import HTTPException
@@ -663,7 +702,11 @@ def retry_install(*, enable_harness=False, force_repair=False):
             seen = db.execute("SELECT last_seen_at FROM bot_install WHERE id=1").fetchone()[0]
             intent = _captured_package_intent(db)
             row = _agent_row(db)
+            from services import bot_removal
+            removal = bot_removal.state(db)
         action = 'start' if intent is None else agent_readiness.retry_action(intent,channels_seen=seen,agent=row)
+        if removal:
+            action = 'start'
         if enable_harness:
             action = 'enable'
         elif force_repair and intent is not None and agent_readiness.harness_enabled(intent):
@@ -759,6 +802,8 @@ def agent_summary():
         return {"status": "unavailable", "lane": "unknown", "install_error": None, "install_error_detail": None, "last_report_at": None}
     with closing(chat_links._store()._connect()) as db:
         row = _agent_row(db)
+        from services import bot_removal
+        removal = bot_removal.state(db)
         lane = "unknown"
         try:
             from services import agent_readiness
@@ -772,7 +817,9 @@ def agent_summary():
     except AdminStateError:
         installing = False
     failure = json.loads(row["install_failure"]) if row and row["install_failure"] else None
-    if installing:
+    if removal:
+        status = 'removing' if removal=='removing' else 'not_installed'
+    elif installing:
         status = "installing"
     elif _agent_online(row):
         status = "online"

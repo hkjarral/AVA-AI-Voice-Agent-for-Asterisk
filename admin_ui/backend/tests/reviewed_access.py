@@ -44,6 +44,7 @@ NON_READ_CAPABILITIES = {
     ("POST", "/api/ava-bot/onboarding"): "Count one guided-setup step; counters only, nothing identifying.",
     ("POST", "/api/chat/bot/telegram/check"): "Check a typed Telegram token with Telegram; nothing is stored or logged.",
     ("PUT", "/api/chat/me/feed"): "Change the call-card level of the caller's own linked chat.",
+    ("POST", "/api/chat/bot/remove"): "A current named administrator with configuration approval chooses whole-service keep or erase removal through the audited fixed installer; no bearer, phone or linked chat approval.",
     ("POST", "/api/chat/bot/retry"): "Retry the optional bot package from a named administrator session.",
     ("POST", "/api/system/host-network/fix"): "After explicit confirmation, run the fixed host network script on the host through the update helper.",
     ("POST", "/api/chat/bot/channels/whatsapp/service"): "Start or stop the optional local WhatsApp service through the fixed updater script from an administrator session.",

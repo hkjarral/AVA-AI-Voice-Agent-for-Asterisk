@@ -91,8 +91,8 @@ async def connect(sid, environ, auth):
 async def evolution(request):
     path = request.path
     if path == '/instance/fetchInstances':
-        value = [{'id': INSTANCE, 'name': 'synthetic', 'integration': 'WHATSAPP-BAILEYS',
-                  'ownerJid': '12025550101@s.whatsapp.net'}]
+        value = [{'id': INSTANCE, 'name': 'synthetic', 'integration': control.get('evolution_mode','WHATSAPP-BAILEYS'),
+                  'ownerJid': '12025550101@s.whatsapp.net','number':'12025550101'}]
     elif path.startswith('/instance/connectionState/'):
         value = {'instance': {'state': 'open'}}
     elif path.startswith('/group/fetchAllGroups/'):

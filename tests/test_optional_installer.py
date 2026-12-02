@@ -58,6 +58,13 @@ class Backend:
         if action=='bind':return journal.bind_manifest(self.db,values['id'],values['digest'])
         if action=='publishing':return journal.publishing(self.db,values['id'],values.get('displaced_path'))
         if action=='complete':return journal.complete(self.db,values['id'],values['marker'])
+        if action=='removed':
+            return journal.removed(self.db,values['id'])
+        if action=='removal-phase':
+            return journal.removal_phase(self.db,values['id'],values['phase'],values.get('receipt'))
+        if action in ('removal-prepare','removal-purge','removal-erased','returned'):
+            if self.failure==action:raise RuntimeError('synthetic '+action+' failure')
+            return None
         if action=='fail':return journal.fail(self.db,values['id'])
         if action=='drain':journal.set_draining(self.db,values['id']);return None
         if action=='clear-drain':journal.clear_draining(self.db,values['id']);return None
@@ -88,10 +95,19 @@ class Backend:
         worker=VolumeTransaction(root,owner=(os.getuid(),os.getgid()),live_name='state' if back_volume else 'harness')
         op=request.get('operation')
         if action=='invalidate':worker.invalidate_receipt();return None
+        if action=='removal':
+            self.removal=request['value'];return None
+        if action=='removal-ack':return {'operation_id':self.removal['operation_id'],'chats_notified':0}
+        if action=='reinstall':
+            from ava_bot.lifecycle import Lifecycle
+            self.reinstall=request;Lifecycle(root).mark_returned(request['returned_from']);return None
+        if action=='erase-finish':
+            from ava_bot.erase import finish
+            finish(root,request['operation_id']);return None
         if action=='stage':
             source=self.volumes[source_volume] if source_volume else None
             if request.get('source')=='/var/lib/ava-bot/harness':source=self.volumes['synthetic_bot']/'harness'
-            return {'digest':worker.stage(source)}
+            return {'digest':worker.stage(source,retained=request.get('retained') is True)}
         if action=='seal':worker.seal(op,request['intent']);return None
         if action=='publish':
             if back_volume:worker.publish_back(op,publishing=lambda path:None);return worker.read_marker(root,op)
@@ -117,6 +133,11 @@ class Backend:
         for name in compose['services']:
             self.rows[name]=[{'Id':name+'-id','Image':compose['services'][name]['image'],'State':{'Running':True}}]
     def sleep(self, seconds):pass
+    def erase(self,operation_id):
+        from ava_bot.erase import erase
+        self.events.append('erase')
+        if self.failure=='erase':raise RuntimeError('synthetic erase failure')
+        return erase(list(self.volumes.values()),operation_id)
 
 
 def test_manifestless_legacy_refusal_is_idempotent_and_does_not_mutate(tmp_path):
@@ -450,3 +471,287 @@ def test_nonliteral_legacy_root_alias_refused_before_mutation(tmp_path,alias):
         optional_install.Installer(backend).run()
     assert backend.events==['core:snapshot'] and journal.latest(backend.db) is None
     assert all(row['State']['Running'] for rows in backend.rows.values() for row in rows)
+
+
+def test_remove_keep_retains_identity_data_and_reinstall_reboots_with_fresh_receipt(tmp_path):
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    live=backend.volumes['synthetic_bot']/'harness'
+    (live/'keys/retained.key').write_text('synthetic-retained-key')
+    before=dict(backend.facts['bot']);generation=backend.facts['agent']['generation']
+    backend.events=[]
+    optional_install.Installer(backend).run(remove=True)
+    removal=journal.latest(backend.db)
+    assert removal['authoritative']=='removed:kept'
+    assert backend.facts['bot']==before
+    assert (live/'keys/retained.key').read_text()=='synthetic-retained-key'
+    assert not (live.parent/'harness.ready.json').exists()
+    assert not backend.rows['ava_bot'][0]['State']['Running']
+    assert 'build' not in backend.events and 'worker:stage' not in backend.events
+    assert backend.events.index('worker:invalidate')<backend.events.index('core:drain')<backend.events.index('stop:ava_bot')
+    optional_install.Installer(backend).reconcile()
+    assert not (live.parent/'harness.ready.json').exists()
+    optional_install.Installer(backend).run(remove=True)
+    assert journal.latest(backend.db)['id']==removal['id']
+    optional_install.Installer(backend).run()
+    assert (live/'keys/retained.key').read_text()=='synthetic-retained-key'
+    assert backend.facts['agent']['generation']>generation
+    assert (live.parent/'harness.ready.json').exists()
+    assert 'core:returned' in backend.events
+
+
+@pytest.mark.parametrize('phase',['removal-prepare','erase','removal-erased'])
+def test_erase_failure_resumes_same_journal_and_purge_precedes_delete(tmp_path,phase):
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    backend.failure=phase;backend.events=[]
+    with pytest.raises(RuntimeError):optional_install.Installer(backend).run(remove=True,erase=True)
+    operation=journal.latest(backend.db)
+    assert operation['state']=='started'
+    assert backend.db.execute('SELECT draining FROM agent_install').fetchone()[0]==1
+    if phase=='removal-prepare':
+        assert 'stop:ava_bot' not in backend.events and 'erase' not in backend.events
+    backend.failure=None
+    optional_install.Installer(backend).run(remove=True,erase=True)
+    assert journal.latest(backend.db)['id']==operation['id']
+    assert journal.latest(backend.db)['authoritative']=='removed:erased'
+    assert backend.events.index('core:removal-purge')<backend.events.index('erase')
+    assert backend.db.execute('SELECT draining FROM agent_install').fetchone()[0]==0
+    assert not list(backend.volumes['synthetic_bot'].iterdir())
+    optional_install.Installer(backend).run()
+    assert journal.latest(backend.db)['kind']=='initialize'
+
+
+@pytest.mark.parametrize('mode',['repair','back'])
+def test_removed_package_requires_explicit_install_not_repair_or_back(tmp_path,mode):
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    optional_install.Installer(backend).run(remove=True)
+    backend.events=[]
+    with pytest.raises(optional_install.Refused):optional_install.Installer(backend).run(**{mode:True})
+    assert 'start:ava_bot' not in backend.events and 'worker:receipt' not in backend.events
+
+
+@pytest.mark.parametrize('erase',[False,True])
+@pytest.mark.parametrize('boundary',['core:begin','worker:invalidate','worker:removal','core:drain',
+    'core:removal-prepare','stop:ava_bot','core:removed','core:clear-drain'])
+def test_removal_process_death_after_each_boundary_resumes_same_operation(tmp_path,erase,boundary):
+    class Death(BaseException):pass
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    originals={name:getattr(backend,name) for name in ('core','worker','stop')}
+    fired=[]
+    def wrap(name):
+        def call(*args,**kwargs):
+            result=originals[name](*args,**kwargs)
+            event=name+':'+(args[0]['action'] if name in ('core','worker') else args[0])
+            if event==boundary and not fired:
+                fired.append(True);raise Death()
+            return result
+        return call
+    for name in originals:setattr(backend,name,wrap(name))
+    with pytest.raises(Death):optional_install.Installer(backend).run(remove=True,erase=erase)
+    operation=journal.latest(backend.db)
+    optional_install.Installer(backend).run(remove=True,erase=erase)
+    assert journal.latest(backend.db)['id']==operation['id']
+    assert journal.latest(backend.db)['state']=='completed'
+    assert backend.db.execute('SELECT draining FROM agent_install').fetchone()[0]==0
+    assert not backend.rows['ava_bot'][0]['State']['Running']
+
+
+def test_keep_then_offline_erase_does_not_start_package_or_request_live_purge(tmp_path):
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    optional_install.Installer(backend).run(remove=True)
+    backend.events=[]
+    optional_install.Installer(backend).run(remove=True,erase=True)
+    assert 'core:removal-purge' not in backend.events and 'start:ava_bot' not in backend.events
+    operation=journal.latest(backend.db)
+    assert operation['state']=='completed' and operation['removal_phase']=='completed'
+    assert json.loads(operation['erase_receipt_json'])['operation_id']==operation['id']
+    assert not list(backend.volumes['synthetic_bot'].iterdir())
+
+
+def test_live_purge_timeout_falls_back_only_after_verified_stop(tmp_path,monkeypatch):
+    monkeypatch.setenv('AAVA_AGENT_DRAIN_TIMEOUT','0')
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    backend.failure='removal-purge';backend.events=[]
+    optional_install.Installer(backend).run(remove=True,erase=True)
+    assert backend.events.index('core:removal-purge')<backend.events.index('stop:ava_bot')<backend.events.index('erase')
+    assert journal.latest(backend.db)['authoritative']=='removed:erased'
+
+
+def test_still_running_package_refuses_offline_deletion(tmp_path,monkeypatch):
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    monkeypatch.setattr(backend,'stop',lambda name:None)
+    with pytest.raises(RuntimeError,match='still running'):optional_install.Installer(backend).run(remove=True,erase=True)
+    assert 'erase' not in backend.events
+    assert journal.latest(backend.db)['removal_phase']=='notified'
+
+
+@pytest.mark.parametrize('extra',[{'type':'bind','source':'/tmp/synthetic','target':'/var/lib/ava-bot/harness'},
+    {'type':'volume','source':'admin_state','target':'/var/lib/ava-bot'},
+    {'type':'volume','source':'bot_private','target':'/var/lib/ava-bot/.'}])
+def test_erase_mount_layout_refuses_nested_shared_or_aliased_state(extra):
+    mounts=[{'type':'volume','source':logical,'target':target} for logical,target in
+        (('bot_private','/var/lib/ava-bot'),('bot_public','/run/ava-chat-public'),('agent_public','/run/ava-agent-public'))]
+    mounts=[m for m in mounts if m['target']!=extra['target']]+[extra]
+    with pytest.raises(optional_install.UnsafeLayout):optional_install.erase_layout({'services':{'ava_bot':{'volumes':mounts}}})
+
+
+def test_new_remove_missing_store_refuses_before_journal_mount_or_image(tmp_path,monkeypatch):
+    backend=Backend(tmp_path,installed=False);before=dict(backend.facts['bot'])
+    def refuse(*,erase):raise RuntimeError('optional state is absent')
+    monkeypatch.setattr(backend,'validate_remove',refuse,raising=False)
+    with pytest.raises(RuntimeError,match='state is absent'):optional_install.Installer(backend).run(remove=True,erase=True)
+    assert journal.latest(backend.db) is None and backend.facts['bot']==before
+    assert backend.events==['core:snapshot']
+
+
+def test_missing_physical_volumes_preflight_is_read_only_and_never_prepares_roots():
+    runtime=optional_install.Runtime.__new__(optional_install.Runtime)
+    runtime.project='synthetic';runtime.docker='docker';events=[]
+    runtime.config={'services':{'ava_bot':{'volumes':[{'type':'volume','source':logical,'target':target} for logical,target in
+        (('bot_private','/var/lib/ava-bot'),('bot_public','/run/ava-chat-public'),('agent_public','/run/ava-agent-public'))]}},
+        'volumes':{name:{'name':'synthetic_'+name} for name in ('bot_private','bot_public','agent_public')}}
+    runtime._run=lambda argv:events.append(argv) or ''
+    with pytest.raises(RuntimeError,match='Install or repair'):runtime.validate_remove(erase=True)
+    assert events==[['docker','volume','ls','-q']]
+
+
+def test_resuming_verified_deleted_operation_bypasses_new_request_preflight(tmp_path,monkeypatch):
+    class Death(BaseException):pass
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    original=backend.core
+    def crash_after_deleted(request):
+        result=original(request)
+        if request['action']=='removal-phase' and request['phase']=='deleted':raise Death()
+        return result
+    backend.core=crash_after_deleted
+    with pytest.raises(Death):optional_install.Installer(backend).run(remove=True,erase=True)
+    operation=journal.latest(backend.db)
+    assert operation['removal_phase']=='deleted' and operation['erase_receipt_json']
+    backend.core=original
+    def refuse(*,erase):raise AssertionError('new-operation preflight ran during recovery')
+    monkeypatch.setattr(backend,'validate_remove',refuse,raising=False)
+    optional_install.Installer(backend).run(remove=True,erase=True)
+    assert journal.latest(backend.db)['id']==operation['id']
+    assert journal.latest(backend.db)['state']=='completed'
+    assert not list(backend.volumes['synthetic_bot'].iterdir())
+
+
+def test_new_removal_missing_local_worker_image_has_no_journal_drain_or_mount_effect(tmp_path):
+    backend=Backend(tmp_path,installed=False);before=dict(backend.facts['bot'])
+    runtime=optional_install.Runtime.__new__(optional_install.Runtime)
+    runtime.root=tmp_path;runtime.project='synthetic';runtime.docker='docker';runtime.image=None
+    runtime.config={'services':{'ava_bot':{'image':'synthetic-package:source','volumes':[
+        {'type':'volume','source':logical,'target':target} for logical,target in
+        (('bot_private','/var/lib/ava-bot'),('bot_public','/run/ava-chat-public'),('agent_public','/run/ava-agent-public'))]}},
+        'volumes':{name:{'name':'synthetic_'+name} for name in ('bot_private','bot_public','agent_public')}}
+    commands=[]
+    def run(argv,**kwargs):
+        commands.append(argv)
+        if argv[1:3]==['volume','ls']:return 'synthetic_bot_private synthetic_bot_public synthetic_agent_public'
+        if argv[1:3]==['image','inspect']:raise RuntimeError('synthetic missing local image')
+        raise AssertionError('preflight attempted a mutation')
+    runtime._run=run;runtime.core=backend.core;runtime.quiesce_workers=backend.quiesce_workers
+    with pytest.raises(RuntimeError,match='Build or update'):
+        optional_install.Installer(runtime).run(remove=True,erase=True)
+    assert backend.events==['core:snapshot']
+    assert journal.latest(backend.db) is None and backend.facts['bot']==before
+    assert commands and commands[-1][1:3]==['image','inspect']
+
+
+def capability_runtime(tmp_path,*,caps='current',declared_volumes=None):
+    from ava_bot.migration import removal_capabilities
+    backend=Backend(tmp_path,installed=False)
+    runtime=optional_install.Runtime.__new__(optional_install.Runtime)
+    runtime.root=tmp_path;runtime.project='synthetic';runtime.docker='docker';runtime.image=None
+    runtime.config={'services':{'ava_bot':{'image':'synthetic-package:source','volumes':[
+        {'type':'volume','source':logical,'target':target} for logical,target in
+        (('bot_private','/var/lib/ava-bot'),('bot_public','/run/ava-chat-public'),('agent_public','/run/ava-agent-public'))]}},
+        'volumes':{name:{'name':'synthetic_'+name} for name in ('bot_private','bot_public','agent_public')}}
+    commands=[];tag_image=['sha256:'+'a'*64]
+    def run(argv,*args,json_result=False,**kwargs):
+        commands.append(argv)
+        if argv[1:3]==['volume','ls']:return 'synthetic_bot_private synthetic_bot_public synthetic_agent_public'
+        if argv[1:3]==['image','inspect']:
+            return declared_volumes if '.Config.Volumes' in ' '.join(argv) else tag_image[0]
+        if argv[1]=='run' and '--mount' in argv:return None
+        raise AssertionError('unexpected command')
+    def bounded(argv,**kwargs):
+        commands.append(argv)
+        if argv[1]=='ps':return ''
+        if caps=='old':raise RuntimeError('old package has no capability entry point')
+        if caps=='missing':return ''
+        if caps=='malformed':return json.dumps(removal_capabilities()|{'version':True})
+        return json.dumps(removal_capabilities())
+    runtime._run=run;runtime._bounded=bounded;runtime.core=backend.core;runtime.quiesce_workers=backend.quiesce_workers
+    return runtime,backend,commands,tag_image
+
+
+@pytest.mark.parametrize('caps',['old','missing','malformed'])
+def test_unsupported_worker_capabilities_refuse_before_new_remove_journal(tmp_path,caps):
+    runtime,backend,commands,_=capability_runtime(tmp_path,caps=caps)
+    with pytest.raises(RuntimeError,match='Build or update'):optional_install.Installer(runtime).run(remove=True,erase=True)
+    assert backend.events==['core:snapshot'] and journal.latest(backend.db) is None
+    assert not any('--mount' in argv for argv in commands)
+
+
+def test_current_probe_is_isolated_readonly_and_pins_all_worker_uses_against_retag(tmp_path):
+    runtime,_,commands,tag_image=capability_runtime(tmp_path)
+    runtime.validate_remove(erase=False)
+    probe=next(argv for argv in commands if argv[1]=='run')
+    assert '--read-only' in probe and '--mount' not in probe and '--volume' not in probe
+    assert all(probe[probe.index(option)+1]==value for option,value in [('--network','none'),('--user','1000:1000'),('--cap-drop','ALL'),('--pull','never')])
+    assert 'sha256:'+'a'*64 in probe and 'VolumeTransaction(' not in probe[-1]
+    tag_image[0]='sha256:'+'b'*64
+    runtime.worker({'action':'invalidate'})
+    worker=commands[-1]
+    assert 'sha256:'+'a'*64 in worker and tag_image[0] not in worker
+    assert worker[worker.index('--pull')+1]=='never'
+
+
+@pytest.mark.parametrize('volumes',[{'/var/lib/ava-bot':{}},[],False,'invalid'])
+def test_image_declared_state_volumes_refuse_without_starting_probe(tmp_path,volumes):
+    runtime,backend,commands,_=capability_runtime(tmp_path,declared_volumes=volumes)
+    with pytest.raises(RuntimeError,match='Build or update'):optional_install.Installer(runtime).run(remove=True,erase=True)
+    assert backend.events==['core:snapshot'] and journal.latest(backend.db) is None
+    assert not any(argv[1]=='run' for argv in commands)
+
+
+@pytest.mark.parametrize('code,timeout,limit,message',[
+    ('import time;time.sleep(60)',.1,4096,'timed out'),
+    ('import sys;sys.stderr.write("sensitive"*1000)',5,128,'output is invalid'),
+])
+def test_capability_probe_bounds_time_and_both_streams_without_output_leak(tmp_path,code,timeout,limit,message):
+    runtime=optional_install.Runtime.__new__(optional_install.Runtime);runtime.root=tmp_path
+    with pytest.raises(RuntimeError,match=message) as error:
+        runtime._bounded([sys.executable,'-c',code],timeout=timeout,limit=limit)
+    assert 'sensitive' not in str(error.value)
+
+
+def test_removal_restart_reuses_persisted_image_after_retag(tmp_path):
+    class Death(BaseException):pass
+    backend=Backend(tmp_path,installed=False)
+    optional_install.Installer(backend).run(enable_harness=True)
+    original=backend.core;worker=backend.worker;images=[]
+    def crash(request):
+        result=original(request)
+        if request['action']=='removal-phase' and request['phase']=='stopped':raise Death()
+        return result
+    backend.core=crash
+    with pytest.raises(Death):optional_install.Installer(backend).run(remove=True,erase=True)
+    operation=journal.latest(backend.db)
+    assert json.loads(operation['intent_json'])['removal_worker_image']=='sha256:'+'b'*64
+    backend.image='sha256:'+'c'*64;backend.core=original
+    def record(request,**kwargs):
+        images.append(backend.image)
+        return worker(request,**kwargs)
+    backend.worker=record
+    optional_install.Installer(backend).run(remove=True,erase=True)
+    assert images and set(images)=={'sha256:'+'b'*64}
+    assert journal.latest(backend.db)['state']=='completed'

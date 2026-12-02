@@ -12,6 +12,12 @@ const attention = {id:'attention',kind:'agents_attention',title:'Review agents',
 const release = {id:'whats_new:8.0',kind:'whats_new',title:'What’s new in 8.0',detail:'Review the release notes.',href:'/setup?tab=whats-new',severity:'info',created_at:null,read:true};
 const payload = {items:[attention,release],unread:1};
 const mount = () => render(<MemoryRouter><NotificationsBell/></MemoryRouter>);
+it('accepts the durable bot lifecycle record and links to AVA Bot',async()=>{
+ vi.mocked(axios.get).mockResolvedValue({data:{items:[{...attention,id:'bot_lifecycle:removed:fixture',kind:'bot_lifecycle',title:'AVA Bot removed',href:'/ava-bot'}],unread:1}});
+ mount();await screen.findByLabelText('1 unread notification');
+ fireEvent.click(screen.getByRole('button',{name:'Notifications'}));
+ expect(await screen.findByRole('link',{name:'AVA Bot removed'})).toHaveAttribute('href','/ava-bot');
+});
 beforeEach(()=>{
  vi.resetAllMocks();
  clearActivity();

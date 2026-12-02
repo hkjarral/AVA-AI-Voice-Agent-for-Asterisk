@@ -42,6 +42,9 @@ def migrate(db):
         db.execute('ALTER TABLE agent_install ADD COLUMN draining INTEGER NOT NULL DEFAULT 0')
     if 'draining_operation_id' not in columns:
         db.execute('ALTER TABLE agent_install ADD COLUMN draining_operation_id TEXT')
+    journal_columns={row[1] for row in db.execute('PRAGMA table_info(optional_migrations)')}
+    for name in ('removal_phase','erase_receipt_json'):
+        if name not in journal_columns:db.execute(f'ALTER TABLE optional_migrations ADD COLUMN {name} TEXT')
 
 
 def _row(cursor):
@@ -65,7 +68,7 @@ def begin(db, *, kind, direction, source, destination, install_id, authoritative
           manifest_sha256, intent):
     if manifest_sha256 is not None:
         raise Conflict('optional operation must start before binding its content manifest')
-    if direction not in ('forward', 'back') or kind not in ('migrate', 'initialize'):
+    if direction not in ('forward', 'back') or kind not in ('migrate', 'initialize', 'remove_keep', 'remove_erase'):
         raise Conflict('unsupported optional operation')
     if not all(isinstance(value, str) and value for value in (source, destination, install_id, authoritative)):
         raise Conflict('missing optional identity')
@@ -75,11 +78,15 @@ def begin(db, *, kind, direction, source, destination, install_id, authoritative
         raise Conflict('optional operation already open')
     epoch = db.execute('SELECT coalesce(max(epoch),0)+1 FROM optional_migrations').fetchone()[0]
     operation_id = uuid.uuid4().hex
+    if kind.startswith('remove_') and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_installations'").fetchone():
+        intent={**intent,'removal_bindings':[r[0] for r in db.execute('SELECT binding FROM chat_installations')]}
     db.execute('''INSERT INTO optional_migrations(id,kind,direction,epoch,source,destination,
         install_id,authoritative,manifest_sha256,intent_json,state,started_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,'started',?)''',
                (operation_id, kind, direction, epoch, source, destination, install_id, authoritative,
                 manifest_sha256, json.dumps(intent, sort_keys=True, allow_nan=False), time.time()))
+    if kind.startswith('remove_'):
+        db.execute("UPDATE optional_migrations SET removal_phase='started' WHERE id=?",(operation_id,))
     return get(db, operation_id)
 
 
@@ -104,6 +111,8 @@ def publishing(db, operation_id, displaced_path):
 
 def complete(db, operation_id, live_marker):
     operation = get(db, operation_id)
+    if operation['kind'].startswith('remove_'):
+        raise Conflict('removal requires stopped-service completion')
     if (operation['state'] == 'failed' or not matches(operation, live_marker)
             or (operation['kind']=='migrate' and operation['manifest_sha256'] is None)):
         raise Conflict('live marker does not match started optional operation')
@@ -113,6 +122,35 @@ def complete(db, operation_id, live_marker):
     db.execute("UPDATE optional_migrations SET state='completed',authoritative=?,completed_at=? WHERE id=?",
                (authority, time.time(), operation_id))
     return get(db, operation_id)
+
+
+def removed(db, operation_id):
+    operation = get(db, operation_id)
+    if operation['kind'] not in ('remove_keep', 'remove_erase') or operation['state'] == 'failed':
+        raise Conflict('not an active removal')
+    if operation['state'] == 'completed':
+        return operation
+    authority = 'removed:erased' if operation['kind'] == 'remove_erase' else 'removed:kept'
+    expected='deleted' if operation['kind']=='remove_erase' else 'stopped'
+    if operation['removal_phase']!=expected:raise Conflict('removal phase is incomplete')
+    db.execute("UPDATE optional_migrations SET state='completed',removal_phase='completed',authoritative=?,completed_at=? WHERE id=?",
+               (authority, time.time(), operation_id))
+    return get(db, operation_id)
+
+
+def removal_phase(db,operation_id,phase,receipt=None):
+    operation=get(db,operation_id)
+    phases=('started','notified','stopped','deleted','completed')
+    if not operation['kind'].startswith('remove_') or phase not in phases[1:-1]:raise Conflict('invalid removal phase')
+    current=operation['removal_phase']
+    if current not in phases or phases.index(phase)>phases.index(current)+1:raise Conflict('removal phase skipped')
+    if phases.index(phase)<=phases.index(current):return operation
+    if phase=='deleted':
+        if operation['kind']!='remove_erase' or not isinstance(receipt,dict) or receipt.get('operation_id')!=operation_id or not isinstance(receipt.get('deleted'),list) or not isinstance(receipt.get('verified_at'),(int,float)):
+            raise Conflict('verified erase receipt required')
+        db.execute('UPDATE optional_migrations SET erase_receipt_json=? WHERE id=?',(json.dumps(receipt,allow_nan=False),operation_id))
+    db.execute('UPDATE optional_migrations SET removal_phase=? WHERE id=?',(phase,operation_id))
+    return get(db,operation_id)
 
 
 def fail(db, operation_id):
@@ -193,6 +231,25 @@ def main():
             result = publishing(db, request['id'], request.get('displaced_path'))
         elif action == 'complete':
             result = complete(db, request['id'], request['marker'])
+        elif action=='removal-phase':
+            result=removal_phase(db,request['id'],request['phase'],request.get('receipt'))
+        elif action in ('removal-prepare', 'removal-purge', 'removal-erased', 'removed', 'returned'):
+            from services import bot_removal
+            operation = get(db, request['id'])
+            if action == 'removal-prepare':
+                bot_removal.prepare(db, erase=operation['kind'] == 'remove_erase', operation_id=operation['id'])
+            elif action == 'removal-purge':
+                # Network work runs outside the transaction below.
+                pass
+            elif action == 'removal-erased':
+                bot_removal.settle_erased(db,operation)
+                bot_removal.erase_core(db, operation['id'])
+            elif action == 'removed':
+                bot_removal.finish(db, operation)
+                removed(db, operation['id'])
+            else:
+                bot_removal.returned(db, operation)
+            result = get(db, operation['id'])
         elif action == 'fail':
             result = fail(db, request['id'])
         elif action == 'drain':
@@ -214,6 +271,10 @@ def main():
                             agent=facts['agent'], after_generation=request['after_generation'], started_at=request['started_at'])}
         else:
             raise Conflict('unknown optional journal command')
+    if action == 'removal-purge':
+        import asyncio
+        from services import bot_removal
+        asyncio.run(bot_removal.purge(store,request['id']))
     print(json.dumps(result, allow_nan=False))
 
 

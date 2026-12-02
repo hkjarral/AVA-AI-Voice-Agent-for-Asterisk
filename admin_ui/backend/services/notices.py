@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from services import ui_preferences
 
-KINDS = ("agents_attention", "providers_attention", "update", "whats_new")
+KINDS = ("agents_attention", "providers_attention", "update", "whats_new", "bot_lifecycle")
 _LIMIT = 20  # Per source, so read state stays well under the preferences cap.
 _SOURCE_TIMEOUT = 2.0
 # Short release notes keyed by the running major.minor version.
@@ -110,8 +110,10 @@ async def _bounded(source):
 
 
 async def _current(principal):
+    from services import bot_removal
     groups = await asyncio.gather(_bounded(asyncio.to_thread(_agents, principal)), _bounded(_providers()),
-                                  _bounded(_update_notice(principal)), _bounded(asyncio.to_thread(_whats_new)))
+                                  _bounded(_update_notice(principal)), _bounded(asyncio.to_thread(_whats_new)),
+                                  _bounded(asyncio.to_thread(bot_removal.notices, principal)))
     return [item for group in groups for item in group]
 
 

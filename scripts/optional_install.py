@@ -7,6 +7,7 @@ import os
 import posixpath
 from pathlib import Path
 import re
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,8 @@ from optional_rollback import materialize, read_manifest
 
 LIVE = '/var/lib/ava-bot/harness'
 REFUSAL = 'refused: preceding definition not retained'
+REMOVAL_CAPABILITIES={'protocol':'optional-removal','version':1,
+    'features':['receipt_invalidation','notification_ack','verified_erase','authorized_inbound_return','retained_reinstall']}
 
 
 class Refused(RuntimeError):
@@ -38,6 +41,20 @@ def flag(value, default=True):
 
 def harness_enabled(intent):
     return intent['agent']['installed'] and flag(intent.get('AVA_AGENT_ENABLED'))
+
+
+def erase_layout(config):
+    roots={'/var/lib/ava-bot':'bot_private','/run/ava-chat-public':'bot_public','/run/ava-agent-public':'agent_public'}
+    seen=set()
+    for mount in config['services']['ava_bot'].get('volumes',[]):
+        if not isinstance(mount,dict) or not isinstance(mount.get('target'),str):raise UnsafeLayout()
+        target=posixpath.normpath(mount['target'])
+        for root,logical in roots.items():
+            if target.startswith(root+'/'):raise UnsafeLayout()
+            if target==root:
+                if mount['target']!=root or mount.get('type')!='volume' or mount.get('source')!=logical:raise UnsafeLayout()
+                seen.add(root)
+    if seen!=set(roots):raise UnsafeLayout()
 
 
 def atomic_json(path, value):
@@ -74,6 +91,61 @@ class Runtime:
             # recording sanitizes this fixed phase message; raw config is never printed.
             raise RuntimeError('optional command failed: '+('Core journal' if 'exec' in argv else Path(argv[0]).name))
         return json.loads(result.stdout) if json_result else result.stdout.strip()
+
+    def _bounded(self,argv,*,timeout=10,limit=4096):
+        """Bound both streams and wall time; never expose probe output in errors."""
+        process=subprocess.Popen(argv,cwd=self.root,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        selector=selectors.DefaultSelector();output=bytearray();used=0;deadline=time.monotonic()+timeout
+        try:
+            for stream in (process.stdout,process.stderr):selector.register(stream,selectors.EVENT_READ)
+            while selector.get_map():
+                remaining=deadline-time.monotonic()
+                if remaining<=0:raise RuntimeError('optional worker preflight timed out')
+                for key,_ in selector.select(remaining):
+                    data=os.read(key.fileobj.fileno(),min(4096,limit+1))
+                    if not data:
+                        selector.unregister(key.fileobj);continue
+                    used+=len(data)
+                    if used>limit:raise RuntimeError('optional worker preflight output is invalid')
+                    if key.fileobj is process.stdout:output.extend(data)
+            try:process.wait(timeout=max(.01,deadline-time.monotonic()))
+            except subprocess.TimeoutExpired:raise RuntimeError('optional worker preflight timed out') from None
+            if process.returncode:raise RuntimeError('optional worker preflight failed')
+            return output.decode('utf-8')
+        finally:
+            selector.close()
+            if process.poll() is None:
+                process.terminate()
+                try:process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill();process.wait(timeout=2)
+            process.stdout.close();process.stderr.close()
+
+    def _cleanup_probe(self,nonce):
+        # The nonce and immutable container IDs scope cleanup to this one
+        # mount-free probe; neither services nor other environments are selected.
+        try:
+            ids=self._bounded([self.docker,'ps','-aq','--no-trunc','--filter','label=com.ava.optional.project='+self.project,
+                '--filter','label=com.ava.optional.owner=installer-v1','--filter','label=com.ava.optional.role=probe',
+                '--filter','label=com.ava.optional.probe='+nonce],timeout=5).split()
+            for ident in ids:
+                if re.fullmatch('[a-f0-9]{64}',ident):self._bounded([self.docker,'rm','--force',ident],timeout=5)
+        except (OSError,ValueError,RuntimeError):
+            pass  # Re-entry's label-verified orphan worker sweep also covers probes.
+
+    def _probe_removal(self,image):
+        nonce=os.urandom(16).hex()
+        code='import json;from ava_bot.migration import removal_capabilities;print(json.dumps(removal_capabilities()))'
+        command=[self.docker,'run','--rm','--read-only','--pull','never','--network','none','--user','1000:1000',
+            '--cap-drop','ALL','--security-opt','no-new-privileges:true','--label','com.ava.optional.project='+self.project,
+            '--label','com.ava.optional.owner=installer-v1','--label','com.ava.optional.role=probe',
+            '--label','com.ava.optional.probe='+nonce,'--entrypoint','python3',image,'-c',code]
+        try:
+            value=json.loads(self._bounded(command))
+            if (type(value) is not dict or set(value)!=set(REMOVAL_CAPABILITIES)
+                    or any(type(value[key]) is not type(expected) or value[key]!=expected for key,expected in REMOVAL_CAPABILITIES.items())):
+                raise ValueError('unsupported worker capabilities')
+        finally:self._cleanup_probe(nonce)
 
     def containers(self, service):
         ids = self._run([self.docker,'ps','-aq','--filter','label=com.docker.compose.project='+self.project,
@@ -126,7 +198,7 @@ class Runtime:
             labels=row.get('Config',{}).get('Labels',{}) or {}
             if (labels.get('com.ava.optional.project')==self.project
                     and labels.get('com.ava.optional.owner')=='installer-v1'
-                    and labels.get('com.ava.optional.role') in ('worker','prepare')
+                    and labels.get('com.ava.optional.role') in ('worker','prepare','probe')
                     and row.get('State',{}).get('Running')):
                 owned.append(row['Id'])
         if owned:self._run([self.docker,'stop','--time','15',*owned])
@@ -148,7 +220,7 @@ class Runtime:
         self._run([*command,'--entrypoint','python3',self._image(),'-c',code])
 
     def worker(self, request, *, source_volume=None, back_volume=None):
-        command = [self.docker,'run','--rm','-i','--label','com.ava.optional.project='+self.project,
+        command = [self.docker,'run','--rm','-i','--pull','never','--label','com.ava.optional.project='+self.project,
                    '--label','com.ava.optional.owner=installer-v1','--label','com.ava.optional.role=worker','--network','none','--user','1000:1000','--cap-drop','ALL',
                    '--security-opt','no-new-privileges:true','--mount',f'type=volume,src={self.volume("bot_private")},dst=/var/lib/ava-bot']
         request = dict(request)
@@ -164,6 +236,54 @@ class Runtime:
         ids = [row['Id'] for row in self.containers(service) if row['State']['Running']]
         if ids:
             self._run([self.docker,'stop','--time','60',*ids])
+
+    def erase_volumes(self):
+        erase_layout(self.config)
+        volumes = [self.volume(name) for name in ('bot_private','bot_public','agent_public')]
+        existing=set(self._run([self.docker,'volume','ls','-q']).split())
+        if 'agent_private' in self.config.get('volumes',{}) and self.volume('agent_private') in existing:
+            volumes.append(self.volume('agent_private'))
+        for label in ('agent_private','agent_private_rollback'):
+            volumes.extend(self._run([self.docker,'volume','ls','-q','--filter',
+                'label=com.docker.compose.project='+self.project,'--filter','label=com.docker.compose.volume='+label]).split())
+        protected={self.volume(name) for name in self.config.get('volumes',{}) if name not in ('bot_private','bot_public','agent_public','agent_private','agent_private_rollback')}
+        if protected.intersection(volumes) or len(set(volumes[:3]))!=3:raise UnsafeLayout()
+        return list(dict.fromkeys(volumes))
+
+    def validate_erase(self):
+        self.erase_volumes()
+
+    def validate_remove(self,*,erase):
+        erase_layout(self.config)
+        existing=set(self._run([self.docker,'volume','ls','-q']).split())
+        required={self.volume(name) for name in ('bot_private','bot_public','agent_public')}
+        protected={self.volume(name) for name in self.config.get('volumes',{}) if name not in ('bot_private','bot_public','agent_public','agent_private','agent_private_rollback')}
+        if len(required)!=3 or required&protected:raise UnsafeLayout()
+        if not required<=existing:
+            raise RuntimeError('AVA Bot optional storage is missing. Install or repair the optional package before removal; Core settings were not changed.')
+        if erase:self.validate_erase()
+        try:self._image()  # Read-only immutable local-image inspection, before journal or mounts.
+        except RuntimeError:
+            raise RuntimeError('AVA Bot package image is unavailable locally. Build or update the optional package before removal; Core settings were not changed.') from None
+        try:
+            declared=self._run([self.docker,'image','inspect','--format','{{json .Config.Volumes}}',self.image],json_result=True)
+            if declared is not None and (type(declared) is not dict or declared):raise ValueError('implicit state mounts')
+            self._probe_removal(self.image)
+        except (OSError,ValueError,RuntimeError):
+            raise RuntimeError('AVA Bot worker does not support removal safely. Build or update the optional package before removal; Core settings were not changed.') from None
+
+    def erase(self, operation_id):
+        """Erase only optional-owned stores; shared Core volumes are never mounted."""
+        volumes=self.erase_volumes()
+        command = [self.docker,'run','--rm','-i','--pull','never','--network','none','--user','1000:1000','--cap-drop','ALL',
+            '--security-opt','no-new-privileges:true','--label','com.ava.optional.project='+self.project,
+            '--label','com.ava.optional.owner=installer-v1','--label','com.ava.optional.role=worker']
+        roots=[]
+        for index, name in enumerate(dict.fromkeys(volumes)):
+            target='/erase/'+str(index);roots.append(target)
+            command += ['--mount',f'type=volume,src={name},dst={target}']
+        return self._run([*command,'--entrypoint','python3',self._image(),'-m','ava_bot.erase'],
+            {'roots':roots,'operation_id':operation_id},json_result=True)
 
     def start(self, compose, *, restore=False):
         if not compose['services']:
@@ -263,12 +383,24 @@ class Installer:
         intent['restore_harness'] = bool(authoritative=='harness' and prior and harness_enabled(prior))
         intent['legacy_running'] = prior.get('legacy_running',{}) if prior else {
             'ava_bot':intent['bot']['running'],'ava_agent':intent['agent']['running']}
+        if authoritative=='removed:kept':
+            intent['reinstall_from'] = facts['latest']['id']
+        elif authoritative!='removed:erased' and prior and prior.get('reinstall_from'):
+            intent['reinstall_from'] = prior['reinstall_from']
         self.intent = intent
         return intent
 
     def reconcile(self):
         facts = self.core('recover-drain')
         operation = facts.get('latest')
+        if operation and operation['kind'].startswith('remove_'):
+            if operation['state'] in ('started','publishing'):
+                self.remove(operation=operation)
+                facts = self.core('snapshot')
+            elif operation['state']=='completed' and operation['kind']=='remove_erase':
+                self.finish_erased(operation)
+            # Removed state cannot mint a receipt from a preceding copy marker.
+            return facts
         if operation and operation['state'] in ('started','publishing'):
             back_volume = operation['destination'].split(':',1)[1] if operation['direction']=='back' else None
             result = self.b.worker({'action':'recover','operation':operation},back_volume=back_volume)
@@ -285,6 +417,92 @@ class Installer:
         self.worker('receipt',latest=facts.get('latest'),completed=facts.get('completed'))
         return facts
 
+    def pin_removal_worker(self,operation):
+        image=json.loads(operation['intent_json']).get('removal_worker_image')
+        if image is not None:
+            if not isinstance(image,str) or not re.fullmatch('sha256:[a-f0-9]{64}',image):
+                raise RuntimeError('Saved removal worker image identity is invalid; existing optional state was not changed.')
+            self.b.image=image
+
+    def finish_erased(self,operation):
+        # Cleanup belongs to the removal's worker, but a later install may have
+        # already selected its own new image before reconciling that tombstone.
+        selected=self.b.image
+        try:
+            self.pin_removal_worker(operation)
+            self.worker('erase-finish',operation_id=operation['id'])
+        finally:self.b.image=selected
+
+    def remove(self, *, erase=False, operation=None):
+        if operation is None:
+            facts = self.core('snapshot')
+            latest = facts.get('latest')
+            if latest and latest['kind'].startswith('remove_') and latest['state'] in ('started','publishing'):
+                if erase != (latest['kind']=='remove_erase'):
+                    raise Refused('Finish the pending removal before choosing a different removal mode.')
+                operation = latest
+            elif latest and latest['state']=='completed' and (latest['authoritative']=='removed:erased' or latest['authoritative']==('removed:erased' if erase else 'removed:kept')):
+                if latest['kind']=='remove_erase':self.finish_erased(latest)
+                return
+            else:
+                self.discover(facts)
+                image=self.b._image()
+                if not isinstance(image,str) or not re.fullmatch('sha256:[a-f0-9]{64}',image):raise RuntimeError('Removal requires an immutable worker image.')
+                self.intent['removal_worker_image']=image
+                operation = self.begin(kind='remove_erase' if erase else 'remove_keep',direction='forward',
+                    source=latest['authoritative'] if latest else 'none',
+                    destination='removed:erased' if erase else 'removed:kept',
+                    authoritative=latest['authoritative'] if latest else 'none')
+        self.pin_removal_worker(operation)
+        erase = operation['kind']=='remove_erase'
+        phase=operation.get('removal_phase') or 'started'
+        intent=json.loads(operation['intent_json'])
+        remaining=max(0,operation['started_at']+max(0,float(os.getenv('AAVA_AGENT_DRAIN_TIMEOUT','900')))-time.time())
+        deadline=time.monotonic()+remaining
+        if phase=='started':
+            self.worker('invalidate')
+            self.worker('removal',value={'operation_id':operation['id'],
+                        'mode':'erase' if erase else 'keep','at':time.time()})
+            self.core('drain',id=operation['id'])
+            self.core('removal-prepare',id=operation['id'])
+            while not intent['bot']['disabled'] and any(row['State']['Running'] for row in self.b.containers('ava_bot')):
+                ack=self.worker('removal-ack')
+                if isinstance(ack,dict) and ack.get('operation_id')==operation['id']:break
+                if time.monotonic()>=deadline:break
+                self.b.sleep(min(3,max(0,deadline-time.monotonic())))
+            operation=self.core('removal-phase',id=operation['id'],phase='notified')
+            phase='notified'
+        if phase=='notified':
+            while self.core('snapshot')['active'] and time.monotonic()<deadline:
+                self.b.sleep(min(3,max(0,deadline-time.monotonic())))
+            if erase and any(row['State']['Running'] for row in self.b.containers('ava_bot')):
+                while True:
+                    try:
+                        self.core('removal-purge',id=operation['id'])
+                        break
+                    except RuntimeError:
+                        if time.monotonic()>=deadline:break
+                        self.b.sleep(min(3,max(0,deadline-time.monotonic())))
+        # Recheck even on recovery from stopped/deleted: manual Compose startup
+        # never licenses a worker to erase a running store.
+        self.b.stop('ava_bot')
+        self.b.stop('ava_agent')
+        if any(row['State']['Running'] for name in ('ava_bot','ava_agent') for row in self.b.containers(name)):
+            raise RuntimeError('AVA Bot is still running; removal is incomplete.')
+        if phase=='notified':
+            operation=self.core('removal-phase',id=operation['id'],phase='stopped')
+            phase='stopped'
+        if erase and phase=='stopped':
+            receipt=self.b.erase(operation['id'])
+            operation=self.core('removal-phase',id=operation['id'],phase='deleted',receipt=receipt)
+            phase='deleted'
+        if erase and phase=='deleted':
+            self.core('removal-erased',id=operation['id'])
+        self.core('removed',id=operation['id'])
+        self.core('clear-drain',id=operation['id'])
+        if erase:self.worker('erase-finish',operation_id=operation['id'])
+        print('AVA Bot removed and erased.' if erase else 'AVA Bot removed, data kept.')
+
     def begin(self, *, kind, direction, source, destination, authoritative):
         facts = self.core('snapshot')
         self.operation = self.core('begin',kind=kind,direction=direction,source=source,destination=destination,
@@ -295,7 +513,10 @@ class Installer:
 
     def publish(self, operation, *, source_volume=None, back_volume=None, source=None):
         request = {'action':'stage'}
-        if source: request['source']=source
+        if source:
+            request['source']=source
+            if operation['authoritative']=='removed:kept' and source==LIVE:
+                request['retained']=True
         digest = self.b.worker(request,source_volume=source_volume,back_volume=back_volume)['digest']
         if operation['kind']=='migrate':
             operation = self.core('bind',id=operation['id'],digest=digest)
@@ -412,15 +633,32 @@ class Installer:
             # never released by this handler.
             self.core('clear-drain',id=previous_owner or operation['id'])
 
-    def run(self, *, enable_harness=False, repair=False, back=False, force=False):
+    def run(self, *, enable_harness=False, repair=False, back=False, force=False, remove=False, erase=False):
         self.operation = None
         self.started_package = False
+        if remove:
+            facts=self.core('snapshot')
+            latest=facts.get('latest')
+            resuming=bool(latest and latest['kind'].startswith('remove_') and latest['state'] in ('started','publishing'))
+            if not resuming and hasattr(self.b,'validate_remove'):self.b.validate_remove(erase=erase)
+            self.b.quiesce_workers()
+            self.core('recover-drain')
+            facts = self.core('snapshot')
+            if facts.get('latest') and not facts['latest']['kind'].startswith('remove_') and facts['latest']['state'] in ('started','publishing'):
+                self.reconcile()
+            return self.remove(erase=erase)
         # This host-side refusal also works against a preceding Core that does
         # not yet ship the journal helper. Labels identify existence only.
         retained=self.root/'.ava-rollback-ag2.json'
         if (self.b.containers('ava_agent') or self.b.legacy_volume_exists()) and (not retained.is_file() or retained.is_symlink()):
             raise Refused(REFUSAL)
         facts = self.core('snapshot')
+        if facts.get('latest') and facts['latest']['kind'].startswith('remove_') and facts['latest']['state'] in ('started','publishing'):
+            self.b.quiesce_workers()
+            facts=self.reconcile()
+        removed = bool(facts.get('latest') and (facts['latest']['kind'].startswith('remove_') or facts['latest']['authoritative'].startswith('removed:')))
+        if removed and (repair or back):
+            raise Refused('AVA Bot was removed. Reinstall it before repairing or rolling back.')
         self.discover(facts,enable=enable_harness)
         # Nothing above this point mutates containers, volumes, images or journal.
         if repair and not harness_enabled(self.intent):
@@ -436,6 +674,7 @@ class Installer:
         self.image = self.b.build() if not repair else self.b._image()
         self.b.prepare()
         facts = self.reconcile()
+        retained_removal = facts.get('latest') if facts.get('latest') and facts['latest']['authoritative']=='removed:kept' else None
         if back:
             if facts.get('latest') and facts['latest']['authoritative'].startswith('legacy:'):
                 # Copy completion can precede a host crash before the old target
@@ -460,12 +699,12 @@ class Installer:
                 self.core('intent',id=completed['id'],intent=self.intent)
             else:
                 legacy_source = self.source_volume(facts) if self.legacy_transition else None
-                operation = self.begin(kind='migrate' if legacy_source else 'initialize',direction='forward',
-                    source='legacy:'+legacy_source if legacy_source else 'none',destination=LIVE,
-                    authoritative='legacy:'+legacy_source if legacy_source else 'none')
+                operation = self.begin(kind='migrate' if legacy_source or retained_removal else 'initialize',direction='forward',
+                    source='legacy:'+legacy_source if legacy_source else LIVE if retained_removal else 'none',destination=LIVE,
+                    authoritative='legacy:'+legacy_source if legacy_source else authority if authority and authority.startswith('removed:') else 'none')
                 if legacy_source:self.b.stop('ava_agent')
                 self.b.stop('ava_bot')
-                self.publish(operation,source_volume=legacy_source)
+                self.publish(operation,source_volume=legacy_source,source=LIVE if retained_removal else None)
             before = self.core('snapshot')['agent']['generation'];started = time.time()
             if self.intent['bot']['disabled'] and not harness_enabled(self.intent):
                 self.b.stop('ava_bot');print('AVA Bot disabled.');return
@@ -473,11 +712,14 @@ class Installer:
                        'volumes':self.config.get('volumes',{}),'networks':self.config.get('networks',{})}
             package['services']['ava_bot'].pop('build',None)
             package['services']['ava_bot']['image'] = self.image
+            if self.intent.get('reinstall_from'):
+                self.worker('reinstall',returned_from=self.intent['reinstall_from'])
             self.started_package = True
             self.b.start(package)
             self.wait_ready(self.intent,before,started)
             latest = self.core('snapshot')['completed']
             if latest:self.worker('cleanup',operation=latest)
+            if self.intent.get('reinstall_from'):self.core('returned',id=latest['id'])
             print('AVA Bot started.')
         except Exception:
             # A failure before journal started is mutation-free except the build.
@@ -493,14 +735,22 @@ def main():
     parser.add_argument('--drain',action='store_true',help='drain and copy back to the pinned preceding services')
     parser.add_argument('--force',action='store_true',help='copy active turns; they may restart or time out under the old agent')
     parser.add_argument('--installed',action='store_true',help=argparse.SUPPRESS)
+    parser.add_argument('--remove',action='store_true',help='stop AVA Bot, retaining data for reinstall')
+    parser.add_argument('--erase',action='store_true',help='with --remove, erase optional bot and agent data')
     args = parser.parse_args()
+    if args.erase and not args.remove:
+        parser.error('--erase requires --remove')
+    if args.remove and any((args.enable_harness,args.repair_harness,args.drain,args.force,args.installed)):
+        parser.error('--remove cannot be combined with install, repair, rollback or discovery')
     try:
         runtime = Runtime(Path(__file__).resolve().parents[1])
         if args.installed:
-            print('true' if runtime.containers('ava_bot') or runtime.containers('ava_agent') else 'false')
+            facts=runtime.core({'action':'snapshot'})
+            removed=bool(facts.get('latest') and facts['latest']['authoritative'].startswith('removed:'))
+            print('true' if not removed and (runtime.containers('ava_bot') or runtime.containers('ava_agent')) else 'false')
             return 0
         Installer(runtime).run(enable_harness=args.enable_harness,
-            repair=args.repair_harness,back=args.drain,force=args.force)
+            repair=args.repair_harness,back=args.drain,force=args.force,remove=args.remove,erase=args.erase)
     except Refused:
         print(REFUSAL,file=sys.stderr)
         return 5

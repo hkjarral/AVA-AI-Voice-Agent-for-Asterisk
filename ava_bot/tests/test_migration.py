@@ -10,6 +10,13 @@ import pytest
 from ava_bot import migration
 
 
+def test_removal_capability_probe_has_no_volume_transaction_or_state_side_effect(tmp_path,monkeypatch):
+    monkeypatch.setattr(migration,'VolumeTransaction',lambda *a,**k:(_ for _ in ()).throw(AssertionError('state constructor ran')))
+    assert migration.removal_capabilities()=={'protocol':'optional-removal','version':1,
+        'features':['receipt_invalidation','notification_ack','verified_erase','authorized_inbound_return','retained_reinstall']}
+    assert list(tmp_path.iterdir())==[]
+
+
 def operation(**changes):
     return dict(id='current-operation', kind='migrate', direction='forward', epoch=2,
                 source='legacy:synthetic', destination='/var/lib/ava-bot/harness',

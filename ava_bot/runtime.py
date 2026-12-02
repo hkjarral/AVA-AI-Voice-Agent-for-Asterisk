@@ -151,6 +151,7 @@ class ChannelSession:
         self.slack_pins = {}
         self.denied = OrderedDict()
         self.next_cards = OrderedDict()
+        self.held_cards = OrderedDict()
         self.count = 0
         self.attempt = 0
         self.worker = None
@@ -324,7 +325,7 @@ class ChannelSession:
     async def delivery_loop(self, channel, authority):
         def current():
             # A failed inbound handler marks the channel degraded; outbound delivery still works.
-            return self.current(authority) and channel.health().state in {"ready", "degraded"}
+            return not self.runtime.removing and self.current(authority) and channel.health().state in {"ready", "degraded"}
 
         def licensed():
             # Refuse new deliveries past expiry even while a native request spans a clock tick.
@@ -437,12 +438,21 @@ class ChannelSession:
 
     async def reply(self, channel, event, value):
         if self.name == "slack":
-            return await channel.reply(event, value)
-        if isinstance(value, Card):
-            return await channel.send_card(event.conversation, value)
-        return await channel.send_text(event.conversation, value)
+            ref = await channel.reply(event, value)
+        elif isinstance(value, Card):
+            ref = await channel.send_card(event.conversation, value)
+        else:
+            ref = await channel.send_text(event.conversation, value)
+        if isinstance(value,Card) and value.buttons and event.group is None:
+            self.held_cards[ref]=self.runtime.monotonic()+600
+            while len(self.held_cards)>4096:self.held_cards.popitem(last=False)
+        return ref
 
     async def _handle(self, channel, event):
+        if self.runtime.removing:return
+        if event.reply_to:
+            from .channels.base import SentRef
+            self.held_cards.pop(SentRef(event.conversation,event.reply_to),None)
         task = asyncio.current_task()
         self.runtime.inflight.add(task)
         try:
@@ -572,10 +582,15 @@ class ChannelSession:
             await self.reply(channel, event, LAPSED)
             return
         # Only fixed, non-account-specific refusal text may be sent without a receipt.
+        eligible_return=decision is None and event.group is None and not isinstance(event,ButtonPress)
         receipt = result.get("receipt")
         if not isinstance(receipt, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{32}", receipt):
             if result.get("kind") == "none":
                 # Core chose not to answer, e.g. a group message that is not for AVA.
+                if eligible_return:
+                    try:self.runtime.lifecycle.defer_return(self.name,event.user,
+                        authority['installation_binding'],authority['generation'])
+                    except (OSError,ValueError):pass
                 return
             reason = result.get("text")
             safe_refusals = (
@@ -609,9 +624,9 @@ class ChannelSession:
                     self.denied.popitem(last=False)
             await self.reply(channel, event, reason)
             return
-        await self._deliver_native(channel,event,authority,sender,result,card_key)
+        await self._deliver_native(channel,event,authority,sender,result,card_key,return_eligible=eligible_return)
 
-    async def _deliver_native(self,channel,event,authority,sender,result,card_key,depth=0):
+    async def _deliver_native(self,channel,event,authority,sender,result,card_key,depth=0,*,return_eligible=False):
         receipt=result.get("receipt")
         if not isinstance(receipt,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{32}",receipt):
             return
@@ -627,6 +642,17 @@ class ChannelSession:
             or not self.runtime._license().allows_messages
         ):
             return
+        def return_line():
+            if not return_eligible:return None
+            try:
+                return self.runtime.lifecycle.return_prefix(self.name,event.user,
+                    authority['installation_binding'],authority['generation'])
+            except (OSError,ValueError):return None  # Notice failure never drops the real reply.
+        async def leading_line():
+            line=return_line()
+            if line:
+                try:await self.reply(channel,event,line)
+                except Exception:pass  # Preserve the original result's delivery semantics.
         next_card = None
         scheduler = self.runtime.scheduler
         working = getattr(scheduler, "working", None)
@@ -645,9 +671,12 @@ class ChannelSession:
                 next_card = _decision_ref(
                     button.action, button.item_id, button.version, button.hash
                 )
+            await leading_line()
             sent = await self.reply(channel, event, card)
         elif result["kind"] == "text" and isinstance(result["text"], str) and result["text"]:
             text = result["text"]
+            line=return_line()
+            if line:text=line+'\n\n'+text
             take = getattr(scheduler, "take_progress", None)
             progress = take(self.name, event.conversation) if take is not None else None
             for offset in range(0, len(text), 4096):
@@ -680,6 +709,7 @@ class ChannelSession:
                 raise ValueError("recording_encoding") from None
             if not 44 <= len(wav) <= 65536 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
                 raise ValueError("recording_format")
+            await leading_line()
             try:
                 sent = await channel.send_call_recording(event.conversation, wav)
             except (OSError, ValueError):
@@ -720,6 +750,7 @@ class Runtime:
         monotonic=time.monotonic,
         observe_time=None,
         scheduler=None,
+        lifecycle=None,
     ):
         self.core = core
         self.boot_id=secrets.token_hex(16)
@@ -736,8 +767,12 @@ class Runtime:
         self.membership = {}
         self.membership_lock = asyncio.Lock()
         self.scheduler = scheduler or DeliveryScheduler(core)
+        from .lifecycle import Lifecycle
+        self.lifecycle=lifecycle or Lifecycle()
+        if isinstance(self.scheduler,DeliveryScheduler):self.scheduler.return_prefix=self._deferred_return_prefix
         self.running = False
         self.stopping = False
+        self.removing = False
         self.inflight = set()
         self.delivery_inflight = set()
         self.last_poll = 0
@@ -748,6 +783,13 @@ class Runtime:
         self.clock_lock = asyncio.Lock()
         self.first = self.key = None
         self.invalid_key = False
+
+    def _deferred_return_prefix(self,channel,item,scope):
+        if item.get('destination_kind')!='direct' or item.get('progress')!='replace':return None
+        try:
+            return self.lifecycle.return_prefix(channel.name,item['destination'],
+                scope['installation_binding'],scope['generation'],deferred=True)
+        except (OSError,ValueError,KeyError):return None
 
     @property
     def healthy(self):
@@ -878,12 +920,19 @@ class Runtime:
                 await asyncio.sleep(POLL_SECONDS)
 
         polling = asyncio.create_task(poll())
+        async def lifecycle():
+            while not stop.is_set():
+                try:await self.lifecycle.poll(self)
+                except (OSError,ValueError,TypeError):pass
+                await asyncio.sleep(3)
+        lifecycle_task=asyncio.create_task(lifecycle())
         try:
             await stop.wait()
         finally:
             self.running = False
             polling.cancel()
-            await asyncio.gather(polling, return_exceptions=True)
+            lifecycle_task.cancel()
+            await asyncio.gather(polling,lifecycle_task, return_exceptions=True)
             await self.shutdown()
 
     async def shutdown(self):

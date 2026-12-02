@@ -1,4 +1,5 @@
 import FrogmanConnection from '../components/avabot/FrogmanConnection';
+import RemoveBot from '../components/avabot/RemoveBot';
 import FrogmanGroups from '../components/avabot/FrogmanGroups';
 import FrogmanMembers from '../components/avabot/FrogmanMembers';
 import PhoneLines from '../components/avabot/PhoneLines';
@@ -40,7 +41,7 @@ const channelLabel = (channel:string|null) => channel === null ? 'No channel con
 const licenseExtension = (status:BotStatus) => 'mailto:support@jugaar.llc?subject='+encodeURIComponent('AVA Bot license extension')+'&body='+encodeURIComponent('Installation ID: '+status.install_id+'\nCore version: '+status.core_version);
 
 type BotSummary = {
-    connection:{channel:string|null;status:string;last_report_at:string|null;
+    connection:{channel:string|null;status:string;last_report_at:string|null;data_kept?:boolean;
         /** Optional-service install outcome; absent on older Admin builds. */
         install_error?:'disabled'|'failed'|null;install_error_detail?:string|null};
     /** The optional agent beside the bot; absent on older Admin builds. */
@@ -215,21 +216,21 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const licenseState=summary?.license.state || status?.license_state;
     const licenseDeadline=summary?.license.expires_at;
     const channel=channelLabel(summary ? summary.connection.channel : 'telegram');
-    const connectionState=summary?.connection.status.replace(/_/g,' ') || status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status';
+    const connectionState=summary?.connection.data_kept ? 'Not installed, data kept' : licenseState==='expired' || licenseState==='lapsed' ? 'Licence expired, data kept' : summary?.connection.status.replace(/_/g,' ') || status?.channel_state.replace(/_/g,' ') || 'Awaiting bot status';
     const online=summary ? summary.connection.status==='online' : status?.channel_state==='ready';
     const offline=summary ? summary.connection.status==='offline' : status?.channel_state==='offline';
     const lastReport=summary?.connection.last_report_at || (status?.last_seen_at != null ? new Date(status.last_seen_at*1000).toISOString() : null);
     const lifetimeReplies=summary?.lifetime.replies_delivered ?? status?.exchange_count;
     // Retry repairs the one package while preserving captured lane intent.
-    const canRetry=summary?.agent?.lane !== 'off' && (summary?.connection.install_error === 'failed' || status?.channel_state === 'offline' || (online && agentNeedsRetry(summary?.agent)));
+    const canRetry=summary?.agent?.lane !== 'off' && !summary?.connection.data_kept && (summary?.connection.install_error === 'failed' || status?.channel_state === 'offline' || (online && agentNeedsRetry(summary?.agent)));
     const [setupStep,setSetupStep]=useState<1|2|null>(null);
     // A started flow stays on screen until Done or Close, even after the bot comes online mid-flow.
     const [flowStarted,setFlowStarted]=useState(()=>{try{return sessionStorage.getItem(ONBOARDING_KEY)!==null;}catch{return false;}});
-    const firstSetup=!!summary && summary.connection.status!=='online' && neverConnected(status);
+    const firstSetup=!!summary && !summary.connection.data_kept && summary.connection.status!=='removing' && summary.connection.status!=='online' && neverConnected(status);
     useEffect(()=>{if(firstSetup)setFlowStarted(true);},[firstSetup]);
     // Close setup hides the flow for this page visit, also before any channel is connected.
     const [dismissed,setDismissed]=useState(false);
-    const showSetup=setupStep!==null || (!dismissed && (flowStarted || firstSetup));
+    const showSetup=!summary?.connection.data_kept && summary?.connection.status!=='removing' && (setupStep!==null || (!dismissed && (flowStarted || firstSetup)));
     const endSetup=()=>{try{sessionStorage.removeItem(ONBOARDING_KEY);}catch{/* storage unavailable */}setFlowStarted(false);setSetupStep(null);};
     const closeSetup=()=>{endSetup();setDismissed(true);};
     const allTime=[...(summary?.lifetime.requests != null ? [`${summary.lifetime.requests} requests`] : []), ...(lifetimeReplies != null ? [`${lifetimeReplies} replies delivered`] : [])];
@@ -298,6 +299,8 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
         <PageHeader title="AVA Bot" readiness={{label:`${channel} · ${connectionState}`, ready:online ? true : offline ? false : undefined,
             facts:[`Chat approval ${approvalState == null ? 'awaiting setting' : approvalState ? 'on' : 'off'}`, ...(summary?.today.requests != null ? [`${summary.today.requests} requests today (UTC)`] : [])]}} actions={<>
             <Button size="sm" variant="secondary" onClick={()=>void Promise.allSettled([refresh(),refreshSummary()])}>Refresh bot status</Button>
+            <RemoveBot onRemoved={erase=>{if(erase)endSetup();void Promise.allSettled([refresh(),refreshSummary()]);}}/>
+            {summary?.connection.data_kept && <Button size="sm" variant="secondary" disabled={retrying} onClick={()=>void retryPackage()}>Reinstall AVA Bot</Button>}
             {summary?.agent?.lane === 'off' && <span className="inline-flex items-center gap-1">
                 <Button size="sm" variant="secondary" disabled={retrying} onClick={()=>void retryPackage(true)}>Turn on the agent lane</Button>
                 <HelpTooltip ariaLabel="About turning on the agent lane" content="Explicitly enables the agent lane in AVA Bot and restarts the package. Chat channels restart too. The Tools switch keeps its saved routing policy; turning on this lane does not change it."/>
@@ -362,7 +365,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                                 <p>{online ? 'Bot remains connected during grace.' : `Bot connection: ${connectionState}`}</p>
                             </div> : !summary && status?.days_remaining != null && status.license_state !== 'idle' && <p className="mt-2 text-xs">{status.days_remaining+' days remaining'}</p>}
                             {status && <div className="mt-3 flex flex-wrap gap-1.5">
-                                <a className="inline-flex items-center rounded-md border border-brand-text/25 bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text hover:brightness-110" href="#ava-license">Enter a license key</a>
+                                <a className="inline-flex items-center rounded-md border border-brand-text/25 bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text hover:brightness-110" href="#ava-license">{licenseState==='expired' || licenseState==='lapsed' ? 'Enter a key' : 'Enter a license key'}</a>
                                 <a className="inline-flex items-center rounded-md border border-border bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted-foreground hover:brightness-110" href={licenseExtension(status)}>Request extension</a>
                             </div>}
                         </SummaryCard>

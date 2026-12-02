@@ -290,6 +290,29 @@ class RetryInput(BaseModel):
     enable_harness: bool = False
 
 
+class RemoveInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    erase: bool = False
+
+
+@router.post('/bot/remove')
+@policy(SESSION_APPROVAL)
+def remove_bot(body: RemoveInput, admin: str = Depends(own)):
+    with storage():
+        from services import account_audit
+        store=chat_links._store()
+        with store.transaction() as db:
+            account_audit.enqueue(db,actor=admin,target='ava_bot',summary='Requested AVA Bot removal',
+                changes=[{'path':'removal','before':'unchanged','after':'erase' if body.erase else 'keep'}])
+        account_audit.deliver_after_write(store)
+        try:
+            return bot_control.remove_package(erase=body.erase)
+        except bot_control.Stale:
+            raise HTTPException(409,'An optional-service operation is already in progress.') from None
+        except bot_control.PackageUnavailable:
+            raise HTTPException(503,'Removal is incomplete. Retry the same choice to finish safely; retained Core history is unchanged.') from None
+
+
 @router.post("/bot/retry")
 @policy(SESSION_APPROVAL)
 def retry_bot(body: RetryInput, admin: str = Depends(own)):

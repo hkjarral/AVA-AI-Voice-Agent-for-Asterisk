@@ -115,6 +115,8 @@ def configure(channel, payload, *, actor):
     body = MODELS[channel].model_validate(payload)
     store = chat_links._store()
     with store.transaction() as db:
+        from services import bot_removal
+        if bot_removal.state(db)=='removing':raise Stale
         row = db.execute("SELECT * FROM chat_channel_settings WHERE channel=?", (channel,)).fetchone()
         if row["generation"] != body.expected:
             raise Stale

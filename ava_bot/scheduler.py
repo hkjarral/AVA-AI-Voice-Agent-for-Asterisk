@@ -119,6 +119,7 @@ class DeliveryScheduler:
         self._live_paused_until = {}
         self.working = Working(clock)
         self._progress = {}  # (channel, conversation) -> (SentRef, shown at)
+        self.return_prefix = None  # Package-local decoration, after normal current authorization.
 
     def busy(self, name):
         """True while a chat on this channel waits for an assistant answer."""
@@ -274,7 +275,8 @@ class DeliveryScheduler:
             if licensed() and still_current() and _eligible(channel, fresh):
                 try:
                     async with asyncio.timeout(min(40, deadline - self.clock())):
-                        sent = await self._send(channel, fresh, still_current, licensed)
+                        prefix=(lambda:self.return_prefix(channel,fresh,scope)) if self.return_prefix is not None and fresh.get('progress')=='replace' else None
+                        sent = await self._send(channel, fresh, still_current, licensed,return_prefix=prefix)
                     if channel.name == "slack" and fresh.get("confirm_room") is True:
                         confirmation["delivery_room"] = sent.conversation
                     outcome = "sent"
@@ -285,7 +287,7 @@ class DeliveryScheduler:
                     outcome = "uncertain"
         await self.core.post(PATH, {**scoped, "op": "finish", "outcome": outcome, **confirmation})
 
-    async def _send(self, channel, item, current, licensed):
+    async def _send(self, channel, item, current, licensed,*,return_prefix=None):
         target = _route(channel, item)
         mode = item.get("mode")
         if mode == "template":
@@ -341,6 +343,15 @@ class DeliveryScheduler:
                         raise DeliveryHeld()
                     thread["thread_ts"] = item["thread_ts"]
             previous = _replacement(channel, item, target) if card is not None and card.kind == "call_feed" else None
+            prefix=return_prefix() if return_prefix is not None else None
+            if prefix:
+                if card is None and len(prefix+'\n\n'+text)<=4096:
+                    text=prefix+'\n\n'+text
+                else:
+                    # A notice-only failure must never change the real result's
+                    # lease outcome or prevent its normal native attempt.
+                    try:await channel.send_text(target,prefix)
+                    except Exception:pass
             progress = item.get("progress") if card is None and not thread else None
             if progress == "show" and not channel.capabilities.edit_message:
                 raise DeliveryHeld()  # One status line edited in place, or none at all.

@@ -45,7 +45,7 @@ def boot(directory, admin_image, package_image, preceding):
         while True:
             try:
                 result = rig.docker('exec', container, 'python', '-c',
-                    "import urllib.request,json;from services.accounts import AccountStore,_SCHEMA_VERSION;assert urllib.request.urlopen('http://127.0.0.1:3003/health').status==200;d=AccountStore()._connect();v=d.execute('PRAGMA user_version').fetchone()[0];assert v==_SCHEMA_VERSION==46;assert d.execute('SELECT draining FROM agent_install').fetchone()[0]==0;print(json.dumps({'health':200,'schema':v,'uid':__import__('os').getuid()}))")
+                    "import urllib.request,json;from services.accounts import AccountStore,_SCHEMA_VERSION;assert urllib.request.urlopen('http://127.0.0.1:3003/health').status==200;d=AccountStore()._connect();v=d.execute('PRAGMA user_version').fetchone()[0];assert v==_SCHEMA_VERSION==47;assert d.execute('SELECT draining FROM agent_install').fetchone()[0]==0;print(json.dumps({'health':200,'schema':v,'uid':__import__('os').getuid()}))")
                 break
             except RuntimeError:
                 if time.monotonic() > deadline:

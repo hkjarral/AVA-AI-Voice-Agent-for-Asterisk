@@ -21,6 +21,13 @@ IDENTITY = ('operation_id', 'kind', 'direction', 'epoch', 'source', 'destination
 METADATA = frozenset({'.manifest.json', '.intent.json', '.migrated.json', '.initialized.json'})
 
 
+def removal_capabilities():
+    """Pure image preflight entry point: no state path or transaction is opened."""
+    return {'protocol':'optional-removal','version':1,
+            'features':['receipt_invalidation','notification_ack','verified_erase',
+                        'authorized_inbound_return','retained_reinstall']}
+
+
 class UnsafeState(ValueError):
     pass
 
@@ -183,7 +190,7 @@ class VolumeTransaction:
                 else:
                     raise UnsafeState('symlinks and special files are not state')
 
-    def stage(self, source=None):
+    def stage(self, source=None, *, retained=False):
         """Checkpoint a stopped source and copy; return the content manifest hash.
 
         Initialization creates the same empty schema as the harness. The caller
@@ -196,7 +203,8 @@ class VolumeTransaction:
         if source is not None:
             source = real_directory(source)
             reject_nested_mounts(source)
-            if source == self.root or self.root in source.parents or source in self.root.parents:
+            if ((source == self.root or self.root in source.parents or source in self.root.parents)
+                    and not (retained and source == self.live)):
                 raise UnsafeState('source and destination overlap')
             # Validate WAL/journal paths before SQLite may touch them.
             self._inventory(source)
@@ -492,8 +500,26 @@ def main():
     if action == 'invalidate':
         worker.invalidate_receipt()
         result = None
+    elif action=='erase-finish':
+        from ava_bot.erase import finish
+        finish(worker.root,request['operation_id'])
+        result=None
+    elif action in ('removal','removal-ack','reinstall'):
+        from ava_bot.lifecycle import read, write, sync
+        if action=='removal':
+            write(worker.root/'removal.json',request['value'])
+            result=None
+        elif action=='removal-ack':
+            result=read(worker.root/'removal.ack.json')
+        else:
+            for name in ('removal.json','removal.ack.json'):
+                (worker.root/name).unlink(missing_ok=True)
+            sync(worker.root)
+            from ava_bot.lifecycle import Lifecycle
+            Lifecycle(worker.root).mark_returned(request['returned_from'])
+            result=None
     elif action == 'stage':
-        digest = worker.stage(request.get('source'))
+        digest = worker.stage(request.get('source'), retained=request.get('retained') is True)
         if content_manifest(worker._inventory(worker.staging)) != _read_json(worker.staging / '.manifest.json'):
             raise UnsafeState('copied content failed verification before hash binding')
         result = {'digest': digest}

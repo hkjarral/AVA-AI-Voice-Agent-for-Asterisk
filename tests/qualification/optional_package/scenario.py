@@ -556,6 +556,57 @@ def slack_card_tap():
                       'reply_elapsed': reply['at'] - started, 'core_intents_unchanged': intents}))
 
 
+def lifecycle_business_send(text='Synthetic normal inbound after keep'):
+    peers({'whatsapp':{'event':'messages.upsert','instance':'synthetic','data':{
+        'instanceId':'00000000-0000-4000-8000-000000000001',
+        'key':{'id':'SYNTH'+str(time.time_ns()),'remoteJid':'12025550102@s.whatsapp.net','fromMe':False},
+        'message':{'conversation':text},'messageTimestamp':int(time.time())}}})
+
+
+def lifecycle_business_prepare():
+    from services import chat_channels
+    import secrets
+    store=AccountStore();peers({'control':{'mode':'answer','evolution_mode':'WHATSAPP-BUSINESS'}})
+    with store._connect() as db:
+        row=db.execute("SELECT * FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()
+        settings=json.loads(row['settings'])
+    owner=store.get_by_username('synthetic-business') or store.create('synthetic-business',secrets.token_urlsafe(24),'admin')
+    chat_channels.configure('whatsapp',{'expected':row['generation'],'enabled':True,**settings,'mode':'WHATSAPP-BUSINESS'},actor=owner.id)
+    for _ in range(35):
+        lifecycle_business_send('Synthetic cloud readiness')
+        time.sleep(2)
+        with store._connect() as db:
+            current=db.execute("SELECT health FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()[0]
+        if current and json.loads(current).get('state')=='ready':break
+    else:raise AssertionError('synthetic Business adapter did not verify native inbound')
+    lifecycle_business_send('/start '+chat_links.issue(owner.id,'whatsapp')['code'])
+    wait(lambda:chat_links.resolve_account('whatsapp','12025550102@s.whatsapp.net'))
+    peers({'control':{'mode':'action','action_name':'agent.set_enabled','action_inputs':toggle_secondary()}})
+    for _ in range(3):
+        lifecycle_business_send('Synthetic pending action for removal')
+        time.sleep(3)
+        with store._connect() as db:
+            pending=db.execute("SELECT count(*) FROM chat_action_intents WHERE channel='whatsapp' AND state='draft'").fetchone()[0]
+        if pending:break
+    assert pending
+    print(json.dumps({'case':'lifecycle-business-pending','result':'pass','layer':'compose'}))
+
+
+def lifecycle_business_resume():
+    peers({'control':{'mode':'answer','evolution_mode':'WHATSAPP-BUSINESS'}})
+    started=time.time()
+    for _ in range(20):
+        lifecycle_business_send()
+        time.sleep(2)
+        if any(m['channel']=='whatsapp' and m['at']>=started and 'Synthetic offline answer.' in m['body'].get('text','') for m in peers()['messages']):break
+    else:raise AssertionError('ordinary Business inbound did not resume')
+    replies=[m for m in peers()['messages'] if m['channel']=='whatsapp' and m['at']>=started]
+    assert sum(m['body'].get('text','').startswith('AVA is back.') for m in replies)==1
+    second=time.time();lifecycle_business_send('Synthetic second authorized Business inbound')
+    wait(lambda:any(m['channel']=='whatsapp' and m['at']>=second and m['body'].get('text')=='Synthetic offline answer.' for m in peers()['messages']))
+    print(json.dumps({'case':'lifecycle-business-inbound','result':'pass','layer':'compose'}))
+
+
 if __name__ == '__main__':
     import sys
     globals()[sys.argv[1] if len(sys.argv) > 1 else 'answer']()

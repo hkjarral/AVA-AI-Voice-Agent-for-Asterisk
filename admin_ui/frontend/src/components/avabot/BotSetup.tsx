@@ -9,6 +9,7 @@ import { SecretInput } from '../ui/SecretInput';
 import type {NativeChannel, NativeStatus} from './NativeChannelSettings';
 
 export type BotStatus = {
+    removal?:'kept'|'erased'|'removing';
     channels?:Record<NativeChannel, NativeStatus>;
     installation_epoch: number | null; generation: number; enabled: boolean; telegram_token_set: boolean; license_key_set: boolean;
     install_id: string; core_version: string; telegram_username: string | null;

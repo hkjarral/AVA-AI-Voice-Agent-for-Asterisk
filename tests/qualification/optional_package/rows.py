@@ -639,6 +639,8 @@ def d4slack(rig):
 
 
 ROWS = {'D4slack': d4slack, 'D2': d2, 'I3core': i3_core, 'F4import': f4_import, 'flow6': flow6, 'flow7': flow7, 'F4': f4, 'A5': a5, 'I3': i3, 'A4': a4, 'C3': c3, 'C5': c5, 'D3': d3, 'D1': d1, 'D5': d5, 'D6': d6}
+from removal import k1, k2, k3, k4, k5
+ROWS.update({'K1':k1,'K2':k2,'K3':k3,'K4':k4,'K5':k5})
 
 
 def main():

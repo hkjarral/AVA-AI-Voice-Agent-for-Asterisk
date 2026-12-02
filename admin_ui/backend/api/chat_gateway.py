@@ -523,6 +523,11 @@ async def handle_message(payload):
 @policy(CHAT_SIGNED)
 async def message(request: Request):
     try:
+        from contextlib import closing
+        from services import bot_removal
+        with closing(chat_links._store()._connect()) as db:
+            if bot_removal.state(db):
+                raise HTTPException(503, 'AVA Bot was removed or removal is in progress.')
         return await handle_message(verified_chat_body(request))
     except (AdminStateError, sqlite3.Error, OSError):
         raise HTTPException(503, "Chat service unavailable.") from None

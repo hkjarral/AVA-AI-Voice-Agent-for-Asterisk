@@ -1,8 +1,34 @@
 # AVA Bot operator guide
 
+
 An administrator starts the guided setup from **AVA Bot**, the Dashboard card or **Put AVA in your chat app** in the setup wizard. Choose the assistant’s model, choose a chat service, connect it and link your own named AVA account. The chat service installs during the flow as AVA Bot, one optional service (`ava_bot`) that contains the chat channels and the agent lane. The agent lane answers chat questions once it is on and healthy. The setup finishes as soon as the chat service works; until the agent lane is ready, AVA answers chat itself. The **Done** step and **AVA Bot → Overview** report the two modules separately: **AVA Bot** and **Agent: online**, **installing** or **offline** (or **Agent lane: off**). If the agent lane did not start, AVA says so in one line with the cause and **Retry optional installation**, which repairs the one package and keeps the captured lane choice. **Turn on the agent lane** on the **AVA Bot** page turns the lane on and restarts the package, including channels. To use the agent for chat answers, also turn on **AVA agent** under **AVA Bot → Tools**; it is off by default and only controls chat routing, not whether the lane is running. Each operator links their own chat account; **AVA Bot → Channels** holds advanced connection settings. Chat services store the messages that pass through them. Use a direct conversation when linking an account.
 
 In **How AVA thinks**, choose an eligible saved API key and model, then run the quick check before **Continue**. **Skip for now** keeps the built-in findings available. Adding a key or enabling tools on a shared Groq provider may need an engine restart; AVA waits for calls to finish. The proposals check remains a separate, explicit action and can make up to 72 requests.
+
+## Remove and reinstall
+
+Select **Remove** on the AVA Bot page and choose one of the two options:
+
+- **Remove, keep data** is selected by default. It stops AVA Bot chat and the agent lane, keeping the service definition, volumes, token, installation identity, licence clock, keys, chat links and memory. The page and Home show **Not installed, data kept**. Select **Reinstall AVA Bot** to resume that installation with a fresh harness bootstrap.
+- **Remove and erase** revokes links and groups and asks a running agent to acknowledge its purge. It then stops the package and deletes optional agent storage, token, bot private/public state, harness state and setup progress. For an already stopped or crashed package, or after the live acknowledgement deadline, verified physical deletion of the entire optional store supplies the acknowledgement. Reinstall starts fresh onboarding with a new installation identity and keys; operators must link again. Core retains the original trial clock, so erase alone cannot grant another trial or reuse a licence signed for the old identity.
+
+Both choices retain Core audit, call records, delivered cards, proposals, revisions and Home history. Erase itself is audited. Completed execution results retain their ordinary delivery and retention rules; removing a pending card does not undo an executed action. Core pending intents lapse by their existing TTL.
+
+Before stop, the running package removes pending card buttons where editing is supported and tells each affected direct chat once. Groups receive no notice. A package already stopped or crashed has no active cards to notify. The Admin notification bell records removal for administrators. After a keep reinstall, the first direct message that passes normal link, account and current-binding authorization receives a reply prefixed once with **AVA is back. Your links and settings were kept.** Later replies are plain. Administrators receive the corresponding bell record on reinstall. Unlinked or disabled chats receive no return notice. Native sends are recorded before dispatch; a crash or ambiguous channel response is not replayed, so delivery cannot be guaranteed in that case.
+
+Removal notices follow native proactive admission. In this version they are skipped on every channel that requires a proactive claim, including WhatsApp Business even inside its reply window. A private, deduplicated skip reason and the Admin bell remain. The return prefix is part of a normally authorized inbound reply, including WhatsApp Business, with no proactive send. Delayed replies use their existing fresh delivery authorization; a notice-only failure does not drop the original result. No recipient snapshot, notice template, delivery claim or new handshake is created. Existing cards are voided where an edit is allowed without a proactive send.
+
+The host commands use the same project lock, durable operation journal and bounded admission drain:
+
+```bash
+bash scripts/optional-bot.sh --remove
+bash scripts/optional-bot.sh --remove --erase
+```
+
+Use the actual installation's Compose settings. Retry the same removal choice after an interruption. The default drain and acknowledgement deadline is 15 minutes. The offline worker runs without privileges, verifies that only empty optional volume roots remain, and writes a durable erase receipt; Core keeps that proof in the operation journal. The worker deletes its temporary receipt last, after journal completion. An unsupported mount, ownership mismatch or failed absence check leaves removal incomplete. A never-installed or missing optional storage layout is refused before a new removal starts; install or repair the optional package first. A missing local package image is also refused before a new removal; build or update the optional package first. No empty root-owned replacement volume is created to make that removal appear successful. Existing interrupted removals resume their recorded phase and proof. Never manually delete volumes to bypass verification. Do not run ordinary Compose startup for a removed package; use the shared installer to finish any open removal before authorizing a fresh bootstrap.
+
+An expired licence with no removal retains the data. The page shows **Licence expired, data kept**, with **Remove** and **Enter a key**. Removal does not require a valid licence. To opt out of only the agent lane, keep using its existing switch under Tools; whole-package removal does not change that routing policy.
+
 
 ## Follow up in the same chat
 

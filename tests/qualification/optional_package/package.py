@@ -32,6 +32,9 @@ _poll = DeliveryScheduler.poll
 
 async def poll(self, *args, **kwargs):
     while _pause.exists():
+        # A pre-claim fixture pause is not an attempted native delivery. Honour
+        # the production current predicate when removal closes admission.
+        if not kwargs.get('current',lambda:True)():return
         await asyncio.sleep(.1)
     return await _poll(self, *args, **kwargs)
 
