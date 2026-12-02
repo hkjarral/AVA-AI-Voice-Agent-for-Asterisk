@@ -14,6 +14,10 @@ class CoreUnavailable(ConnectionError):
         super().__init__("core_unavailable")
 
 
+class CoreNotSent(CoreUnavailable):
+    """The connector failed before an HTTP request body could be written."""
+
+
 class StaleConfiguration(CoreUnavailable):
     pass
 
@@ -38,6 +42,15 @@ class CoreClient:
 
     def observe_time(self, install, timestamp):
         return self._pairing.observe_time(install, timestamp)
+
+    def observe_install(self, install):
+        return self._pairing.observe_install(install)
+
+    def signing_diagnostic(self):
+        return self._pairing.signing_diagnostic()
+
+    def clock_diagnostic(self):
+        return self._pairing.clock_diagnostic()
 
     async def post(self, path, body):
         # Core checks four signatures concurrently. Reserve admission for control
@@ -79,6 +92,8 @@ class CoreClient:
                 if not isinstance(result, dict):
                     raise CoreUnavailable()
                 return result
+        except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError):
+            raise CoreNotSent() from None
         except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
             raise CoreUnavailable() from None
 

@@ -50,20 +50,20 @@ async def until(fn):
 
 
 @pytest.mark.asyncio
-async def test_signed_handoff_can_only_follow_native_acknowledgement():
+async def test_native_offset_follows_terminal_handoff_without_duplicate_delivery():
     api = Api()
     chan = TelegramChannel(api=api, clock=lambda: 100)
     events = []
     async def handle(event):
         assert ("getUpdates", {"offset": 13, "limit": 1, "timeout": 0,
-                               "allowed_updates": ["message", "callback_query", "my_chat_member"]}) in api.requests
+                               "allowed_updates": ["message", "callback_query", "my_chat_member"]}) not in api.requests
         events.append(event)
     await chan.start(handle)
     try:
         for update in [message(10,99), message(11,100,bot=True),
                        message(12,100,text="/start avl_fixture"), message(12,100,text="duplicate")]:
             api.incoming.put_nowait(update)
-        await until(lambda: len(events)==1)
+        await until(lambda: len(events)==1 and any(params.get("offset") == 13 for method, params in api.requests if method == "getUpdates"))
         assert events == [Message("77","77",None,"/start avl_fixture")]
         assert chan.health().state == "ready"
         assert all(method != "setWebhook" for method, _ in api.requests)

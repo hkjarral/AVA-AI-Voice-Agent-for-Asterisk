@@ -633,7 +633,7 @@ class SlackChannel(ManagedChannel):
 
     async def start(self, on_event):
         if self._task is None:
-            self._peer.activation = self._clock()
+            self._peer.activation = self._clock() if self._prepared_activation is None else self._prepared_activation
         await super().start(on_event)
 
     def health(self):

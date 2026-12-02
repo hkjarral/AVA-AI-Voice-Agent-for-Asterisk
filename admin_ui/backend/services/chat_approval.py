@@ -802,8 +802,11 @@ def _offer(person, item, shown, room):
             f"To view this change here, ask again to see proposal {item['id']}.",
         }, None
     with chat_links._store().transaction() as db:
-        from services.agent_card_recovery import stamp_in, Proof
-        origin = stamp_in(db,person,room,item['id'])
+        from services.agent_card_recovery import stamp_in, Proof, MetadataFull
+        try:
+            origin = stamp_in(db,person,room,item['id'])
+        except MetadataFull:
+            return {"kind": "text", "text": "Approval metadata is full. Resolve existing approvals or review this proposal in Admin Change History."}, None
     offer = _render(item)
     if offer:
         return offer[0], Proof(offer[1], origin)

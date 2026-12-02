@@ -452,3 +452,31 @@ it.each(['online','offline'])('shows an off lane with %s channels and one explic
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/chat/bot/retry',{enable_harness:true}));
     expect(axios.put).not.toHaveBeenCalledWith('/api/assistant/agent',expect.anything());
 });
+
+it('shows the verified clock pause without claiming the channel is online',async()=>{
+    const summary={...actualSummary.offline,connection:{...actualSummary.offline.connection,status:'not_ready',
+        clock:{reason:'clock_moved_back',resume_at:'2026-12-02T12:30:00+00:00'}}};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:String(url).endsWith('/summary')?summary:
+        {generation:1,enabled:true,channel_state:'ready',channels:{},install_id:'a'.repeat(32)}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText(/The server clock moved back; chat resumes at/)).toBeVisible();
+    expect(figure(card('Connection'),'Status')).toBe('Not ready');
+});
+
+it.each([
+    ['health_time_missing','validated_marker','Health signing-time file is missing',true],
+    ['health_time_missing','private_backup','Health signing-time file is missing',false],
+    ['health_time_corrupt','private_backup','Health signing-time metadata is damaged',false],
+] as const)('shows fixed signing guidance for %s/%s',async(reason,repair,message,canRepair)=>{
+    const summary={...actualSummary.offline,connection:{...actualSummary.offline.connection,status:'not_ready',signing:{reason,repair}}};
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/ava-bot/summary'?summary:
+        {generation:1,enabled:true,channel_state:'ready',channels:{},install_id:'a'.repeat(32)}}));
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText(new RegExp(message))).toBeVisible();
+    expect(figure(card('Connection'),'Status')).toBe('Not ready');
+    if(canRepair) expect(screen.getByText(/python -m ava_bot.pairing --repair-health-time/)).toBeVisible();
+    else {
+        expect(screen.queryByText(/python -m ava_bot.pairing --repair-health-time/)).not.toBeInTheDocument();
+        expect(screen.getByText(/Restore the original private backup/)).toBeVisible();
+    }
+});

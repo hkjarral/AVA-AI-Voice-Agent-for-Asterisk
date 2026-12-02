@@ -1,0 +1,336 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""Native ingress retries only proven-unsent work; ambiguous admission is never replayed."""
+import asyncio
+from contextlib import asynccontextmanager
+
+import pytest
+
+from ava_bot import core_client
+from ava_bot.channels.base import Message
+from ava_bot.channels.telegram import TelegramChannel
+from ava_bot.runtime import MESSAGE, Runtime
+from ava_bot.tests.test_multi_runtime import Core
+from ava_bot.tests.test_telegram import Api, message, until
+from ava_bot.tests.test_slack import Harness, envelope
+from ava_bot.tests.evolution_contract import evolution_harness
+
+UNREACHABLE = "I couldn't reach AVA just now. Please send that again."
+UNCERTAIN = "I'm not sure your last message reached AVA. If you don't get an answer shortly, please send it again."
+
+
+@asynccontextmanager
+async def native(name, mode):
+    tick, attempts, admitted = [0.0], [], []
+    core = Core()
+    if name == 'slack':
+        core.channels = {'slack': {'generation': 7, 'app_token': 'fixture', 'bot_token': 'fixture'}}
+    else:
+        core.channels = {name: core.channels[name]}
+    baseline = core.post
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def post(path, payload):
+        if path == MESSAGE and 'want_receipt' in payload:
+            attempts.append(payload.copy())
+            entered.set()
+            if mode == 'blocked':
+                await release.wait()
+            if mode == 'exhausted' or (mode == 'outage' and tick[0] < 10):
+                raise getattr(core_client, 'CoreNotSent', core_client.CoreUnavailable)()
+            admitted.append(payload.copy())
+            if mode == 'ambiguous':
+                raise core_client.CoreUnavailable()
+            if mode == 'slow':
+                tick[0] += 50  # Preserve existing successful-request allowance beyond30s.
+        return await baseline(path, payload)
+    core.post = post
+    api, slack, evo, driver = Api(), None, None, None
+    def telegram(token, callback):
+        return TelegramChannel(api=api, clock=lambda: 100, on_connected=callback, sleep=lambda _: asyncio.sleep(0))
+    def make_slack(**kwargs):
+        nonlocal slack
+        slack = Harness(on_verified=kwargs['on_verified'])
+        return slack.channel
+    def make_evolution(**kwargs):
+        nonlocal evo, driver
+        evo, driver = evolution_harness([3000])
+        evo._peer._on_verified = kwargs['on_verified']
+        return evo
+    runtime = Runtime(core, make_channel=telegram, make_slack=make_slack, make_evolution=make_evolution,
+                      clock=lambda: 100, monotonic=lambda: tick[0])
+    async def sleep(delay):
+        tick[0] += delay
+        await asyncio.sleep(0)
+    runtime.ingress_sleep = sleep
+    try:
+        await runtime.refresh()
+        await until(lambda: runtime.sessions[name].authority is not None)
+        def offer(text='one', key=1):
+            if name == 'telegram':
+                api.incoming.put_nowait(message(key, 100, text=text))
+            elif name == 'slack':
+                frame = envelope('dm')
+                frame['envelope_id'] = str(key)
+                frame['payload']['event_id'] = 'Ev' + str(key)
+                frame['payload']['event']['text'] = text
+                slack.api.frames.put_nowait(frame)
+            else:
+                driver.offer(str(key), 3000, False, Message('15550002001@s.whatsapp.net', '15550002001@s.whatsapp.net', None, text))
+        def replies():
+            if name == 'telegram':
+                return [value['text'] for value in api.replies]
+            if name == 'slack':
+                return [value['text'] for value in slack.api.writes]
+            return [value for _, value in driver.sent]
+        yield dict(runtime=runtime, offer=offer, replies=replies, tick=tick, attempts=attempts,
+                   admitted=admitted, api=api, slack=slack, core=core, entered=entered, release=release)
+    finally:
+        release.set()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['telegram', 'slack', 'whatsapp'])
+@pytest.mark.parametrize('mode,expected', [('outage', 'scoped reply'), ('exhausted', UNREACHABLE), ('ambiguous', UNCERTAIN), ('slow', 'scoped reply')])
+async def test_native_ingress_has_bounded_unsent_recovery_and_no_ambiguous_repost(name, mode, expected):
+    async with native(name, mode) as h:
+        h['offer']()
+        await until(lambda: expected in h['replies']())
+        assert h['replies']() == [expected]
+        if mode == 'outage':
+            assert len(h['attempts']) > 1 and len(h['admitted']) == 1
+            assert 10 <= h['tick'][0] <= 30
+        elif mode == 'exhausted':
+            assert not h['admitted'] and 30 <= h['tick'][0] <= 31
+        else:
+            assert len(h['attempts']) == 1 and len(h['admitted']) == 1
+
+
+@pytest.mark.asyncio
+async def test_telegram_offset_waits_for_acceptance_and_kill_before_acceptance_leaves_redelivery():
+    async with native('telegram', 'blocked') as h:
+        h['offer']()
+        await h['entered'].wait()
+        assert not any(params.get('offset') == 2 for method, params in h['api'].requests if method == 'getUpdates')
+        await h['runtime'].close()  # Package stops strictly before the fake Core accepts.
+        assert not h['admitted']
+        assert not any(params.get('offset') == 2 for method, params in h['api'].requests if method == 'getUpdates')
+    async with native('telegram', 'healthy') as recovered:
+        recovered['offer']()  # Provider's unacknowledged update is redelivered.
+        await until(lambda: recovered['replies']() == ['scoped reply'])
+        assert len(recovered['admitted']) == 1
+
+
+@pytest.mark.asyncio
+async def test_slack_retry_keeps_conversation_order_across_senders_without_blocking_other_rooms():
+    async with native('slack', 'outage') as h:
+        sleeping, resume = asyncio.Event(), asyncio.Event()
+        original_sleep = h['runtime'].ingress_sleep
+        first = True
+        async def sleep(delay):
+            nonlocal first
+            await original_sleep(delay)
+            if first:
+                first = False
+                sleeping.set()
+                await resume.wait()
+        h['runtime'].ingress_sleep = sleep
+        try:
+            h['offer']('one')
+            await asyncio.wait_for(sleeping.wait(), 1)
+            def add(text, user, room, key):
+                frame = envelope('dm')
+                frame['envelope_id'] = key
+                frame['payload']['event_id'] = 'Ev' + key
+                frame['payload']['event'].update(user=user, channel=room, text=text)
+                h['slack'].api.frames.put_nowait(frame)
+            add('two', 'U00000003', 'D00000001', 'second')
+            add('queued-three', 'U00000005', 'D00000001', 'fourth')
+            add('queued-four', 'U00000006', 'D00000001', 'fifth')
+            add('other', 'U00000004', 'D00000002', 'third')
+            await until(lambda: any(payload['text'] == 'other' for payload in h['admitted']))
+            assert not any(payload['text'] == 'two' for payload in h['attempts'])
+            resume.set()
+            await until(lambda: any(payload['text'] == 'two' for payload in h['admitted']))
+            assert [payload['text'] for payload in h['admitted'] if payload['text'] in {'one', 'two'}] == ['one', 'two']
+        finally:
+            resume.set()
+
+
+@pytest.mark.asyncio
+async def test_telegram_failed_ack_redelivery_does_not_repeat_accepted_core_work():
+    async with native('telegram', 'healthy') as h:
+        failed = asyncio.Event()
+        original = h['api'].call
+        async def call(method, **params):
+            if method == 'getUpdates' and params.get('offset') == 2 and not failed.is_set():
+                assert len(h['admitted']) == 1
+                failed.set()
+                raise ConnectionError('synthetic failed native acknowledgement')
+            return await original(method, **params)
+        h['api'].call = call
+        h['offer']()
+        await asyncio.wait_for(failed.wait(), 1)
+        h['offer']()  # Same update, still retained by the provider.
+        await until(lambda: any(params.get('offset') == 2 for method, params in h['api'].requests if method == 'getUpdates'))
+        assert len(h['attempts']) == 1 and len(h['admitted']) == 1
+        assert h['replies']() == ['scoped reply']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path,text', [('/internal/chat/proposal-decision', 'confirm'), ('/internal/chat/redeem', '/start avl_'+'f'*22)])
+@pytest.mark.parametrize('failure', ['ambiguous', 'unsent'])
+async def test_native_control_posts_retry_only_proven_unsent_and_never_replay_ambiguity(path, text, failure):
+    async with native('telegram', 'healthy') as h:
+        baseline, attempted, accepted = h['core'].post, [], []
+        async def post(target, payload):
+            if target == path:
+                attempted.append(payload.copy())
+                if failure == 'unsent' and len(attempted) < 3:
+                    raise core_client.CoreNotSent()
+                accepted.append(payload.copy())
+                if failure == 'ambiguous':
+                    raise core_client.CoreUnavailable()
+                if target.endswith('/redeem'):
+                    return {'linked': True}
+            return await baseline(target, payload)
+        h['core'].post = post
+        update = message(1, 100, text=text)
+        if text == 'confirm':
+            update['message']['reply_to_message'] = {'message_id': 444}
+        h['api'].incoming.put_nowait(update)
+        expected = UNCERTAIN if failure == 'ambiguous' else ('Your AVA account is linked.' if path.endswith('/redeem') else 'scoped reply')
+        await until(lambda: h['replies']() == [expected])
+        assert len(attempted) == (1 if failure == 'ambiguous' else 3)
+        assert len(accepted) == 1
+        assert all(payload == attempted[0] for payload in attempted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['ambiguous', 'unsent'])
+async def test_native_callback_keeps_immutable_approval_proof_across_unsent_retry(failure):
+    from ava_bot.channels.base import Button, Card
+    async with native('telegram', 'healthy') as h:
+        channel = h['runtime'].sessions['telegram'].channel
+        await channel.send_card('77', Card('action_review', (('Status', 'pending'),),
+                                           (Button('Confirm', 'confirm', 'b'*32, 1, 'a'*64),)))
+        token = h['api'].replies[-1]['reply_markup']['inline_keyboard'][0][0]['callback_data']
+        h['api'].replies.clear()
+        baseline, attempted = h['core'].post, []
+        async def post(path, payload):
+            if path == '/internal/chat/proposal-decision':
+                attempted.append(payload.copy())
+                if failure == 'unsent' and len(attempted) < 3:
+                    raise core_client.CoreNotSent()
+                if failure == 'ambiguous':
+                    raise core_client.CoreUnavailable()
+            return await baseline(path, payload)
+        h['core'].post = post
+        h['api'].incoming.put_nowait({'update_id': 1, 'callback_query': {'id': 'fixture-click',
+            'from': {'id': 77, 'is_bot': False}, 'message': {'message_id': 92, 'date': 100, 'chat': {'id': 77, 'type': 'private'}}, 'data': token}})
+        await until(lambda: h['replies']() == [UNCERTAIN if failure == 'ambiguous' else 'scoped reply'])
+        assert len(attempted) == (1 if failure == 'ambiguous' else 3)
+        assert attempted[0]['proof']['id'] == 'b'*32
+        assert all(payload == attempted[0] for payload in attempted)
+
+
+@pytest.mark.asyncio
+async def test_telegram_session_retirement_cannot_turn_unsent_retry_into_terminal_ack(monkeypatch):
+    async with native('telegram', 'outage') as h:
+        sleeping, retry, closing_entered, finish_close = (asyncio.Event() for _ in range(4))
+        original_sleep = h['runtime'].ingress_sleep
+        async def sleep(delay):
+            await original_sleep(delay)
+            sleeping.set()
+            await retry.wait()
+        h['runtime'].ingress_sleep = sleep
+        current = h['runtime'].sessions['telegram']
+        original_stop = current.stop_worker
+        async def stop_worker():
+            closing_entered.set()
+            await finish_close.wait()
+            await original_stop()
+        monkeypatch.setattr(current, 'stop_worker', stop_worker)
+        closing = None
+        try:
+            h['offer']()
+            await asyncio.wait_for(sleeping.wait(), 1)
+            closing = asyncio.create_task(h['runtime'].close())
+            await asyncio.wait_for(closing_entered.wait(), 1)
+            retry.set()  # Handler wakes after authority retired, before native stop.
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert len(h['attempts']) == 1 and not h['admitted']
+            assert not any(params.get('offset') == 2 for method, params in h['api'].requests if method == 'getUpdates')
+            finish_close.set()
+            await closing
+            h['runtime'].ingress_sleep = original_sleep
+            await h['runtime'].refresh()
+            h['offer']()  # Still-unacknowledged provider update returns to the new adapter.
+            await until(lambda: h['replies']() == ['scoped reply'])
+            assert len(h['admitted']) == 1
+        finally:
+            retry.set()
+            finish_close.set()
+            if closing is not None:
+                await asyncio.gather(closing, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_failed_native_ambiguity_notice_never_replays_business_post():
+    async with native('telegram', 'ambiguous') as h:
+        attempted_notice = asyncio.Event()
+        original = h['api'].call
+        async def call(method, **params):
+            if method == 'sendMessage':
+                attempted_notice.set()
+                raise ConnectionError('synthetic native notice unavailable')
+            return await original(method, **params)
+        h['api'].call = call
+        h['offer']()
+        await asyncio.wait_for(attempted_notice.wait(), 1)
+        h['offer']()  # Duplicate native delivery must not turn ambiguity into a second Core admission.
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert len(h['attempts']) == 1 and len(h['admitted']) == 1
+        assert not h['replies']()  # Delivery is not claimed when the native notice call failed.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('native_cost,expected_attempts', [(0, 3), (4, 2)])
+async def test_native_failure_notice_is_bounded_and_never_reposts_business(native_cost, expected_attempts, caplog):
+    async with native('telegram', 'ambiguous') as h:
+        original, attempts = h['api'].call, []
+        async def call(method, **params):
+            if method == 'sendMessage':
+                attempts.append(params.copy())
+                h['tick'][0] += native_cost
+                raise ConnectionError('synthetic unavailable native messaging')
+            return await original(method, **params)
+        h['api'].call = call
+        h['offer']()
+        await until(lambda: any(params.get('offset') == 2 for method, params in h['api'].requests if method == 'getUpdates'))
+        assert len(attempts) == expected_attempts
+        assert h['tick'][0] <= 10
+        assert all(payload['text'] == UNCERTAIN for payload in attempts)
+        assert len(h['attempts']) == 1 and len(h['admitted']) == 1
+        warnings = [record.message for record in caplog.records if 'notice could not be delivered' in record.message]
+        assert len(warnings) == 1 and 'conversation ' in warnings[0]
+        assert 'one' not in warnings[0]
+
+
+@pytest.mark.asyncio
+async def test_real_slack_sdk_notice_failure_obeys_native_retry_budget(caplog):
+    from slack_sdk.errors import SlackApiError
+    async with native('slack', 'ambiguous') as h:
+        calls = []
+        async def fail(**params):
+            calls.append(params.copy())
+            raise SlackApiError('synthetic SDK failure', {'ok': False, 'error': 'synthetic_error'})
+        h['slack'].api.chat_postMessage = fail
+        h['offer']()
+        await until(lambda: any('notice could not be delivered' in record.message for record in caplog.records))
+        assert len(calls) == 3 and h['tick'][0] <= 10
+        assert len(h['attempts']) == 1 and len(h['admitted']) == 1
+        warnings = [record.message for record in caplog.records if 'notice could not be delivered' in record.message]
+        assert len(warnings) == 1
+        assert 'synthetic SDK failure' not in warnings[0] and 'synthetic_error' not in warnings[0]

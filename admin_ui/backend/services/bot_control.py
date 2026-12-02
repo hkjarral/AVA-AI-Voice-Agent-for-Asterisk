@@ -137,9 +137,18 @@ Connection = Annotated[Connected | SlackConnected | EvolutionConnected, Field(di
 _COMMAND = TypeAdapter(Annotated[Handshake | Connection | Health | GroupJoined | GroupLeft | MembershipSync, Field(discriminator="op")])
 
 
+def _health_before_presence(row):
+    """Freeze a legacy Health observation before a non-Health presence write."""
+    health = json.loads(row["health"] or "{}")
+    if health and "_reported_at" not in health:
+        health["_reported_at"] = row["last_seen_at"]
+        return json.dumps(health)
+    return row["health"]
+
+
 def _public(row, total, mine, tests, today, install):
     h = json.loads(row["health"] or "{}")
-    seen = row["last_seen_at"]
+    seen = h.get("_reported_at", row["last_seen_at"])
     state = h.get("state", "stopped")
     if not seen or _now() - seen > 60:
         state = "offline"
@@ -190,6 +199,8 @@ def home_progress():
         observations.extend(native)
         uncertain = False
         for seen, report, verified in observations:
+            if report:
+                seen = json.loads(report).get("_reported_at", seen)
             if not seen or _now() - seen > 60 or not report:
                 uncertain = True
             elif verified and json.loads(report)["state"] == "ready":
@@ -235,7 +246,7 @@ def _iso(ts):
     return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts is not None else None
 
 
-def summary():
+def summary(*, verifier_started_ns=0):
     """UTC-day counts and status for the AVA Bot page, without chat content or identifiers."""
     from services import chat_approval, chat_approval_settings
     status = public()
@@ -253,10 +264,11 @@ def summary():
                                      "WHERE installation_binding=? AND day=?",
                                      (install["binding"] if install else None, day.isoformat())).fetchone()[0]
         setup = chat_links.setup_state(db)
+        package_seen = db.execute("SELECT last_seen_at FROM bot_install WHERE id=1").fetchone()[0]
     views = [("telegram", status)] + list(status["channels"].items())
     channel, view = next(((c, v) for c, v in views if v["installation_epoch"] is not None), (None, None))
     # The service heartbeats before any chat app is set up; that is installed, not missing.
-    seen = status["last_seen_at"]
+    seen = package_seen
     reporting = seen is not None and now - seen <= 60
     if status.get('removal'):reporting=False
     license_state = _LICENSE.get(status["license_state"], "awaiting")
@@ -266,9 +278,23 @@ def summary():
     connection_status = ('installing' if _installing() else 'installed' if reporting else 'not_installed') if view is None else 'online' if view['channel_state']=='ready' else 'offline'
     if status.get('removal'):
         connection_status = 'removing' if status['removal']=='removing' else 'not_installed'
+    from services import bot_clock_status
+    diagnostic = None if status.get("removal") or not (seen or view) else bot_clock_status.read(
+        status["install_id"], now=now, verifier_started_ns=verifier_started_ns)
+    clock = signing = None
+    if diagnostic is bot_clock_status.UNAVAILABLE:
+        connection_status = "not_ready"
+    elif diagnostic:
+        connection_status = "not_ready"
+        if diagnostic["reason"] == "clock_moved_back":
+            clock = diagnostic
+        else:
+            signing = diagnostic
     return {
         "generated_at": _iso(now), "day": day.isoformat(), "day_basis": "UTC",
         "connection": {"channel": channel,
+                       **({"signing": signing} if signing else {}),
+                       **({"clock": {"reason": clock["reason"], "resume_at": _iso(clock["resume_at"])}} if clock else {}),
                        **({'data_kept':True} if status.get('removal')=='kept' else {}),
                        "status": connection_status,
                        "bot_reporting": reporting,
@@ -385,7 +411,10 @@ def _control(cmd, *, verified_order_ns=None):
         db.execute("UPDATE bot_clock SET latest=? WHERE id=1 AND latest<?", (now, now))
         core_time = db.execute("SELECT latest FROM bot_clock WHERE id=1").fetchone()[0]
         if isinstance(cmd, Handshake):
-            db.execute("UPDATE bot_install SET api_version=?,last_seen_at=? WHERE id=1",(cmd.api_version,now))
+            # Retain the last successful Health observation before separately
+            # refreshing package presence. Old stores have no internal timestamp.
+            db.execute("UPDATE bot_install SET health=?,api_version=?,last_seen_at=? WHERE id=1",
+                       (_health_before_presence(row),cmd.api_version,now))
             compatible = cmd.api_version == API_VERSION
             result = {"compatible":compatible, "api_version":API_VERSION, "core_version":__version__,
                       "install_id":row["install_id"], "generation":row["generation"],"channels":{},
@@ -431,7 +460,7 @@ def _control(cmd, *, verified_order_ns=None):
                     or cmd.bot_id != row["telegram_token"].partition(":")[0]):
                 raise Stale
             binding = chat_links.bind_verified(db, cmd.channel, cmd.bot_id, cmd.generation)
-            db.execute("UPDATE bot_install SET first_connected_at=coalesce(first_connected_at,?),last_seen_at=?,telegram_username=? WHERE id=1",(core_time,now,cmd.bot_username))
+            db.execute("UPDATE bot_install SET health=?,first_connected_at=coalesce(first_connected_at,?),last_seen_at=?,telegram_username=? WHERE id=1",(_health_before_presence(row),core_time,now,cmd.bot_username))
             return {"installation_binding":binding, "first_connected_at":row["first_connected_at"] if row["first_connected_at"] is not None else core_time}
         if cmd.state == "ready" and not chat_links.active(db, cmd.channel):
             raise Stale
@@ -441,6 +470,7 @@ def _control(cmd, *, verified_order_ns=None):
                 from services.chat_call_flow import observe_boot_in
                 observe_boot_in(db,cmd.channel,cmd.generation,installation["binding"],cmd.boot_id,now,cmd.state=="ready",order_ns=verified_order_ns)
         health = cmd.model_dump(include={"state","last_error","count","license_state","days_remaining","warn"})
+        health["_reported_at"] = now
         db.execute("UPDATE bot_install SET health=?,last_seen_at=? WHERE id=1",(json.dumps(health),now))
         return {"ok":True}
 

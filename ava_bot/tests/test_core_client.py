@@ -134,3 +134,37 @@ async def test_large_core_reply_is_requested_uncompressed():
     finally:
         await client.close()
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure,expected', [
+    ('connector', 'CoreNotSent'), ('connect_timeout', 'CoreNotSent'),
+    ('read_timeout', 'CoreUnavailable'), ('generic_timeout', 'CoreUnavailable'),
+    ('reset', 'CoreUnavailable'), ('payload', 'CoreUnavailable'),
+])
+async def test_transport_only_marks_provable_before_write_failures_unsent(tmp_path, failure, expected):
+    import asyncio
+    import aiohttp
+    state, public = tmp_path/'state', tmp_path/'public'
+    state.mkdir(mode=0o700)
+    public.mkdir(mode=0o755)
+    pairing = BotPairing(state=state, public=public)
+    pairing.ensure()
+    errors = {
+        'connector': aiohttp.ClientConnectorError(SimpleNamespace(), OSError('synthetic refused')),
+        'connect_timeout': aiohttp.ConnectionTimeoutError(),
+        'read_timeout': aiohttp.SocketTimeoutError(),
+        'generic_timeout': asyncio.TimeoutError(),
+        'reset': aiohttp.ClientConnectionError(),
+        'payload': aiohttp.ClientPayloadError(),
+    }
+    @asynccontextmanager
+    async def post(url, **kwargs):
+        raise errors[failure]
+        yield
+    client = core_client.CoreClient(pairing)
+    client._session = SimpleNamespace(post=post, close=AsyncMock())
+    with pytest.raises(core_client.CoreUnavailable) as caught:
+        await client.post('/internal/chat/message', {'text': 'synthetic'})
+    assert type(caught.value).__name__ == expected
+    await client.close()

@@ -61,7 +61,10 @@ async def test_delivery_filters_acknowledgement_and_exact_button_binding(harness
 
     async def work(event):
         expected_id = "msg" if isinstance(event, Message) else "click"
-        assert expected_id in peer.acks, "transport must acknowledge before dispatch"
+        if channel.name == "telegram":
+            assert expected_id not in peer.acks, "Telegram keeps its offset until terminal handling"
+        else:
+            assert expected_id in peer.acks, "early-ACK transports acknowledge before dispatch"
         received.append((event, expected_id))
 
     await channel.start(work)
@@ -183,7 +186,7 @@ async def test_stop_cancels_backoff_and_reactivation_rejects_old_deliveries(harn
         await channel.stop()
 
 
-async def test_slow_work_does_not_hold_next_ack_or_repeat_delivery(harness):
+async def test_native_ack_order_preserves_telegram_cutoff_and_early_ack_transports(harness):
     channel, peer, clock = harness
     slow = asyncio.Event()
     entered = asyncio.Event()
@@ -201,10 +204,13 @@ async def test_slow_work_does_not_hold_next_ack_or_repeat_delivery(harness):
         await asyncio.wait_for(entered.wait(), 1)
         peer.offer("2", 100, False, native_message(channel, "1003", "2002", None, "next"))
         peer.offer("2", 100, False, native_message(channel, "1003", "2002", None, "next"))
-        await until(lambda: peer.acks == ["1", "2", "2"])
+        if channel.name == "telegram":
+            assert not peer.acks  # A later cumulative offset cannot acknowledge the pending update.
+        else:
+            await until(lambda: peer.acks == ["1", "2", "2"])
         assert not rendered
         slow.set()
-        await until(lambda: rendered == ["slow", "next"])
+        await until(lambda: rendered == ["slow", "next"] and peer.acks == ["1", "2", "2"])
     finally:
         slow.set()
         await channel.stop()

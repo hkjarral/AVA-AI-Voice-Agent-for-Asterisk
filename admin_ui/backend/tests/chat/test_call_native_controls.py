@@ -105,7 +105,7 @@ def test_bot_boot_change_resets_only_this_installation_and_revokes_old_controls(
     from services.chat_call_flow import observe_boot_in
     store,owner,_,job,events,_,proof=call_card
     resets=[]
-    monkeypatch.setattr(jobs,"reset_drafts",lambda binding,ids:resets.append(binding),raising=False)
+    monkeypatch.setattr(jobs,"reset_unclaimed",lambda binding:resets.append(binding),raising=False)
     with store.transaction() as db:
         observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,"0"*32,100)
         observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,"0"*32,101)
@@ -176,14 +176,41 @@ def test_concurrent_same_version_review_mints_only_one_native_card(call_card):
 
 
 @pytest.mark.parametrize('state',['reserved','deferred','dispatching','observing','done'])
-def test_new_boot_preserves_approved_call_intent_even_if_job_still_draft(call_card,monkeypatch,state):
+def test_new_boot_preserves_claimed_call_intent_recovery(call_card,monkeypatch,state):
     from src.core import oneshot_jobs as jobs
     from services.chat_call_flow import observe_boot_in
     store,owner,_,job,_,_,proof=call_card
+    job.update(state='dispatching',claimed=100)
     resets=[]
     monkeypatch.setattr(jobs,'reset_unclaimed',lambda binding:resets.append(binding))
     with store.transaction() as db:
         db.execute('UPDATE chat_action_intents SET state=? WHERE id=?',(state,proof['id']))
         observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,'2'*32,int(time.time()))
         assert db.execute('SELECT state FROM chat_action_intents WHERE id=?',(proof['id'],)).fetchone()[0]==state
-        assert not resets
+        assert resets==[job['binding']]
+
+
+@pytest.mark.parametrize('claimed',[False,True])
+def test_changed_channel_boot_bumps_call_epoch_and_preserves_claimed_recovery(call_card,monkeypatch,claimed):
+    from src.core import oneshot_jobs as jobs
+    from services.chat_call_flow import observe_boot_in
+    store,owner,_,job,_,_,proof=call_card
+    job.update(state='dispatching' if claimed else 'approved',claimed=100 if claimed else None)
+    resets=[]
+    def reset(binding):
+        resets.append(binding)
+        if not claimed:
+            job.update(state='draft',version=job['version']+1)
+    monkeypatch.setattr(jobs,'reset_unclaimed',reset)
+    with store.transaction() as db:
+        db.execute("UPDATE chat_action_intents SET state='dispatching' WHERE id=?",(proof['id'],))
+        before=dict(db.execute('SELECT * FROM chat_action_intents WHERE id=?',(proof['id'],)).fetchone())
+        observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,'9'*32,int(time.time()))
+        assert resets==[job['binding']]
+        after=dict(db.execute('SELECT * FROM chat_action_intents WHERE id=?',(proof['id'],)).fetchone())
+        if claimed:
+            assert after==before and job['state']=='dispatching' and job['claimed']==100
+        else:
+            assert after['state']=='refused' and 'The bot restarted. Review the call draft again' in after['result']
+        observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,'9'*32,int(time.time()))
+        assert len(resets)==1

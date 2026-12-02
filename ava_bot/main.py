@@ -59,6 +59,8 @@ async def run_package(stop, *, pairing=None):
 
     supervisor = Supervisor(channels, harness, harness_gate=harness_startup,
                             channels_healthy=healthy,
+                            channel_diagnostic=lambda: runtime.clock_status if runtime is not None else None,
+                            channel_signing_diagnostic=lambda: runtime.signing_status if runtime is not None else None,
                             harness_healthy=lambda: agent is not None and agent.status == "bootstrapped",
                             quiesce_harness=lambda: agent.quiesce() if agent is not None else None)
     await supervisor.run(stop)

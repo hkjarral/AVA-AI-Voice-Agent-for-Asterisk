@@ -23,11 +23,24 @@ STATE = Path("/var/lib/ava-bot")
 PUBLIC = Path("/run/ava-chat-public")
 PATHS = frozenset({"/internal/chat/redeem", "/internal/chat/message", "/internal/chat/control", "/internal/chat/deliveries", "/internal/chat/proposal-decision", "/internal/chat/live-calls"})
 MAX_BODY = 128 * 1024
+HEALTH_CLOCK_TOLERANCE_NS = 30 * 1_000_000_000  # Half the existing 60-second verifier window.
 
 
 class PairingError(RuntimeError):
     def __init__(self):
         super().__init__("bot_not_paired")
+
+
+class HealthTimeError(PairingError):
+    def __init__(self, install, reason, repair):
+        super().__init__()
+        self.install_id, self.reason, self.repair = install, reason, repair
+
+
+class ClockMovedBack(PairingError):
+    def __init__(self, resume_ns):
+        super().__init__()
+        self.resume_at = (resume_ns + 999_999_999) // 1_000_000_000
 
 
 def _target(method, path):
@@ -112,6 +125,30 @@ def _public(seed):
     )
 
 
+def _install_id(install):
+    if not isinstance(install, str) or not re.fullmatch(r"[0-9a-f]{32}", install):
+        raise PairingError
+    return install
+
+
+def _health_floor(state, install, *, repair=False):
+    name = "health-time." + install
+    marker_name = "health-time-initialized." + install
+    try:
+        old, marker = _read(state, name, 0o600), _read(state, marker_name, 0o600)
+    except (PairingError, OSError):
+        raise HealthTimeError(install, "health_time_corrupt", "private_backup") from None
+    legacy = hashlib.sha256(b"ava-chat-health-time-v1:" + install.encode("ascii")).digest()
+    floor = int.from_bytes(old, "big") if old is not None else None
+    backup = int.from_bytes(marker, "big") if marker is not None and marker != legacy else None
+    if ((floor is not None and not 0 < floor < 10**21)
+            or (backup is not None and not 0 < backup < 10**21)):
+        raise HealthTimeError(install, "health_time_corrupt", "private_backup")
+    if marker is not None and old is None and (not repair or backup is None):
+        raise HealthTimeError(install, "health_time_missing", "validated_marker" if backup is not None else "private_backup")
+    return max(value for value in (floor, backup) if value is not None) if floor is not None or backup is not None else None
+
+
 class BotPairing:
     def __init__(self, *, state=STATE, public=PUBLIC):
         self.state = Path(state)
@@ -163,6 +200,79 @@ class BotPairing:
             _write(state, name, timestamp.to_bytes(32, "big"), 0o600)
             return timestamp
 
+    def observe_install(self, install):
+        """Persist only an installation supplied by the successful authoritative handshake."""
+        _install_id(install)
+        with self._open(True) as (state, _):
+            value = install.encode("ascii")
+            if _read(state, "current-install", 0o600) != value:
+                _write(state, "current-install", value, 0o600)
+
+    def current_install(self):
+        with self._open(False) as (state, _):
+            known = _read(state, "current-install", 0o600)
+            if known is None:
+                raise PairingError
+            try:
+                return _install_id(known.decode("ascii"))
+            except UnicodeError:
+                raise PairingError from None
+
+    def clock_diagnostic(self):
+        with self._open(False) as (state, public):
+            seed = _read(state, "bot.key", 0o600)
+            if seed is None or _public(seed) != _read(public, "bot.pub", 0o644):
+                raise PairingError
+            known = _read(state, "current-install", 0o600)
+            if known is None:
+                return None
+            try:
+                install = _install_id(known.decode("ascii"))
+            except UnicodeError:
+                raise PairingError from None
+            previous = _health_floor(state, install)
+            now = time.time_ns()
+            if previous is not None and previous - now >= HEALTH_CLOCK_TOLERANCE_NS:
+                return {"reason": "clock_moved_back", "install_id": install,
+                        "resume_at": ClockMovedBack(previous - HEALTH_CLOCK_TOLERANCE_NS + 1).resume_at,
+                        "observed_at": now // 1_000_000_000}
+            return None
+
+    def signing_diagnostic(self):
+        try:
+            install = self.current_install()
+        except PairingError:
+            # Absence before the first handshake is valid; damaged pointers are not.
+            with self._open(False) as (state, _):
+                if _read(state, "current-install", 0o600) is None:
+                    return None
+            raise
+        with self._open(False) as (state, public):
+            seed = _read(state, "bot.key", 0o600)
+            if seed is None or _public(seed) != _read(public, "bot.pub", 0o644):
+                raise PairingError
+            try:
+                _health_floor(state, install)
+            except HealthTimeError as error:
+                return {"reason": error.reason, "repair": error.repair, "install_id": install,
+                        "observed_at": time.time_ns() // 1_000_000_000}
+            return None
+
+    def repair_health_time(self, install):
+        """Restore only a provable last-signed bound; never reset from current time."""
+        _install_id(install)
+        with self._open(True) as (state, public):
+            seed = _read(state, "bot.key", 0o600)
+            if seed is None or _public(seed) != _read(public, "bot.pub", 0o644):
+                raise PairingError
+            previous = _health_floor(state, install, repair=True)
+            if previous is None:
+                raise PairingError
+            value = previous.to_bytes(32, "big")
+            _write(state, "health-time." + install, value, 0o600)
+            _write(state, "health-time-initialized." + install, value, 0o600)
+            return previous
+
     def ensure(self):
         return self._publish(False)
 
@@ -212,27 +322,39 @@ class BotPairing:
                 raise PairingError
             now_ns = time.time_ns()
             if health:
-                # Reserve raw wall time durably before a signature can escape.
+                # Reserve the bounded, ordered timestamp before a signature can escape.
                 # The installation scope survives key rotation and old-key grace.
-                # Both files absent initializes an upgraded/first-time signer.
-                # The marker detects a lost initialized floor, not deliberate
-                # deletion of both private metadata files.
+                # Both files absent is first-use initialization. Legacy constant
+                # markers require their original floor; numeric markers back it up.
                 name = "health-time." + install
                 marker_name = "health-time-initialized." + install
-                expected = hashlib.sha256(b"ava-chat-health-time-v1:" + install.encode("ascii")).digest()
-                marker = _read(state, marker_name, 0o600)
-                old = _read(state, name, 0o600)
-                if ((marker is not None and marker != expected)
-                        or (marker is not None and old is None)):
-                    raise PairingError
-                previous = int.from_bytes(old, "big") if old is not None else None
+                previous = _health_floor(state, install)
                 if (type(now_ns) is not int or not 0 < now_ns < 10**21
-                        or (previous is not None and
-                            (not 0 < previous < 10**21 or now_ns <= previous))):
+                        or (previous is not None and not 0 < previous < 10**21)):
                     raise PairingError
+                if previous is not None and now_ns <= previous:
+                    if previous - now_ns >= HEALTH_CLOCK_TOLERANCE_NS:
+                        raise ClockMovedBack(previous - HEALTH_CLOCK_TOLERANCE_NS + 1)
+                    now_ns = previous + 1
                 _write(state, name, now_ns.to_bytes(32, "big"), 0o600)
-                if marker is None:
-                    _write(state, marker_name, expected, 0o600)
+                _write(state, marker_name, now_ns.to_bytes(32, "big"), 0o600)
             sec, ns = divmod(now_ns, 1_000_000_000)
             headers = sign_bytes(seed, method, path, raw, f"{sec}.{ns:09d}", secrets.token_hex(16))
         return raw, headers
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="Repair a missing Health signing floor from its durable backup.")
+    parser.add_argument("--repair-health-time", required=True, action="store_true")
+    args = parser.parse_args()
+    try:
+        pairing = BotPairing()
+        pairing.repair_health_time(pairing.current_install())
+    except PairingError:
+        parser.exit(1, "Health signing metadata cannot be repaired from its backup; restore the original private backup.\n")
+    print("Health signing metadata repaired; identity and licence preserved.")
+
+
+if __name__ == "__main__":
+    main()

@@ -31,10 +31,11 @@ class Peer(Protocol):
 
 
 class SenderWork:
-    """Round-robin across ready senders; one active handler per sender."""
+    """Round-robin conversations, with one active handler and bounded sender bursts."""
 
     def __init__(self):
         self.lanes = {}
+        self.sender_counts = {}
         self.ready = asyncio.Queue(maxsize=64)
         self.size = 0
         self.space = asyncio.Event()
@@ -43,37 +44,41 @@ class SenderWork:
         self.empty.set()
 
     async def admit(self, event):
-        if len(self.lanes.get(event.user, ())) >= 4:
+        if self.sender_counts.get(event.user, 0) >= 4:
             return False
         await self.space.wait()
         return True
 
     def submit(self, event):
-        lane = self.lanes.get(event.user)
+        lane = self.lanes.get(event.conversation)
         if lane is None:
-            lane = self.lanes[event.user] = deque()
-            self.ready.put_nowait(event.user)
+            lane = self.lanes[event.conversation] = deque()
+            self.ready.put_nowait(event.conversation)
         lane.append(event)
+        self.sender_counts[event.user] = self.sender_counts.get(event.user, 0) + 1
         self.size += 1
         self.empty.clear()
         if self.size == 64:
             self.space.clear()
 
     async def next(self):
-        user = await self.ready.get()
-        return self.lanes[user][0]
+        conversation = await self.ready.get()
+        return self.lanes[conversation][0]
 
     def finish(self, event):
-        lane = self.lanes[event.user]
+        lane = self.lanes[event.conversation]
         lane.popleft()
+        self.sender_counts[event.user] -= 1
+        if not self.sender_counts[event.user]:
+            del self.sender_counts[event.user]
         self.size -= 1
         if not self.size:
             self.empty.set()
         self.space.set()
         if lane:
-            self.ready.put_nowait(event.user)
+            self.ready.put_nowait(event.conversation)
         else:
-            del self.lanes[event.user]
+            del self.lanes[event.conversation]
 
 
 class ManagedChannel:
@@ -88,6 +93,9 @@ class ManagedChannel:
         self._sleep = sleep
         self._health = ChannelHealth("stopped")
         self._task: asyncio.Task | None = None
+        self._prepared_activation = None
+        self._on_event = None
+        self._terminal_event = self._terminal_callback = None
         self._quiescing = False
         self._work = None
         self._admissions = 0
@@ -97,11 +105,20 @@ class ManagedChannel:
     def health(self) -> ChannelHealth:
         return self._health
 
+    def prepare_start(self, activated=None):
+        """Capture the native cutoff before the owner's registration barrier."""
+        if self._task is not None:
+            raise RuntimeError("already_started")
+        self._prepared_activation = self._clock() if activated is None else activated
+        return self._prepared_activation
+
     async def start(self, on_event: OnEvent) -> None:
         if self._task is not None:
             raise RuntimeError("already_started")
         self._health = ChannelHealth("connecting")
-        self._task = asyncio.create_task(self._run(self._clock(), on_event))
+        self._on_event = on_event
+        activated = self._clock() if self._prepared_activation is None else self._prepared_activation
+        self._task = asyncio.create_task(self._run(activated, on_event))
 
     async def quiesce(self):
         """Stop native admission while already admitted handlers finish."""
@@ -124,6 +141,7 @@ class ManagedChannel:
             await asyncio.gather(task, return_exceptions=True)
             if self._task is task:
                 self._task = None
+                self._prepared_activation = None
                 self._health = ChannelHealth("stopped", self._health.last_error)
 
     async def send_text(self, conversation: str, text: str) -> SentRef:
@@ -134,6 +152,11 @@ class ManagedChannel:
 
     async def edit(self, ref: SentRef, value: str | Card) -> SentRef:
         return await self._peer.edit(ref, value)
+
+    def mark_ingress_terminal(self, event):
+        """Fence business work before its best-effort terminal notice attempts."""
+        if event is self._terminal_event and self._terminal_callback is not None:
+            self._terminal_callback()
 
     async def _deliver(self, delivery, activated, seen, work):
         if self._quiescing:
@@ -167,6 +190,19 @@ class ManagedChannel:
         if len(seen) >= self._max_seen:
             # Never acknowledge unseen work when the dedupe window is full.
             raise ConnectionError
+        if self.name == "telegram":
+            # Its cumulative offset cannot cross an unaccepted update. Keep the
+            # existing limit-one poll globally in flight through terminal handling.
+            self._terminal_event = delivery.event
+            self._terminal_callback = lambda: seen.__setitem__(delivery.id, now)
+            try:
+                await self._invoke(self._on_event, delivery.event)
+            finally:
+                self._terminal_event = self._terminal_callback = None
+            # A failed ACK may redeliver in this process; never repeat Core work.
+            seen[delivery.id] = now
+            await delivery.acknowledge()
+            return
         admitted = await work.admit(delivery.event)
         if self._quiescing:
             return  # No acknowledgment was attempted; native delivery remains recoverable.
@@ -176,22 +212,24 @@ class ManagedChannel:
         if admitted:
             work.submit(delivery.event)
 
+    async def _invoke(self, on_event, event):
+        try:
+            await on_event(event)
+            if self._health.state == "degraded":
+                self._health = ChannelHealth("ready", self._health.last_error)
+        except Exception as error:
+            # Only the class and handler: messages and identifiers stay private.
+            kind = type(error).__name__
+            _log.warning("%s event handler %s failed: %s", self.name,
+                         getattr(on_event, "__qualname__", "handler"), kind)
+            if self._health.state in {"ready", "degraded"}:
+                self._health = ChannelHealth("degraded", f"handler_failed:{kind}")
+
     async def _process(self, on_event, work):
         while True:
             event = await work.next()
             try:
-                await on_event(event)
-                if self._health.state == "degraded":
-                    self._health = ChannelHealth("ready", self._health.last_error)
-            except Exception as error:
-                # Only the class and the handler: messages and identifiers stay out of logs.
-                kind = type(error).__name__
-                _log.warning(
-                    "%s event handler %s failed: %s",
-                    self.name, getattr(on_event, "__qualname__", "handler"), kind,
-                )
-                if self._health.state in {"ready", "degraded"}:
-                    self._health = ChannelHealth("degraded", f"handler_failed:{kind}")
+                await self._invoke(on_event, event)
             finally:
                 work.finish(event)
 

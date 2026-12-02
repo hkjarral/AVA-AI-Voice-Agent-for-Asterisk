@@ -214,16 +214,17 @@ def observe_boot_in(db,channel,generation,installation_binding,boot_id,now,ready
         return
     previous=db.execute("SELECT boot_id FROM chat_call_boots WHERE channel=? AND generation=? AND binding=?",key).fetchone()
     if previous is not None and previous[0]!=boot_id:
-        db.execute('INSERT OR IGNORE INTO chat_retired_boots VALUES(?,?,?,?)',(*key,previous[0]))
+        from services.agent_card_recovery import retire_boot_in
+        retire_boot_in(db,*key,previous[0])
         from services.agent_card_recovery import settle_drafts_in, consume_legacy_in, retire_origin_cards_in
         from src.core import oneshot_jobs as jobs
         action=chat_actions.ACTIONS.get("call.place")
-        intents=db.execute("""SELECT i.* FROM chat_action_intents i LEFT JOIN chat_card_origins o ON o.item=i.id AND o.scope=i.scope
-            WHERE i.channel=? AND i.generation=? AND i.binding=? AND i.name='call.place' AND i.state='draft'
-            AND (o.boot_id=? OR EXISTS (SELECT 1 FROM agent_legacy_cards l WHERE l.item=i.id
-                AND l.channel=i.channel AND l.generation=i.generation AND l.binding=i.binding AND l.consumed=0)
-                OR EXISTS (SELECT 1 FROM agent_legacy_native_cards n WHERE n.item=i.id AND n.scope=i.scope
-                    AND n.channel=i.channel AND n.generation=i.generation AND n.binding=i.binding AND n.consumed=0))""",(*key,previous[0])).fetchall()
+        # Call dispatch has an additional boot-epoch fence: approvals not yet
+        # claimed by the engine must be reviewed again after channel replacement.
+        # Discover scopes from all current-installation call intents, not only
+        # draft-card provenance. Claimed/dialling attempts retain their records.
+        intents=db.execute("""SELECT * FROM chat_action_intents WHERE channel=? AND generation=? AND binding=?
+            AND name='call.place'""",key).fetchall()
         scoped={}
         for intent in intents:
             try:
@@ -236,12 +237,16 @@ def observe_boot_in(db,channel,generation,installation_binding,boot_id,now,ready
         settle_drafts_in(db,bindings=[installation_binding],now=now,boot=(*key,previous[0]))
         retire_origin_cards_in(db,(*key,previous[0]))
         for scope,entries in scoped.items():
-            jobs.reset_drafts(scope,[bound.job_id for _,bound in entries])
+            jobs.reset_unclaimed(scope)
             for intent,bound in entries:
-                db.execute("UPDATE chat_decision_cards SET used=1,expires=0 WHERE item=? AND action='confirm'",(intent['id'],))
-                db.execute("""UPDATE chat_action_intents SET state='refused',home_pending=0,
-                    result='The bot restarted. Review the call draft again before approving.',updated=?
-                    WHERE id=? AND state='draft'""",(now,intent['id']))
+                if intent['state'] not in ('draft','reserved','deferred','dispatching','observing'):
+                    continue
+                job=jobs.get(bound.job_id)
+                if job and job['binding']==scope and job['state']=='draft' and job.get('claimed') is None:
+                    db.execute("UPDATE chat_decision_cards SET used=1,expires=0 WHERE item=? AND action='confirm'",(intent['id'],))
+                    db.execute("""UPDATE chat_action_intents SET state='refused',home_pending=0,
+                        result='The bot restarted. Review the call draft again before approving.',updated=?
+                        WHERE id=? AND state IN ('draft','reserved','deferred','dispatching','observing')""",(now,intent['id']))
     db.execute("""INSERT INTO chat_call_boots VALUES(?,?,?,?,?,?) ON CONFLICT(channel,generation,binding)
         DO UPDATE SET boot_id=excluded.boot_id,last_seen=excluded.last_seen,ready=excluded.ready""",(*key,boot_id,now,int(bool(ready))))
     if order_ns is not None:

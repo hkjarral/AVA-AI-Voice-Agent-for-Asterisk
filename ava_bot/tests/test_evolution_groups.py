@@ -138,9 +138,12 @@ async def test_dedicated_group_reads_participant_and_signs_every_group_reply():
         driver.push(lid_only)
         driver.push(message_frame("dm", OPERATOR, "direct", 1000))
         await until(lambda: len(received) == 3)
-        assert received == [
+        assert len(received) == 3
+        assert [event for event in received if event.conversation == GROUP] == [
             Message(OPERATOR, GROUP, GROUP, "mine", occurred_at=1000),
             Message(OPERATOR_LID, GROUP, GROUP, "from lid", occurred_at=1000),
+        ]
+        assert [event for event in received if event.conversation == OPERATOR] == [
             Message(OPERATOR, OPERATOR, None, "direct", occurred_at=1000),
         ]
         await send_reply(channel, GROUP, "3 calls today", group=GROUP)

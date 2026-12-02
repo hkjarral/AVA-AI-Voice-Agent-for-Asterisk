@@ -207,3 +207,45 @@ def test_evolution_credential_stays_at_the_original_instance_until_a_replacement
     save(expected=2, enabled=True, api_key="replacement-fixture", risk_acknowledged=True)
     wire = bot_control.control({"op":"handshake","api_version":2,"supported_channels":["whatsapp"]})["channels"]["whatsapp"]
     assert target.items() <= wire.items() and wire["api_key"] == "replacement-fixture"
+
+
+@pytest.mark.parametrize('channel',['telegram','slack','whatsapp'])
+@pytest.mark.parametrize('legacy',[False,True])
+def test_connected_presence_never_replaces_authoritative_health(site,monkeypatch,channel,legacy):
+    import json
+    from services import chat_channels
+    store,owner=site
+    now=[100]
+    monkeypatch.setattr(bot_control,'_now',lambda:now[0])
+    if channel=='telegram':
+        identity={'bot_id':'123456789'}
+    elif channel=='slack':
+        cfg=slack(); chat_channels.configure(channel,cfg,actor=owner)
+        identity={k:cfg[k] for k in ('team_id','app_id','bot_user_id')}
+    else:
+        cfg=whatsapp(); chat_channels.configure(channel,cfg,actor=owner)
+        identity={'origin':cfg['url'],'instance':cfg['instance'],'instance_id':'12345678-1234-4123-8123-123456789abc',
+                  'mode':cfg['mode'],'sending_number':cfg['sending_number'],'evidence':'linked_device_open'}
+    bot_control.control({'op':'handshake','api_version':2})
+    bind(channel,1,**identity)
+    event={'op':'health','api_version':2,'install_id':bot_control.public()['install_id'],'channel':channel,
+           'generation':1,'state':'ready','last_error':None,'count':0,'license_state':'trial','days_remaining':30,'warn':False}
+    bot_control.control(event)
+    if legacy:
+        table='bot_install' if channel=='telegram' else 'chat_channel_settings'
+        where='id=1' if channel=='telegram' else "channel='"+channel+"'"
+        with store.transaction() as db:
+            health=json.loads(db.execute('SELECT health FROM '+table+' WHERE '+where).fetchone()[0])
+            health.pop('_reported_at',None)
+            db.execute('UPDATE '+table+' SET health=? WHERE '+where,(json.dumps(health),))
+    now[0]=200
+    bind(channel,1,**identity)
+    view=bot_control.public()
+    view=view if channel=='telegram' else view['channels'][channel]
+    assert view['channel_state']=='offline' and view['last_seen_at']==100
+    assert bot_control.home_progress()[1] is not True
+    bot_control.control(event)
+    view=bot_control.public()
+    view=view if channel=='telegram' else view['channels'][channel]
+    assert view['channel_state']=='ready' and view['last_seen_at']==200
+    assert bot_control.home_progress()[1] is True

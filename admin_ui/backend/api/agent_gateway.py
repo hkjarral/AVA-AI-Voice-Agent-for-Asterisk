@@ -414,7 +414,16 @@ def _record_card(turn, decision, name, inputs):
         existing = db.execute('SELECT * FROM agent_card_origins WHERE turn_id=? AND item=?',(turn.turn_id,ref)).fetchone()
         if incoming_stale and existing and existing['boot_id'] != incoming['boot_id']:
             return None  # An older handler cannot retire a newer mint of the same proposal.
-        agent_card_recovery.remember_in(db, turn.turn_id, decision)
+        try:
+            agent_card_recovery.remember_in(db, turn.turn_id, decision)
+        except agent_card_recovery.MetadataFull:
+            # A proof may have been reused by another concurrent handler. There
+            # is no per-handler mint token, so leave its draft/native authority
+            # untouched to follow the ordinary TTL. Only release this empty wait.
+            if not db.execute('SELECT 1 FROM agent_action_refs WHERE turn_id=?',(turn.turn_id,)).fetchone() and not db.execute('SELECT 1 FROM agent_resumes WHERE turn_id=?',(turn.turn_id,)).fetchone():
+                db.execute("UPDATE agent_turns SET state='failed',finished_at=coalesce(finished_at,?),question=NULL,late_card=NULL WHERE turn_id=? AND state IN ('admitted','running','awaiting')",(time.time(),turn.turn_id))
+                db.execute("UPDATE agent_investigations SET state='closed',closed_at=coalesce(closed_at,?),close_reason='abandoned_card' WHERE id=? AND state IN ('active','awaiting_approval')",(time.time(),turn.investigation))
+            return None
         stale_boot = incoming_stale or agent_card_recovery.stale_boot_in(db,turn.turn_id,ref)
         removal = bot_removal.card_fenced_in(db, turn.turn_id)
         # A pending proposal can be reviewed again after its originating chat closes.

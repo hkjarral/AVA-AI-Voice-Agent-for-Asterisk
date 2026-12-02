@@ -29,7 +29,39 @@ print(json.dumps({'install_id':b['install_id'],'first_connected_at':b['first_con
 'token_set':bool(b['telegram_token']),'key_set':bool(b['license_key']),
 'links':[dict(r) for r in d.execute('SELECT id,channel,external_id,installation_binding FROM chat_links ORDER BY id')],
 'notes':[tuple(r) for r in d.execute('SELECT * FROM chat_memory_notes ORDER BY owner,id')],
-'retained':retained,'generation':d.execute('SELECT generation FROM agent_install').fetchone()[0]}))""")
+'retained':retained,
+'cards':[dict(r) for r in d.execute('SELECT * FROM chat_decision_cards ORDER BY rowid')],
+'card_bindings':{r['receipt']:r['binding'] for r in d.execute("SELECT c.receipt,coalesce(o.binding,l.installation_binding) AS binding FROM chat_decision_cards c LEFT JOIN chat_card_receipt_origins o ON o.receipt=c.receipt LEFT JOIN chat_decision_turns t ON t.scope=c.scope LEFT JOIN chat_links l ON l.id=t.link_id")},
+'resumes':[dict(r) for r in d.execute('SELECT * FROM agent_resumes ORDER BY rowid')],
+'draft_refs':[dict(r) for r in d.execute("SELECT r.ref_id,r.turn_id,i.binding FROM agent_action_refs r JOIN chat_action_intents i ON i.id=r.ref_id JOIN agent_turns t ON t.turn_id=r.turn_id WHERE r.kind='action' AND i.state='draft' AND t.state='awaiting'")],
+'generation':d.execute('SELECT generation FROM agent_install').fetchone()[0]}))""")
+
+
+def assert_retained_settlement(before, after, bindings):
+    """Permit only the exact chat retirement delta; retained truth cannot disappear."""
+    assert set(before['retained']) == set(after['retained'])
+    assert all(before['retained'][t] == after['retained'][t]
+               for t in before['retained'] if t not in ('chat_decision_cards','agent_resumes'))
+    cards = {r['receipt']:r for r in after['cards']}
+    assert len(cards) == len(after['cards']) == len(before['cards'])
+    assert set(cards) == {r['receipt'] for r in before['cards']}
+    for old in before['cards']:
+        current = cards[old['receipt']]
+        if before['card_bindings'].get(old['receipt']) not in bindings:
+            assert json.dumps(current,sort_keys=True) == json.dumps(old,sort_keys=True)
+        assert {k:v for k,v in old.items() if k not in ('used','expires')} == {
+            k:v for k,v in current.items() if k not in ('used','expires')}
+        assert current == old or (current['used'] == 1 and current['expires'] == 0)
+    resumes = {r['resume_id']:r for r in after['resumes']}
+    original = {r['resume_id']:r for r in before['resumes']}
+    assert len(resumes) == len(after['resumes']) and len(original) == len(before['resumes'])
+    assert all(key in resumes and json.dumps(resumes[key],sort_keys=True) == json.dumps(value,sort_keys=True)
+               for key,value in original.items())
+    expected = {(r['ref_id'],r['turn_id']) for r in before['draft_refs'] if r['binding'] in bindings}
+    added = [value for key,value in resumes.items() if key not in original]
+    assert {(r['ref_id'],r['turn_id']) for r in added} == expected and len(added) == len(expected)
+    assert all(r['kind'] == 'action' and r['outcome'] == 'expired' and r.get('acked_at') is None
+               and r.get('delivered_at') in (None,-1) for r in added)
 
 
 def private(rig, code):
@@ -68,11 +100,12 @@ def k1(rig):
     scenario(rig,'remove-second-pending-card','combined_result_prepare')
     before=footprint(rig);key_before=keys(rig);since=time.time()
     remove(rig)
-    operation=one(rig,'SELECT id,kind,state,authoritative FROM optional_migrations ORDER BY epoch DESC LIMIT 1')
+    operation=one(rig,'SELECT id,kind,state,authoritative,intent_json FROM optional_migrations ORDER BY epoch DESC LIMIT 1')
     after=footprint(rig)
     assert operation['authoritative']=='removed:kept' and operation['state']=='completed'
     assert container(rig,'ava_bot')['status']=='exited'
-    assert all(before[k]==after[k] for k in ('install_id','first_connected_at','token_set','links','notes','retained'))
+    assert all(before[k]==after[k] for k in ('install_id','first_connected_at','token_set','links','notes'))
+    assert_retained_settlement(before,after,json.loads(operation['intent_json'])['removal_bindings'])
     assert keys(rig)==key_before and key_before
     assert summary(rig)['connection'].get('data_kept') is True
     pending=one(rig,"SELECT delivery,text FROM agent_replies WHERE turn_id='"+result['outbox']['turn_id']+"' AND reply_seq="+str(result['outbox']['reply_seq']))

@@ -22,7 +22,7 @@ BACKOFF = (1, 2, 5, 10, 30, 60)
 class Supervisor:
     def __init__(self, channels, harness=None, *, alive=ALIVE, status=STATUS,
                  clock=time.monotonic, backoff=BACKOFF, fatal=os._exit,
-                 harness_gate=None, channels_healthy=None, harness_healthy=None, quiesce_harness=None):
+                 harness_gate=None, channels_healthy=None, harness_healthy=None, quiesce_harness=None, channel_diagnostic=None, channel_signing_diagnostic=None):
         self.channels, self.harness = channels, harness
         self.alive, self.status = Path(alive), Path(status)
         self.clock, self.backoff, self.fatal = clock, backoff, fatal
@@ -30,12 +30,24 @@ class Supervisor:
         self.module_health = {"channels": channels_healthy, "harness": harness_healthy}
         self.healthy_since = {"channels": None, "harness": None}
         self.quiesce_harness = quiesce_harness
+        self.channel_diagnostic = channel_diagnostic
+        self.channel_signing_diagnostic = channel_signing_diagnostic
         self.states = {name: {'state': 'starting', 'restarts': 0}
                        for name in ('channels', 'harness')}
         if harness is None:
             self.states['harness']['state'] = 'off'
 
     def publish(self):
+        signing = self.channel_signing_diagnostic() if self.channel_signing_diagnostic is not None else None
+        if signing is not None:
+            self.states["channels"]["signing"] = signing
+        else:
+            self.states["channels"].pop("signing", None)
+        clock = self.channel_diagnostic() if self.channel_diagnostic is not None else None
+        if clock is not None:
+            self.states["channels"]["clock"] = clock
+        else:
+            self.states["channels"].pop("clock", None)
         tmp = self.status.with_suffix('.tmp')
         tmp.write_text(json.dumps(self.states, sort_keys=True))
         tmp.replace(self.status)

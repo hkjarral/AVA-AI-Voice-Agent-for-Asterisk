@@ -289,25 +289,6 @@ def reset_unclaimed(binding):
             )
 
 
-def reset_drafts(binding, job_ids):
-    """Retire only attributed unapproved drafts; preserve approved/claimed attempts."""
-    now=int(_clock())
-    with _database(write=True) as db:
-        for ident in set(job_ids):
-            row=db.execute("SELECT * FROM chat_oneshot_jobs WHERE job_id=? AND binding=? AND state='draft' AND claimed IS NULL",
-                           (ident,binding)).fetchone()
-            if not row:
-                continue
-            if row['expires']<=now or not row['content']:
-                db.execute("UPDATE chat_oneshot_jobs SET state='expired' WHERE job_id=?",(ident,))
-                continue
-            content=CallContent.model_validate_json(row['content'])
-            version=row['version']+1
-            digest=_hash(row['job_id'],version,row['agent_slug'],row['baseline'],content)
-            db.execute("UPDATE chat_oneshot_jobs SET version=?,content_hash=? WHERE job_id=? AND state='draft'",
-                       (version,digest,ident))
-
-
 def can_originate(attempt_id):
     """The sole claimed sender checks the bot incarnation once more at the network boundary."""
     with _database() as db:

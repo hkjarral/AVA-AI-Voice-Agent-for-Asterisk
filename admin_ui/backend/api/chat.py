@@ -4,7 +4,7 @@ import sqlite3
 import yaml
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from services import business_profile, bot_control, chat_channels, chat_intro, chat_links, chat_subscriptions, telegram_admin, whatsapp_service
@@ -229,9 +229,9 @@ def onboarding_progress(body: bot_control.Onboarding, admin: str = Depends(own))
 
 @summary_router.get("/summary")
 @policy(SESSION_APPROVAL)
-def bot_summary(admin: str = Depends(own)):
+def bot_summary(request: Request, admin: str = Depends(own)):
     with storage():
-        return bot_control.summary()
+        return bot_control.summary(verifier_started_ns=getattr(getattr(request.app.state, "chat_verifier", None), "_started_ns", 0))
 
 
 @router.put("/bot")

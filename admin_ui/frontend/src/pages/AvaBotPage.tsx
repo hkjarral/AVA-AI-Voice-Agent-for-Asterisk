@@ -43,6 +43,8 @@ const licenseExtension = (status:BotStatus) => 'mailto:support@jugaar.llc?subjec
 type BotSummary = {
     connection:{channel:string|null;status:string;last_report_at:string|null;data_kept?:boolean;
         /** Optional-service install outcome; absent on older Admin builds. */
+        clock?:{reason:'clock_moved_back';resume_at:string};
+        signing?:{reason:'health_time_missing'|'health_time_corrupt';repair:'validated_marker'|'private_backup'};
         install_error?:'disabled'|'failed'|null;install_error_detail?:string|null};
     /** The optional agent beside the bot; absent on older Admin builds. */
     agent?:AgentSummary;
@@ -328,6 +330,16 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                                 {status?.channel_state === 'offline' && <StatusBadge>Service has not reported recently</StatusBadge>}
                                 {status?.last_error && <StatusBadge tone="failed">{sentence(status.last_error.replace(/_/g,' '))}</StatusBadge>}
                             </div>
+                            {summary?.connection.clock && <p role="status" className="mt-2 text-xs text-danger">The server clock moved back; chat resumes at {human(summary.connection.clock.resume_at)}.</p>}
+                            {summary?.connection.signing && <div role="status" className="mt-2 space-y-2 text-xs text-danger">
+                                <p>{summary.connection.signing.reason==='health_time_missing'
+                                    ? "The bot's Health signing-time file is missing."
+                                    : "The bot's Health signing-time metadata is damaged."}</p>
+                                {summary.connection.signing.repair==='validated_marker' ? <>
+                                    <p>Restore it from the validated timestamp backup, keeping your existing Compose project and file options:</p>
+                                    <code className="block break-all">docker compose --profile ava-bot exec -T ava_bot python -m ava_bot.pairing --repair-health-time</code>
+                                </> : <p>Restore the original private backup. Do not delete signing-time metadata or reset it from the server clock.</p>}
+                            </div>}
                             {installResult && <p role="status" className="mt-2 text-xs">{installResult}</p>}
                             {summary?.connection.install_error && <div role="alert" className="mt-2 text-xs text-danger">
                                 <p>{summary.connection.install_error==='disabled' ? 'The chat service is turned off on this server.' : 'The chat service could not be installed.'}</p>

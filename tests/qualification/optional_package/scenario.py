@@ -254,8 +254,11 @@ def combined_prepare():
     def queued():
         with AccountStore()._connect() as db:
             return db.execute("SELECT count(*) FROM agent_queue WHERE conversation IN (SELECT conversation FROM agent_turns WHERE sender_link_id=(SELECT id FROM chat_links WHERE channel='telegram' AND external_id=?))", (str(room),)).fetchone()[0]
-    wait(queued)
-    Path('/app/project/combined.synthetic.json').write_text(json.dumps({'room': room, 'card': card, 'inputs': inputs, 'at': time.time()}))
+    queued_before=wait(queued)
+    with AccountStore()._connect() as db:
+        intents=[dict(r) for r in db.execute("SELECT id,state,deadline,created,updated FROM chat_action_intents WHERE room=? AND state='draft'",(str(room),))]
+    assert intents
+    Path('/app/project/combined.synthetic.json').write_text(json.dumps({'room': room, 'card': card, 'inputs': inputs, 'intents':intents, 'queued_before_restart':queued_before, 'at': time.time()}))
     print(json.dumps({'case': 'D4-prepared', 'result': 'pending', 'layer': 'compose', 'card': card}))
 
 
@@ -313,6 +316,18 @@ def combined_result_confirm():
     print(json.dumps({'case': 'D4-real-result-due', 'result': 'pending', 'layer': 'compose', 'outbox': rows[0]}))
 
 
+def _lapsed_actions(db, ids):
+    """A restarted card has an expired outcome and no live draft or chat wait."""
+    assert ids
+    marks=','.join('?'*len(ids))
+    assert not db.execute('SELECT 1 FROM chat_action_intents WHERE id IN ('+marks+')',ids).fetchall()
+    rows=db.execute('SELECT ref_id,outcome FROM agent_resumes WHERE ref_id IN ('+marks+')',ids).fetchall()
+    assert len(rows)==len(ids) and {r['ref_id'] for r in rows}==set(ids) and all(r['outcome']=='expired' for r in rows)
+    turns=db.execute('SELECT t.state FROM agent_turns t JOIN agent_action_refs r ON r.turn_id=t.turn_id WHERE r.ref_id IN ('+marks+')',ids).fetchall()
+    assert len(turns)==len(ids) and all(r['state']=='failed' for r in turns)
+    return [dict(r) for r in rows]
+
+
 def combined_finish():
     from pathlib import Path
     state = json.loads(Path('/app/project/combined.synthetic.json').read_text())
@@ -327,8 +342,9 @@ def combined_finish():
         and m['body'].get('text') == wording), None), timeout=15)
     with AccountStore()._connect() as db:
         after = [dict(r) for r in db.execute("SELECT id,state,deadline,created,updated FROM chat_action_intents WHERE room=?", (str(state['room']),))]
-    assert after == before and after and after[0]['state'] == 'draft'
-    assert queue_before >= 1
+        expired=_lapsed_actions(db,[i['id'] for i in state['intents']])
+    assert after == before == []
+    assert state['queued_before_restart'] >= 1
     from agents_store import AgentsStore
     with AgentsStore() as store:
         active_after = bool(store.get_by_slug('synthetic_secondary')['is_active'])
@@ -340,11 +356,11 @@ def combined_finish():
     delivered = wait(lambda: [m for m in peers()['messages'] if m['channel'] == 'telegram'
         and m['body'].get('chat_id') == str(result['room']) and m['body'].get('text') == result['outbox']['text']], timeout=15)
     assert len(delivered) == 1
-    state.update({'unknown_reply': reply, 'original_core': before, 'queue_count': queue_before,
+    state.update({'unknown_reply': reply, 'original_core': state['intents'], 'expired_outcomes':expired, 'queue_count': queue_before,
                   'result_delivery': delivered[0], 'unknown_reply_elapsed': reply['at'] - started})
     Path('/app/project/combined.synthetic.json').write_text(json.dumps(state))
     print(json.dumps({'case': 'D4-restart', 'result': 'pass', 'layer': 'compose',
-        'unknown_card': 'expired wording; no execution; original draft/TTL unchanged',
+        'unknown_card': 'expired wording; old draft lapsed and originating chat wait closed',
         'queued_state_count': queue_before, 'undelivered_result_delivered_once': True,
         'unknown_reply_elapsed': reply['at'] - started}))
 
@@ -532,7 +548,7 @@ def slack_card_prepare():
 
 
 def slack_card_tap():
-    """Tap the pre-restart Slack card: the expired wording, nothing executes, Core draft unchanged."""
+    """Tap the pre-restart Slack card: expired wording, lapsed draft and no execution."""
     from pathlib import Path
     state = json.loads(Path('/app/project/slack-card.synthetic.json').read_text())
     started = time.time()
@@ -551,9 +567,10 @@ def slack_card_tap():
     with AccountStore()._connect() as db:
         intents = [dict(r) for r in db.execute("SELECT id,state,deadline FROM chat_action_intents WHERE id IN (%s)" % ','.join('?' * len(state['intents'])),
                                                [i['id'] for i in state['intents']])] if state['intents'] else []
-    assert intents and intents == state['intents'] and all(i['state'] == 'draft' for i in intents)
+        expired=_lapsed_actions(db,[i['id'] for i in state['intents']])
+    assert intents == []
     print(json.dumps({'case': 'D4-slack-unknown-tap', 'result': 'pass', 'layer': 'compose',
-                      'reply_elapsed': reply['at'] - started, 'core_intents_unchanged': intents}))
+                      'reply_elapsed': reply['at'] - started, 'expired_outcomes':expired, 'old_drafts_lapsed':True}))
 
 
 def lifecycle_business_send(text='Synthetic normal inbound after keep'):

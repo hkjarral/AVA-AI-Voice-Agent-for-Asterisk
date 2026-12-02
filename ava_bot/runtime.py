@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -15,9 +16,12 @@ from .channels import action_result, feed
 from .channels.telegram import TelegramChannel
 from .channels.slack import SlackChannel, SlackInstallation
 from .channels.evolution import BAILEYS, EvolutionChannel
-from .core_client import CoreRejected, StaleConfiguration
+from .core_client import CoreNotSent, CoreRejected, CoreUnavailable, StaleConfiguration
+from .pairing import ClockMovedBack, HealthTimeError
 from .scheduler import DeliveryScheduler
 from .license import InvalidLicense, license_status, verify_key
+
+log = logging.getLogger(__name__)
 
 API_VERSION = 2
 CONTROL = "/internal/chat/control"
@@ -25,6 +29,9 @@ REDEEM = "/internal/chat/redeem"
 MESSAGE = "/internal/chat/message"
 DECIDE = "/internal/chat/proposal-decision"
 UNAVAILABLE_CHANGE = "This change is unavailable. Open AVA to review it."
+INGRESS_RETRY_SECONDS = 30
+INGRESS_UNREACHABLE = "I couldn't reach AVA just now. Please send that again."
+INGRESS_UNCERTAIN = "I'm not sure your last message reached AVA. If you don't get an answer shortly, please send it again."
 POLL_SECONDS = 15
 LIVE_POLL_SECONDS = 3  # Live call cards: ringing and answered one-liners arrive within seconds.
 LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
@@ -160,6 +167,7 @@ class ChannelSession:
         self.worker = None
         self.delivery_failed = False
         self.waiting = 0  # messages sent to Core and not yet answered
+        self.ingress_lanes = {}
 
     async def start(self, config):
         self.boot_id = secrets.token_hex(16)
@@ -197,6 +205,12 @@ class ChannelSession:
         channel.on_group = lambda *change: self.group_changed(channel, *change)
         if self.name in {"slack", "whatsapp"}:
             channel.on_membership_sync = lambda groups: self.membership_sync(channel, groups)
+        prepare = getattr(channel, "prepare_start", None)
+        if prepare is not None:
+            scope = (self.binding["install_id"], self.name, self.binding["generation"])
+            # Adapter recreation must not advance past updates left unacknowledged
+            # during a failed registration in this same configured package boot.
+            self.runtime.admission_cutoffs[scope] = prepare(self.runtime.admission_cutoffs.get(scope))
         # Register this package boot before a native transport can consume or
         # acknowledge work. Core resolves the saved installation from the binding.
         if self.runtime.boot_supported:
@@ -509,10 +523,75 @@ class ChannelSession:
             self.held_cards.pop(SentRef(event.conversation,event.reply_to),None)
         task = asyncio.current_task()
         self.runtime.inflight.add(task)
+        lane = self.ingress_lanes.setdefault(event.conversation, [asyncio.Lock(), 0])
+        lane[1] += 1
         try:
-            return await self._handle_admitted(channel, event)
+            async with lane[0]:
+                return await self._handle_admitted(channel, event)
         finally:
+            lane[1] -= 1
+            if not lane[1]:
+                self.ingress_lanes.pop(event.conversation, None)
             self.runtime.inflight.discard(task)
+
+    async def _ingress_notice(self, channel, event, authority, text):
+        terminal = getattr(channel, "mark_ingress_terminal", None)
+        if terminal is not None:
+            terminal(event)
+        deadline = self.runtime.monotonic() + 10
+        error_kind = "TimeoutError"
+        for attempt in range(3):
+            if not self.current(authority) or self.runtime.stopping:
+                raise asyncio.CancelledError
+            remaining = deadline - self.runtime.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                async with asyncio.timeout(remaining):
+                    await self.reply(channel, event, text)
+                return
+            except Exception as error:
+                # SDK-native errors are not uniformly OSError. Cancellation is
+                # BaseException and must continue through the shutdown path.
+                error_kind = type(error).__name__
+                remaining = deadline - self.runtime.monotonic()
+                if attempt < 2 and remaining > 0:
+                    await self.runtime.ingress_sleep(min(2**attempt, remaining))
+        # Native delivery can also be uncertain. Correlate without logging message
+        # text, raw room/user IDs, or secrets; never retry the Core business post.
+        correlation = hashlib.sha256((self.name + "\0" + event.conversation).encode()).hexdigest()[:12]
+        log.warning("Ingress notice could not be delivered (conversation %s; %s).", correlation, error_kind)
+
+    async def _post_ingress(self, path, payload, channel, event, authority):
+        deadline = self.runtime.monotonic() + INGRESS_RETRY_SECONDS
+        delay, first = 1, True
+        while first or self.runtime.monotonic() < deadline:
+            if self.runtime.stopping:
+                raise asyncio.CancelledError  # Telegram must leave unaccepted input unacknowledged.
+            if not self.current(authority):
+                if self.name == "telegram":
+                    raise asyncio.CancelledError  # Retirement is not terminal ingress acceptance.
+                return None  # Early-ACK channels must not replay retired authority.
+            first = False
+            try:
+                # Keep the established HTTP allowance for healthy/accepted work.
+                # Only connector failures consume the bounded retry admission window.
+                return await self.runtime.core.post(path, payload)
+            except CoreNotSent:
+                remaining = deadline - self.runtime.monotonic()
+                if remaining <= 0:
+                    break
+                await self.runtime.ingress_sleep(min(delay, remaining))
+                delay = min(delay * 2, 5)
+            except (CoreRejected, StaleConfiguration):
+                raise
+            except CoreUnavailable:
+                if self.current(authority):
+                    await self._ingress_notice(channel, event, authority, INGRESS_UNCERTAIN)
+                return None
+        if self.current(authority):
+            await self._ingress_notice(channel, event, authority, INGRESS_UNREACHABLE)
+        return None
 
     async def _handle_admitted(self, channel, event):
         authority = self.authority
@@ -588,7 +667,9 @@ class ChannelSession:
         if text.startswith("/start avl_") or text.startswith("avl_"):
             result = {}
             if event.group is None and LINK.fullmatch(code):
-                result = await self.runtime.core.post(REDEEM, {**sender, "code": code})
+                result = await self._post_ingress(REDEEM, {**sender, "code": code}, channel, event, authority)
+                if result is None:
+                    return
             linked = result.get("linked") is True
             if not self.current(authority):
                 return
@@ -623,14 +704,14 @@ class ChannelSession:
         ):
             request["customer_message_at"] = event.occurred_at
         if decision is not None:
-            result = await self.runtime.core.post(DECIDE, {**sender, **decision})
+            result = await self._post_ingress(DECIDE, {**sender, **decision}, channel, event, authority)
         else:
             self.waiting += 1
             try:
-                result = await self.runtime.core.post(MESSAGE, request)
+                result = await self._post_ingress(MESSAGE, request, channel, event, authority)
             finally:
                 self.waiting -= 1
-        if not self.current(authority):
+        if result is None or not self.current(authority):
             return
         if not self.runtime._license().allows_messages:
             await self.reply(channel, event, LAPSED)
@@ -808,6 +889,10 @@ class Runtime:
     ):
         self.core = core
         self.boot_id=secrets.token_hex(16)
+        self.clock_status = None
+        self.signing_status = None
+        self._signing_warned = False
+        self._clock_warned = False
         self.boot_supported=False
         self.language_supported = False
         self.operator_buttons_supported=False
@@ -819,6 +904,7 @@ class Runtime:
         )
         self.sessions = {}
         self.membership = {}
+        self.admission_cutoffs = {}
         self.membership_lock = asyncio.Lock()
         self.scheduler = scheduler or DeliveryScheduler(core)
         from .lifecycle import Lifecycle
@@ -829,6 +915,7 @@ class Runtime:
         self.removing = False
         self.inflight = set()
         self.delivery_inflight = set()
+        self.ingress_sleep = asyncio.sleep
         self.last_poll = 0
         self.clock, self.monotonic = clock, monotonic
         self.observe_time = observe_time or getattr(core, "observe_time", None)
@@ -847,7 +934,7 @@ class Runtime:
 
     @property
     def healthy(self):
-        return self.running and self.monotonic() - self.last_poll < 30
+        return self.running and self.clock_status is None and self.signing_status is None and self.monotonic() - self.last_poll < 30
 
     @property
     def channel(self):
@@ -861,8 +948,59 @@ class Runtime:
         self.first = self.key = None
         self.invalid_key = False
 
+    def _note_clock(self, diagnostic):
+        self.clock_status = diagnostic
+        if not self._clock_warned:
+            log.warning("The server clock moved back; chat resumes at %s.", diagnostic["resume_at"])
+            self._clock_warned = True
+
+    async def _quiesce_adapters(self):
+        # Native quiesce sets the admission flag before yielding: leave new
+        # Telegram updates/Slack envelopes unacknowledged for the next session.
+        for session in list(self.sessions.values()):
+            quiesce = getattr(session.channel, "quiesce", None)
+            if quiesce is not None:
+                await quiesce()
+
+    async def _quiesce_for_clock(self, diagnostic):
+        await self._quiesce_adapters()
+        if self.signing_status is None:
+            self._note_clock(diagnostic)
+
+    async def _quiesce_for_signing(self, diagnostic):
+        await self._quiesce_adapters()
+        # Without a valid signing bound, metadata repair takes priority over any
+        # earlier clock estimate. Never publish conflicting local reason records.
+        self.clock_status = None
+        self.signing_status = diagnostic
+        if not self._signing_warned:
+            log.warning("Health signing metadata unavailable: %s.", diagnostic["reason"])
+            self._signing_warned = True
+
+    def _signing_failure(self, error):
+        return {"reason": error.reason, "repair": error.repair, "install_id": error.install_id,
+                "observed_at": int(self.clock())}
+
     async def refresh(self):
         try:
+            signing_probe = getattr(self.core, "signing_diagnostic", None)
+            if signing_probe is not None:
+                diagnostic = await asyncio.to_thread(signing_probe)
+                if diagnostic is not None:
+                    await self._quiesce_for_signing(diagnostic)
+                    await self.close()
+                    return
+                self.signing_status = None
+                self._signing_warned = False
+            probe = getattr(self.core, "clock_diagnostic", None)
+            if probe is not None:
+                diagnostic = await asyncio.to_thread(probe)
+                if diagnostic is not None:
+                    await self._quiesce_for_clock(diagnostic)
+                    await self.close()
+                    return
+                if self.clock_status is not None:
+                    self.clock_status = {**self.clock_status, "observed_at": int(self.clock())}
             data = await self.core.post(
                 CONTROL,
                 {
@@ -906,6 +1044,19 @@ class Runtime:
             }
             if not all(_generation(generation) for generation in generations.values()):
                 raise ValueError("invalid_generation")
+            self.admission_cutoffs = {
+                scope: cutoff for scope, cutoff in self.admission_cutoffs.items()
+                if scope[0] == install and generations.get(scope[1]) == scope[2]
+            }
+            observe_install = getattr(self.core, "observe_install", None)
+            if observe_install is not None:
+                await asyncio.to_thread(observe_install, install)
+            # An authenticated handshake proves recovery past Core's verifier
+            # startup fence; unrelated adapter errors must not retain this reason.
+            self.clock_status = None
+            self._clock_warned = False
+            self.signing_status = None
+            self._signing_warned = False
             stale = [
                 self.sessions.pop(name)
                 for name, session in list(self.sessions.items())
@@ -926,10 +1077,17 @@ class Runtime:
                     for name, config in channels.items()
                 )
             )
+            if self.clock_status is not None or self.signing_status is not None:
+                await self.close()
+        except HealthTimeError as error:
+            await self._quiesce_for_signing(self._signing_failure(error))
+            await self.close()
         except Exception:
             await self.close()
 
     async def _refresh_channel(self, name, config, install, generation):
+        if self.clock_status is not None or self.signing_status is not None:
+            return False
         session = self.sessions.get(name)
         try:
             if session is None:
@@ -941,11 +1099,18 @@ class Runtime:
             await session.health()
             await session.flush_membership()
             session.ensure_worker()
-        except Exception:
+            return True
+        except Exception as error:
+            if isinstance(error, HealthTimeError):
+                await self._quiesce_for_signing(self._signing_failure(error))
+            elif isinstance(error, ClockMovedBack):
+                await self._quiesce_for_clock({"reason": "clock_moved_back", "install_id": install,
+                                               "resume_at": error.resume_at, "observed_at": int(self.clock())})
             if self.sessions.get(name) is session:
                 self.sessions.pop(name, None)
             if session:
                 await session.close()
+            return False
 
     async def _advance_clock(self, install, core_time=0):
         async with self.clock_lock:

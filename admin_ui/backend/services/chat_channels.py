@@ -83,7 +83,7 @@ def project(db, row):
     safe = {k: config[k] for k in MODELS[channel].model_fields.keys() - SECRETS - {"bot_user_id"} if k in config}
     safe.update({f"{k}_set": bool(config.get(k)) for k in REQUIRED[channel] if k in SECRETS})
     health = json.loads(row["health"] or "{}")
-    seen = row["last_seen_at"]
+    seen = health.get("_reported_at", row["last_seen_at"])
     state = "disabled" if not row["enabled"] else "awaiting_connection"
     if row["enabled"] and seen:
         state = health.get("state", "awaiting_connection") if bot_control._now() - seen <= 60 else "offline"
@@ -95,7 +95,7 @@ def project(db, row):
     return {**safe, "channel_state":state, "last_error":last_error, "channel": channel, "generation": row["generation"], "enabled": bool(row["enabled"]),
             "installation_epoch": active["epoch"] if active else None,
             "proactive": bool(active and row["proactive"]), "template_verified": bool(active and row["template_verified"]),
-            "last_seen_at": row["last_seen_at"]}
+            "last_seen_at": seen}
 
 
 def _slack_identity(db, config):
@@ -209,6 +209,7 @@ def observe(db, cmd, installation, now, core_time):
                     raise ValueError("Invalid pairing image.")
                 _pairing = (installation["install_id"], cmd.generation, now + 45, cmd.qr_png, time.monotonic() + 45)
         health = cmd.model_dump(include={"state","last_error","count","license_state","days_remaining","warn"})
+        health["_reported_at"] = now
         db.execute("UPDATE chat_channel_settings SET health=?, last_seen_at=? WHERE channel=?",
                    (json.dumps(health), now, cmd.channel))
         return {"ok":True}
@@ -216,8 +217,8 @@ def observe(db, cmd, installation, now, core_time):
     if cmd.channel == "whatsapp":
         _pairing = None
     binding = chat_links.bind_verified(db, cmd.channel, json.dumps(identity), cmd.generation)
-    db.execute("UPDATE chat_channel_settings SET proactive=?,last_seen_at=? WHERE channel=?",
-               (int(proactive), now, cmd.channel))
+    db.execute("UPDATE chat_channel_settings SET health=?,proactive=?,last_seen_at=? WHERE channel=?",
+               (bot_control._health_before_presence(row),int(proactive), now, cmd.channel))
     db.execute("UPDATE bot_install SET first_connected_at=COALESCE(first_connected_at,?) WHERE id=1", (core_time,))
     first = installation["first_connected_at"]
     return {"installation_binding":binding,"first_connected_at":core_time if first is None else first}

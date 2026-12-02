@@ -174,21 +174,3 @@ def test_different_drafts_share_one_dispatch_slot_and_keep_distinct_running_call
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM chat_oneshot_jobs WHERE state='running'").fetchone()[0] == 2
         assert db.execute("SELECT sum(used) FROM chat_calling_usage").fetchone()[0] == 2
-
-
-def test_attributed_draft_reset_leaves_other_drafts_approved_and_epoch_untouched(site):
-    path,_,draft=site
-    with sqlite3.connect(path) as db:
-        original=db.execute('SELECT * FROM chat_oneshot_jobs WHERE job_id=?',(draft['job_id'],)).fetchone()
-        columns=[r[1] for r in db.execute('PRAGMA table_info(chat_oneshot_jobs)')]
-        row=dict(zip(columns,original))
-        for ident,state in [('b'*32,'draft'),('c'*32,'approved'),('d'*32,'dispatching')]:
-            values={**row,'job_id':ident,'state':state,'attempt_id':ident if state!='draft' else None}
-            db.execute('INSERT INTO chat_oneshot_jobs ('+','.join(columns)+') VALUES ('+','.join('?' for _ in columns)+')',tuple(values[c] for c in columns))
-        before=[tuple(r) for r in db.execute('SELECT * FROM chat_oneshot_jobs WHERE job_id!=? ORDER BY job_id',(draft['job_id'],))]
-        epoch=[tuple(r) for r in db.execute('SELECT * FROM chat_oneshot_epochs')]
-    jobs.reset_drafts('binding',[draft['job_id'],'c'*32,'d'*32])
-    assert jobs.get(draft['job_id'])['version']==draft['version']+1
-    with sqlite3.connect(path) as db:
-        assert [tuple(r) for r in db.execute('SELECT * FROM chat_oneshot_jobs WHERE job_id!=? ORDER BY job_id',(draft['job_id'],))]==before
-        assert [tuple(r) for r in db.execute('SELECT * FROM chat_oneshot_epochs')]==epoch

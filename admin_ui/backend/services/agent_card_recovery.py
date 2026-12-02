@@ -1,6 +1,60 @@
 """Chat-only retirement of abandoned approvals; execution and proposals retain truth."""
 
 
+LIMIT = 4096
+
+
+class MetadataFull(OSError):
+    """Live approval provenance cannot be evicted to admit another card."""
+
+
+def _capacity_in(db, table, key_where, key_args):
+    import time
+    if db.execute(f'SELECT 1 FROM {table} WHERE {key_where}', key_args).fetchone():
+        return
+    excess = db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] - LIMIT + 1
+    if excess <= 0:
+        return
+    now = int(time.time())
+    if table == 'chat_card_receipt_origins':
+        obsolete = "NOT EXISTS(SELECT 1 FROM chat_decision_cards c WHERE c.receipt=o.receipt AND c.expires>?)"
+    elif table == 'agent_card_origins':
+        obsolete = """NOT EXISTS(SELECT 1 FROM agent_turns t WHERE t.turn_id=o.turn_id
+            AND (t.state IN ('admitted','running','awaiting') OR t.late_card IS NOT NULL))
+            AND NOT EXISTS(SELECT 1 FROM chat_decision_cards c WHERE c.item=o.item AND c.scope=o.scope AND c.expires>?)
+            AND NOT EXISTS(SELECT 1 FROM chat_action_intents a WHERE a.id=o.item AND a.scope=o.scope
+                AND a.state IN ('draft','reserved','deferred','dispatching','observing'))"""
+    else:
+        obsolete = """NOT EXISTS(SELECT 1 FROM chat_decision_cards c WHERE c.item=o.item AND c.scope=o.scope AND c.expires>?)
+            AND NOT EXISTS(SELECT 1 FROM chat_action_intents a WHERE a.id=o.item AND a.scope=o.scope
+                AND a.state IN ('draft','reserved','deferred','dispatching','observing'))
+            AND NOT EXISTS(SELECT 1 FROM agent_card_origins g JOIN agent_turns t ON t.turn_id=g.turn_id
+                WHERE g.item=o.item AND g.scope=o.scope AND (t.state IN ('admitted','running','awaiting') OR t.late_card IS NOT NULL))"""
+    # Terminal turns cannot regain resume authority. Skipped or lost-ACK
+    # outcomes retain their rows/history, but do not pin disposable origins.
+    params = (now,)
+    db.execute(f'DELETE FROM {table} WHERE rowid IN (SELECT o.rowid FROM {table} o WHERE {obsolete} ORDER BY o.rowid LIMIT ?)', (*params, excess))
+    if db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] >= LIMIT:
+        raise MetadataFull('Live approval metadata is full; resolve existing approvals before requesting another card.')
+
+
+def retire_boot_in(db, channel, generation, binding, boot_id):
+    key = (channel, generation, binding, boot_id)
+    if db.execute('SELECT 1 FROM chat_retired_boots WHERE channel=? AND generation=? AND binding=? AND boot_id=?', key).fetchone():
+        return
+    # A signed per-installation high-water is permanent. Old rejected tokens are
+    # only supplementary replay metadata, so oldest noncurrent tokens can leave.
+    excess = db.execute('SELECT count(*) FROM chat_retired_boots').fetchone()[0] - LIMIT + 1
+    if excess > 0:
+        db.execute("""DELETE FROM chat_retired_boots WHERE rowid IN (
+            SELECT r.rowid FROM chat_retired_boots r WHERE NOT EXISTS(
+                SELECT 1 FROM chat_call_boots b WHERE b.channel=r.channel AND b.generation=r.generation
+                    AND b.binding=r.binding AND b.boot_id=r.boot_id) ORDER BY r.rowid LIMIT ?)""", (excess,))
+    if db.execute('SELECT count(*) FROM chat_retired_boots').fetchone()[0] >= LIMIT:
+        raise MetadataFull('Live approval metadata is full; retry after obsolete sessions are retired.')
+    db.execute('INSERT INTO chat_retired_boots VALUES(?,?,?,?)', key)
+
+
 class Proof(dict):
     """Internal mint evidence; dict serialization retains the existing wire schema."""
     def __init__(self, values, origin):
@@ -58,6 +112,7 @@ def stamp_in(db, person, room, item):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_call_boots'").fetchone():
         row = db.execute('SELECT boot_id FROM chat_call_boots WHERE channel=? AND generation=? AND binding=?',
             (person.channel,person.generation,person.installation_binding)).fetchone()
+    _capacity_in(db, 'chat_card_origins', 'item=? AND scope=?', (item,_scope(person,room)))
     db.execute('INSERT OR REPLACE INTO chat_card_origins VALUES(?,?,?,?,?,?)',
         (item,_scope(person,room),person.channel,person.generation,person.installation_binding,row[0] if row else None))
     return dict(db.execute('SELECT * FROM chat_card_origins WHERE item=? AND scope=?',(item,_scope(person,room))).fetchone())
@@ -66,6 +121,7 @@ def stamp_in(db, person, room, item):
 def remember_in(db, turn_id, proof):
     origin=getattr(proof,'origin',None)
     if origin:
+        _capacity_in(db, 'agent_card_origins', 'turn_id=? AND item=?', (turn_id,origin['item']))
         db.execute('INSERT OR IGNORE INTO agent_card_origins VALUES(?,?,?,?,?,?,?)',
             (turn_id,origin['item'],origin['scope'],origin['channel'],origin['generation'],origin['binding'],origin['boot_id']))
 
@@ -79,6 +135,7 @@ def stage_origin_in(db, person, room, receipt, proof):
     if origin is not None:
         if stale_origin_in(db,origin):
             raise ValueError('stale approval mint')
+        _capacity_in(db, 'chat_card_receipt_origins', 'receipt=?', (receipt,))
         db.execute('INSERT INTO chat_card_receipt_origins VALUES(?,?,?,?,?,?,?)',
             (receipt,proof['id'],origin['scope'],origin['channel'],origin['generation'],origin['binding'],origin['boot_id']))
 

@@ -79,3 +79,58 @@ def test_parallel_rigs_get_disjoint_private_peers_and_reject_public_ranges():
     assert config['services']['namespace']['networks']['qualification']['ipv4_address'] == '10.253.241.4'
     with pytest.raises(ValueError):
         rig.configuration('ava-qualification-synthetic-test', '/tmp/synthetic', '/tmp/source', 'a', 'b', prefix='8.8.8')
+
+
+def test_retained_removal_allows_only_card_retirement_and_scoped_new_expiry():
+    import copy
+    removal=module('removal')
+    before={'retained':{'assistant_actions':'a','agent_audit':'b','agent_action_refs':'c'},
+        'cards':[{'receipt':'card','used':0,'expires':600,'item':'draft','digest':'fixed'},
+                 {'receipt':'outsider','used':0,'expires':700,'item':'other','digest':'other-fixed'}],
+        'card_bindings':{'card':'binding','outsider':'other-binding'},
+        'resumes':[{'resume_id':'old','ref_id':'done','outcome':'executed'}],
+        'draft_refs':[{'ref_id':'draft','turn_id':'turn','binding':'binding'}]}
+    after=copy.deepcopy(before)
+    after['cards'][0].update(used=1,expires=0)
+    after['resumes'].append({'resume_id':'new','ref_id':'draft','turn_id':'turn','kind':'action','outcome':'expired'})
+    removal.assert_retained_settlement(before,after,['binding'])
+    for mutation in ('audit','card_digest','card_delete','resume_mutate','resume_drop','unscoped','executed','outsider_card'):
+        bad=copy.deepcopy(after)
+        if mutation=='audit':bad['retained']['agent_audit']='changed'
+        elif mutation=='card_digest':bad['cards'][0]['digest']='changed'
+        elif mutation=='card_delete':bad['cards']=[]
+        elif mutation=='resume_mutate':bad['resumes'][0]['outcome']='expired'
+        elif mutation=='resume_drop':bad['resumes'].pop(0)
+        elif mutation=='unscoped':bad['resumes'][1]['ref_id']='unrelated'
+        elif mutation=='outsider_card':bad['cards'][1].update(used=1,expires=0)
+        else:bad['resumes'][1]['outcome']='executed'
+        import pytest
+        with pytest.raises(AssertionError):removal.assert_retained_settlement(before,bad,['binding'])
+    import pytest
+    with pytest.raises(AssertionError):removal.assert_retained_settlement(before,after,['other-binding'])
+
+
+def test_restart_assertion_requires_exact_old_draft_expiry():
+    import ast
+    import sqlite3
+    tree=ast.parse((ROOT/'scenario.py').read_text())
+    helper=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_lapsed_actions')
+    scope={}
+    exec(compile(ast.Module(body=[helper],type_ignores=[]),'scenario-helper','exec'),scope)
+    with sqlite3.connect(':memory:') as db:
+        db.row_factory=sqlite3.Row
+        db.executescript('CREATE TABLE chat_action_intents(id TEXT,state TEXT);CREATE TABLE agent_resumes(ref_id TEXT,outcome TEXT);CREATE TABLE agent_turns(turn_id TEXT,state TEXT);CREATE TABLE agent_action_refs(ref_id TEXT,turn_id TEXT);')
+        db.execute("INSERT INTO agent_resumes VALUES('old-card','expired')")
+        db.execute("INSERT INTO agent_turns VALUES('old-turn','failed')")
+        db.execute("INSERT INTO agent_action_refs VALUES('old-card','old-turn')")
+        scope['_lapsed_actions'](db,['old-card'])
+        import pytest
+        with pytest.raises(AssertionError):scope['_lapsed_actions'](db,['unrelated'])
+        db.execute("UPDATE agent_resumes SET outcome='executed'")
+        with pytest.raises(AssertionError):scope['_lapsed_actions'](db,['old-card'])
+        db.execute("UPDATE agent_resumes SET outcome='expired'")
+        db.execute("UPDATE agent_turns SET state='awaiting'")
+        with pytest.raises(AssertionError):scope['_lapsed_actions'](db,['old-card'])
+        db.execute("UPDATE agent_turns SET state='failed'")
+        db.execute("INSERT INTO chat_action_intents VALUES('old-card','draft')")
+        with pytest.raises(AssertionError):scope['_lapsed_actions'](db,['old-card'])

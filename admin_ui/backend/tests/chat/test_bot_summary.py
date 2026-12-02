@@ -20,6 +20,8 @@ JUST_AFTER_MIDNIGHT = datetime(2026, 11, 28, 0, 5, tzinfo=timezone.utc).timestam
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     import auth
+    from services import bot_clock_status
+    monkeypatch.setattr(bot_clock_status,"read",lambda *a,**kw: None)  # Valid local report without a clock diagnostic.
     from api import chat
     root = tmp_path / "admin"
     root.mkdir(mode=0o700)
@@ -151,3 +153,88 @@ def test_grace_period_is_distinct_with_grace_end(site):
     assert client.get("/api/ava-bot/summary").json()["license"] == {"state": "grace", "expires_at": "2026-12-01T12:00:00+00:00"}
     report(license_state="lapsed", days=0)
     assert client.get("/api/ava-bot/summary").json()["license"] == {"state": "expired", "expires_at": None}
+
+
+def test_verified_local_clock_reason_overrides_stale_ready(site, monkeypatch):
+    from services import bot_clock_status
+    client, store, *_ = site
+    activate(store)
+    report()
+    monkeypatch.setattr(bot_clock_status, 'read', lambda *a, **k: {'reason': 'clock_moved_back', 'resume_at': NOON+30})
+    body = client.get('/api/ava-bot/summary').json()
+    assert body['connection']['status'] == 'not_ready'
+    assert body['connection']['clock'] == {'reason': 'clock_moved_back', 'resume_at': '2026-11-28T12:00:30+00:00'}
+
+
+def test_clock_display_uses_actual_middleware_verifier_start(site, monkeypatch):
+    from services import bot_clock_status
+    from services.chat_boundary import ChatBoundary
+    from types import SimpleNamespace
+    client, store, *_ = site
+    activate(store)
+    report()
+    client.app.add_middleware(ChatBoundary, verifier=SimpleNamespace(_started_ns=987654321))
+    seen=[]
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw: seen.append(kw) or None)
+    assert client.get('/api/ava-bot/summary').status_code==200
+    assert seen[0]['verifier_started_ns']==987654321
+
+
+def test_unreadable_local_status_is_not_ready_despite_fresh_signed_health(site,monkeypatch):
+    from services import bot_clock_status
+    client,store,*_=site
+    activate(store); report()
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw: bot_clock_status.UNAVAILABLE)
+    body=client.get('/api/ava-bot/summary').json()
+    assert body['connection']['status']=='not_ready'
+    assert 'clock' not in body['connection']
+    assert bot_control.public()['channel_state']=='ready'
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw: None)
+    assert client.get('/api/ava-bot/summary').json()['connection']['status']=='online'
+
+
+def test_handshake_presence_cannot_refresh_successful_channel_health(site):
+    client,store,_,clock=site
+    activate(store); report()
+    for offset in (20,40,80):
+        clock[0]=NOON+offset
+        bot_control.control({'op':'handshake','api_version':2})
+    assert bot_control.public()['channel_state']=='offline'
+    assert bot_control.public()['last_seen_at']==NOON
+    with store.transaction() as db:
+        assert db.execute('SELECT last_seen_at FROM bot_install').fetchone()[0]==NOON+80
+    assert bot_control.home_progress()[1] is not True
+    connection=client.get('/api/ava-bot/summary').json()['connection']
+    assert connection['bot_reporting'] is True and connection['status']=='offline'
+
+
+def test_first_handshake_freezes_legacy_health_observation_before_presence_refresh(site):
+    import json
+    _,store,_,clock=site
+    activate(store); report()
+    with store.transaction() as db:
+        health=json.loads(db.execute('SELECT health FROM bot_install').fetchone()[0])
+        health.pop('_reported_at',None)
+        db.execute('UPDATE bot_install SET health=?',(json.dumps(health),))
+    clock[0]=NOON+120
+    bot_control.control({'op':'handshake','api_version':2})
+    assert bot_control.public()['channel_state']=='offline'
+    assert bot_control.public()['last_seen_at']==NOON
+
+
+@pytest.mark.parametrize('reason,repair',[('health_time_missing','validated_marker'),
+    ('health_time_missing','private_backup'),('health_time_corrupt','private_backup')])
+def test_signing_diagnostic_overrides_fresh_handshake_and_clears_on_recovery(site,monkeypatch,reason,repair):
+    from services import bot_clock_status
+    client,store,_,clock=site
+    activate(store); report()
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw:{'reason':reason,'repair':repair})
+    clock[0]+=10
+    bot_control.control({'op':'handshake','api_version':2})
+    connection=client.get('/api/ava-bot/summary').json()['connection']
+    assert connection['status']=='not_ready' and connection['signing']=={'reason':reason,'repair':repair}
+    assert 'install_id' not in connection and 'clock' not in connection
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw:None)
+    report()
+    connection=client.get('/api/ava-bot/summary').json()['connection']
+    assert connection['status']=='online' and 'signing' not in connection

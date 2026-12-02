@@ -416,10 +416,17 @@ def chat_decision(request: Request):
         return {"kind": "text", "text": text, "receipt": receipt} if receipt else withheld()
     if cmd.action == "apply":
         bound = {"action": "undo", "id": result["id"], "version": rev, "hash": result["hash"]}
-        from services.agent_card_recovery import stamp_in, Proof as ChatProof
+        from services.agent_card_recovery import stamp_in, Proof as ChatProof, MetadataFull
         from services import chat_links
-        with chat_links._store().transaction() as db:
-            bound = ChatProof(bound, stamp_in(db, person, cmd.delivery_room, bound['id']))
+        def applied_without_undo_card():
+            receipt = bot_control.issue_receipt(person, cmd.delivery_room)
+            text = f"Applied in revision {rev}. The Undo card could not be created because approval metadata is full. Review the applied change in Admin Change History."
+            return {"kind": "text", "text": text, "receipt": receipt} if receipt else withheld()
+        try:
+            with chat_links._store().transaction() as db:
+                bound = ChatProof(bound, stamp_in(db, person, cmd.delivery_room, bound['id']))
+        except MetadataFull:
+            return applied_without_undo_card()
         fields = [
             ["Result", "Applied"],
             ["Revision", str(rev)],
@@ -442,7 +449,10 @@ def chat_decision(request: Request):
                     fields.append(["Next step", "Reload the engine from AVA for new calls."])
         response = chat_approval.make_card("change_applied", fields, bound)
         turn = result["turn"]
-        receipt = bot_control.issue_receipt(person, cmd.delivery_room, turn=turn, decision=bound)
+        try:
+            receipt = bot_control.issue_receipt(person, cmd.delivery_room, turn=turn, decision=bound)
+        except MetadataFull:
+            return applied_without_undo_card()
     else:
         response = {"kind": "text", "text": f"Undone in revision {rev}."}
         receipt = bot_control.issue_receipt(person, cmd.delivery_room)

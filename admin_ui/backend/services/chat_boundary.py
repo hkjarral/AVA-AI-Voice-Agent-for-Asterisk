@@ -81,6 +81,11 @@ class ChatBoundary:
         return ChatVerifier()
 
     async def __call__(self, scope, receive, send):
+        # Publish the exact verifier used by this middleware for bounded local
+        # readiness diagnostics. Test/host-provided verifiers remain authoritative.
+        state = getattr(scope.get("app"), "state", None)
+        if state is not None and not hasattr(state, self.verifier_attr):
+            setattr(state, self.verifier_attr, self.verifier)
         path = scope.get("path", "")
         if scope["type"] not in {"http", "websocket"} or path not in self.paths:
             return await self.app(scope, receive, send)

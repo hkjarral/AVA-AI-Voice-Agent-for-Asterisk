@@ -224,6 +224,10 @@ class Runtime:
                    '--label','com.ava.optional.owner=installer-v1','--label','com.ava.optional.role=worker','--network','none','--user','1000:1000','--cap-drop','ALL',
                    '--security-opt','no-new-privileges:true','--mount',f'type=volume,src={self.volume("bot_private")},dst=/var/lib/ava-bot']
         request = dict(request)
+        if request.get('action') == 'erase-finish':
+            # Cleanup can be retried after the erase receipt has gone. Docker
+            # must not seed this empty volume from the worker image on mount.
+            command[-1] += ',volume-nocopy'
         if source_volume:
             command += ['--mount',f'type=volume,src={source_volume},dst=/legacy']
             request['source'] = '/legacy'

@@ -7,7 +7,7 @@ import time
 from run import Rig
 
 
-def boot(directory, admin_image, package_image, preceding):
+def boot(directory, admin_image, package_image, preceding, preceding_schema=45):
     rig = Rig(directory, admin_image, package_image)
     container = rig.project + '-admin-boot'
     made = []
@@ -36,8 +36,8 @@ def boot(directory, admin_image, package_image, preceding):
                 '--mount', 'type=bind,src=' + str(preceding.resolve()) + ',dst=/previous,readonly', *env,
                 '-e', 'PYTHONPATH=/previous/admin_ui/backend:/previous', '--workdir', '/previous/admin_ui/backend',
                 '--entrypoint', 'python', rig.config['services']['admin_ui']['image'], '-c',
-                "from services.accounts import AccountStore,_SCHEMA_VERSION;d=AccountStore()._connect();assert _SCHEMA_VERSION==45;assert d.execute('PRAGMA user_version').fetchone()[0]==45;print(45)")
-            assert prior == '45'
+                "from services.accounts import AccountStore,_SCHEMA_VERSION;d=AccountStore()._connect();assert _SCHEMA_VERSION==" + str(preceding_schema) + ";assert d.execute('PRAGMA user_version').fetchone()[0]==" + str(preceding_schema) + ";print(" + str(preceding_schema) + ")")
+            assert prior == str(preceding_schema)
         rig.docker('run', '-d', '--name', container, '--label', 'com.ava.qualification.project=' + rig.project,
             '--network', 'none', '--user', '1000:1000', *args, *env, '--entrypoint', 'python',
             rig.config['services']['admin_ui']['image'], '/fixture/core.py')
@@ -72,9 +72,10 @@ def main():
     parser.add_argument('--admin-image', required=True)
     parser.add_argument('--package-image', required=True)
     parser.add_argument('--preceding-source', required=True, type=Path)
+    parser.add_argument('--preceding-schema', type=int, default=45, help='Schema version the preceding source initialises.')
     args = parser.parse_args()
     for name, preceding in (('fresh', None), ('preceding', args.preceding_source)):
-        boot(args.directory / name, args.admin_image, args.package_image, preceding)
+        boot(args.directory / name, args.admin_image, args.package_image, preceding, args.preceding_schema)
 
 
 if __name__ == '__main__':

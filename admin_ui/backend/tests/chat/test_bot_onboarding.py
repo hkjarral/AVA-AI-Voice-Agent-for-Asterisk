@@ -357,6 +357,9 @@ def test_install_failure_detail_is_classified_sanitised_and_returned(site, monke
 
 def test_a_reporting_service_without_chat_apps_is_installed_and_retry_does_not_rerun(site, monkeypatch):
     from api import system
+    from services import bot_clock_status
+    # This lifecycle assertion has a valid running local report without a clock pause.
+    monkeypatch.setattr(bot_clock_status, "read", lambda *a, **kw: None)
     client,store,*_ = site
     # A reporting current package has a committed captured bot-only intent.
     from services import optional_migrations

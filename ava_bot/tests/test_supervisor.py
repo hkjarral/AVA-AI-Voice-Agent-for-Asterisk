@@ -335,7 +335,7 @@ async def test_quiesce_drains_native_acknowledged_queue_behind_active_handler():
     try:
         now = channel._clock() + 1
         for number in (1, 2):
-            event = SimpleNamespace(user='same', group=None, number=number)
+            event = SimpleNamespace(user='same', conversation='room', group=None, number=number)
             await incoming.put(EventDelivery(str(number), now, False, event, ack))
         await active.wait()
         await queued_ack.wait()
@@ -367,7 +367,7 @@ async def test_quiesce_drains_acknowledgment_in_flight_before_queue_handoff():
         ack_entered.set()  # The native server could already have committed this ack.
         await ack_return.wait()
 
-    item = SimpleNamespace(user='same', group=None)
+    item = SimpleNamespace(user='same', conversation='room', group=None)
     now = channel._clock()
     delivery = EventDelivery('synthetic', now, False, item, acknowledge)
     admitting = asyncio.create_task(channel._deliver(delivery, now-1, {}, work))

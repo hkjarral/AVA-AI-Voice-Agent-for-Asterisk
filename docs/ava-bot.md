@@ -7,7 +7,27 @@ In **How AVA thinks**, choose an eligible saved API key and model, then run the 
 
 ## Update and restart the preview
 
-Cards waiting for approval when you update are closed; ask again. The first channel restart after this update also releases those chat waits. Pending proposals stay pending in Admin; Core proposal state and history are preserved. Later package or channel restarts close cards from the previous channel session; restarting only the agent lane preserves cards while the channel session keeps its card bindings. Already approved actions and completed results keep their existing recovery rules.
+Cards waiting for approval when you update are closed; ask again. One-time upgrade recovery captures existing cards only when updating from accounts schema 47; older preview schemas 45 and 46 retain their normal card expiry. The captured cards close on the first verified change of channel session, not on an unchanged heartbeat. Pending proposals stay pending in Admin; Core proposal state and history are preserved.
+
+Later package or channel restarts close cards from the previous channel session. Restarting Admin also recreates the package's channel sessions. A failed Health refresh can retire a channel session and its cached cards even without an operator restart. Restarting only the agent lane preserves cards while the channel session keeps its card bindings. Approved calls not yet claimed by the engine require a fresh draft review after channel restart; claimed or dialling calls retain recovery and are never automatically called again. Other approved actions and completed results keep their existing recovery rules.
+
+Keep the complete private service volumes, including pairing metadata, in confidential backups. Supported 8.0.x backup restores retain identity, signing-time protection and recovery records together. Downgrading to an older preview does not undo an executed action or recreate expired approval cards; older code cannot provide these newer recovery guarantees. Restore a matching backup and compatible version rather than reusing stale chat buttons.
+
+If the server clock moves backwards slightly, signing advances by one nanosecond while staying inside the verifier's safety window. A larger backwards jump pauses chat. **AVA Bot → Overview → Connection** says **The server clock moved back; chat resumes at <time>.** This time also accounts for the current Admin verifier's start. Correct the host clock and wait until the shown time; no messages are automatically repeated. An absent, unreadable or invalid local status report temporarily shows **Not ready**, even when an earlier Health report is still fresh. This indicates status uncertainty; it does not assert that the chat service disconnected or change its authorization. AVA does not guess a clock cause.
+
+If the Health signing-time file is missing but its private timestamp backup is intact, run the following from your installation directory, retaining any Compose project or file options used by your installation:
+
+```sh
+docker compose --profile ava-bot exec -T ava_bot python -m ava_bot.pairing --repair-health-time
+```
+
+This repairs only signing-time metadata and preserves identity and licence. An older initialization marker without a timestamp cannot establish the missing floor: restore the original private backup. Do not delete signing-time metadata to bypass the check. The Connection card distinguishes a missing Health signing-time file from damaged metadata. It offers this repair only when a validated timestamp backup can restore the missing file; otherwise it directs you to the original private backup. A package check-in does not make a channel healthy when its signed Health report fails.
+
+During a short refresh outage, AVA Bot retries messages that are proven not to have reached AVA, in order within each conversation, for about 30 seconds. If AVA remains unreachable, it replies: **I couldn't reach AVA just now. Please send that again.** If a send may already have reached AVA, it never automatically sends that request again and replies once: **I'm not sure your last message reached AVA. If you don't get an answer shortly, please send it again.** These retries are held in memory in the preview; durable native-message receipts are planned for 8.0.x. If the messaging service itself is down, AVA may not be able to tell you a message was missed.
+
+A message sent at the exact moment AVA Bot restarts may be lost on Slack and WhatsApp; send it again if you get no reply. Rarely, a Telegram message sent while AVA Bot restarts can be answered twice. Telegram can redeliver when the package stops before acceptance; a stop after AVA accepted the message but before Telegram's acknowledgement can replay it. The preview does not promise exactly-once delivery across this window.
+
+Approval provenance and retired-session metadata have a limit of 4,096 records per table. AVA removes obsolete metadata first and preserves live approvals and execution recovery. If live records fill the limit, a new card is refused until existing work expires or is resolved. An applied change remains applied if its Undo result card cannot be created; the reply identifies the revision and directs you to Admin Change History.
 
 ## Remove and reinstall
 

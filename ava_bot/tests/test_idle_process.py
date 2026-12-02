@@ -14,6 +14,8 @@ async def test_unconfigured_main_pairs_and_polls_only_core(monkeypatch):
 
     stop = asyncio.Event()
     core = AsyncMock()
+    core.signing_diagnostic = None
+    core.clock_diagnostic = None  # This Core-only fixture has no local pairing metadata.
 
     async def reply(path, body):
         assert path == "/internal/chat/control" and body == {"op": "handshake", "api_version": 2, "supported_channels":["telegram","slack","whatsapp"]}

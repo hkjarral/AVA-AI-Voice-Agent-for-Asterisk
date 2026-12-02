@@ -782,3 +782,45 @@ def test_removal_settles_late_cards_after_stop_on_every_recovery_phase(tmp_path,
     assert max(prepares) < backend.events.index('core:removed')
     if 'erase' in backend.events:
         assert max(prepares) < backend.events.index('erase')
+
+
+@pytest.mark.parametrize('interrupted',[False,True])
+def test_erase_finish_worker_never_copies_image_harness_into_erased_volume(tmp_path,interrupted):
+    from ava_bot.erase import erase,finish
+    runtime,backend,commands,_=capability_runtime(tmp_path)
+    runtime.image='sha256:'+'a'*64
+    root=backend.volumes['synthetic_bot']
+    operation={'id':'a'*32,'kind':'remove_erase','state':'completed','authoritative':'removed:erased',
+               'intent_json':json.dumps({'removal_worker_image':runtime.image})}
+    erase([root],operation['id'])
+    failures=[interrupted]
+    original=runtime._run
+    def run(argv,request=None,**kwargs):
+        if request and request.get('action')=='erase-finish':
+            commands.append(argv)
+            mount=next(value for value in argv if value.startswith('type=volume,src=synthetic_bot_private,'))
+            # Docker seeds an empty volume from the image unless this exact
+            # mount opts out. No daemon is used by this filesystem model.
+            if 'volume-nocopy' not in mount:
+                (root/'harness').mkdir(exist_ok=True)
+            if failures[0]:
+                failures[0]=False
+                raise RuntimeError('synthetic crash after journal completion, before cleanup')
+            finish(root,operation['id'])
+            return None
+        return original(argv,request,**kwargs)
+    runtime._run=run
+    installer=optional_install.Installer(runtime)
+    if interrupted:
+        with pytest.raises(RuntimeError,match='synthetic crash'):
+            installer.finish_erased(operation)
+        assert (root/'erase.json').exists()
+    installer.finish_erased(operation)
+    installer.finish_erased(operation)
+    assert not list(root.iterdir())
+    workers=[argv for argv in commands if '-m' in argv and 'ava_bot.migration' in argv]
+    assert len(workers)==(3 if interrupted else 2)
+    assert all('volume-nocopy' in next(v for v in argv if v.startswith('type=volume,src=synthetic_bot_private,')) for argv in workers)
+    runtime.worker({'action':'invalidate'})
+    ordinary=commands[-1]
+    assert not any('volume-nocopy' in v for v in ordinary)

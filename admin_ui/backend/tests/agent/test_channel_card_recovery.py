@@ -557,3 +557,37 @@ def test_existing_undo_result_producer_stamps_current_boot_and_preserves_result_
         assert (card[0]==1 and card[1]==0) if undo_state=='pending' else (card[0]==0 and card[1]>0)
     with journal._connect() as db:
         assert tuple(db.execute('SELECT * FROM proposals WHERE id=?',(proposal['id'],)).fetchone())==before
+
+
+@pytest.mark.parametrize('full_at',['stamp_in','stage_origin_in'])
+def test_applied_result_survives_undo_metadata_saturation(chat_site,proposal,signed,monkeypatch,full_at):
+    from services import chat_approval, agent_card_recovery
+    from chat.test_apply import wire
+    _,_,person,_=chat_site
+    token=chat_approval.begin_turn(person,person.external_id)
+    monkeypatch.setattr(chat_approval,'decide',lambda *a,**kw:{'id':proposal['id'],'hash':proposal['content_hash'],
+        'revision':7,'steps':[],'first_use':False,'turn':token})
+    def full(*a, **kw):
+        raise agent_card_recovery.MetadataFull('Live approval metadata is full')
+    monkeypatch.setattr(agent_card_recovery,full_at,full)
+    result=signed('/internal/chat/proposal-decision',{**wire(person),'action':'apply','native':'synthetic-applied-card'})
+    assert result.status_code==200
+    assert result.json()['kind']=='text'
+    assert 'Applied in revision 7' in result.json()['text']
+    assert 'Change History' in result.json()['text']
+
+
+def test_proposal_metadata_saturation_returns_guidance_without_mutating_proposal(chat_site,proposal,monkeypatch):
+    from services import chat_approval, agent_card_recovery
+    from services.revisions import RevisionStore
+    _,_,person,_=chat_site
+    with RevisionStore(read_only=True)._connect() as db:
+        before=tuple(db.execute('SELECT * FROM proposals WHERE id=?',(proposal['id'],)).fetchone())
+    def full(*a, **kw):
+        raise agent_card_recovery.MetadataFull('Live approval metadata is full')
+    monkeypatch.setattr(agent_card_recovery,'stamp_in',full)
+    response,proof=chat_approval._offer(person,proposal,True,person.external_id)
+    assert proof is None and response['kind']=='text'
+    assert 'Admin Change History' in response['text']
+    with RevisionStore(read_only=True)._connect() as db:
+        assert tuple(db.execute('SELECT * FROM proposals WHERE id=?',(proposal['id'],)).fetchone())==before
