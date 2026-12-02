@@ -19,48 +19,82 @@ def trunk(name, disabled=False, ident="5"):
     return {"id": ident, "name": name, "disabled": disabled}
 
 
+def known(*rows):
+    """Registrations keyed like the helper: the hash of the trunk's own name."""
+    return pbx_commands.RegistrationDirectory(observed_at=1.0, coverage="known", registrations=[
+        {"registration_id": hashlib.sha256(raw.encode()).hexdigest()[:24], "status": status, "default_name": raw}
+        for raw, status in rows])
+
+
 ROUTE = calling_route.Match(True, "outrt-1", "primary", (trunk("SIP/provider_b", True, "3"), trunk("SIP/provider_a")))
+TWO = calling_route.Match(True, "outrt-1", "primary", (trunk("SIP/provider_a", ident="3"), trunk("SIP/provider_b")))
+NUMBER = "15555550123"
 
 
-@pytest.mark.parametrize("observation,match,expected,message", [
+@pytest.mark.parametrize("observation,match,expected,message,routed", [
     (observed(("Provider a", "registered")), ROUTE,
-     "ok", "Route found via outbound route primary, trunk SIP/provider_a."),
-    (pbx_commands.RegistrationDirectory(observed_at=1.0, coverage="known", registrations=[
-        {"registration_id": hashlib.sha256(b"provider_a").hexdigest()[:24], "status": "registered", "default_name": "Provider a"}]),
-     ROUTE, "ok", "Route found via outbound route primary, trunk SIP/provider_a. The trunk is registered."),
+     "ok", "Route found via outbound route primary, trunk SIP/provider_a.", "SIP/provider_a"),
+    (known(("provider_a", "registered")), ROUTE,
+     "ok", "Route found via outbound route primary, trunk SIP/provider_a. The trunk is registered.", "SIP/provider_a"),
+    (known(("provider_a", "unregistered"), ("provider_b", "registered")), TWO,
+     "ok", "Route found via outbound route primary, trunk SIP/provider_b. The trunk is registered.", "SIP/provider_b"),
+    (known(("provider_a", "unregistered")), TWO,
+     "ok", "Route found via outbound route primary, trunk SIP/provider_b.", "SIP/provider_b"),
+    (known(("provider_a", "registered"), ("unrelated", "unregistered")), ROUTE,
+     "ok", "Route found via outbound route primary, trunk SIP/provider_a. The trunk is registered.", "SIP/provider_a"),
+    (known(("unrelated", "unregistered")), ROUTE,
+     "ok", "Route found via outbound route primary, trunk SIP/provider_a.", "SIP/provider_a"),
     (observed(coverage="unknown", reason="disabled"), calling_route.Match(True, "outrt-1", None, (trunk("trunk 7 (PJSIP)", ident="7"),)),
-     "ok", "Route found via outbound route outrt-1, trunk trunk 7 (PJSIP)."),
+     "ok", "Route found via outbound route outrt-1, trunk trunk 7 (PJSIP).", "trunk 7 (PJSIP)"),
+    (known(("provider_a", "unregistered"), ("provider_b", "rejected")), TWO,
+     "no_registered_trunk", "No working trunk for 15555550123: no trunk on outbound route primary is registered. "
+     "Check the trunk in FreePBX, Connectivity → Trunks.", None),
     (observed(("Provider a", "registered")), calling_route.Match(True, "outrt-1", "primary", (trunk("SIP/provider_b", True),)),
      "no_route", "Outbound route primary matches this number, but every trunk on it is disabled. "
-     "Enable a trunk or add one in FreePBX, Connectivity → Outbound Routes."),
+     "Enable a trunk or add one in FreePBX, Connectivity → Outbound Routes.", None),
     (observed(("Provider a", "registered")), calling_route.Match(False),
-     "no_route", "No outbound route matches this number. Add one in FreePBX, Connectivity → Outbound Routes."),
-    (observed(("Main line", "unregistered"), ("Backup", "rejected")), ROUTE,
-     "no_registered_trunk", "No working trunk for 15555550123: no trunk is registered. Check the trunk in FreePBX, Connectivity → Trunks."),
-    (observed(("Main line", "registered"), ("Backup", "stopped")), None,
-     "unknown", "Registered trunks: Main line · route matching is not available on this PBX."),
-    (observed(), None,
-     "unknown", "Registered trunks: none reported · route matching is not available on this PBX."),
-    (observed(coverage="unknown", reason="disabled"), None,
-     "unknown", "Trunk checks are off. Turn on Check outgoing trunks in AVA Bot → Alerts, then test the route again."),
+     "no_route", "No outbound route matches this number. Add one in FreePBX, Connectivity → Outbound Routes.", None),
+    (observed(("Provider a", "registered")), calling_route.Match(False, custom=True),
+     "unknown", "A custom dialplan rule handles this number before the outbound routes; place a test call to check it.", None),
+    (observed(("Main line", "unregistered"), ("Backup", "rejected")), None,
+     "no_registered_trunk", "No working trunk for 15555550123: no trunk is registered. Check the trunk in FreePBX, Connectivity → Trunks.", None),
+    (observed(("Main line", "registered")), None,
+     "unknown", "AVA could not read the outbound routes from the PBX. Try again shortly.", None),
     (observed(coverage="unknown", reason="busy"), None,
-     "unknown", "AVA could not read the trunk status from the PBX. Try again shortly."),
+     "unknown", "AVA could not read the outbound routes from the PBX. Try again shortly.", None),
+    (observed(coverage="unknown", reason="disabled"), None,
+     "unknown", "Trunk checks are off. Turn on Check outgoing trunks in AVA Bot → Alerts, then test the route again.", None),
 ])
-def test_each_verdict(observation, match, expected, message):
-    verdict, trunks, route, text = calling_route.verdict("15555550123", observation, match)
-    assert (verdict, text) == (expected, message)
+def test_each_verdict(observation, match, expected, message, routed):
+    verdict, trunks, route, text = calling_route.verdict(NUMBER, observation, match)
+    assert (verdict, text, route.trunk) == (expected, message, routed)
     assert all(row.state in {"registered", "unregistered"} for row in trunks)
-    if expected == "ok":
-        assert route.matched is True and route.context == "outrt-1" and route.trunk == match.trunks[-1]["name"]
+
+
+def test_plus_number_is_not_tested():
+    verdict, _, route, text = calling_route.verdict("+445550100", observed(("Main line", "registered")), None)
+    assert (verdict, route.matched) == ("unknown", None)
+    assert text == ("AVA can test routes for numbers dialled without a leading +. "
+                    "This number is dialled as entered; place a test call to check it.")
+
+
+GOOD = {"matched": True, "custom": False, "context": "outrt-1", "name": "primary", "trunks": [trunk("SIP/provider_a")]}
 
 
 @pytest.mark.parametrize("result", [
-    None, {"matched": True, "context": "outrt-1", "name": "primary", "trunks": []},
-    {"matched": "yes", "context": None, "name": None, "trunks": []},
-    {"matched": False, "context": None, "name": None, "trunks": [], "raw": "x"},
+    None, {**GOOD, "trunks": []}, {**GOOD, "matched": "yes"}, {**GOOD, "raw": "x"},
+    {**GOOD, "context": "from-internal"}, {**GOOD, "context": None}, {**GOOD, "name": "x" * 65},
+    {**GOOD, "name": "bad\nname"}, {**GOOD, "trunks": [trunk("SIP/provider_a", ident="5a")]},
+    {**GOOD, "trunks": [trunk("SIP/a\x00b")]}, {**GOOD, "custom": True},
+    {"matched": False, "custom": False, "context": "outrt-1", "name": None, "trunks": []},
 ])
 def test_untyped_helper_evidence_is_unknown(result):
     assert calling_route._evidence(result) is None
+
+
+def test_typed_helper_evidence_is_accepted():
+    assert calling_route._evidence(GOOD) == calling_route.Match(True, "outrt-1", "primary", (trunk("SIP/provider_a"),))
+    assert calling_route._evidence({"matched": False, "custom": True, "context": None, "name": None, "trunks": []}).custom
 
 
 @pytest.mark.asyncio
@@ -106,8 +140,7 @@ async def test_route_match_uses_the_read_only_socket_lane(monkeypatch):
     monkeypatch.setattr(pbx_commands, "registration_reads_enabled", lambda: True)
     monkeypatch.setattr(pbx_commands, "_local", AsyncMock(return_value=True))
     monkeypatch.setattr(pbx_commands, "_probe_identity", AsyncMock(return_value=pbx_launcher.HostIds(1000, 1000)))
-    helper = AsyncMock(return_value={"ok": True, "result": {"matched": True, "context": "outrt-1", "name": "primary",
-                                                             "trunks": [trunk("SIP/provider_a")]}})
+    helper = AsyncMock(return_value={"ok": True, "result": GOOD})
     monkeypatch.setattr(pbx_launcher, "run_helper", helper)
     monkeypatch.setattr(pbx_commands, "_read_enabled", AsyncMock(return_value=observed(coverage="unknown", reason="busy")))
     result = await calling_route.check("555-555-0123")
@@ -125,3 +158,12 @@ async def test_route_match_respects_the_trunk_check_switch(monkeypatch):
     monkeypatch.setattr(pbx_launcher, "run_helper", helper)
     assert await calling_route._match("15555550123") is None
     helper.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_plus_number_reads_no_route(monkeypatch):
+    monkeypatch.setattr(pbx_commands, "_read_enabled", AsyncMock(return_value=observed(("Main line", "registered"))))
+    match = AsyncMock()
+    monkeypatch.setattr(calling_route, "_match", match)
+    assert (await calling_route.check("+44 555 0100")).verdict == "unknown"
+    match.assert_not_awaited()

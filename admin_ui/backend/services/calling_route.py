@@ -8,6 +8,7 @@ same operator switch and never change the PBX.
 import asyncio
 from dataclasses import dataclass
 import hashlib
+import re
 import time
 from typing import Literal
 
@@ -47,14 +48,18 @@ class Match:
     context: str | None = None
     name: str | None = None
     trunks: tuple = ()
+    custom: bool = False
 
 
 TRUNKS_PAGE = "FreePBX, Connectivity → Trunks"
 ROUTES_PAGE = "FreePBX, Connectivity → Outbound Routes"
+_CONTEXT = re.compile(r"outrt-[0-9]{1,6}")
+_LABEL = re.compile(r"[\x20-\x7e]{1,64}")
+_TRUNK_ID = re.compile(r"[0-9]{1,6}")
 
 
 def _registration(observation, trunk):
-    """Registered state of a SIP/PJSIP trunk when its registration is known."""
+    """True/False for a trunk whose registration row is known, else None (unknown, e.g. IP-auth)."""
     if observation.coverage != "known" or "/" not in trunk["name"]:
         return None
     key = hashlib.sha256(trunk["name"].split("/", 1)[1].encode()).hexdigest()[:24]
@@ -71,11 +76,14 @@ def verdict(number, observation, match):
         Trunk(name=row.default_name, state="registered" if row.status == "registered" else "unregistered")
         for row in (observation.registrations if known else [])
     ]
-    registered = [trunk.name for trunk in trunks if trunk.state == "registered"]
-    if trunks and not registered:
-        return "no_registered_trunk", trunks, Route(matched=match.matched if match else None,
-                                                    context=match.context if match else None), (
-            f"No working trunk for {number}: no trunk is registered. Check the trunk in {TRUNKS_PAGE}."
+    if number.startswith("+"):
+        return "unknown", trunks, Route(), (
+            "AVA can test routes for numbers dialled without a leading +. "
+            "This number is dialled as entered; place a test call to check it."
+        )
+    if match is not None and match.custom:
+        return "unknown", trunks, Route(), (
+            "A custom dialplan rule handles this number before the outbound routes; place a test call to check it."
         )
     if match is not None and not match.matched:
         return "no_route", trunks, Route(matched=False), (
@@ -89,9 +97,15 @@ def verdict(number, observation, match):
                 f"Outbound route {name} matches this number, but every trunk on it is disabled. "
                 f"Enable a trunk or add one in {ROUTES_PAGE}."
             )
-        first = enabled[0]
-        state = _registration(observation, first)
-        suffix = "" if state is None else " The trunk is registered." if state else " The trunk is not registered."
+        states = [(trunk, _registration(observation, trunk)) for trunk in enabled]
+        usable = [(trunk, state) for trunk, state in states if state is not False]
+        if not usable:
+            return "no_registered_trunk", trunks, Route(matched=True, context=match.context), (
+                f"No working trunk for {number}: no trunk on outbound route {name} is registered. "
+                f"Check the trunk in {TRUNKS_PAGE}."
+            )
+        first, state = usable[0]
+        suffix = " The trunk is registered." if state else ""
         return "ok", trunks, Route(matched=True, context=match.context, trunk=first["name"]), (
             f"Route found via outbound route {name}, trunk {first['name']}.{suffix}"
         )
@@ -99,25 +113,34 @@ def verdict(number, observation, match):
         return "unknown", trunks, Route(), (
             "Trunk checks are off. Turn on Check outgoing trunks in AVA Bot → Alerts, then test the route again."
         )
-    if not known:
-        return "unknown", trunks, Route(), "AVA could not read the trunk status from the PBX. Try again shortly."
-    names = ", ".join(registered) or "none reported"
-    return "unknown", trunks, Route(), f"Registered trunks: {names} · route matching is not available on this PBX."
+    if trunks and not any(trunk.state == "registered" for trunk in trunks):
+        return "no_registered_trunk", trunks, Route(), (
+            f"No working trunk for {number}: no trunk is registered. Check the trunk in {TRUNKS_PAGE}."
+        )
+    return "unknown", trunks, Route(), "AVA could not read the outbound routes from the PBX. Try again shortly."
+
+
+def _label(value):
+    return value is None or (isinstance(value, str) and _LABEL.fullmatch(value) is not None)
 
 
 def _evidence(result):
     """Accept only the helper's typed projection."""
-    if not isinstance(result, dict) or set(result) != {"matched", "context", "name", "trunks"}:
+    if not isinstance(result, dict) or set(result) != {"matched", "custom", "context", "name", "trunks"}:
         return None
-    trunks = result["trunks"]
-    if type(result["matched"]) is not bool or not isinstance(trunks, list) or len(trunks) > 64 or any(
-        not isinstance(row, dict) or set(row) != {"id", "name", "disabled"}
-        or type(row["disabled"]) is not bool or not isinstance(row["name"], str) for row in trunks
-    ):
+    matched, custom, context, name, trunks = (result[key] for key in ("matched", "custom", "context", "name", "trunks"))
+    if type(matched) is not bool or type(custom) is not bool or not isinstance(trunks, list) or len(trunks) > 64:
         return None
-    if result["matched"] and not trunks:
+    if any(not isinstance(row, dict) or set(row) != {"id", "name", "disabled"}
+           or type(row["disabled"]) is not bool or not isinstance(row["id"], str) or not _TRUNK_ID.fullmatch(row["id"])
+           or not isinstance(row["name"], str) or not _LABEL.fullmatch(row["name"]) for row in trunks):
         return None
-    return Match(result["matched"], result["context"], result["name"], tuple(trunks))
+    if matched:
+        if custom or not trunks or not isinstance(context, str) or not _CONTEXT.fullmatch(context) or not _label(name):
+            return None
+    elif context is not None or name is not None or trunks:
+        return None
+    return Match(matched, context, name, tuple(trunks), custom)
 
 
 _pending = None
@@ -156,8 +179,8 @@ async def _match(digits):
 
 
 async def check(number) -> RouteCheck:
-    digits = normalize_number(number).lstrip("+")
+    dialled = normalize_number(number)
     observation = await pbx_commands._read_enabled(monitoring=False, identities=True)
-    match = await _match(digits)
-    result, trunks, route, message = verdict(digits, observation, match)
+    match = None if dialled.startswith("+") else await _match(dialled)
+    result, trunks, route, message = verdict(dialled, observation, match)
     return RouteCheck(checked_at=int(time.time()), trunks=trunks, route=route, verdict=result, message=message)

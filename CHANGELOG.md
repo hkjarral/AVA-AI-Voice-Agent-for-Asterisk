@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Added
-- AVA Bot → Calling has **Test the route**: a read-only check that matches an entered number against the FreePBX outbound routes, names the route and its first enabled trunk, and reports trunk registration, without placing a call or changing the PBX.
+- AVA Bot → Calling has **Test the route**: a read-only check that matches an entered number against the FreePBX outbound routes, names the route and its first usable trunk, and judges registration only by that route's trunks, without placing a call or changing the PBX. Numbers dialled with a leading + and numbers handled by a custom rule before the outbound routes are reported as not testable.
 - AVA Bot offers removal with retained data or explicit erasure through Admin and the shared locked installer. Keep and reinstall preserve identity, links, keys, memory and the licence clock; erase requires agent purge acknowledgement or verified offline deletion, clears optional stores and setup, and preserves Core history and the original trial clock. Removal chat notices and Admin records survive retries without replaying ambiguous sends; the return notice prefixes the next normally authorized inbound reply once, without a proactive recipient snapshot.
 - Disposable offline optional-package qualification fixtures and a bounded-drain/current-state rollback runbook.
 - AVA Bot supervises channels and the reasoning harness independently, gates each harness start on committed installation intent, bounds recovery and shutdown cleanup, and reports channel-only container liveness.

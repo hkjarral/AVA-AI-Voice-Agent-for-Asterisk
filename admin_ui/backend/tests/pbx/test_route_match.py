@@ -44,7 +44,7 @@ def reader(extension, globals_text=GLOBALS):
 def test_route_with_first_trunk_disabled_keeps_order_and_only_selected_globals():
     rx, calls = reader(route_output("3", "5"))
     result = routes.match(rx, NUMBER)
-    assert result == {"matched": True, "context": "outrt-1", "name": "primary", "trunks": [
+    assert result == {"matched": True, "custom": False, "context": "outrt-1", "name": "primary", "trunks": [
         {"id": "3", "name": "SIP/provider_b", "disabled": True},
         {"id": "5", "name": "SIP/provider_a", "disabled": False}]}
     assert calls == [(ctl.Command.EXTENSION_SHOW, NUMBER), (ctl.Command.DIALPLAN_SHOW, "globals")]
@@ -61,7 +61,7 @@ def test_pjsip_without_name_and_missing_globals_are_labelled_by_id():
 @pytest.mark.parametrize("text", [ONLY_BAD_NUMBER, f"There is no existence of {NUMBER}@from-internal extension\n"])
 def test_no_outbound_route_reads_no_globals(text):
     rx, calls = reader(text)
-    assert routes.match(rx, NUMBER) == {"matched": False, "context": None, "name": None, "trunks": []}
+    assert routes.match(rx, NUMBER) == {"matched": False, "custom": False, "context": None, "name": None, "trunks": []}
     assert calls == [(ctl.Command.EXTENSION_SHOW, NUMBER)]
 
 
@@ -98,3 +98,18 @@ def test_globals_command_is_the_existing_bounded_dialplan_show():
     assert len(ctl.Command) == len({command.value for command in ctl.Command})
     with pytest.raises(ValueError):
         ctl.run(ctl.Command.DIALPLAN_SHOW, "globals extra")
+
+
+def test_custom_rule_before_the_outbound_routes_is_reported_not_parsed():
+    custom = ("[ Included context 'from-internal-custom' created by 'pbx_config' ]\n"
+              "  '_1NXXNXXXXXX' => 1. NoOp(custom)                       [extensions_custom.conf:3]\n")
+    rx, calls = reader(custom + route_output("5").replace("-= 2 extensions (20 priorities) in 2 contexts",
+                                                          "-= 3 extensions (21 priorities) in 3 contexts"))
+    assert routes.match(rx, NUMBER) == {"matched": False, "custom": True, "context": None, "name": None, "trunks": []}
+    assert calls == [(ctl.Command.EXTENSION_SHOW, NUMBER)]
+
+
+def test_bad_number_listed_first_does_not_hide_the_route():
+    text = BAD_NUMBER + "\n" + route_output("5").split("\n\n", 1)[0] + "\n-= 2 extensions (20 priorities) in 2 contexts. =-\n"
+    rx, _ = reader(text)
+    assert routes.match(rx, NUMBER)["context"] == "outrt-1"
