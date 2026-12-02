@@ -288,7 +288,14 @@ class ManagedChannel:
             event = await work.next()
             deferred = self._deferred.get(id(event))
             try:
-                await self._invoke(on_event, event)
+                try:
+                    await self._invoke(on_event, event)
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    # The handler abandoned this event, not its worker. Leave
+                    # deferred native input unacknowledged and release its lane.
+                    continue
                 if deferred is not None:
                     delivery, seen, observed = deferred
                     seen[delivery.id] = observed

@@ -602,3 +602,57 @@ async def test_definitive_rejection_during_fixed_notice_stops_later_native_attem
         await until(lambda: session.channel._work.size == 0)
         assert native_attempts == [UNREACHABLE] and not h['replies']()
         assert len(h['attempts']) == 1
+
+
+def channel_workers(channel):
+    return {task for task in asyncio.all_tasks()
+            if not task.done() and getattr(task.get_coro(), '__name__', '') == '_process'
+            and task.get_coro().cr_frame.f_locals.get('self') is channel}
+
+
+@pytest.mark.asyncio
+async def test_four_slack_handler_abandons_keep_all_workers_and_next_message_answers():
+    async with native('slack', 'healthy') as h:
+        session, baseline = h['runtime'].sessions['slack'], h['core'].post
+        workers = channel_workers(session.channel)
+        assert len(workers) == 4
+        reject, notices = [False], []
+        async def post(path, payload):
+            if payload.get('op') == 'connected' and reject[0]:
+                raise core_client.CoreRejected()
+            if path == MESSAGE and payload.get('text', '').startswith('abandon'):
+                h['attempts'].append(payload.copy())
+                session.authority = None
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        reply = session.reply
+        async def fail_notice(channel, event, value):
+            if event.text.startswith('abandon'):
+                notices.append(value)
+                reject[0] = True
+                try:
+                    with pytest.raises(core_client.CoreRejected):
+                        await session.connected({})
+                finally:
+                    reject[0] = False
+                raise ConnectionError('synthetic native notice failure')
+            return await reply(channel, event, value)
+        session.reply = fail_notice
+        for number in range(1, 5):
+            await session.connected({})
+            frame = envelope('dm')
+            frame['envelope_id'] = str(number)
+            frame['payload']['event_id'] = 'EvAbandon' + str(number)
+            frame['payload']['event'].update(text='abandon ' + str(number),
+                                            channel='D0000010' + str(number), user='U0000010' + str(number))
+            h['slack'].api.frames.put_nowait(frame)
+            await until(lambda: len(notices) == number)
+            await until(lambda: session.channel._work.size == 0)
+        assert notices == [UNREACHABLE] * 4 and not h['replies']()
+        assert channel_workers(session.channel) == workers
+        await session.connected({})
+        h['offer']('normal', 5)
+        await until(lambda: h['replies']() == ['scoped reply'])
+        assert channel_workers(session.channel) == workers
+        assert len(h['attempts']) == 5  # Four unsent attempts, one newly admitted message.

@@ -401,3 +401,39 @@ async def test_duplicate_only_pending_polling_backs_off_until_work_completes():
     finally:
         release.set()
         await native.stop()
+
+
+@pytest.mark.asyncio
+async def test_telegram_handler_abandon_skips_ack_keeps_workers_and_real_stop_cancels():
+    from ava_bot.tests.test_ingress_recovery import channel_workers
+    api, native = RetainingAPI(), None
+    handled, blocked, cancelled = [], asyncio.Event(), asyncio.Event()
+    native = channel(api)
+    async def handle(event):
+        if event.text == '10':
+            raise asyncio.CancelledError  # Internal abandon, not Task.cancel().
+        if event.text == '40':
+            blocked.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                if asyncio.current_task().cancelling():
+                    cancelled.set()
+        handled.append(event.text)
+    await native.start(handle)
+    try:
+        await until(lambda: len(channel_workers(native)) == 4)
+        workers = channel_workers(native)
+        api.offer(10, 77)
+        api.offer(30, 88)
+        await until(lambda: handled == ['30'] and native._work.size == 0)
+        assert channel_workers(native) == workers
+        assert not api.acked and not native._peer._updates[10][1]
+        assert all(params.get('offset', 0) <= 10 for params in api.requests)
+        api.offer(40, 99)
+        await asyncio.wait_for(blocked.wait(), 1)
+        await asyncio.wait_for(native.stop(), 1)
+        assert cancelled.is_set() and all(task.done() for task in workers)
+        assert not api.acked and set(api.updates) == {10, 30, 40}
+    finally:
+        await native.stop()

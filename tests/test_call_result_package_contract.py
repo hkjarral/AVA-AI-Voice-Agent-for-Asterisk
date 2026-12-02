@@ -21,4 +21,6 @@ def test_authorized_stored_call_refusal_decodes_in_the_real_package(call_card, m
         assert decoded.kind == 'action_result'
         assert decoded.fields == (('Action', 'Place an outbound call'), ('Status', REFUSAL))
         assert attempt['destination'] == owner.external_id
+        assert attempt['destination_kind'] == 'direct'
+        assert 'text' not in attempt
         assert job['job_id'] not in str(attempt['card'])

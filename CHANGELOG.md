@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot keeps conversation workers available when an individual event is abandoned, without acknowledging unfinished Telegram updates.
 - AVA Bot reports restart refusals for approved calls through compatible read-only outcome cards, closes never-approved call cards silently, and shows recovery details when Retry is paused. Connection status verifies the Admin container belongs to the current checkout.
 - AVA Bot handles Telegram chats concurrently while keeping unacknowledged updates bounded and acknowledging only handled updates in order. Recent messages delivered after a restart remain eligible under current authorization; older messages receive explicit guidance to send them again.
 - AVA Bot status finds the standard host-networked Admin container and stays stable during simultaneous page refreshes. My Chat uses successful channel Health rather than package check-ins; Retry preserves packages paused for clock or signing recovery.
