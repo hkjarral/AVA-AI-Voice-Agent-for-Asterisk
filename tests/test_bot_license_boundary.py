@@ -15,6 +15,7 @@ def test_aliases_top_level_core_imports_relative_and_dynamic_are_rejected(tmp_pa
         "scripts/status.py": "from ava_bot import channels",
         "src/ok.py": "import json",
         "ava_bot/channels/ok.py": "from .base import Channel\nimport asyncio",
+        "tests/test_ok.py": "import ava_bot.channels\nfrom ava_bot.harness import render",
     }
     for name, body in paths.items():
         path = tmp_path / name

@@ -2,6 +2,10 @@
 
 This static check cannot detect runtime dynamic imports, copied implementation code,
 network access or packaging errors. Runtime and packaging tests cover those boundaries.
+
+Shipped Core code never imports the optional package. Core's own test suite under
+``tests/`` may exercise it (evaluations, installer and qualification fixtures); nothing
+under ``tests/`` ships in a Core image.
 """
 
 import ast
@@ -10,6 +14,7 @@ import subprocess
 
 HEADER = "SPDX-License-Identifier: Elastic-2.0"
 BOT = "ava_bot"
+TESTS = "tests"
 
 
 def core_modules(paths):
@@ -104,7 +109,7 @@ def check(root, paths):
                 invalid = bot
             else:
                 first = name.partition(".")[0]
-                invalid = first in modules if bot else first == BOT
+                invalid = first in modules if bot else first == BOT and path.parts[0] != TESTS
             if invalid:
                 errors.append(
                     f"{path}:{node.lineno}: import outside the component's license boundary"
