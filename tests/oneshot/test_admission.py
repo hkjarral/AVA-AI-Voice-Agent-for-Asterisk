@@ -145,6 +145,19 @@ async def test_marked_answered_primary_uses_normal_caller_lifecycle(fixture):
 
 
 @pytest.mark.asyncio
+async def test_hangup_only_agent_without_tool_scope_admits(fixture):
+    e, jobs, _, admission = fixture
+    agent = {**AGENT, "tools_json": '["hangup_call"]', "tool_configs_json": None}
+    jobs.agent_row.return_value = agent
+    jobs.admit.return_value = {**BOUND, "baseline": agent_hash(agent)}
+    await e._handle_stasis_start(event())
+    e._handle_caller_stasis_start_hybrid.assert_awaited_once_with(
+        ATTEMPT, event()["channel"], oneshot=True
+    )
+    await admission.close(e)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "field,value",
     [

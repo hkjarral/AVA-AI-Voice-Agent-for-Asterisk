@@ -77,19 +77,46 @@ def test_validated_agent_hash_changes_with_resource_scope_and_data_is_separate()
 
 
 @pytest.mark.parametrize(
+    "overrides,reason",
+    [
+        ({"is_active": 0}, "Agent is not active."),
+        ({"tools_json": "[]"}, "Agent has no hang-up tool."),
+        ({"tools_json": None}, "Agent has no hang-up tool."),
+        ({"tools_json": '{"hangup_call": false}'}, "Agent has no hang-up tool."),
+        ({"tools_json": "not json"}, "Agent has no hang-up tool."),
+    ],
+)
+def test_ineligible_agent_reasons(overrides, reason):
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        content.validate_agent({**agent(), **overrides})
+
+
+def test_missing_agent_reason():
+    with pytest.raises(ValueError, match="^Agent not found.$"):
+        content.validate_agent(None)
+
+
+@pytest.mark.parametrize(
     "overrides",
     [
         {"is_default": 1},
-        {"is_active": 0},
         {"email_enabled": 1},
-        {"tools_json": "[]"},
+        {"tools_json": '["hangup_call"]', "tool_configs_json": None},
+        {"tools_json": '["hangup_call", "send_email_summary", "google_calendar"]'},
+        {"tools_json": '{"hangup_call": {}, "blind_transfer": true}'},
         {"tool_configs_json": "{}"},
         {"extra_json": '{"pre_call_tools":["example"]}'},
     ],
 )
-def test_agent_requires_fixed_scope(overrides):
+def test_any_active_agent_with_hangup_is_eligible(overrides):
+    row = {**agent(), **overrides}
+    content.validate_agent(row)
+    assert content.agent_hash(row)
+
+
+def test_agent_hash_refuses_ineligible_agent():
     with pytest.raises(ValueError):
-        content.validate_agent({**agent(), **overrides})
+        content.agent_hash({**agent(), "is_active": 0})
 
 
 @pytest.mark.parametrize(
