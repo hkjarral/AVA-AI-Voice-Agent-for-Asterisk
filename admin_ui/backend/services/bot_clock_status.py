@@ -19,8 +19,20 @@ _READER = r'''
 import docker, io, json, os, tarfile
 from contextlib import closing
 with closing(docker.from_env(timeout=1)) as client:
-    own = client.containers.get(os.environ['HOSTNAME'])
-    project = own.labels['com.docker.compose.project']
+    own = None
+    names = [os.getenv('AAVA_ADMIN_UI_CONTAINER_NAME'), 'admin_ui', os.getenv('HOSTNAME')]
+    for name in dict.fromkeys(value.strip() for value in names if value and value.strip()):
+        try:
+            candidate = client.containers.get(name)
+        except docker.errors.NotFound:
+            continue
+        labels = candidate.labels or {}
+        project = labels.get('com.docker.compose.project')
+        if labels.get('com.docker.compose.service') == 'admin_ui' and isinstance(project, str) and project.strip():
+            own = candidate
+            break
+    if own is None:
+        raise ValueError('unavailable')
     rows = client.containers.list(filters={'label': [
         'com.docker.compose.project='+project, 'com.docker.compose.service=ava_bot']})
     if len(rows) != 1:
@@ -97,7 +109,7 @@ def read(install_id, *, now, verifier_started_ns):
     if key == install_id and time.monotonic() < expiry:
         return _decode(raw, install_id, now=now, verifier_started_ns=verifier_started_ns)
     if not _lock.acquire(blocking=False):
-        return UNAVAILABLE
+        return _decode(raw, install_id, now=now, verifier_started_ns=verifier_started_ns) if key == install_id else UNAVAILABLE
     try:
         result = subprocess.run([sys.executable, '-c', _READER], timeout=DEADLINE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)

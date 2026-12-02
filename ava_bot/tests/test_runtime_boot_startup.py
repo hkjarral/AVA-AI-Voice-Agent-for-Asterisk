@@ -594,7 +594,8 @@ async def test_clock_failure_quiesces_ready_sibling_before_refresh_finishes():
         # Telegram redelivers the same unacknowledged update on the new poll.
         api.incoming.put_nowait(message(1, 100))
         await until(lambda: len(seen) == 1)
-        assert sum(params.get('offset') == 2 and params.get('timeout') == 0 for method, params in api.requests if method == 'getUpdates') == 1
+        await fresh.channel.drain()
+        assert any(params.get('offset') == 2 for method, params in api.requests if method == 'getUpdates')
     finally:
         release.set()
         if refreshing is not None:
@@ -628,7 +629,7 @@ async def test_recovered_clock_reason_clears_despite_unrelated_channel_failure()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('name', ['telegram', 'slack'])
-async def test_advancing_clock_preserves_registration_gap_but_rejects_pre_cutoff_updates(name):
+async def test_advancing_clock_preserves_recent_preboot_and_registration_gap_updates(name):
     import copy
     core, api, clock = Core(), Api(), [100]
     harness = None
@@ -674,8 +675,7 @@ async def test_advancing_clock_preserves_registration_gap_but_rejects_pre_cutoff
         else:
             await until(lambda: harness.api.acks == ['stale', 'dm'])
         await current.channel.drain()
-        assert len(seen) == 1
-        assert seen[0].text == ('gap' if name == 'telegram' else 'fixture')
+        assert [event.text for event in seen] == (['stale', 'gap'] if name == 'telegram' else ['fixture', 'fixture'])
     finally:
         core.release.set()
         await asyncio.gather(starting, return_exceptions=True)
@@ -716,7 +716,10 @@ async def test_registration_retry_recreates_adapter_without_losing_its_pending_g
         await runtime.refresh()
         await until(lambda: any(params.get('offset') == 4 for method, params in api.requests if method == 'getUpdates'))
         await runtime.sessions['telegram'].channel.drain()
-        assert [event.text for event in seen] == (['gap', 'current'] if same_scope else ['current'])
+        assert [event.text for event in seen] == ['stale', 'gap', 'current']
+        # Recent ordinary backlog still needs current processing authorization;
+        # only the transport cutoff is retained for the exact configuration.
+        assert runtime.sessions['telegram'].channel._prepared_activation == (100 if same_scope else 102)
     finally:
         await runtime.close()
 
@@ -781,7 +784,7 @@ async def test_slack_registration_retry_preserves_gap_envelope_across_adapter_re
         await runtime.refresh()
         await until(lambda: adapters[1].api.acks == ['stale', 'dm'])
         await runtime.sessions['slack'].channel.drain()
-        assert len(seen) == 1 and seen[0].text == 'fixture'
+        assert [event.text for event in seen] == ['fixture', 'fixture']
     finally:
         await runtime.close()
 

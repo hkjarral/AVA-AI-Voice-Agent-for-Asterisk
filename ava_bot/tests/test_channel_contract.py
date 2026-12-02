@@ -82,7 +82,7 @@ async def test_delivery_filters_acknowledgement_and_exact_button_binding(harness
             ("click", 100, False, press),
         ]:
             peer.offer(key, t, bot, event)
-        await until(lambda: len(peer.acks) == 5 and len(received) == 2)
+        await until(lambda: len(peer.acks) == (4 if channel.name == "telegram" else 5) and len(received) == 2)
         assert received == [(message, "msg"), (press, "click")]
         assert channel.health().state == "ready"
     finally:
@@ -115,7 +115,7 @@ async def test_reconnect_reports_safe_error_and_retains_dedupe(harness):
         await until(lambda: channel.health().state == "reconnecting")
         peer.retry()
         peer.offer("id", 100, False, event)
-        await until(lambda: peer.acks == ["id", "id"])
+        await until(lambda: peer.acks == (["id"] if channel.name == "telegram" else ["id", "id"]))
         assert received == [event]
     finally:
         await channel.stop()
@@ -210,7 +210,7 @@ async def test_native_ack_order_preserves_telegram_cutoff_and_early_ack_transpor
             await until(lambda: peer.acks == ["1", "2", "2"])
         assert not rendered
         slow.set()
-        await until(lambda: rendered == ["slow", "next"] and peer.acks == ["1", "2", "2"])
+        await until(lambda: rendered == ["slow", "next"] and peer.acks == (["1", "2"] if channel.name == "telegram" else ["1", "2", "2"]))
     finally:
         slow.set()
         await channel.stop()

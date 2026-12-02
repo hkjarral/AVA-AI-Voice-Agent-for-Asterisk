@@ -37,14 +37,56 @@ class UnixHTTP(http.client.HTTPConnection):
         self.sock.connect('/var/run/docker.sock')
 
 
-def daemon(method, path):
+def daemon(method, path, headers=None):
     connection = UnixHTTP('localhost', timeout=15)
     try:
         connection.request(method, path, body=b'')
         response = connection.getresponse()
-        return response.status, response.read(4 * 1024 * 1024)
+        body = response.read(4 * 1024 * 1024)
+        if headers is not None:
+            headers.update({k: v for k, v in response.getheaders() if k.lower() == 'x-docker-container-path-stat'})
+        return response.status, body
     finally:
         connection.close()
+
+
+STATUS_FILE = '/tmp/ava-bot-status.json'
+
+
+def status_reader(path, project, headers):
+    """Read-only GETs of Admin's local package-status reader, scoped to this project.
+
+    Production Admin holds the Docker socket; this rig keeps the deny-by-default
+    proxy and admits only: Admin's own container lookup, the exact project/ava_bot
+    listing, that container's inspect, and an archive of the one fixed status file.
+    """
+    from urllib.parse import parse_qs, urlsplit
+    url = urlsplit(path)
+    route = re.sub(r'^/v[0-9]+\.[0-9]+', '', url.path)
+    query = parse_qs(url.query)
+    if route == '/containers/json':
+        filters = json.loads(query.get('filters', ['{}'])[0])
+        if set(filters) != {'label'} or sorted(filters['label']) != sorted(
+                ['com.docker.compose.project=' + project, 'com.docker.compose.service=ava_bot']):
+            raise Denied()
+        return daemon('GET', path)
+    match = re.fullmatch(r'/containers/([a-f0-9]{12}|[a-f0-9]{64})/(json|archive)', route)
+    if not match:
+        raise Denied()
+    identifier, operation = match.groups()
+    status, raw = daemon('GET', '/containers/' + identifier + '/json')
+    if status != 200:
+        raise Denied()
+    labels = (json.loads(raw).get('Config', {}).get('Labels', {}) or {})
+    if labels.get('com.docker.compose.project') != project:
+        raise Denied()
+    if operation == 'json':
+        if set(query):
+            raise Denied()
+        return 200, raw
+    if labels.get('com.docker.compose.service') != 'ava_bot' or query != {'path': [STATUS_FILE]}:
+        raise Denied()
+    return daemon('GET', path, headers)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,10 +99,23 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    @staticmethod
+    def _package(path):
+        identifier = path.rsplit('/', 2)[-2]
+        status, raw = daemon('GET', '/containers/' + identifier + '/json')
+        labels = (json.loads(raw).get('Config', {}).get('Labels', {}) or {}) if status == 200 else {}
+        return labels.get('com.docker.compose.service') == 'ava_bot'
+
     def dispatch(self):
+        extra = {}
         try:
             if self.command == 'GET' and self.path in ('/version', '/_ping'):
                 status, body = daemon('GET', self.path)
+            elif self.command == 'GET' and not re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/(admin_ui|ai_engine|local_ai_server)/json', self.path) and (
+                    re.search(r'/containers/json\?', self.path) or re.search(r'/archive\?', self.path)
+                    or re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12}/json', self.path)
+                    or (re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{64}/json', self.path) and self._package(self.path))):
+                status, body = status_reader(self.path, os.environ['QUALIFICATION_PROJECT'], extra)
             else:
                 identifier, operation, query = allowed(self.command, self.path)
                 project = os.environ['QUALIFICATION_PROJECT']
@@ -86,7 +141,9 @@ class Handler(BaseHTTPRequestHandler):
         except (Denied, ValueError, OSError, KeyError):
             status, body = 403, b'{"message":"qualification scope denied"}'
         self.send_response(status)
-        self.send_header('Content-Type', 'application/json')
+        for key, value in extra.items():
+            self.send_header(key, value)
+        self.send_header('Content-Type', 'application/x-tar' if extra else 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)

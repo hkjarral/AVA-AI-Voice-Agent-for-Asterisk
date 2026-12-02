@@ -11,6 +11,7 @@ SCOPES = 'chat:write,app_mentions:read,im:history,users:read,channels:read,group
 updates = []
 messages = []
 actions = []
+polls = []
 sockets = set()
 counters = {'telegram': 0, 'slack': 0, 'whatsapp': 0, 'complete': 0, 'signed_rejected': 0, 'active_completions': 0, 'peak_completions': 0}
 control = {'completion_delay': 0, 'active_calls': 0, 'mode': 'answer', 'action_name': 'agent.set_enabled', 'action_inputs': {'slug': 'synthetic_secondary', 'enabled': False}}
@@ -30,6 +31,9 @@ async def telegram(request):
         if not updates:
             await asyncio.sleep(min(body.get('timeout', 0), 1))
         result = updates[:1]
+        # Offset evidence (acknowledgment) only when it changes or an update is handed out.
+        if result or not polls or polls[-1]['offset'] != offset:
+            polls.append({'offset': offset, 'returned': [u['update_id'] for u in result], 'at': time.time()})
     elif method in {'sendMessage', 'editMessageText'}:
         # Optional synthetic native latency keeps a delivery in flight for shutdown tests.
         await asyncio.sleep(control.get('send_delay', 0))
@@ -130,7 +134,7 @@ async def state(request):
         if body.get('reset_peak'):
             counters['peak_completions'] = counters['active_completions']
     return web.json_response({'counters': counters, 'messages': messages, 'control': control, 'actions': actions,
-                              'slack_connections': len(sockets)})
+                              'slack_connections': len(sockets), 'polls': polls[-200:], 'pending_updates': [u['update_id'] for u in updates]})
 
 
 async def main():

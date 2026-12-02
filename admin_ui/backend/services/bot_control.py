@@ -735,11 +735,18 @@ def retry_install(*, enable_harness=False, force_repair=False):
         except BlockingIOError:
             raise Stale from None
         with closing(chat_links._store()._connect()) as db:
-            seen = db.execute("SELECT last_seen_at FROM bot_install WHERE id=1").fetchone()[0]
+            package = db.execute("SELECT last_seen_at,install_id FROM bot_install WHERE id=1").fetchone()
+            seen = package["last_seen_at"]
             intent = _captured_package_intent(db)
             row = _agent_row(db)
             from services import bot_removal
             removal = bot_removal.state(db)
+        if intent is not None and not removal:
+            from services import bot_clock_status
+            diagnostic = bot_clock_status.read(package["install_id"], now=_now(), verifier_started_ns=0)
+            if isinstance(diagnostic, dict) and diagnostic.get("reason") in {
+                    "clock_moved_back", "health_time_missing", "health_time_corrupt"}:
+                raise HTTPException(409, "Chat is paused. Complete the clock or signing-metadata recovery shown under AVA Bot Connection before retrying.")
         action = 'start' if intent is None else agent_readiness.retry_action(intent,channels_seen=seen,agent=row)
         if removal:
             action = 'start'

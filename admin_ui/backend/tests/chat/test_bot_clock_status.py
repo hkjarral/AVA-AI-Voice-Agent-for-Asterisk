@@ -75,7 +75,7 @@ def test_archive_worker_reads_exact_existing_supervisor_file_shape(tmp_path, mon
     (tmp_path/'docker.py').write_text('''
 from pathlib import Path
 class Container:
-    labels={'com.docker.compose.project':'synthetic-project'}
+    labels={'com.docker.compose.project':'synthetic-project','com.docker.compose.service':'admin_ui'}
     def get_archive(self,path,chunk_size):
         assert chunk_size==4096
         assert path=='/tmp/ava-bot-status.json'
@@ -106,7 +106,8 @@ def test_valid_report_without_clock_uses_health_but_invalid_report_is_uncertain(
         assert clock._decode(raw,INSTALL,now=105,verifier_started_ns=0) is clock.UNAVAILABLE
 
 
-def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch):
+@pytest.mark.parametrize('lookup',['configured','default','hostname','wrong_service','wrong_project'])
+def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch,lookup):
     """The real installed SDK talks to a synthetic HTTP API, never a daemon."""
     import base64
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -121,6 +122,8 @@ def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch):
         info=tarfile.TarInfo('ava-bot-status.json'); info.size=len(payload)
         tar.addfile(info,io.BytesIO(payload))
     requests=[]
+    admin_name={'configured':'custom-admin','default':'admin_ui'}.get(lookup,'synthetic-admin')
+    project='' if lookup=='wrong_project' else 'synthetic-project'
     class DockerAPI(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
         def do_GET(self):
@@ -128,9 +131,11 @@ def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch):
             headers={}
             if url.path=='/version':
                 data={'ApiVersion':'1.45','MinAPIVersion':'1.24'}
-            elif url.path in ('/v1.45/containers/synthetic-admin/json','/v1.45/containers/synthetic-bot/json'):
-                data={'Id':'synthetic-bot' if 'synthetic-bot' in url.path else 'synthetic-admin',
-                      'Config':{'Labels':{'com.docker.compose.project':'synthetic-project'}},'State':{'Running':True}}
+            elif url.path in (f'/v1.45/containers/{admin_name}/json','/v1.45/containers/synthetic-bot/json'):
+                bot='synthetic-bot' in url.path
+                service='ava_bot' if bot else 'engine' if lookup=='wrong_service' else 'admin_ui'
+                data={'Id':'synthetic-bot' if bot else admin_name,
+                      'Config':{'Labels':{'com.docker.compose.project':project,'com.docker.compose.service':service}},'State':{'Running':True}}
             elif url.path=='/v1.45/containers/json':
                 data=[{'Id':'synthetic-bot'}]
             elif url.path=='/v1.45/containers/synthetic-bot/archive':
@@ -150,9 +155,17 @@ def test_installed_sdk_reader_uses_only_bounded_docker_gets(monkeypatch):
         monkeypatch.setenv('DOCKER_HOST',f'tcp://127.0.0.1:{server.server_port}')
         monkeypatch.delenv('DOCKER_TLS_VERIFY',raising=False)
         monkeypatch.delenv('DOCKER_CERT_PATH',raising=False)
-        monkeypatch.setenv('HOSTNAME','synthetic-admin')
+        monkeypatch.setenv('HOSTNAME','host-machine' if lookup in ('configured','default') else admin_name)
+        monkeypatch.delenv('COMPOSE_PROJECT_NAME',raising=False)
+        if lookup=='configured':monkeypatch.setenv('AAVA_ADMIN_UI_CONTAINER_NAME',admin_name)
+        else:monkeypatch.delenv('AAVA_ADMIN_UI_CONTAINER_NAME',raising=False)
         monkeypatch.setattr(clock,'_cache',(None,0,None))
-        assert clock.read(INSTALL,now=105,verifier_started_ns=0)=={'reason':'clock_moved_back','resume_at':130}
+        value=clock.read(INSTALL,now=105,verifier_started_ns=0)
+        if lookup in ('wrong_service','wrong_project'):
+            assert value is clock.UNAVAILABLE
+            assert not any(path.endswith('/archive') or path=='/v1.45/containers/json' for _,path,_ in requests)
+            return
+        assert value=={'reason':'clock_moved_back','resume_at':130}
         assert requests and all(method=='GET' for method,_,_ in requests)
         listing=next(query for _,path,query in requests if path=='/v1.45/containers/json')
         assert set(json.loads(listing['filters'][0])['label'])=={'com.docker.compose.project=synthetic-project','com.docker.compose.service=ava_bot'}
@@ -182,3 +195,14 @@ def test_signing_reason_rejects_stale_or_untyped_metadata(changes):
 
 def test_corrupt_metadata_never_promises_validated_marker_repair():
     assert clock._decode(signing_record('health_time_corrupt','validated_marker'),INSTALL,now=105,verifier_started_ns=0) is clock.UNAVAILABLE
+
+
+def test_contended_reader_reuses_only_matching_install_revalidated_cache(monkeypatch):
+    monkeypatch.setattr(clock,'_cache',(INSTALL,0,b'{"channels":{"state":"running"}}'))
+    with clock._lock:
+        assert clock.read(INSTALL,now=105,verifier_started_ns=0) is None
+        assert clock.read('b'*32,now=105,verifier_started_ns=0) is clock.UNAVAILABLE
+    monkeypatch.setattr(clock,'_cache',(INSTALL,0,record()))
+    with clock._lock:
+        assert clock.read(INSTALL,now=105,verifier_started_ns=150_000_000_001)=={'reason':'clock_moved_back','resume_at':151}
+        assert clock.read(INSTALL,now=200,verifier_started_ns=0) is clock.UNAVAILABLE

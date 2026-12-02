@@ -190,13 +190,16 @@ def _link_readiness(db, owner):
     """)
     for channel, health, last_seen, version in observations:
         states[channel] = "not_ready"
-        if version != API_VERSION or not last_seen or not 0 <= now - last_seen <= 60:
+        if version != API_VERSION:
             continue
         try:
             report = json.loads(health or "{}")
         except (ValueError, TypeError):
             continue
         if not isinstance(report, dict) or report.get("state") != "ready":
+            continue
+        observed = report.get("_reported_at", last_seen)
+        if type(observed) not in (int, float) or not 0 <= now - observed <= 60:
             continue
         if report.get("license_state") == "lapsed" or report.get("last_error") == "invalid_license":
             states[channel] = "paused"

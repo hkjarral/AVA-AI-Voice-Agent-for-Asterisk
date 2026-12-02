@@ -134,3 +134,21 @@ def test_restart_assertion_requires_exact_old_draft_expiry():
         db.execute("UPDATE agent_turns SET state='failed'")
         db.execute("INSERT INTO chat_action_intents VALUES('old-card','draft')")
         with pytest.raises(AssertionError):scope['_lapsed_actions'](db,['old-card'])
+
+
+def test_qualification_admin_hostname_is_not_its_container_selector():
+    project='ava-qualification-synthetic-test'
+    config=module('rig').configuration(project,'/tmp/synthetic','/tmp/source','sha256:'+'a'*64,'sha256:'+'b'*64)
+    admin=config['services']['admin_ui'];env=admin['environment']
+    assert admin.get('container_name')==project+'-admin-ui'
+    assert env.get('AAVA_ADMIN_UI_CONTAINER_NAME')==admin['container_name']
+    assert env.get('HOSTNAME') and env['HOSTNAME']!=admin['container_name']
+    assert admin['network_mode']=='service:namespace'  # Keep the offline rig network isolated.
+
+
+def test_standalone_image_boot_selects_its_own_admin_name():
+    settings={'AAVA_ADMIN_UI_CONTAINER_NAME':'compose-admin','HOSTNAME':'synthetic-host'}
+    actual=module('image_boot').admin_environment(settings,'standalone-admin')
+    assert actual['AAVA_ADMIN_UI_CONTAINER_NAME']=='standalone-admin'
+    assert actual['HOSTNAME']=='synthetic-host'
+    assert settings['AAVA_ADMIN_UI_CONTAINER_NAME']=='compose-admin'

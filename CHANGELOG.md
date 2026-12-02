@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot handles Telegram chats concurrently while keeping unacknowledged updates bounded and acknowledging only handled updates in order. Recent messages delivered after a restart remain eligible under current authorization; older messages receive explicit guidance to send them again.
+- AVA Bot status finds the standard host-networked Admin container and stays stable during simultaneous page refreshes. My Chat uses successful channel Health rather than package check-ins; Retry preserves packages paused for clock or signing recovery.
 - AVA Bot distinguishes failed signing metadata from clock pauses in Admin, keeps package check-ins separate from successful channel Health, and avoids recreating an empty assistant directory during repeated erase cleanup. Refresh outages retry only proven-unsent messages; ambiguous acceptance is reported without replay.
 - AVA Bot again requires fresh review for approved calls not yet claimed when its channel restarts. Clock recovery reports a bounded pause in Admin, supports safe signing-metadata repair, and bounds obsolete approval provenance without discarding live work or applied results.
 - AVA Bot closes stale chat approval waits on removal and channel restarts, including when a removal notice cannot be sent. Cards waiting for approval when you update are closed; ask again. Pending proposals stay pending in Admin, and approved actions keep their recovery rules.

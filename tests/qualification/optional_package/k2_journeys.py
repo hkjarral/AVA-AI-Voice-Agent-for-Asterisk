@@ -559,6 +559,8 @@ def keep_group(rig, run):
         t = time.time()
         K(rig, 'j7-new-confirm', 'wa_reply', 'j7new')
         rig.wait(lambda: intent(rig, new_id)['state'] == 'done' and active(rig) == inputs['enabled'], timeout=40)
+        # The agent lane's verified confirmation can follow the result by more than one delivery poll.
+        rig.wait(lambda: any('AVA confirmed' in m['body'].get('text', '') for m in K(rig, 'j7-new-wait', 'wa_messages', str(t))['messages']), timeout=45)
         time.sleep(5)
         new_out = K(rig, 'j7-new-out', 'wa_messages', str(t))['messages']
         checks = {

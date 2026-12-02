@@ -29,6 +29,7 @@ REDEEM = "/internal/chat/redeem"
 MESSAGE = "/internal/chat/message"
 DECIDE = "/internal/chat/proposal-decision"
 UNAVAILABLE_CHANGE = "This change is unavailable. Open AVA to review it."
+RESTART_UNHANDLED = "I was restarting when you sent this and didn't act on it. Please send it again if you still need it."
 INGRESS_RETRY_SECONDS = 30
 INGRESS_UNREACHABLE = "I couldn't reach AVA just now. Please send that again."
 INGRESS_UNCERTAIN = "I'm not sure your last message reached AVA. If you don't get an answer shortly, please send it again."
@@ -215,6 +216,9 @@ class ChannelSession:
         # acknowledge work. Core resolves the saved installation from the binding.
         if self.runtime.boot_supported:
             await self.health()
+            registered = getattr(channel, "registration_accepted", None)
+            if registered is not None:
+                registered()
             if self.channel is not channel or self.runtime.stopping:
                 raise ConnectionError("expired_channel")
         await channel.start(lambda event: self._handle(channel, event))
@@ -287,6 +291,9 @@ class ChannelSession:
             await self._health()
             if self.channel is None or attempt != self.attempt or self.runtime.stopping:
                 raise ConnectionError("expired_channel")
+        registered = getattr(self.channel, "registration_accepted", None)
+        if registered is not None:
+            registered()
         self.connection_registered = True
         self.runtime.first = first
         self.authority = {
@@ -494,6 +501,9 @@ class ChannelSession:
     async def close(self):
         channel, self.channel = self.channel, None
         self.authority = None
+        quiesce = getattr(channel, "quiesce", None)
+        if quiesce is not None:
+            await quiesce()
         self.denied.clear()
         self.next_cards.clear()
         await self.stop_worker()
@@ -534,14 +544,19 @@ class ChannelSession:
                 self.ingress_lanes.pop(event.conversation, None)
             self.runtime.inflight.discard(task)
 
-    async def _ingress_notice(self, channel, event, authority, text):
+    def _native_ingress_live(self, channel):
+        return (self.channel is channel and self.runtime.sessions.get(self.name) is self
+                and not self.runtime.stopping and not getattr(channel, "_quiescing", False))
+
+    async def _ingress_notice(self, channel, event, authority, text, *, unsent_native=False):
         terminal = getattr(channel, "mark_ingress_terminal", None)
         if terminal is not None:
             terminal(event)
         deadline = self.runtime.monotonic() + 10
         error_kind = "TimeoutError"
         for attempt in range(3):
-            if not self.current(authority) or self.runtime.stopping:
+            if (not self._native_ingress_live(channel) if unsent_native
+                    else not self.current(authority) or self.runtime.stopping):
                 raise asyncio.CancelledError
             remaining = deadline - self.runtime.monotonic()
             if remaining <= 0:
@@ -564,19 +579,37 @@ class ChannelSession:
 
     async def _post_ingress(self, path, payload, channel, event, authority):
         deadline = self.runtime.monotonic() + INGRESS_RETRY_SECONDS
+        captured_binding = self.binding.copy()
         delay, first = 1, True
-        while first or self.runtime.monotonic() < deadline:
+        while True:
             if self.runtime.stopping:
                 raise asyncio.CancelledError  # Telegram must leave unaccepted input unacknowledged.
             if not self.current(authority):
-                if self.name == "telegram":
-                    raise asyncio.CancelledError  # Retirement is not terminal ingress acceptance.
-                return None  # Early-ACK channels must not replay retired authority.
+                live_adapter = self._native_ingress_live(channel)
+                same_adapter = live_adapter and self.binding == captured_binding
+                if self.name == "telegram" and same_adapter and self.authority is None:
+                    remaining = deadline - self.runtime.monotonic()
+                    if remaining <= 0:
+                        break
+                    await self.runtime.ingress_sleep(min(.1, remaining))
+                    continue
+                if self.name == "telegram" and same_adapter and self.authority == authority:
+                    # Only at a proven-before-post boundary: retain the original
+                    # payload/proof/deadline while refreshing transport ownership.
+                    authority = self.authority
+                elif self.name == "telegram":
+                    if live_adapter:
+                        break  # Proven unsent: fixed diagnostic only, never reinterpret the payload.
+                    raise asyncio.CancelledError  # Retirement leaves native input unacknowledged.
+                else:
+                    return None, authority
+            if not first and self.runtime.monotonic() >= deadline:
+                break
             first = False
             try:
                 # Keep the established HTTP allowance for healthy/accepted work.
                 # Only connector failures consume the bounded retry admission window.
-                return await self.runtime.core.post(path, payload)
+                return await self.runtime.core.post(path, payload), authority
             except CoreNotSent:
                 remaining = deadline - self.runtime.monotonic()
                 if remaining <= 0:
@@ -588,10 +621,14 @@ class ChannelSession:
             except CoreUnavailable:
                 if self.current(authority):
                     await self._ingress_notice(channel, event, authority, INGRESS_UNCERTAIN)
-                return None
-        if self.current(authority):
+                return None, authority
+        if self.name == "telegram" and not self.current(authority):
+            if not self._native_ingress_live(channel):
+                raise asyncio.CancelledError
+            await self._ingress_notice(channel, event, authority, INGRESS_UNREACHABLE, unsent_native=True)
+        elif self.current(authority):
             await self._ingress_notice(channel, event, authority, INGRESS_UNREACHABLE)
-        return None
+        return None, authority
 
     async def _handle_admitted(self, channel, event):
         authority = self.authority
@@ -602,6 +639,9 @@ class ChannelSession:
             return
         if not self.runtime._license().allows_messages:
             await self.reply(channel, event, LAPSED)
+            return
+        if getattr(channel, "restart_notice", lambda _: False)(event):
+            await self._ingress_notice(channel, event, authority, RESTART_UNHANDLED)
             return
         sender = {
             **authority,
@@ -618,9 +658,18 @@ class ChannelSession:
             if language is None and hasattr(channel, "language"):
                 language = await channel.language(event.user)
             sender["language"] = _language(language)
+        preboot = getattr(channel, "preboot_message", lambda _: False)(event)
+        old_text = getattr(event, "text", "").strip().casefold()
+        if (preboot and not event.reply_to
+                and (old_text in {"apply", "approve", "undo", "confirm", "approve and call", "cancel",
+                                  "edit wording", "refresh", "next page", "send again"}
+                     or (self.name == "whatsapp" and old_text.isdigit()))):
+            from .channels.base import EXPIRED_CARD
+            await self.reply(channel, event, EXPIRED_CARD)
+            return
         cache_key = (event.user, event.conversation)
         card_key = (*cache_key, event.thread_ts)
-        recent = self.next_cards.pop(card_key, None)
+        recent = None if preboot else self.next_cards.pop(card_key, None)
         decision = None
         if isinstance(event, ButtonPress):
             proof = _decision_ref("confirm" if event.action in CALL_CONTROLS else event.action, event.item_id, event.version, event.hash)
@@ -667,7 +716,7 @@ class ChannelSession:
         if text.startswith("/start avl_") or text.startswith("avl_"):
             result = {}
             if event.group is None and LINK.fullmatch(code):
-                result = await self._post_ingress(REDEEM, {**sender, "code": code}, channel, event, authority)
+                result, authority = await self._post_ingress(REDEEM, {**sender, "code": code}, channel, event, authority)
                 if result is None:
                     return
             linked = result.get("linked") is True
@@ -704,11 +753,11 @@ class ChannelSession:
         ):
             request["customer_message_at"] = event.occurred_at
         if decision is not None:
-            result = await self._post_ingress(DECIDE, {**sender, **decision}, channel, event, authority)
+            result, authority = await self._post_ingress(DECIDE, {**sender, **decision}, channel, event, authority)
         else:
             self.waiting += 1
             try:
-                result = await self._post_ingress(MESSAGE, request, channel, event, authority)
+                result, authority = await self._post_ingress(MESSAGE, request, channel, event, authority)
             finally:
                 self.waiting -= 1
         if result is None or not self.current(authority):
@@ -917,6 +966,7 @@ class Runtime:
         self.delivery_inflight = set()
         self.ingress_sleep = asyncio.sleep
         self.last_poll = 0
+        self.core_unavailable = False
         self.clock, self.monotonic = clock, monotonic
         self.observe_time = observe_time or getattr(core, "observe_time", None)
         self.clock_install = None
@@ -934,7 +984,7 @@ class Runtime:
 
     @property
     def healthy(self):
-        return self.running and self.clock_status is None and self.signing_status is None and self.monotonic() - self.last_poll < 30
+        return self.running and not self.core_unavailable and self.clock_status is None and self.signing_status is None and self.monotonic() - self.last_poll < 30
 
     @property
     def channel(self):
@@ -1071,6 +1121,7 @@ class Runtime:
                     self.key = verify_key(data["license_key"], install_id=install)
                 except InvalidLicense:
                     self.invalid_key = True
+            self.core_unavailable = False
             await asyncio.gather(
                 *(
                     self._refresh_channel(name, config, install, generations[name])
@@ -1082,6 +1133,12 @@ class Runtime:
         except HealthTimeError as error:
             await self._quiesce_for_signing(self._signing_failure(error))
             await self.close()
+        except (CoreRejected, StaleConfiguration):
+            await self.close()
+        except CoreUnavailable:
+            # No authoritative configuration change: keep native ownership and
+            # existing in-flight deadlines until a proven result or fixed notice.
+            self.core_unavailable = True
         except Exception:
             await self.close()
 
@@ -1101,6 +1158,11 @@ class Runtime:
             session.ensure_worker()
             return True
         except Exception as error:
+            if (isinstance(error, CoreUnavailable)
+                    and not isinstance(error, (CoreRejected, StaleConfiguration))
+                    and session is not None and session.channel is not None and session.authority is not None):
+                self.core_unavailable = True
+                return False
             if isinstance(error, HealthTimeError):
                 await self._quiesce_for_signing(self._signing_failure(error))
             elif isinstance(error, ClockMovedBack):

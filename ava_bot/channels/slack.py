@@ -111,6 +111,7 @@ class SlackPeer:
         self.buttons = OrderedDict()
         self.notified_clicks = OrderedDict()
         self.activation = None
+        self.registration_time = None
 
     async def connect(self):
         self.bound = False
@@ -207,12 +208,17 @@ class SlackPeer:
             await socket.close()
 
     def _envelope(self, p):
+        native_event = p.get("event")
+        ordinary = isinstance(native_event, dict) and native_event.get("type") in {"message", "app_mention"}
+        cutoff = self.clock() - 86400
+        if self.registration_time is None or not ordinary:
+            cutoff = max(self.activation, cutoff)
         if (
             p.get("type") != "event_callback"
             or p.get("team_id") != self.install.team_id
             or p.get("api_app_id") != self.install.app_id
             or type(p.get("event_time")) is not int
-            or p["event_time"] < int(max(self.activation, self.clock() - 86400))
+            or p["event_time"] < int(cutoff)
             or p["event_time"] > self.clock() + 60
         ):
             return

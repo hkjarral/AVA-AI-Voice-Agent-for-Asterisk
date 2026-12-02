@@ -79,6 +79,9 @@ class TelegramPeer:
         self.clock = clock
         self.offset = None
         self.pending = deque()
+        self._updates = OrderedDict()
+        self._poll_lock = asyncio.Lock()
+        self._changed = asyncio.Event()
         self.buttons = OrderedDict()
 
     async def connect(self):
@@ -97,20 +100,59 @@ class TelegramPeer:
     async def close(self):
         await self.api.close()
 
-    async def _poll(self, timeout, offset):
-        args = {"limit": 1, "timeout": timeout, "allowed_updates": ["message", "callback_query", "my_chat_member"]}
-        if offset is not None:
-            args["offset"] = offset
-        batch = await self.api.call("getUpdates", **args)
-        if not isinstance(batch, list) or len(batch) > 1:
-            raise ConnectionError("invalid_telegram_batch")
-        self.pending.extend(batch)
+    def _frontier(self):
+        target = self.offset
+        for uid, state in self._updates.items():
+            target = max(target or uid, uid)
+            if not state[1]:
+                break
+            target = uid + 1
+        return target
+
+    async def _poll(self, timeout, offset=None):
+        # One native request at a time. Every offset comes from the same observed
+        # prefix; membership/invalid/callback ACKs cannot jump an active message.
+        async with self._poll_lock:
+            target = self._frontier()
+            args = {"limit": 100, "timeout": timeout,
+                    "allowed_updates": ["message", "callback_query", "my_chat_member"]}
+            if target is not None:
+                args["offset"] = target
+            batch = await self.api.call("getUpdates", **args)
+            if (not isinstance(batch, list) or len(batch) > 100
+                    or any(not isinstance(item, dict) or type(item.get("update_id")) is not int
+                           or item["update_id"] < 0 for item in batch)):
+                raise ConnectionError("invalid_telegram_batch")
+            if target is not None:
+                self.offset = target
+                for uid in list(self._updates):
+                    if uid < target:
+                        del self._updates[uid]
+                self._changed.set()
+            added = 0
+            for item in sorted(batch, key=lambda value: value["update_id"]):
+                uid = item["update_id"]
+                if uid in self._updates or (self.offset is not None and uid < self.offset):
+                    continue
+                if len(self._updates) >= 100:
+                    break  # Leave excess updates at Telegram; never evict an active tombstone.
+                self._updates[uid] = [item, False]
+                self.pending.append(item)
+                added += 1
+            self._updates = OrderedDict(sorted(self._updates.items()))
+            return added
 
     async def _ack(self, update_id):
-        offset = max(update_id + 1, self.offset or 0)
-        # Telegram confirms delivery only when it receives the higher offset.
-        await self._poll(0, offset)
-        self.offset = offset
+        state = self._updates.get(update_id)
+        if state is None:
+            if self.offset is not None and update_id < self.offset:
+                return
+            raise ConnectionError("unknown_telegram_update")
+        state[1] = True
+        self._changed.set()
+        target = self._frontier()
+        if target is not None and (self.offset is None or target > self.offset):
+            await self._poll(0)
 
     def _membership(self, update):
         # Only the bot's own membership: who added it, or that it left or was removed.
@@ -189,7 +231,20 @@ class TelegramPeer:
     async def receive(self):
         while True:
             if not self.pending:
-                await self._poll(25, self.offset)
+                if len(self._updates) >= 100 and self._frontier() <= (self.offset or 0):
+                    self._changed.clear()
+                    await self._changed.wait()
+                    continue
+                added = await self._poll(1)
+                if not added and not self.pending:
+                    # Telegram immediately returns an old unacknowledged batch.
+                    # Coalesce duplicate-only polling instead of a network hot loop.
+                    self._changed.clear()
+                    try:
+                        async with asyncio.timeout(.25):
+                            await self._changed.wait()
+                    except TimeoutError:
+                        pass
                 continue
             update = self.pending.popleft()
             if not isinstance(update,dict) or type(update.get("update_id")) is not int:
@@ -316,4 +371,5 @@ class TelegramChannel(ManagedChannel):
     async def start(self, on_event):
         if self._task is None:
             self._peer.buttons.clear()
+            self._peer.pending = deque(state[0] for state in self._peer._updates.values() if not state[1])
         await super().start(on_event)

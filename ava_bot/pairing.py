@@ -23,7 +23,9 @@ STATE = Path("/var/lib/ava-bot")
 PUBLIC = Path("/run/ava-chat-public")
 PATHS = frozenset({"/internal/chat/redeem", "/internal/chat/message", "/internal/chat/control", "/internal/chat/deliveries", "/internal/chat/proposal-decision", "/internal/chat/live-calls"})
 MAX_BODY = 128 * 1024
-HEALTH_CLOCK_TOLERANCE_NS = 30 * 1_000_000_000  # Half the existing 60-second verifier window.
+# Core permits +/-30 seconds (a 60-second-wide verifier band). This bounded
+# carry is safe only because the package and Core share the same host clock.
+HEALTH_CLOCK_TOLERANCE_NS = 30 * 1_000_000_000
 
 
 class PairingError(RuntimeError):

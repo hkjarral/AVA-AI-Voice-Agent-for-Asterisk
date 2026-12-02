@@ -22,7 +22,11 @@ class Api:
         if method == "getUpdates":
             if params["timeout"] == 0:
                 return []
-            value = await self.incoming.get()
+            try:
+                async with asyncio.timeout(.02):
+                    value = await self.incoming.get()
+            except TimeoutError:
+                return []
             if isinstance(value, BaseException):
                 raise value
             return [value]
@@ -55,7 +59,7 @@ async def test_native_offset_follows_terminal_handoff_without_duplicate_delivery
     chan = TelegramChannel(api=api, clock=lambda: 100)
     events = []
     async def handle(event):
-        assert ("getUpdates", {"offset": 13, "limit": 1, "timeout": 0,
+        assert ("getUpdates", {"offset": 13, "limit": 100, "timeout": 0,
                                "allowed_updates": ["message", "callback_query", "my_chat_member"]}) not in api.requests
         events.append(event)
     await chan.start(handle)
@@ -211,17 +215,18 @@ async def test_own_membership_changes_are_reported_with_the_adder_and_acknowledg
         unknown = membership(26, "left", "member")
         unknown["my_chat_member"].pop("from")
         unknown["my_chat_member"]["chat"]["id"] = -100456
-        for update in (membership(20, "left", "member"), added,
+        for update in (membership(20, "left", "member"),
                        membership(21, "member", "administrator"),
-                       membership(22, "administrator", "kicked"),
+                       membership(22, "administrator", "kicked"), added,
                        membership(24, "left", "member", user=999), unknown, message(27, 100)):
             api.incoming.put_nowait(update)
         await until(lambda: events)
         assert changes == [(True, "-100123", "Ops team", "77"), (False, "-100123", "Ops team", None),
                            (True, "-100456", "Ops team", None)]
         assert events == [Message("77", "77", None, "hello")]
-        assert ("getUpdates", {"offset": 28, "limit": 1, "timeout": 0,
-                               "allowed_updates": ["message", "callback_query", "my_chat_member"]}) in api.requests
+        await chan.drain()
+        await until(lambda: any(method == "getUpdates" and params.get("offset", 0) >= 28
+                               for method, params in api.requests))
     finally:
         await chan.stop()
 

@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Protocol
-from .base import Capabilities, Card, ChannelHealth, Event, OnEvent, SentRef
+from .base import Capabilities, Card, ChannelHealth, Event, Message, OnEvent, SentRef
 
 _log = logging.getLogger(__name__)
 
@@ -94,8 +94,12 @@ class ManagedChannel:
         self._health = ChannelHealth("stopped")
         self._task: asyncio.Task | None = None
         self._prepared_activation = None
+        self._registered_at = None
+        self._preboot = {}
         self._on_event = None
-        self._terminal_event = self._terminal_callback = None
+        self._deferred = {}
+        self._waiting = OrderedDict()
+        self._inflight_ids = set()
         self._quiescing = False
         self._work = None
         self._admissions = 0
@@ -104,6 +108,18 @@ class ManagedChannel:
 
     def health(self) -> ChannelHealth:
         return self._health
+
+    def registration_accepted(self):
+        """Capture this adapter boot's first accepted Core registration, never a later poll."""
+        if self._registered_at is None:
+            self._registered_at = self._clock()
+            self._peer.registration_time = self._registered_at
+
+    def preboot_message(self, event):
+        return id(event) in self._preboot
+
+    def restart_notice(self, event):
+        return self._preboot.get(id(event)) == "notice"
 
     def prepare_start(self, activated=None):
         """Capture the native cutoff before the owner's registration barrier."""
@@ -115,6 +131,11 @@ class ManagedChannel:
     async def start(self, on_event: OnEvent) -> None:
         if self._task is not None:
             raise RuntimeError("already_started")
+        self._quiescing = False
+        self._deferred.clear()
+        self._preboot.clear()
+        self._waiting.clear()
+        self._inflight_ids.clear()
         self._health = ChannelHealth("connecting")
         self._on_event = on_event
         activated = self._clock() if self._prepared_activation is None else self._prepared_activation
@@ -135,6 +156,7 @@ class ManagedChannel:
                 return
 
     async def stop(self) -> None:
+        self._quiescing = True
         task = self._task
         if task is not None:
             task.cancel()
@@ -142,6 +164,8 @@ class ManagedChannel:
             if self._task is task:
                 self._task = None
                 self._prepared_activation = None
+                self._registered_at = None
+                self._peer.registration_time = None
                 self._health = ChannelHealth("stopped", self._health.last_error)
 
     async def send_text(self, conversation: str, text: str) -> SentRef:
@@ -154,9 +178,11 @@ class ManagedChannel:
         return await self._peer.edit(ref, value)
 
     def mark_ingress_terminal(self, event):
-        """Fence business work before its best-effort terminal notice attempts."""
-        if event is self._terminal_event and self._terminal_callback is not None:
-            self._terminal_callback()
+        """Fence only this event's business work, without making its ACK ready."""
+        deferred = self._deferred.get(id(event))
+        if deferred is not None and deferred[0].event is event:
+            delivery, seen, observed = deferred
+            seen[delivery.id] = observed
 
     async def _deliver(self, delivery, activated, seen, work):
         if self._quiescing:
@@ -171,15 +197,40 @@ class ManagedChannel:
             if not self._admissions:
                 self._admission_idle.set()
 
+    def _queue_deferred(self, delivery, seen, observed, work):
+        self._deferred[id(delivery.event)] = (delivery, seen, observed)
+        work.submit(delivery.event)
+
+    def _promote_waiting(self, work):
+        if self._quiescing:
+            return
+        progress = True
+        while progress and work.size < 64:
+            progress = False
+            for conversation, pending in list(self._waiting.items()):
+                delivery, seen, observed = pending[0]
+                if work.size >= 64 or work.sender_counts.get(delivery.event.user, 0) >= 4:
+                    continue
+                pending.popleft()
+                if not pending:
+                    del self._waiting[conversation]
+                self._queue_deferred(delivery, seen, observed, work)
+                progress = True
+
     async def _admit_delivery(self, delivery, activated, seen, work):
         now = self._clock()
         while seen and next(iter(seen.values())) < now - self._max_age - 60:
             seen.popitem(last=False)
+        if self.name == "telegram" and delivery.id in self._inflight_ids:
+            return  # In-flight/notice-pending duplicates are not ACK-ready.
+        preboot = (isinstance(delivery.event, Message) and self._registered_at is not None
+                   and delivery.occurred_at < self._registered_at)
         if (
             not delivery.id
             or len(delivery.id) > 256
             or not math.isfinite(delivery.occurred_at)
-            or delivery.occurred_at < max(activated, now - self._max_age)
+            or delivery.occurred_at < now - self._max_age
+            or (delivery.occurred_at < activated and not preboot)
             or delivery.occurred_at > now + 60
             or delivery.from_bot
             or delivery.id in seen
@@ -187,26 +238,33 @@ class ManagedChannel:
         ):
             await delivery.acknowledge()
             return
+        if preboot:
+            self._preboot[id(delivery.event)] = ("recover" if self._registered_at - delivery.occurred_at <= 630
+                                                else "notice")
         if len(seen) >= self._max_seen:
             # Never acknowledge unseen work when the dedupe window is full.
             raise ConnectionError
         if self.name == "telegram":
-            # Its cumulative offset cannot cross an unaccepted update. Keep the
-            # existing limit-one poll globally in flight through terminal handling.
-            self._terminal_event = delivery.event
-            self._terminal_callback = lambda: seen.__setitem__(delivery.id, now)
-            try:
-                await self._invoke(self._on_event, delivery.event)
-            finally:
-                self._terminal_event = self._terminal_callback = None
-            # A failed ACK may redeliver in this process; never repeat Core work.
-            seen[delivery.id] = now
-            await delivery.acknowledge()
+            # The native window bounds all staged and in-flight input. Preserve
+            # sender/global admission caps without ACK-dropping a fetched burst.
+            self._inflight_ids.add(delivery.id)
+            conversation = delivery.event.conversation
+            if (conversation in self._waiting or work.size >= 64
+                    or work.sender_counts.get(delivery.event.user, 0) >= 4):
+                self._waiting.setdefault(conversation, deque()).append((delivery, seen, now))
+            else:
+                self._queue_deferred(delivery, seen, now, work)
             return
         admitted = await work.admit(delivery.event)
         if self._quiescing:
             return  # No acknowledgment was attempted; native delivery remains recoverable.
-        await delivery.acknowledge()
+        if not admitted:
+            self._preboot.pop(id(delivery.event), None)
+        try:
+            await delivery.acknowledge()
+        except BaseException:
+            self._preboot.pop(id(delivery.event), None)
+            raise
         seen[delivery.id] = now
         # An overloaded sender's repeats must not refill a lane or starve another sender.
         if admitted:
@@ -228,10 +286,24 @@ class ManagedChannel:
     async def _process(self, on_event, work):
         while True:
             event = await work.next()
+            deferred = self._deferred.get(id(event))
             try:
                 await self._invoke(on_event, event)
+                if deferred is not None:
+                    delivery, seen, observed = deferred
+                    seen[delivery.id] = observed
+                    try:
+                        await delivery.acknowledge()
+                    except Exception as error:
+                        _log.warning("%s native acknowledgement failed: %s", self.name, type(error).__name__)
+                        self._health = ChannelHealth("degraded", "connection_failed")
             finally:
+                if deferred is not None:
+                    self._deferred.pop(id(event), None)
+                    self._inflight_ids.discard(deferred[0].id)
+                self._preboot.pop(id(event), None)
                 work.finish(event)
+                self._promote_waiting(work)
 
     async def _run(self, activated, on_event):
         work = self._work = SenderWork()

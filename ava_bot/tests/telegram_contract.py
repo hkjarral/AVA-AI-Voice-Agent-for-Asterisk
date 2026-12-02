@@ -11,7 +11,8 @@ class NativeAPI(FakePeer):
     def __init__(self):
         super().__init__()
         self.ids = {}
-        self.current = None
+        self.retained = {}
+        self.ack_ids = set()
         self.messages = []
         self.keyboards = {}
 
@@ -35,17 +36,28 @@ class NativeAPI(FakePeer):
             await self.connect()
             return {"is_bot":True, "id":12345}
         if method == "getUpdates":
-            if not params["timeout"]:
-                if self.current is not None:
-                    assert params["offset"] >= self.ids[self.current] + 1
-                    self.acks.append(self.current)
-                    self.current = None
-                return []
-            item = await self._incoming.get()
-            if item is None:
-                raise ConnectionError
-            self.current, native = item
-            return [native]
+            incoming = []
+            while not self._incoming.empty():
+                incoming.append(self._incoming.get_nowait())
+            if not incoming and not self.retained and params["timeout"]:
+                try:
+                    async with asyncio.timeout(.02):
+                        incoming.append(await self._incoming.get())
+                except TimeoutError:
+                    pass
+            for item in incoming:
+                if item is None:
+                    raise ConnectionError
+                key, native = item
+                uid = native["update_id"]
+                if uid not in self.ack_ids:
+                    self.retained[uid] = (key, native)
+            offset = params.get("offset", 0)
+            for uid in sorted(list(self.retained)):
+                if uid < offset:
+                    self.acks.append(self.retained.pop(uid)[0])
+                    self.ack_ids.add(uid)
+            return [self.retained[uid][1] for uid in sorted(self.retained)][:params["limit"]]
         if method == "answerCallbackQuery":
             return True
         room = params["chat_id"]

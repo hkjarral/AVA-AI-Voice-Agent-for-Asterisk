@@ -249,3 +249,27 @@ def test_connected_presence_never_replaces_authoritative_health(site,monkeypatch
     view=view if channel=='telegram' else view['channels'][channel]
     assert view['channel_state']=='ready' and view['last_seen_at']==200
     assert bot_control.home_progress()[1] is True
+
+
+@pytest.mark.parametrize('channel',['telegram','slack','whatsapp'])
+def test_my_chat_link_readiness_uses_health_observation_not_presence(site,monkeypatch,channel):
+    import json
+    store,owner=site
+    now=[200]
+    monkeypatch.setattr(chat_links,'_now',lambda:now[0])
+    with store.transaction() as db:
+        if channel!='telegram':
+            db.execute('UPDATE chat_channel_settings SET enabled=1,generation=1 WHERE channel=?',(channel,))
+            db.execute("INSERT INTO chat_installations VALUES(?,?,'synthetic-binding',1,1)",(channel,'synthetic-install'))
+        db.execute('UPDATE bot_install SET api_version=2')
+        table='bot_install' if channel=='telegram' else 'chat_channel_settings'
+        where='id=1' if channel=='telegram' else "channel='"+channel+"'"
+        health={'state':'ready','license_state':'trial','last_error':None,'_reported_at':100}
+        db.execute('UPDATE '+table+' SET health=?,last_seen_at=200 WHERE '+where,(json.dumps(health),))
+        assert chat_links._link_readiness(db,owner)[channel]=='not_ready'
+        health['_reported_at']=200
+        db.execute('UPDATE '+table+' SET health=? WHERE '+where,(json.dumps(health),))
+        assert chat_links._link_readiness(db,owner)[channel]=='ready'
+        health['_reported_at']=201
+        db.execute('UPDATE '+table+' SET health=? WHERE '+where,(json.dumps(health),))
+        assert chat_links._link_readiness(db,owner)[channel]=='not_ready'

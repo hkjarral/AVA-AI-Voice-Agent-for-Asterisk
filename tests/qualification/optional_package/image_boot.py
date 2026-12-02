@@ -7,6 +7,11 @@ import time
 from run import Rig
 
 
+def admin_environment(settings, container):
+    """The standalone boot has its own name, not the Compose service name."""
+    return {**settings, "AAVA_ADMIN_UI_CONTAINER_NAME": container}
+
+
 def boot(directory, admin_image, package_image, preceding, preceding_schema=45):
     rig = Rig(directory, admin_image, package_image)
     container = rig.project + '-admin-boot'
@@ -28,7 +33,7 @@ def boot(directory, admin_image, package_image, preceding, preceding_schema=45):
         rig.docker('run', '--rm', '--network', 'none', '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'FOWNER', *prepare,
                    '--entrypoint', 'python', rig.config['services']['ava_bot']['image'], '-c', code)
         env = []
-        for key, value in rig.config['services']['admin_ui']['environment'].items():
+        for key, value in admin_environment(rig.config['services']['admin_ui']['environment'],container).items():
             env += ['-e', key + '=' + value]
         prior = None
         if preceding:
@@ -39,6 +44,7 @@ def boot(directory, admin_image, package_image, preceding, preceding_schema=45):
                 "from services.accounts import AccountStore,_SCHEMA_VERSION;d=AccountStore()._connect();assert _SCHEMA_VERSION==" + str(preceding_schema) + ";assert d.execute('PRAGMA user_version').fetchone()[0]==" + str(preceding_schema) + ";print(" + str(preceding_schema) + ")")
             assert prior == str(preceding_schema)
         rig.docker('run', '-d', '--name', container, '--label', 'com.ava.qualification.project=' + rig.project,
+            '--label', 'com.docker.compose.project=' + rig.project, '--label', 'com.docker.compose.service=admin_ui',
             '--network', 'none', '--user', '1000:1000', *args, *env, '--entrypoint', 'python',
             rig.config['services']['admin_ui']['image'], '/fixture/core.py')
         deadline = time.monotonic() + 60

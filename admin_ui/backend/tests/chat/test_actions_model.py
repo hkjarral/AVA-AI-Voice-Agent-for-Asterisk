@@ -30,11 +30,22 @@ def model(monkeypatch, arguments):
     return wires
 
 
-def test_signed_operator_request_routes_only_core_preview_then_native_approval(draft, signed, monkeypatch):
+@pytest.fixture
+def ordinary_proposal_draft(request, monkeypatch):
+    # A random hex ID can contain a Luhn-valid payment number, which the
+    # isolated builder correctly excludes from ordinary operator messages.
+    from uuid import UUID
+    from assistant import proposals
+    with monkeypatch.context() as scoped:
+        scoped.setattr(proposals, "uuid4", lambda: UUID("a" * 32))
+        return request.getfixturevalue("draft")
+
+
+def test_signed_operator_request_routes_only_core_preview_then_native_approval(ordinary_proposal_draft, signed, monkeypatch):
     from agents_store import AgentsStore
     from services import chat_memory
 
-    store, person, proof = draft
+    store, person, proof = ordinary_proposal_draft
     raw = {"name": "proposal.apply", "inputs": {"id": proof["id"]}}
     wires = model(monkeypatch, raw)
     identity = wire(person)

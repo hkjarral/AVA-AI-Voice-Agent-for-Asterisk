@@ -303,3 +303,48 @@ def test_summary_lane_uses_latest_committed_intent_while_a_new_operation_is_open
     with store.transaction() as db:
         db.execute("UPDATE optional_migrations SET state='failed' WHERE state='started'")
     assert agent(client)['lane']=='enabled'
+
+
+@pytest.mark.parametrize('diagnostic',[
+    {'reason':'clock_moved_back','resume_at':200},
+    {'reason':'health_time_missing','repair':'validated_marker'},
+    {'reason':'health_time_corrupt','repair':'private_backup'},
+])
+def test_typed_channel_pause_cannot_recreate_package_through_harness_repair(site,monkeypatch,diagnostic):
+    from services import bot_clock_status
+    _,store,runs,_=site
+    capture(store,installed=True,enabled='true')
+    bot_control.control({'op':'handshake','api_version':2})
+    bootstrap(store,at=bot_control._now()-120)
+    with store.transaction() as db:
+        before=[tuple(r) for r in db.execute('SELECT * FROM bot_install')]
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw:diagnostic)
+    with pytest.raises(HTTPException) as refusal:
+        bot_control.retry_agent_install()
+    assert refusal.value.status_code==409 and runs==[]
+    with store.transaction() as db:
+        assert [tuple(r) for r in db.execute('SELECT * FROM bot_install')]==before
+
+
+def test_unavailable_local_status_does_not_block_legitimate_explicit_repair(site,monkeypatch):
+    from services import bot_clock_status
+    _,store,runs,_=site
+    capture(store,installed=True,enabled='true')
+    bot_control.control({'op':'handshake','api_version':2})
+    bootstrap(store,at=bot_control._now()-120)
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw:bot_clock_status.UNAVAILABLE)
+    assert bot_control.retry_agent_install()['status']=='started'
+    assert len(runs)==1 and '--repair-harness' in runs[0]
+
+
+def test_readiness_reads_during_typed_pause_do_not_run_installer(site,monkeypatch):
+    from services import bot_clock_status
+    client,store,runs,_=site
+    capture(store,installed=True,enabled='true')
+    bot_control.control({'op':'handshake','api_version':2})
+    bootstrap(store,at=bot_control._now()-120)
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw:{'reason':'clock_moved_back','resume_at':200})
+    for _ in range(3):
+        assert client.get('/api/ava-bot/summary').json()['connection']['status']=='not_ready'
+        bot_control.home_progress()
+    assert runs==[]

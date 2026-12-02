@@ -8,6 +8,7 @@ from services.accounts import AccountStore
 
 CONTROLS={"call_edit","call_cancel","call_refresh"}
 UNAVAILABLE="This change is unavailable. Open AVA to review it."
+BOOT_REFUSAL="The bot restarted. Review the call draft again before approving."
 
 
 def create_tables(db):
@@ -160,8 +161,14 @@ def result_for_intent(row,person):
         bound=dispatch._stored_inputs(entry,row["payload"])
         from src.core import oneshot_jobs as jobs
         job=jobs.get(bound.job_id)
-        if (not job or job["account_id"]!=person.on_behalf_of.id or job["binding"]!=row["scope"]
-                or (job["version"],job["content_hash"])!=(bound.version,bound.content_hash)):
+        if not job or job["account_id"]!=person.on_behalf_of.id or job["binding"]!=row["scope"]:
+            return None
+        if row["state"]=="refused" and row["result"]==BOOT_REFUSAL:
+            card=dispatch._card(row)
+            if job["state"]=="draft" and jobs._clock()<job["expires"]:
+                card["card"]["fields"].append(["Review",f"Send call review {bound.job_id} to review the current draft. A new confirmation is required before any call."])
+            return card
+        if (job["version"],job["content_hash"])!=(bound.version,bound.content_hash):
             return None
         from services.chat_call_results import result_card
         return result_card(bound.job_id,person)
@@ -244,7 +251,7 @@ def observe_boot_in(db,channel,generation,installation_binding,boot_id,now,ready
                 job=jobs.get(bound.job_id)
                 if job and job['binding']==scope and job['state']=='draft' and job.get('claimed') is None:
                     db.execute("UPDATE chat_decision_cards SET used=1,expires=0 WHERE item=? AND action='confirm'",(intent['id'],))
-                    db.execute("""UPDATE chat_action_intents SET state='refused',home_pending=0,
+                    db.execute("""UPDATE chat_action_intents SET state='refused',home_pending=0,notice='due',
                         result='The bot restarted. Review the call draft again before approving.',updated=?
                         WHERE id=? AND state IN ('draft','reserved','deferred','dispatching','observing')""",(now,intent['id']))
     db.execute("""INSERT INTO chat_call_boots VALUES(?,?,?,?,?,?) ON CONFLICT(channel,generation,binding)

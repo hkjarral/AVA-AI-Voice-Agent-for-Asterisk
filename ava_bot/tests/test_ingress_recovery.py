@@ -32,12 +32,12 @@ async def native(name, mode):
         if path == MESSAGE and 'want_receipt' in payload:
             attempts.append(payload.copy())
             entered.set()
-            if mode == 'blocked':
+            if mode in {'blocked', 'blocked_exhausted', 'blocked_ambiguous'}:
                 await release.wait()
-            if mode == 'exhausted' or (mode == 'outage' and tick[0] < 10):
+            if mode in {'exhausted', 'blocked_exhausted'} or (mode == 'outage' and tick[0] < 10):
                 raise getattr(core_client, 'CoreNotSent', core_client.CoreUnavailable)()
             admitted.append(payload.copy())
-            if mode == 'ambiguous':
+            if mode in {'ambiguous', 'blocked_ambiguous'}:
                 raise core_client.CoreUnavailable()
             if mode == 'slow':
                 tick[0] += 50  # Preserve existing successful-request allowance beyond30s.
@@ -334,3 +334,148 @@ async def test_real_slack_sdk_notice_failure_obeys_native_retry_budget(caplog):
         warnings = [record.message for record in caplog.records if 'notice could not be delivered' in record.message]
         assert len(warnings) == 1
         assert 'synthetic SDK failure' not in warnings[0] and 'synthetic_error' not in warnings[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('changed_scope', [False, True])
+async def test_peer_reverification_preserves_quoted_control_payload_only_for_exact_scope(changed_scope):
+    async with native('telegram', 'healthy') as h:
+        current = h['runtime'].sessions['telegram']
+        baseline, attempts = h['core'].post, []
+        retrying, release = asyncio.Event(), asyncio.Event()
+        original_sleep = h['runtime'].ingress_sleep
+        async def sleep(delay):
+            await original_sleep(delay)
+            retrying.set()
+            await release.wait()
+        h['runtime'].ingress_sleep = sleep
+        async def post(path, payload):
+            if path == '/internal/chat/proposal-decision':
+                attempts.append(payload.copy())
+                if len(attempts) == 1:
+                    raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        update = message(1, 100, text='confirm')
+        update['message']['reply_to_message'] = {'message_id': 444}
+        h['api'].incoming.put_nowait(update)
+        try:
+            await asyncio.wait_for(retrying.wait(), 1)
+            if changed_scope:
+                h['core'].scope['telegram'] = 'd'*32
+            before = len([body for _, body in h['core'].posts if body.get('op') == 'connected'])
+            h['api'].incoming.put_nowait(ConnectionError('synthetic native reconnect'))
+            await until(lambda: len([body for _, body in h['core'].posts if body.get('op') == 'connected']) > before)
+            release.set()
+            if changed_scope:
+                await until(lambda: h['replies']() == [UNREACHABLE])
+                await until(lambda: any(params.get('offset') == 2 for method, params in h['api'].requests if method == 'getUpdates'))
+                assert len(attempts) == 1
+            else:
+                await until(lambda: h['replies']() == ['scoped reply'])
+                assert len(attempts) == 2 and attempts[0] == attempts[1]
+                assert attempts[1]['native'] == '444'
+                assert h['runtime'].sessions['telegram'] is current
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
+async def test_reverification_does_not_renew_first_proven_unsent_retry_deadline():
+    async with native('telegram', 'healthy') as h:
+        current, baseline, attempts = h['runtime'].sessions['telegram'], h['core'].post, []
+        async def post(path, payload):
+            if path == '/internal/chat/proposal-decision':
+                attempts.append(payload.copy())
+                await current.telegram_connected('fixturebot', 12345)
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        update = message(1, 100, text='confirm')
+        update['message']['reply_to_message'] = {'message_id': 444}
+        h['api'].incoming.put_nowait(update)
+        await until(lambda: h['replies']() == [UNREACHABLE])
+        assert h['tick'][0] == 30
+        assert 1 < len(attempts) < 12 and all(body == attempts[0] for body in attempts)
+
+
+@pytest.mark.asyncio
+async def test_live_adapter_without_authority_exhausts_unsent_notice_and_keeps_workers():
+    async with native('telegram', 'healthy') as h:
+        session = h['runtime'].sessions['telegram']
+        baseline = h['core'].post
+        async def post(path, payload):
+            if path == MESSAGE and 'want_receipt' in payload:
+                h['attempts'].append(payload.copy())
+                session.authority = None
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        h['offer']()
+        await until(lambda: h['replies']() == [UNREACHABLE])
+        await until(lambda: any(params.get('offset') == 2 for method, params in h['api'].requests if method == 'getUpdates'))
+        assert len(h['attempts']) == 1 and h['tick'][0] == pytest.approx(30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['telegram', 'slack'])
+@pytest.mark.parametrize('failed_op', ['handshake', 'health'])
+async def test_transient_refresh_failure_preserves_native_inflight_work(name, failed_op):
+    async with native(name, 'blocked') as h:
+        session = h['runtime'].sessions[name]
+        adapter = session.channel
+        h['offer']()
+        await asyncio.wait_for(h['entered'].wait(), 1)
+        baseline = h['core'].post
+        async def post(path, payload):
+            if payload.get('op') == failed_op:
+                raise core_client.CoreUnavailable()
+            return await baseline(path, payload)
+        h['core'].post = post
+        await h['runtime'].refresh()
+        assert h['runtime'].sessions.get(name) is session
+        assert session.channel is adapter and session.authority is not None
+        h['release'].set()
+        await until(lambda: h['replies']() == ['scoped reply'])
+        assert len(h['attempts']) == len(h['admitted']) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['telegram', 'slack'])
+@pytest.mark.parametrize('mode,notice', [('blocked_exhausted', UNREACHABLE), ('blocked_ambiguous', UNCERTAIN)])
+async def test_refresh_outage_keeps_retry_or_ambiguous_notice_delivery_owned(name, mode, notice):
+    async with native(name, mode) as h:
+        session = h['runtime'].sessions[name]
+        h['offer']()
+        await asyncio.wait_for(h['entered'].wait(), 1)
+        baseline = h['core'].post
+        async def post(path, payload):
+            if payload.get('op') in {'handshake', 'health'}:
+                raise core_client.CoreUnavailable()
+            return await baseline(path, payload)
+        h['core'].post = post
+        h['tick'][0] = 15
+        await h['runtime'].refresh()
+        assert h['runtime'].sessions.get(name) is session
+        h['release'].set()
+        await until(lambda: h['replies']() == [notice])
+        if mode == 'blocked_ambiguous':
+            assert len(h['attempts']) == len(h['admitted']) == 1
+        else:
+            assert not h['admitted'] and h['tick'][0] == 30
+        assert not h['runtime'].healthy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error_type', [core_client.CoreRejected, core_client.StaleConfiguration])
+@pytest.mark.parametrize('failed_op', ['handshake', 'health'])
+async def test_authoritative_refresh_rejection_still_retires_native_session(error_type, failed_op):
+    async with native('telegram', 'healthy') as h:
+        baseline = h['core'].post
+        async def post(path, payload):
+            if payload.get('op') == failed_op:
+                raise error_type()
+            return await baseline(path, payload)
+        h['core'].post = post
+        await h['runtime'].refresh()
+        assert 'telegram' not in h['runtime'].sessions

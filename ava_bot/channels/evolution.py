@@ -706,7 +706,7 @@ class EvolutionChannel(ManagedChannel):
             if peer.verified is None:
                 return
             digits = event.text.strip()
-            if re.fullmatch(r"[0-9]+", digits):
+            if re.fullmatch(r"[0-9]+", digits) and not self.preboot_message(event):
                 event = await self._numbered_event(event, digits)
                 if event is None:
                     return
