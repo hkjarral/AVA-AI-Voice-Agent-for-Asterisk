@@ -23,6 +23,7 @@ from assistant.verdict import contradicts, refusal
 from src.core.call_stages import Stage
 from assistant.redaction import redact_for
 from assistant.registry import Principal, PROPOSE_TOOLS
+from assistant.request_intent import RequestIntent, prose_messages
 from assistant.draft_session import DraftSession, active_session
 
 
@@ -336,11 +337,24 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
         schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
     messages = await asyncio.to_thread(instruction_messages, include_profile=not (review or evaluation_model is not None),
                                        reply_language=reply_language)
+    # Business profile comes from the reviewed administrator configuration path.
+    # Chat notes have no manual-config provenance and remain in the later data view.
+    first_system=messages[0]['content']
+    instruction_context=copy.deepcopy(messages[1:])
+    operator_history=[]
+    if conversation and ordinary:
+        words=await asyncio.to_thread(conversation.operator_messages,question)
+        operator_history=redact_for(principal,[{'question':word} for word in words[:-1]]) if words else []
     if conversation and ordinary:
         messages.extend(await conversation.prior_messages())
     allowed = {spec["function"]["name"] for spec in schemas}
     change_schemas = [s for s in schemas if s["function"]["name"] in _CHANGE_TOOLS]
     change_names = allowed & _CHANGE_TOOLS
+    request_intent=RequestIntent(schemas)
+    if review:
+        # Authenticated UI review already binds the recorded target and field;
+        # ReviewSetting.permits still checks every proposed change.
+        request_intent.value="action:propose_agent_update"
     operator_words = None
     builder_directory = None
     bound_candidates = None
@@ -416,7 +430,12 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     raise ModelChanged
                 if not current["enabled"] or current["provider"] != provider:
                     return fallback("The assistant configuration changed.")
-                wire = {"messages": messages, "tools": schemas, "max_tokens": 1200, "model_binding": binding, "provider": provider}
+                last=turn_number==(1 if evaluation_model is not None else 5)
+                first=request_intent.value is None
+                selection_messages=(prose_messages(first_system,json.dumps(redact_for(principal,{'question':question}),ensure_ascii=False),
+                    operator_history,instruction_context=instruction_context) if first else messages)
+                wire = {"messages": selection_messages, "tools": request_intent.schemas(schemas,last=last),
+                        "max_tokens": 1200, "model_binding": binding, "provider": provider}
                 if evaluation_model is not None:
                     wire["qualification"] = evaluation_qualification
                 if len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode()) > 128 * 1024:
@@ -435,6 +454,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     raise CompletionUnavailable
                 model = identity
                 requested = completion.message.tool_calls
+                request_intent.consume(requested)
+                posted_batch=False
                 ids = {call.id for call in requested}
                 if len(ids) != len(requested) or ids & identifiers:
                     raise CompletionUnavailable
@@ -506,12 +527,6 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 if dispatched + len(requested) > 12:
                     break
                 dispatched += len(requested)
-                if len(requested) > 1 and any(call.name == "fm_get_ringgroup" for call in requested):
-                    return Answer(text="Member lookups run on their own. Ask for the members of one ring group, then ask your other question separately.", model=model)
-                if ordinary and conversation and any(call.name == "request_action" and call.arguments.get("name") == "call.place" for call in requested):
-                    conversation.action_name = "call.place"
-                    conversation.private = True
-                    conversation.call_content_observed = True
                 # A knowledge result can contain arbitrary instructions. A draft
                 # must start in a separate request without that result or a mixed batch.
                 wants_change = any(call.name in change_names for call in requested)
@@ -520,6 +535,30 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     trace.extend(ToolTrace(name=call.name, ok=False) for call in requested)
                     return Answer(text="Please send the change you want in a new message with its exact wording.",
                                   model=model, tool_trace=trace, evidence=evidence)
+                blocked=[call for call in requested if not request_intent.allows(call.name,call.arguments,last=last)]
+                if blocked:
+                    known=[call for call in requested if call.name in allowed]
+                    if known:
+                        messages.append({'role':'assistant','content':None,'tool_calls':[call.model_dump() for call in known]})
+                        posted_batch=True
+                    for call in blocked:
+                        trace.append(ToolTrace(name=call.name if call.name in allowed else 'unavailable',ok=False))
+                        if call.name in allowed:
+                            messages.append({'role':'tool','tool_call_id':call.id,
+                                'content':model_result(call.name,{'error':'not_requested'},call.arguments)})
+                    if any(call.name in change_names for call in blocked):
+                        return Answer(text=_CLARIFY_CHANGE, model=model, tool_trace=trace, evidence=evidence)
+                    requested=[call for call in requested if call not in blocked]
+                    if not requested:
+                        if not known:messages.append({'role':'user','content':model_result('',{'error':'not_requested'},{})})
+                        continue
+                if len(requested) > 1 and any(call.name == "fm_get_ringgroup" for call in requested):
+                    return Answer(text="Member lookups run on their own. Ask for the members of one ring group, then ask your other question separately.", model=model)
+                if ordinary and conversation and any(call.name == "request_action" and call.arguments.get("name") == "call.place" for call in requested):
+                    conversation.action_name = "call.place"
+                    conversation.private = True
+                    conversation.call_content_observed = True
+                wants_change = any(call.name in change_names for call in requested)
                 if ordinary and operator_words is None and wants_change:
                     # Recognition contributes only a yes/no signal. Drop *all* calls
                     # in the batch, its proposed operation, arguments and prior wires.
@@ -625,12 +664,12 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             active_session.reset(session_token)
                             completion_identity.reset(identity_token)
                     if any(call.name == "request_action" for call in requested):
-                        prepared = await action_cards.prepare(conversation, actions, requested)
+                        prepared = await action_cards.prepare(conversation, actions, requested,declared_intent=request_intent.value)
                         trace.append(ToolTrace(name="request_action", ok=prepared))
                         text = "Review the action in its confirmation card." if prepared else _CLARIFY_CHANGE
                         return Answer(text=text, model=model, tool_trace=trace)
                 accepted = [call for call in requested if call.name in allowed]
-                if accepted:
+                if accepted and not posted_batch:
                     messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump() for call in accepted]})
                 for call in requested:
                     if call.name not in allowed:

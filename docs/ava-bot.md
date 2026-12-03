@@ -668,3 +668,5 @@ A dedicated read-level token is sufficient for this read. AVA does not send a me
 6. Reopen the group and confirm the saved members. Then use your normal authorized phone test to check the intended routing.
 
 AVA Bot follows [its own licence](../ava_bot/LICENSE). Frogman is a separate AGPL-3.0 project and none of its code is bundled with AVA.
+
+The Core fallback also binds model-driven actions to the first completion’s declared action class, including when an older engine uses the fallback. The business profile stays available immediately. Saved chat notes and earlier assistant replies are data, so they become available after tool intent freezes and cannot authorize an action. A confirmation can retain an explicit earlier operator request; it cannot turn a tool’s suggested change into authorization. No additional classification round is added.

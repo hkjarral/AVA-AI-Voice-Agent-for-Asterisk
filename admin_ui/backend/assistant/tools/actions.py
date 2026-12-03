@@ -26,14 +26,18 @@ def schema(actions):
     }}
 
 
-async def request_card(actor, room, name, inputs, *, operator_quotes=None, turn=None):
+async def request_card(actor, room, name, inputs, *, operator_quotes=None, turn=None,declared_intent=None):
     """The one model-driven path to a card: Core admission, then the action's own request.
 
     Returns (offer or None, decision). Deny and disabled always win; ask still yields only
     a card, which is the only path to execution in any case.
     """
     from services import chat_actions
-    from services.agent_admission import admit
+    from services.agent_admission import admit,Decision
+    from assistant.request_intent import permits_action
+
+    if turn is None and not permits_action(declared_intent,name,inputs):
+        return None,Decision('deny','not_requested')
 
     decision = await asyncio.to_thread(admit, actor, "action", name, inputs, turn)
     if not decision.allowed:
@@ -44,7 +48,7 @@ async def request_card(actor, room, name, inputs, *, operator_quotes=None, turn=
     return offer, decision
 
 
-async def prepare(conversation, actions, calls):
+async def prepare(conversation, actions, calls,*,declared_intent=None):
     if len(calls) != 1 or calls[0].name != "request_action":
         return False
     try:
@@ -56,7 +60,7 @@ async def prepare(conversation, actions, calls):
     except ValidationError:
         return False
     offer, _ = await request_card(conversation.actor, conversation.room, request.name, inputs.model_dump(mode="json"),
-                                  operator_quotes=conversation.operator_quotes)
+                                  operator_quotes=conversation.operator_quotes,declared_intent=declared_intent)
     if not offer:
         return False
     conversation.action_offer = offer

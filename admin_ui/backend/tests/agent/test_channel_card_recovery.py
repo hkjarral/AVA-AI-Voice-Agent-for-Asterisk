@@ -259,7 +259,7 @@ async def test_request_card_wrapper_retains_internal_mint_snapshot_without_wire_
     offer=chat_approval._offer(person,proposal,True,person.external_id)
     monkeypatch.setattr(agent_admission,'admit',lambda *a:SimpleNamespace(allowed=True))
     monkeypatch.setattr(chat_actions,'request',lambda *a,**kw:offer)
-    wrapped,_=await request_card(person,person.external_id,'proposal.apply',{'id':proposal['id']})
+    wrapped,_=await request_card(person,person.external_id,'proposal.apply',{'id':proposal['id']},declared_intent='action:proposal.apply')
     assert wrapped[1] is offer[1] and wrapped[1].origin['boot_id']=='0'*32
     assert set(json.loads(json.dumps(wrapped[1])))=={'action','id','version','hash'}
 

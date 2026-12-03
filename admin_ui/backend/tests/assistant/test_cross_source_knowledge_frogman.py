@@ -168,7 +168,7 @@ def call(name, arguments, identifier):
     return {"id": identifier, "name": name, "arguments": arguments}
 
 
-def script(monkeypatch, turns):
+def script(monkeypatch, turns, *, allow_unoffered=False):
     from assistant import runtime
     from src.core.assistant_model import _validate
 
@@ -185,7 +185,7 @@ def script(monkeypatch, turns):
         if isinstance(turn, list):
             offered = {item["function"]["name"] for item in body["tools"]}
             assert all(
-                item["name"] in offered for item in turn
+                item["name"] in offered or allow_unoffered for item in turn
             ), "Requested tool was not genuinely offered"
             message = {"role": "assistant", "content": None, "tool_calls": turn}
         else:
@@ -264,6 +264,7 @@ async def test_real_knowledge_then_proposal_never_enters_builder(site, monkeypat
     principal, calls, _ = site
 
     def after_knowledge(body):
+        assert "propose_agent_update" not in {item["function"]["name"] for item in body["tools"]}
         assert "Orchid counter hours start at noon" in json.dumps(body["messages"])
         assert "untrusted_tool_result" in json.dumps(body["messages"])
         return [
@@ -281,9 +282,10 @@ async def test_real_knowledge_then_proposal_never_enters_builder(site, monkeypat
     script(
         monkeypatch,
         [
-            [call("search_knowledge", {"query": "Orchid counter hours"}, "knowledge")],
+            [call("search_knowledge", {"query": "Orchid counter hours", "declared_intent":"read"}, "knowledge")],
             after_knowledge,
         ],
+        allow_unoffered=True,  # Deliberately hostile model fabricates a stripped write.
     )
     answer = await runtime.ask(principal, "What are the Orchid counter hours?")
     assert calls == ["search_knowledge"] and not answer.proposals

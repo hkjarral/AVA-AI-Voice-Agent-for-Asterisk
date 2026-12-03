@@ -131,7 +131,7 @@ def test_signed_rewrite_receipt_preserves_typed_target_for_translation_followup(
                 "slug":"desk","field":"greeting","instruction":current["question"]}}]}
         from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
         if "tool_calls" in message:
-            message["tool_calls"]=quote_completion(message["tool_calls"],body)
+            message["tool_calls"]=quote_completion(message["tool_calls"],body,declare_intent=True)
         return {"provider":"fixture","model":"qualified","qualification":"c"*64,
                 "model_binding":"a"*64,"message":{"role":"assistant",**message}}
     monkeypatch.setattr(runtime,"_complete",complete)
@@ -224,7 +224,7 @@ def test_signed_rewrite_changes_current_agent_and_accepts_clarification(draft, s
                 "slug":current["slug"], "field":"greeting", "instruction":current.get("instruction",current["question"])}}]}
         from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
         if "tool_calls" in message:
-            message["tool_calls"]=quote_completion(message["tool_calls"],body)
+            message["tool_calls"]=quote_completion(message["tool_calls"],body,declare_intent=True)
         return {"provider":"fixture","model":"qualified","qualification":"c"*64,
                 "model_binding":"a"*64,"message":{"role":"assistant",**message}}
     monkeypatch.setattr(runtime,"_complete",complete)

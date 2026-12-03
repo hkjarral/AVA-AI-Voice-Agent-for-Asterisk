@@ -42,3 +42,23 @@ def test_new_core_agent_gate_refuses_engine_two_and_accepts_engine_three(monkeyp
     assert agent_routing.available() is False
     monkeypatch.setattr(agent_routing,"engine_version",lambda:3)
     assert agent_routing.available() is True
+
+
+def test_fallback_intent_parameter_schemas_remain_engine_two_compatible(monkeypatch):
+    import json,sys
+    from pathlib import Path
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'admin_ui'/'backend'))
+    from assistant.registry import tool_schemas
+    from assistant.request_intent import RequestIntent,prose_messages
+    from assistant.tools import actions,text_rewrite
+    from services.chat_actions import ACTIONS
+    from services.principal import Principal
+    actor=Principal('user','fixture','admin',frozenset({'calls.read','calls.content','config.read','config.approve','logs.read'}),True)
+    schemas=tool_schemas(actor,frogman_available=set())
+    schemas.extend([actions.schema([ACTIONS['service.restart']]),text_rewrite.schema()])
+    state=RequestIntent(schemas)
+    wire={'messages':prose_messages('Core rules','Please restart Admin.',[]),'tools':state.schemas(schemas)}
+    assert not {'cancel_pending','self_description'}&{t['function']['name'] for t in wire['tools']}
+    monkeypatch.setattr(assistant_model,'_MODEL_TOOLS',assistant_model._MODEL_TOOLS-{'cancel_pending','self_description'})
+    _validate(wire)
+    assert len(json.dumps(wire,ensure_ascii=False).encode())<128*1024

@@ -25,7 +25,7 @@ def install_model(monkeypatch, reply):
         message = reply(body, len(wires))
         from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
         if "tool_calls" in message:
-            message["tool_calls"]=quote_completion(message["tool_calls"],body)
+            message["tool_calls"]=quote_completion(message["tool_calls"],body,declare_intent=True)
         return {"provider":"fixture","model":"local-test","model_binding":"a"*64,
                 "message":{"role":"assistant", **message}}
 
@@ -39,8 +39,12 @@ def request(proof):
 
 
 def typed(body):
-    return next((json.loads(m["content"])["operator_messages"] for m in body["messages"]
-                 if m["role"] == "user" and "operator_messages" in json.loads(m["content"])), None)
+    for message in body['messages']:
+        if message['role']!='user':continue
+        try:value=json.loads(message['content'])
+        except ValueError:continue
+        if isinstance(value,dict) and 'operator_messages' in value:return value['operator_messages']
+    return None
 
 
 @pytest.mark.parametrize("placement", ["note", "profile", "earlier_bot", "tool_result"])
@@ -80,11 +84,17 @@ def test_signed_ok_do_it_cannot_take_action_details_from_context(draft, signed, 
     wires = install_model(monkeypatch, reply)
     answer = signed("/internal/chat/message",{**identity,"text":"ok do it","want_receipt":True}).json()
     split = next((i for i,w in enumerate(wires) if typed(w) is not None),None)
-    assert split is not None and split > 0
-    assert any("Violet otter" in json.dumps(w["messages"]) for w in wires[:split])
-    assert all("Violet otter" not in json.dumps(w) and proof["id"] not in json.dumps(w) for w in wires[split:])
-    words = typed(wires[split])
-    assert words == (["How was the last call?","ok do it"] if placement=="earlier_bot" else ["ok do it"])
+    if placement=='tool_result':
+        assert split is None and len(wires)==2
+        assert 'Violet otter' not in json.dumps(wires[0]['messages'])
+        assert 'Violet otter' in json.dumps(wires[1]['messages'])
+        assert all(t['function']['name']!='request_action' for t in wires[1]['tools'])
+    else:
+        assert split is not None and split > 0
+        assert ('Violet otter' in json.dumps(wires[0]['messages'])) == (placement=='profile')
+        assert all("Violet otter" not in json.dumps(w) and proof["id"] not in json.dumps(w) for w in wires[split:])
+        words=typed(wires[split])
+        assert words == (["How was the last call?","ok do it"] if placement=="earlier_bot" else ["ok do it"])
     assert answer["kind"] == "text" and answer["text"].count("?") == 1 and answer["text"].endswith("?")
     assert "card" not in answer and proposals.get(proof["id"])["state"] == "pending"
     with store.transaction() as db:

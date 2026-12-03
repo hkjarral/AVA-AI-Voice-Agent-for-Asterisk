@@ -30,6 +30,9 @@ async def _fixture_complete(body):
         args["operator_quotes"] = quotations("request_action", args, (words,), [])
         message = {"role": "assistant", "content": None,
                    "tool_calls": [{"id": "c1", "name": "request_action", "arguments": args}]}
+    from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
+    if "tool_calls" in message:
+        message["tool_calls"]=quote_completion(message["tool_calls"],body,declare_intent=True)
     return {"provider": "fixture", "model": "local", "model_binding": "f" * 64, "message": message}
 
 
@@ -561,7 +564,7 @@ def test_signed_model_message_uses_real_qualified_draft_pipeline(draft, signed, 
             "reasons": {"greeting": "Welcome the visitor."},
         },
     }
-    ops = ([{"name": "list_agents", "arguments": {}}] if reads else []) + [update, update, update, None]
+    ops = ([{"name": "list_agents", "arguments": {"declared_intent":"action:propose_agent_update"}}] if reads else []) + [update, update, update, None]
     seen = []
 
     async def complete(wire):
@@ -575,7 +578,7 @@ def test_signed_model_message_uses_real_qualified_draft_pipeline(draft, signed, 
         )
         from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
         if "tool_calls" in message:
-            message["tool_calls"]=quote_completion(message["tool_calls"],wire)
+            message["tool_calls"]=quote_completion(message["tool_calls"],wire,declare_intent=True)
         return {
             "provider": "fixture",
             "model": "qualified",

@@ -56,9 +56,21 @@ def quotations(name,arguments,words,directory=()):
     return {path:evidence(path,value) for path,value in operands.items()}
 
 
-def quote_completion(turn,wire):
+def quote_completion(turn,wire,*,declare_intent=False):
     if not isinstance(turn,list):
         return turn
+    result=copy.deepcopy(turn)
+    # A scripted model declares the registered operation it deliberately chose.
+    # No operator wording is inspected; tests can supply read/mixed/malformed
+    # declarations explicitly and setdefault preserves those adversarial cases.
+    for call in result if declare_intent else []:
+        function=next((spec['function'] for spec in wire.get('tools',[]) if spec['function']['name']==call.get('name')),None)
+        shape=(function or {}).get('parameters',{}).get('properties',{}).get('declared_intent')
+        args=call.get('arguments')
+        if shape and isinstance(args,dict):
+            operation=args.get('name') if call['name']=='request_action' else call['name']
+            declaration='action:'+str(operation)
+            args.setdefault('declared_intent',declaration if declaration in shape.get('enum',[]) else 'read')
     data=None
     for message in wire["messages"]:
         try:
@@ -69,8 +81,7 @@ def quote_completion(turn,wire):
             data=candidate
             break
     if data is None:
-        return turn
-    result=copy.deepcopy(turn)
+        return result
     for call in result:
         args=call.get("arguments",{})
         args.setdefault("operator_quotes",quotations(call["name"],args,data["operator_messages"],data["agent_directory"]))

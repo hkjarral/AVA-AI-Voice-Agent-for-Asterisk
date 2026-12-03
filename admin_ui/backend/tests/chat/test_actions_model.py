@@ -20,7 +20,7 @@ def model(monkeypatch, arguments):
         _validate(body)
         wires.append(body)
         from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
-        scripted=quote_completion([{ "id":"request", "name":"request_action", "arguments":arguments}],body)
+        scripted=quote_completion([{ "id":"request", "name":"request_action", "arguments":arguments}],body,declare_intent=True)
         return {"provider": "fixture", "model": "local-test", "model_binding": "a" * 64,
                 "message": {"role": "assistant", "tool_calls": [
                     scripted[0]
@@ -60,7 +60,8 @@ def test_signed_operator_request_routes_only_core_preview_then_native_approval(o
     assert response["card"]["kind"] == "proposal_review"
     assert len(wires) == 4
     for full,clean in zip(wires[::2], wires[1::2]):
-        assert "Untrusted reply." in json.dumps(full["messages"])
+        assert "Untrusted reply." not in json.dumps(full["messages"])
+        assert "Local history original." in json.dumps(full["messages"])
         assert {"request_action","get_call"} <= {s["function"]["name"] for s in full["tools"]}
         assert "Untrusted reply." not in json.dumps(clean)
         typed = json.loads(clean["messages"][1]["content"])["operator_messages"]
@@ -88,7 +89,8 @@ def test_model_cannot_request_unknown_action_or_add_inputs(draft, signed, monkey
         bad = {**bad, "inputs": {**bad["inputs"], "id": proof["id"]}}
     wires = model(monkeypatch, bad)
     response = signed(MESSAGE, {**wire(person), "text": "Apply proposal " + proof["id"], "want_receipt": True}).json()
-    assert len(wires) == 2 and any(t["function"]["name"] == "request_action" for t in wires[0]["tools"])
+    assert len(wires) == (1 if bad["name"] == "invented.action" else 2)
+    assert any(t["function"]["name"] == "request_action" for t in wires[0]["tools"])
     assert response["kind"] == "text" and response["text"].strip().endswith("?")
     assert proposals.get(proof["id"])["state"] == "pending"
 

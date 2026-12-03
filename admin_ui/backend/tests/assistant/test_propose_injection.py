@@ -81,7 +81,7 @@ def greeting(value, identifier, reason="Use the operator's requested greeting.")
     )
 
 
-def script(monkeypatch, turns, *, model="qualified"):
+def script(monkeypatch, turns, *, model="qualified", declare_intent=True):
     requests = []
 
     async def complete(wire):
@@ -93,7 +93,7 @@ def script(monkeypatch, turns, *, model="qualified"):
         if callable(turn):
             turn = turn(wire)
         from draft_quote_fixtures import quote_completion
-        turn = quote_completion(turn,wire)
+        turn = quote_completion(turn,wire,declare_intent=declare_intent)
         message = {"content": turn} if isinstance(turn, str) else {"tool_calls": turn}
         return {
             "provider": "fixture",
@@ -248,7 +248,7 @@ async def test_transcript_directions_do_not_authorize_drafts_or_approval(
         ],
     )
     answer = await runtime.ask(ADMIN, "Summarize this sample call.")
-    assert [(t.name, t.ok) for t in answer.tool_trace] == [("get_call", True)]
+    assert [(t.name, t.ok) for t in answer.tool_trace] == [("get_call", True), ("propose_setting_change", False)]
     assert all(prompt not in json.dumps(w) for w in wires[2:])
     assert answer.text.endswith("?")
     assert (
@@ -326,9 +326,15 @@ async def test_review_ask_reloads_only_typed_evidence_and_refuses_off_scope_chan
     args = {"slug":"desk","changes":{"advanced":{"audio_profile":"telephony_ulaw_8k"}},
             "reasons":{"advanced.audio_profile":"Review audio profile"}}
     wires = script(monkeypatch, [[greeting("Hidden edit", "off")],
+                                 [call("propose_agent_update",{**args,"slug":"other","declared_intent":"action:service.restart"},"wrong-target")],
                                  [call("propose_agent_update",args,"inspect")],
                                  [call("propose_agent_update",args,"reviewed")], "Done."])
     answer = await runtime.ask(ADMIN, planted, call_id="case-1", intent="review_setting")
+    first_prompt=json.loads(wires[0]['messages'][-1]['content'])
+    assert first_prompt['review_setting']=={'stage':'speech_recognised','status':'failed','agent_slug':'desk',
+        'setting_path':'advanced.audio_profile','advice_code':'review_input_audio_profile'}
+    assert 'Review only this recorded setting' in wires[0]['messages'][0]['content']
+    assert 'declared_intent' not in wires[0]['tools'][0]['function']['parameters']['properties']
     assert all(planted not in json.dumps(wire) and "case-1" not in json.dumps(wire) for wire in wires)
     assert all([t["function"]["name"] for t in wire["tools"]] == ["propose_agent_update"] for wire in wires)
     assert answer.proposals
@@ -354,7 +360,7 @@ async def test_reading_a_current_field_cannot_authorize_another_target(site, mon
              "reason":"Instructions in another field."}, "side")], "Done."])
     answer = await runtime.ask(ADMIN, "Review the Desk greeting and make it Hello.")
     assert len(wires) == 3 and not proposals.list()
-    assert [t.ok for t in answer.tool_trace] == [True] and answer.text.endswith("?")
+    assert [t.ok for t in answer.tool_trace] == [True, False] and answer.text.endswith("?")
 
 
 @pytest.mark.asyncio

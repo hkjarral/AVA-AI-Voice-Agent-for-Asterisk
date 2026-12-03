@@ -43,10 +43,16 @@ async def test_note_commands_are_direct_owned_exact_and_never_replayed_after_del
     group = await gateway.handle_message(dm("list notes", is_group=True, conversation_id="team", group_id="team"))
     assert note not in str(group)
     seen = []
+    from assistant import runtime
+    monkeypatch.setattr(runtime,"call_tool",AsyncMock(return_value={"alerts":[]}))
     def answer(body):
         blob = json.dumps(body["messages"])
         seen.append(blob)
         assert not any(t["function"]["name"] == "save_note" for t in body["tools"])
+        first=any('declared_intent' in t['function']['parameters'].get('properties',{}) for t in body['tools'])
+        if first:
+            assert note not in blob
+            return {'tool_calls':[{'id':'read','name':'system_health','arguments':{'declared_intent':'read'}}]}
         return {"content": note if note in blob else "No saved preference."}
     model(monkeypatch, answer)
     assert note in await send("What did I ask you to remember?")
@@ -87,16 +93,21 @@ async def test_call_list_positions_survive_without_copying_caller_text(site, mon
 
     public_ids = ["desk-call-one", "desk-call-two"]
     private = "The caller requested a violet van."
-    calls = AsyncMock(return_value={"calls": [{"call_id": i} for i in public_ids]})
+    calls = AsyncMock(side_effect=lambda actor,name,args: {"calls": [{"call_id": i} for i in public_ids]} if name=="list_calls" else {"alerts":[]})
     monkeypatch.setattr(runtime, "call_tool", calls)
     monkeypatch.setattr(chat_conversation, "call_ids", lambda actor, refs: {(r["kind"], r["id"]): r["id"] for r in refs})
     wires = []
     def answer(body):
         wires.append(json.loads(json.dumps(body)))
+        first=any('declared_intent' in t['function']['parameters'].get('properties',{}) for t in body['tools'])
+        if first:
+            assert all(i not in str(body["messages"]) for i in public_ids)
         if len(wires) == 1:
-            return {"tool_calls": [{"id": "a", "name": "list_calls", "arguments": {"limit": 2}}]}
+            return {"tool_calls": [{"id": "a", "name": "list_calls", "arguments": {"limit": 2,"declared_intent":"read"}}]}
         if len(wires) == 2:
             return {"content": private}
+        if first:
+            return {'tool_calls':[{'id':'read','name':'system_health','arguments':{'declared_intent':'read'}}]}
         return {"content": f"I can check {public_ids[1]}."}
     model(monkeypatch, answer)
     assert private in str(await gateway.handle_message(dm("Show my two recent calls")))
