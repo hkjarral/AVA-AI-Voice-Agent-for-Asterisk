@@ -89,9 +89,18 @@ REQUIRED_SCOPES = {
 }
 
 
+@dataclass(frozen=True)
+class IngressNotice:
+    epoch: object
+    scope: tuple
+    room: str
+    thread: str | None
+
+
+
 class SlackPeer:
     def __init__(
-        self, installation, clients, clock, capabilities, on_verified, on_group=None, on_sync=None
+        self, installation, clients, clock, capabilities, on_verified, on_group=None, on_sync=None, configuration=""
     ):
         # A pinned installation is checked as configured; otherwise both tokens must
         # derive one app on every connection before any event is accepted.
@@ -112,66 +121,128 @@ class SlackPeer:
         self.notified_clicks = OrderedDict()
         self.activation = None
         self.registration_time = None
+        self._notice_configuration = configuration
+        self._notice_record = None
+        self._notice_epoch = object()
+        self._notice_candidate = None
 
     async def connect(self):
         self.bound = False
         self.web, self.socket = self.clients()
-        async with asyncio.timeout(15):
-            auth = await self.web.auth_test()
-            if (
-                auth.get("ok") is not True
-                or not _id(auth.get("team_id"), "T")
-                or not _id(auth.get("user_id"), "U")
-                or (self.pinned is not None and (
-                    auth["team_id"] != self.pinned.team_id
-                    or auth["user_id"] != self.pinned.bot_user_id
-                ))
-                or not _id(auth.get("bot_id"), "B")
-                or auth.get("is_enterprise_install") is True
-            ):
-                raise ConnectionError("slack_identity_mismatch")
-            self.bot_id = auth["bot_id"]
-            scope_header = next(
-                (v for k, v in auth.headers.items() if k.lower() == "x-oauth-scopes"), ""
-            )
-            scopes = {v.strip() for v in scope_header.split(",")}
-            if not REQUIRED_SCOPES <= scopes:
-                raise ConnectionError("slack_required_scopes_unavailable")
-            self.proactive = "im:write" in scopes
-            if self.pinned is not None:
-                app_id = self.pinned.app_id
-            else:
-                info = await self.web.bots_info(bot=self.bot_id)
-                bot = info.get("bot")
+        identity_verified = False
+        try:
+            async with asyncio.timeout(15):
+                auth = await self.web.auth_test()
                 if (
-                    info.get("ok") is not True
-                    or not isinstance(bot, dict)
-                    or bot.get("id") != self.bot_id
-                    or bot.get("user_id") not in (None, auth["user_id"])
-                    or not _id(bot.get("app_id"), "A")
+                    auth.get("ok") is not True
+                    or not _id(auth.get("team_id"), "T")
+                    or not _id(auth.get("user_id"), "U")
+                    or (self.pinned is not None and (
+                        auth["team_id"] != self.pinned.team_id
+                        or auth["user_id"] != self.pinned.bot_user_id
+                    ))
+                    or not _id(auth.get("bot_id"), "B")
+                    or auth.get("is_enterprise_install") is True
                 ):
                     raise ConnectionError("slack_identity_mismatch")
-                app_id = bot["app_id"]
-            await self.socket.connect()
-            hello = await self.socket.receive()
-            # The app-level token's socket names its app; only an equal app_id ties it
-            # to the bot token's installation.
-            if (
-                hello.get("type") != "hello"
-                or not isinstance(hello.get("connection_info"), dict)
-                or hello["connection_info"].get("app_id") != app_id
-            ):
-                raise ConnectionError("slack_identity_mismatch")
-            self.install = SlackInstallation(auth["team_id"], app_id, auth["user_id"])
-            # Both authenticated transports must identify the configured installation on
-            # every connection. Core registers it before proactive sends are admitted.
-            if self.on_verified is not None:
-                await self.on_verified(self.install, self.proactive)
-            self.bound = True
-            self.capabilities(self.proactive)
+                self.bot_id = auth["bot_id"]
+                scope_header = next(
+                    (v for k, v in auth.headers.items() if k.lower() == "x-oauth-scopes"), ""
+                )
+                scopes = {v.strip() for v in scope_header.split(",")}
+                if not REQUIRED_SCOPES <= scopes:
+                    raise ConnectionError("slack_required_scopes_unavailable")
+                self.proactive = "im:write" in scopes
+                if self.pinned is not None:
+                    app_id = self.pinned.app_id
+                else:
+                    info = await self.web.bots_info(bot=self.bot_id)
+                    bot = info.get("bot")
+                    if (
+                        info.get("ok") is not True
+                        or not isinstance(bot, dict)
+                        or bot.get("id") != self.bot_id
+                        or bot.get("user_id") not in (None, auth["user_id"])
+                        or not _id(bot.get("app_id"), "A")
+                    ):
+                        raise ConnectionError("slack_identity_mismatch")
+                    app_id = bot["app_id"]
+                await self.socket.connect()
+                hello = await self.socket.receive()
+                # The app-level token's socket names its app; only an equal app_id ties it
+                # to the bot token's installation.
+                if (
+                    hello.get("type") != "hello"
+                    or not isinstance(hello.get("connection_info"), dict)
+                    or hello["connection_info"].get("app_id") != app_id
+                ):
+                    raise ConnectionError("slack_identity_mismatch")
+                self.install = SlackInstallation(auth["team_id"], app_id, auth["user_id"])
+                self._observe_notice_identity()
+                identity_verified = True
+                # Both authenticated transports must identify the configured installation on
+                # every connection. Core registers it before proactive sends are admitted.
+                if self.on_verified is not None:
+                    await self.on_verified(self.install, self.proactive)
+                self.bound = True
+                self.capabilities(self.proactive)
+        except BaseException:
+            if not identity_verified:
+                self.invalidate_ingress_notice()
+            raise
         groups = await self._memberships()
         if groups is not None and self.on_sync is not None:
             await self.on_sync(groups)
+
+    @staticmethod
+    def _token_hash(value):
+        return hashlib.sha256(str(value or "").encode()).hexdigest()
+
+    def _observe_notice_identity(self):
+        fingerprint = (self._notice_configuration, self._token_hash(getattr(self.web, "token", None)),
+                       self._token_hash(getattr(self.socket, "app_token", None)))
+        if self._notice_record is not None and self._notice_record[1:3] != (self.install, fingerprint):
+            self.invalidate_ingress_notice()
+        self._notice_candidate = (self.install, fingerprint, self.web)
+
+    def invalidate_ingress_notice(self):
+        self._notice_record = None
+        self._notice_epoch = object()
+
+    def authorize_ingress_notice(self, scope):
+        if self._notice_candidate is None or self._notice_candidate[2] is not self.web:
+            self.invalidate_ingress_notice()
+            return
+        if self._notice_record is not None and self._notice_record[0] != scope:
+            self.invalidate_ingress_notice()
+        self._notice_record = (scope, *self._notice_candidate)
+
+    def capture_ingress(self, event):
+        if (not self.bound or self._notice_record is None or event.group is not None
+                or not _id(event.conversation, "D")):
+            return None
+        return IngressNotice(self._notice_epoch, self._notice_record[0], event.conversation, event.thread_ts)
+
+    def ingress_notice_valid(self, context):
+        record = self._notice_record
+        return (isinstance(context, IngressNotice) and record is not None
+                and context.epoch is self._notice_epoch and context.scope == record[0]
+                and self.install == record[1] and self._notice_configuration == record[2][0]
+                and self._token_hash(getattr(record[3], "token", None)) == record[2][1]
+                and _id(context.room, "D") and (context.thread is None or _ts(context.thread)))
+
+    async def send_ingress_failure(self, context):
+        if not self.ingress_notice_valid(context):
+            raise ConnectionError("ingress_notice_scope_changed")
+        web = self._notice_record[3]
+        params = {"channel": context.room,
+                  "text": "I couldn't reach AVA just now. Please send that again.",
+                  "unfurl_links": False, "unfurl_media": False, "parse": "none"}
+        if context.thread is not None:
+            params["thread_ts"] = context.thread
+        result = await web.chat_postMessage(**params)
+        if result.get("ok") is not True or result.get("channel") != context.room or not _ts(result.get("ts")):
+            raise ConnectionError("slack_invalid_notice_reference")
 
     async def _memberships(self):
         groups, cursor = [], None
@@ -621,7 +692,8 @@ class SlackChannel(ManagedChannel):
                 raise ValueError("invalid_slack_credentials")
             clients = lambda: sdk_clients(app_token, bot_token)
         peer = SlackPeer(
-            installation, clients, clock, self._set_proactive, on_verified, self._group, self._sync
+            installation, clients, clock, self._set_proactive, on_verified, self._group, self._sync,
+            hashlib.sha256((str(app_token or "") + "\0" + str(bot_token or "")).encode()).hexdigest()
         )
         super().__init__(peer, clock=clock, **kwargs)
 
@@ -647,6 +719,32 @@ class SlackChannel(ManagedChannel):
         if status.state in {"ready", "degraded"} and not self._peer.bound:
             return ChannelHealth("connecting")
         return status
+
+    def authorize_ingress_notice(self, scope):
+        self._peer.authorize_ingress_notice(scope)
+
+    def invalidate_ingress_notice(self):
+        self._peer.invalidate_ingress_notice()
+
+    def capture_ingress(self, event):
+        return self._peer.capture_ingress(event)
+
+    def ingress_notice_valid(self, context):
+        return (any(value is context for value in self._admission_context.values())
+                and self._peer.ingress_notice_valid(context))
+
+    async def send_ingress_failure(self, context):
+        if self._quiescing or not self.ingress_notice_valid(context):
+            raise ConnectionError("ingress_notice_scope_changed")
+        await self._peer.send_ingress_failure(context)
+
+    async def quiesce(self):
+        self.invalidate_ingress_notice()
+        await super().quiesce()
+
+    async def stop(self):
+        self.invalidate_ingress_notice()
+        await super().stop()
 
     async def reply(self, event, value):
         return await self._peer.write(

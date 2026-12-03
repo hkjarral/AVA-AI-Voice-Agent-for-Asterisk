@@ -725,6 +725,20 @@ def erase_group(rig, run):
 
 # ---------------------------------------------------------------- J11 legacy cohort
 
+def legacy_kept_outcome(*, phase, previous_image, candidate_image, image_before, image_after,
+                        same_container, transport_reset, replies, expired_text, intent_state,
+                        done, confirmed, effect_matches, effect_unchanged):
+    """Only the old-image Core-only leg may record a proved native-cache expiry."""
+    if intent_state == 'done' and done == confirmed == 1 and effect_matches and expired_text not in replies:
+        return 'executed_once'
+    if (phase == 'old_image_core_only_upgrade' and previous_image != candidate_image
+            and image_before == image_after == previous_image and same_container and transport_reset
+            and replies == [expired_text] and intent_state == 'draft' and done == confirmed == 0
+            and effect_unchanged):
+        return 'expired_old_transport'
+    return None
+
+
 def legacy_group(rig, run, prev_source):
     current = copy.deepcopy(rig.config)
 
@@ -767,12 +781,15 @@ def legacy_group(rig, run, prev_source):
                            'turns': {k: turn_of(rig, v) for k, v in (('action', action_id), ('proposal', p['id']), ('kept', kept_id))}}
         package_before = R.container(rig, 'ava_bot')
         boots_before = boots(rig)
+        peers_before_core = R.peer_state(rig)
+        image_before_core = rig.docker('inspect', '--format', '{{.Image}}', package_before['id'])
         # Step 1: Core (Admin and its fake engine) moves to the candidate; the old package keeps its boot.
         upgraded = with_source(rig.config, SOURCE)
         for name in ('admin_ui', 'engine'):
             upgraded['services'][name]['image'] = current['services']['admin_ui']['image']
         rig.config = upgraded
         rig.save_config()
+        core_upgrade_at = time.time()
         rig.compose('up', '-d', '--no-deps', '--force-recreate', '--pull', 'never', 'admin_ui', 'engine')
         rig.wait(lambda: R.core_health(rig), timeout=90)
         schema_after_core = rig.query('PRAGMA user_version')[0]
@@ -781,12 +798,39 @@ def legacy_group(rig, run, prev_source):
         time.sleep(POLL_SECONDS * 2 + 5)  # two periodic Health reports from the unchanged package boot
         no_change = {'boots': boots(rig), 'package': R.container(rig, 'ava_bot'), 'kept': intent(rig, kept_id),
                      'kept_receipts': receipts(rig, kept_id)}
+        peers_after_core = R.peer_state(rig)
+        polls_before = peers_before_core.get('poll_requests', [])
+        polls_after = [v for v in peers_after_core.get('poll_requests', []) if v['received'] >= core_upgrade_at]
+        transport_evidence = {'positive_offset_before': any(v['offset'] > 0 for v in polls_before),
+                              'zero_offset_after': any(v['offset'] == 0 for v in polls_after),
+                              'polls_after_core': polls_after,
+                              'slack_socket_events_after': [v for v in peers_after_core.get('socket_log', []) if v['at'] >= core_upgrade_at]}
+        image_after_core = rig.docker('inspect', '--format', '{{.Image}}', no_change['package']['id'])
+        effect_before_tap = active(rig)
         t = time.time()
         K(rig, 'j11-kept-tap', 'tap', 'j11k')
-        rig.wait(lambda: intent(rig, kept_id)['state'] == 'done' and active(rig) == inputs['enabled'], timeout=30)
-        rig.wait(lambda: confirmed(rig, 10803, t) >= 1, timeout=30)
+        kept_reply = wait_text(rig, 10803, t, lambda text: text == EXPIRED or 'AVA confirmed' in text, timeout=30)
         time.sleep(5)
-        kept_once = done_count(rig, 10803) == 1 and confirmed(rig, 10803, t) == 1
+        kept_after_tap = intent(rig, kept_id)
+        kept_replies = room_texts(rig, 10803, t)
+        kept_done = done_count(rig, 10803)
+        kept_confirmed = confirmed(rig, 10803, t)
+        effect_after_tap = active(rig)
+        kept_outcome = legacy_kept_outcome(
+            phase='old_image_core_only_upgrade', previous_image=prev_ids['package'],
+            candidate_image=current['services']['ava_bot']['image'], image_before=image_before_core,
+            image_after=image_after_core,
+            same_container=all(package_before[k] == no_change['package'][k] for k in ('id','started_at','restarts')),
+            transport_reset=transport_evidence['positive_offset_before'] and transport_evidence['zero_offset_after'],
+            replies=kept_replies, expired_text=EXPIRED, intent_state=kept_after_tap['state'] if kept_after_tap else None,
+            done=kept_done, confirmed=kept_confirmed,
+            effect_matches=effect_after_tap == inputs['enabled'], effect_unchanged=effect_after_tap == effect_before_tap)
+        kept_observation = {'phase':'old_image_core_only_upgrade', 'outcome':kept_outcome, 'reply':kept_reply, 'replies':kept_replies,
+                            'done':kept_done, 'confirmations':kept_confirmed,
+                            'effect_before':effect_before_tap, 'effect_after':effect_after_tap,
+                            'intent_after_tap':kept_after_tap, 'transport_reset_evidence':transport_evidence,
+                            'image_before':image_before_core, 'image_after':image_after_core,
+                            'expected_previous_image':prev_ids['package'], 'candidate_image':current['services']['ava_bot']['image']}
         # Step 2: the optional package refresh to the candidate (first package restart).
         upgraded = copy.deepcopy(rig.config)
         upgraded['services']['ava_bot']['image'] = current['services']['ava_bot']['image']
@@ -844,8 +888,8 @@ def legacy_group(rig, run, prev_source):
             'previous_schema_47': state['schema_before']['user_version'] == 47,
             'core_upgrade_to_48': schema_after_core['user_version'] == 48,
             'legacy_cohort_captured': any(c['item'] == action_id for c in captured['cards']) and any(c['item'] == p['id'] for c in captured['cards'] + captured['native']),
-            'binding_without_boot_change_keeps_legacy_card': no_change['boots']['telegram']['boot_id'] == boots_before['telegram']['boot_id']
-                                                              and no_change['kept']['state'] == 'draft' and kept_once,
+            'old_image_core_only_card_has_one_recorded_outcome': no_change['boots']['telegram']['boot_id'] == boots_before['telegram']['boot_id']
+                                                              and no_change['kept']['state'] == 'draft' and kept_outcome is not None,
             'package_boots_on_populated_previous_store': package_after['id'] != package_before['id'] and bot_health is not None,
             'first_package_restart_frees_chat': all(v['state'] != 'awaiting' for v in settled.values())
                                                 and settled_at - registered_at <= POLL_SECONDS and new_answer['reply']['body']['text'] == ANSWER,
@@ -859,7 +903,7 @@ def legacy_group(rig, run, prev_source):
             'second_package_restart_does_not_rerun_legacy_cohort': after_second['legacy'] == consumed and after_second['proposal'] == 'pending',
         }
         return verdict(checks, schema_before=state['schema_before'], schema_after_core=schema_after_core, captured=captured,
-                       no_boot_change=no_change, consumed=consumed, settled=settled,
+                       no_boot_change=no_change, old_image_core_only_kept_card=kept_observation, consumed=consumed, settled=settled,
                        first_restart_settled_after_registration_s=round(settled_at - registered_at, 2),
                        first_restart_settled_after_refresh_start_s=round(settled_at - refresh_at, 2),
                        package_before=package_before, package_after=package_after, bot_health=bot_health,

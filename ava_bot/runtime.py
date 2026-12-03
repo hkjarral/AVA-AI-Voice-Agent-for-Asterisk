@@ -164,6 +164,7 @@ class ChannelSession:
         self.health_lock = asyncio.Lock()
         self.authority = None
         self.slack_pins = {}
+        self.slack_configuration = None
         self.denied = OrderedDict()
         self.next_cards = OrderedDict()
         self.held_cards = OrderedDict()
@@ -180,6 +181,7 @@ class ChannelSession:
         if self.name == "telegram":
             self.channel = self.runtime.make_channel(config["token"], self.telegram_connected)
         elif self.name == "slack":
+            self.slack_configuration = hashlib.sha256(repr(sorted(config.items())).encode()).hexdigest()
             # Typed IDs are pins; without all three the adapter derives them from the tokens.
             self.slack_pins = {
                 key: config[key]
@@ -266,6 +268,7 @@ class ChannelSession:
                 await self._connected(facts)
             except (CoreRejected, StaleConfiguration):
                 self.registration_rejected = True
+                self._invalidate_ingress_notice()
                 raise
 
     async def _connected(self, facts):
@@ -311,6 +314,10 @@ class ChannelSession:
         }
 
         self.registration_rejected = False
+        authorize_notice = getattr(self.channel, "authorize_ingress_notice", None)
+        if authorize_notice is not None:
+            authorize_notice((id(self), tuple(sorted(self.binding.items())), tuple(sorted(self.authority.items())),
+                              self.slack_configuration))
         self.ensure_worker()
 
     async def group_changed(self, channel, joined, group_id, title, added_by):
@@ -457,6 +464,7 @@ class ChannelSession:
                 await self._health(**extra)
             except (CoreRejected, StaleConfiguration):
                 self.registration_rejected = True
+                self._invalidate_ingress_notice()
                 raise
 
     async def _health(self, **extra):
@@ -502,6 +510,7 @@ class ChannelSession:
 
         if self.runtime.boot_supported and reply.get("ok") is not True:
             self.registration_rejected = True
+            self._invalidate_ingress_notice()
             raise ConnectionError("boot_registration_failed")
 
     async def qr(self, png):
@@ -558,6 +567,24 @@ class ChannelSession:
                 self.ingress_lanes.pop(event.conversation, None)
             self.runtime.inflight.discard(task)
 
+    def _invalidate_ingress_notice(self):
+        invalidate = getattr(self.channel, "invalidate_ingress_notice", None)
+        if invalidate is not None:
+            invalidate()
+
+    @staticmethod
+    def _abandon_ingress(reason):
+        log.info("Ingress abandoned: %s.", reason)
+
+    def _slack_admission(self, channel, event):
+        context = getattr(channel, "admission_context", lambda _: None)(event)
+        if (context is None or context.scope[0] != id(self)
+                or context.scope[1] != tuple(sorted(self.binding.items()))
+                or context.scope[3] != self.slack_configuration
+                or not channel.ingress_notice_valid(context)):
+            return None
+        return context
+
     def _native_ingress_live(self, channel):
         return (self.channel is channel and self.runtime.sessions.get(self.name) is self
                 and not self.runtime.stopping and not getattr(channel, "_quiescing", False))
@@ -570,18 +597,28 @@ class ChannelSession:
         error_kind = "TimeoutError"
         for attempt in range(3):
             if self.name != "telegram" and self.registration_rejected:
+                self._abandon_ingress("RegistrationRejected")
                 raise asyncio.CancelledError
+            fallback = self.name == "slack" and text == INGRESS_UNREACHABLE and not channel._peer.bound
+            context = self._slack_admission(channel, event) if fallback else None
+            if fallback and context is None:
+                self._abandon_ingress("NoticeScopeChanged")
+                return
             native_scope = (self._native_ingress_live(channel) and self.binding == unsent_binding
                             and (self.name == "telegram" or self.authority is None or self.authority == authority))
             if (not native_scope if unsent_native
                     else not self.current(authority) or self.runtime.stopping):
+                self._abandon_ingress("SessionRetired")
                 raise asyncio.CancelledError
             remaining = deadline - self.runtime.monotonic()
             if remaining <= 0:
                 break
             try:
                 async with asyncio.timeout(remaining):
-                    await self.reply(channel, event, text)
+                    if fallback:
+                        await channel.send_ingress_failure(context)
+                    else:
+                        await self.reply(channel, event, text)
                 return
             except Exception as error:
                 # SDK-native errors are not uniformly OSError. Cancellation is
@@ -594,13 +631,20 @@ class ChannelSession:
         # text, raw room/user IDs, or secrets; never retry the Core business post.
         correlation = hashlib.sha256((self.name + "\0" + event.conversation).encode()).hexdigest()[:12]
         log.warning("Ingress notice could not be delivered (conversation %s; %s).", correlation, error_kind)
+        if self.name == "slack":
+            self._abandon_ingress("NoticeDeliveryFailed")
 
     async def _post_ingress(self, path, payload, channel, event, authority):
         deadline = self.runtime.monotonic() + INGRESS_RETRY_SECONDS
         captured_binding = self.binding.copy()
         delay, first = 1, True
         while True:
+            if (self.name == "slack" and event.group is None and hasattr(channel, "ingress_notice_valid")
+                    and self._slack_admission(channel, event) is None):
+                self._abandon_ingress("NoticeScopeChanged")
+                return None, authority
             if self.name != "telegram" and self.registration_rejected:
+                self._abandon_ingress("RegistrationRejected")
                 return None, authority  # A definitive rejection is not a transport-only diagnostic.
             if self.runtime.stopping:
                 raise asyncio.CancelledError  # Telegram must leave unaccepted input unacknowledged.
@@ -624,6 +668,7 @@ class ChannelSession:
                         break  # Proven unsent: fixed diagnostic only, never reinterpret the payload.
                     raise asyncio.CancelledError  # Retirement leaves native input unacknowledged.
                 else:
+                    self._abandon_ingress("NoticeScopeChanged")
                     return None, authority  # Already early-ACKed; a rebound destination cannot receive a notice.
             if not first and self.runtime.monotonic() >= deadline:
                 break
@@ -643,6 +688,8 @@ class ChannelSession:
             except CoreUnavailable:
                 if self.current(authority):
                     await self._ingress_notice(channel, event, authority, INGRESS_UNCERTAIN)
+                elif self.name == "slack":
+                    self._abandon_ingress("AmbiguousOutcomeWithheld")
                 return None, authority
         if not self.current(authority):
             if (not self._native_ingress_live(channel) or self.binding != captured_binding
@@ -655,10 +702,23 @@ class ChannelSession:
 
     async def _handle_admitted(self, channel, event):
         authority = self.authority
+        if (self.name == "slack" and event.group is None and hasattr(channel, "ingress_notice_valid")
+                and self._slack_admission(channel, event) is None):
+            self._abandon_ingress("NoticeScopeChanged")
+            return
         if channel is not self.channel or authority is None:
+            if self.name == "slack" and self._native_ingress_live(channel) and not self.registration_rejected:
+                context = self._slack_admission(channel, event)
+                if context is not None:
+                    await self._ingress_notice(channel, event, dict(context.scope[2]), INGRESS_UNREACHABLE,
+                                               unsent_native=True, unsent_binding=dict(context.scope[1]))
+                    return
+            self._abandon_ingress("RegistrationRejected" if self.registration_rejected else "NoticeScopeUnavailable")
             return
         await self.runtime._advance_clock(self.binding["install_id"])
         if not self.current(authority):
+            if self.name == "slack":
+                self._abandon_ingress("AuthorityChanged")
             return
         if not self.runtime._license().allows_messages:
             await self.reply(channel, event, LAPSED)
@@ -741,6 +801,8 @@ class ChannelSession:
                     return
             linked = result.get("linked") is True
             if not self.current(authority):
+                if self.name == "slack":
+                    self._abandon_ingress("ReplyAuthorityChanged")
                 return
             if linked:
                 self.denied.pop(cache_key, None)
@@ -780,7 +842,11 @@ class ChannelSession:
                 result, authority = await self._post_ingress(MESSAGE, request, channel, event, authority)
             finally:
                 self.waiting -= 1
-        if result is None or not self.current(authority):
+        if result is None:
+            return
+        if not self.current(authority):
+            if self.name == "slack":
+                self._abandon_ingress("ReplyAuthorityChanged")
             return
         if not self.runtime._license().allows_messages:
             await self.reply(channel, event, LAPSED)
@@ -1133,6 +1199,7 @@ class Runtime:
                 if name not in generations
                 or session.binding["generation"] != generations[name]
                 or session.binding["install_id"] != install
+                or (name == "slack" and session.slack_configuration != hashlib.sha256(repr(sorted(channels[name].items())).encode()).hexdigest())
             ]
             await asyncio.gather(*(s.close() for s in stale))
             self.first, self.key, self.invalid_key = first, None, False

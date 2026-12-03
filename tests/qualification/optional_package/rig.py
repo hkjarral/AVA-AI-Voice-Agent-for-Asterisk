@@ -40,6 +40,12 @@ def complete_gate(results, *, required=GATE):
                for name in required)
 
 
+def shipped_bot_service():
+    """Read the canonical service; qualification must inherit every hardening field."""
+    import yaml
+    return yaml.safe_load((Path(__file__).resolve().parents[3] / 'docker-compose.yml').read_text())['services']['ava_bot']
+
+
 def configuration(project, directory, source, admin_image, package_image, prefix="10.253.240"):
     network = ipaddress.IPv4Network(prefix + ".0/29")
     if not network.is_private or not prefix.startswith("10."):
@@ -100,6 +106,25 @@ def configuration(project, directory, source, admin_image, package_image, prefix
         'engine_trust', 'phone_trust', 'project', 'agent_private')},
         'networks': {'qualification': {'name': project + '_offline', 'internal': True,
             'ipam': {'config': [{'subnet': '10.253.240.0/29', 'gateway': '10.253.240.1'}]}}}}
+
+    # Use the real shipped service, changing only immutable image/fixture entry,
+    # synthetic network wiring and the extra read-only fixture mount.
+    shipped = shipped_bot_service()
+    bot = json.loads(json.dumps(shipped))
+    bot.pop('build', None)  # Images are qualified immutable inputs, never rebuilt by the rig.
+    wiring = config['services']['ava_bot']
+    for key in ('image', 'command', 'networks', 'extra_hosts'):
+        bot[key] = wiring[key]
+    bot['environment'] = {**common, 'AVA_BOT_ENABLED':'true', 'AVA_AGENT_LISTEN':'10.253.240.2:3010'}
+    if set(bot['environment']) != set(shipped['environment']):
+        raise ValueError('shipped bot environment needs explicit qualification wiring')
+    bot['volumes'] = [bind(fixture, '/fixture')]
+    for entry in shipped['volumes']:
+        logical, target, mode = entry.split(':')
+        if logical not in config['volumes'] or mode not in ('ro','rw'):
+            raise ValueError('unsupported shipped bot mount')
+        bot['volumes'].append(volume(logical, target, mode == 'ro'))
+    config['services']['ava_bot'] = bot
 
     for name in ('admin_ui', 'engine', 'ava_bot', 'peers'):
         config['services'][name].setdefault('environment', {})['QUALIFICATION_PEER_ORIGIN'] = 'http://10.253.240.5:9090'

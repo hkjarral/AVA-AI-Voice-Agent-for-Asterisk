@@ -423,10 +423,20 @@ def review_and_deliver(signed, person, bound, native):
         ).json() == {"accepted": True}
 
 
-def test_two_signed_admins_approving_independent_deliveries_write_once(draft, people, signed):
+@pytest.fixture
+def two_admin_draft(request, monkeypatch):
+    # Keep this approval race independent of accidental payment-number patterns.
+    from uuid import UUID
+    from assistant import proposals
+    with monkeypatch.context() as scoped:
+        scoped.setattr(proposals, "uuid4", lambda: UUID("a" * 32))
+        return request.getfixturevalue("draft")
+
+
+def test_two_signed_admins_approving_independent_deliveries_write_once(two_admin_draft, people, signed):
     from services.revisions import RevisionStore
 
-    store, p, ref = draft
+    store, p, ref = two_admin_draft
     _, (_, other, _) = people
     route = "/internal/chat/proposal-decision"
     grant(other, ref)

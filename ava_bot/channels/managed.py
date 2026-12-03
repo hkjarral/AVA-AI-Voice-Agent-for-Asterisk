@@ -98,6 +98,7 @@ class ManagedChannel:
         self._preboot = {}
         self._on_event = None
         self._deferred = {}
+        self._admission_context = {}
         self._waiting = OrderedDict()
         self._inflight_ids = set()
         self._quiescing = False
@@ -133,6 +134,7 @@ class ManagedChannel:
             raise RuntimeError("already_started")
         self._quiescing = False
         self._deferred.clear()
+        self._admission_context.clear()
         self._preboot.clear()
         self._waiting.clear()
         self._inflight_ids.clear()
@@ -140,6 +142,9 @@ class ManagedChannel:
         self._on_event = on_event
         activated = self._clock() if self._prepared_activation is None else self._prepared_activation
         self._task = asyncio.create_task(self._run(activated, on_event))
+
+    def admission_context(self, event):
+        return self._admission_context.get(id(event))
 
     async def quiesce(self):
         """Stop native admission while already admitted handlers finish."""
@@ -164,6 +169,7 @@ class ManagedChannel:
             if self._task is task:
                 self._task = None
                 self._prepared_activation = None
+                self._admission_context.clear()
                 self._registered_at = None
                 self._peer.registration_time = None
                 self._health = ChannelHealth("stopped", self._health.last_error)
@@ -260,9 +266,13 @@ class ManagedChannel:
             return  # No acknowledgment was attempted; native delivery remains recoverable.
         if not admitted:
             self._preboot.pop(id(delivery.event), None)
+        capture = getattr(self, "capture_ingress", None)
+        if admitted and capture is not None:
+            self._admission_context[id(delivery.event)] = capture(delivery.event)
         try:
             await delivery.acknowledge()
         except BaseException:
+            self._admission_context.pop(id(delivery.event), None)
             self._preboot.pop(id(delivery.event), None)
             raise
         seen[delivery.id] = now
@@ -292,6 +302,8 @@ class ManagedChannel:
                     await self._invoke(on_event, event)
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
+                        if self.name == "slack" and id(event) in self._admission_context:
+                            _log.info("Ingress abandoned: TaskCancelled.")
                         raise
                     # The handler abandoned this event, not its worker. Leave
                     # deferred native input unacknowledged and release its lane.
@@ -309,15 +321,24 @@ class ManagedChannel:
                     self._deferred.pop(id(event), None)
                     self._inflight_ids.discard(deferred[0].id)
                 self._preboot.pop(id(event), None)
+                self._admission_context.pop(id(event), None)
                 work.finish(event)
                 self._promote_waiting(work)
 
     async def _run(self, activated, on_event):
         work = self._work = SenderWork()
-        async with asyncio.TaskGroup() as group:
-            for _ in range(4):
-                group.create_task(self._process(on_event, work))
-            await self._receive(activated, work)
+        try:
+            async with asyncio.TaskGroup() as group:
+                for _ in range(4):
+                    group.create_task(self._process(on_event, work))
+                await self._receive(activated, work)
+        finally:
+            # Workers already disposed their active events. Early-ACKed items
+            # still queued cannot enter a handler after this adapter stops.
+            if self.name == "slack":
+                for _ in self._admission_context:
+                    _log.info("Ingress abandoned: TaskCancelled.")
+            self._admission_context.clear()
 
     async def _receive(self, activated, work):
         seen = OrderedDict()

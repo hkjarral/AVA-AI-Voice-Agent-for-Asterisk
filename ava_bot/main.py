@@ -11,7 +11,7 @@ from .pairing import BotPairing
 from .runtime import Runtime
 from .harness.main import run as run_harness
 from .startup import harness_startup
-from .supervisor import Supervisor
+from .supervisor import PUBLIC_STATUS, Supervisor
 
 
 async def run(*, pairing, stop, core_factory=CoreClient, runtime_factory=Runtime,
@@ -57,7 +57,14 @@ async def run_package(stop, *, pairing=None):
         agent = None
         await run_harness(end, on_agent=observe_agent)
 
+    def current_install():
+        if runtime is None:
+            return None
+        diagnostic = runtime.signing_status or runtime.clock_status
+        return diagnostic.get('install_id') if diagnostic is not None else runtime.clock_install
+
     supervisor = Supervisor(channels, harness, harness_gate=harness_startup,
+                            public_status=PUBLIC_STATUS, channel_install=current_install,
                             channels_healthy=healthy,
                             channel_diagnostic=lambda: runtime.clock_status if runtime is not None else None,
                             channel_signing_diagnostic=lambda: runtime.signing_status if runtime is not None else None,

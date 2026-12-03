@@ -8,6 +8,8 @@ import asyncio
 import json
 import logging
 import os
+import re
+import stat
 from pathlib import Path
 import time
 
@@ -16,13 +18,14 @@ from .startup import StartupBlocked
 log = logging.getLogger(__name__)
 ALIVE = Path('/tmp/ava-bot-alive')
 STATUS = Path('/tmp/ava-bot-status.json')
+PUBLIC_STATUS = Path('/run/ava-chat-public/status.json')
 BACKOFF = (1, 2, 5, 10, 30, 60)
 
 
 class Supervisor:
     def __init__(self, channels, harness=None, *, alive=ALIVE, status=STATUS,
                  clock=time.monotonic, backoff=BACKOFF, fatal=os._exit,
-                 harness_gate=None, channels_healthy=None, harness_healthy=None, quiesce_harness=None, channel_diagnostic=None, channel_signing_diagnostic=None):
+                 harness_gate=None, channels_healthy=None, harness_healthy=None, quiesce_harness=None, channel_diagnostic=None, channel_signing_diagnostic=None, public_status=None, channel_install=None, wall_clock=time.time):
         self.channels, self.harness = channels, harness
         self.alive, self.status = Path(alive), Path(status)
         self.clock, self.backoff, self.fatal = clock, backoff, fatal
@@ -32,6 +35,8 @@ class Supervisor:
         self.quiesce_harness = quiesce_harness
         self.channel_diagnostic = channel_diagnostic
         self.channel_signing_diagnostic = channel_signing_diagnostic
+        self.public_status = Path(public_status) if public_status is not None else None
+        self.channel_install, self.wall_clock = channel_install, wall_clock
         self.states = {name: {'state': 'starting', 'restarts': 0}
                        for name in ('channels', 'harness')}
         if harness is None:
@@ -51,6 +56,70 @@ class Supervisor:
         tmp = self.status.with_suffix('.tmp')
         tmp.write_text(json.dumps(self.states, sort_keys=True))
         tmp.replace(self.status)
+        self._publish_public()
+
+    def _publish_public(self):
+        if self.public_status is None:
+            return
+        directory = os.open(self.public_status.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+                raise ValueError("unsafe_public_status_directory")
+            install = self.channel_install() if self.channel_install is not None else None
+            name = self.public_status.name
+            if not isinstance(install, str) or re.fullmatch(r"[0-9a-f]{32}", install) is None:
+                # Do not put an extra file in a virgin pairing volume. Unknown
+                # startup identity also cannot leave an old running record live.
+                try:
+                    os.unlink(name, dir_fd=directory)
+                    os.fsync(directory)
+                except FileNotFoundError:
+                    pass
+                return
+            state = self.states['channels']['state']
+            if not isinstance(state, str) or state not in {'starting', 'running', 'backoff', 'stopped', 'off'}:
+                state = 'starting'
+            if state == 'running' and self.channels_healthy is not None and not self.channels_healthy():
+                state = 'starting'
+            channels = {'state': state}
+            for key in ('clock', 'signing'):
+                value = self.states['channels'].get(key)
+                if value is None:
+                    continue
+                fields = ('reason', 'install_id', 'resume_at', 'observed_at') if key == 'clock' else ('reason', 'repair', 'install_id', 'observed_at')
+                valid = (isinstance(value, dict) and set(value) == set(fields)
+                         and value.get('install_id') == install and type(value.get('observed_at')) is int
+                         and 0 < value['observed_at'] <= 253402300799)
+                if key == 'clock':
+                    valid = valid and value.get('reason') == 'clock_moved_back' and type(value.get('resume_at')) is int and 0 < value['resume_at'] <= 253402300799
+                else:
+                    valid = valid and (value.get('reason'), value.get('repair')) in {
+                        ('health_time_missing', 'validated_marker'), ('health_time_missing', 'private_backup'),
+                        ('health_time_corrupt', 'private_backup')}
+                if valid and not (key == 'clock' and 'signing' in self.states['channels']):
+                    channels[key] = {field: value[field] for field in fields}
+                else:
+                    channels['state'] = 'starting'
+            payload = json.dumps({'version': 1, 'install_id': install, 'observed_at': int(self.wall_clock()),
+                                  'channels': channels}, sort_keys=True).encode('utf-8')
+            if len(payload) > 16 * 1024:
+                raise ValueError("oversized_public_status")
+            scratch = '.' + name + '.tmp'
+            try:
+                os.unlink(scratch, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fchmod(stream.fileno(), 0o644)
+                os.fsync(stream.fileno())
+            os.replace(scratch, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     async def module(self, name, body, stop):
         attempt = 0

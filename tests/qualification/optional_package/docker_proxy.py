@@ -100,6 +100,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     @staticmethod
+    def _absent(path):
+        match = re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/([A-Za-z0-9][A-Za-z0-9_.-]{0,127})/json', path)
+        if not match or match.group(1) in ('admin_ui', 'ai_engine', 'local_ai_server') or re.fullmatch('[a-f0-9]{12}|[a-f0-9]{64}', match.group(1)):
+            return None
+        return match.group(1) if daemon('GET', '/containers/' + match.group(1) + '/json')[0] == 404 else None
+
+    @staticmethod
     def _package(path):
         identifier = path.rsplit('/', 2)[-2]
         status, raw = daemon('GET', '/containers/' + identifier + '/json')
@@ -119,6 +126,10 @@ class Handler(BaseHTTPRequestHandler):
                 if (labels.get('com.docker.compose.project') != os.environ['QUALIFICATION_PROJECT']
                         or labels.get('com.docker.compose.service') != 'admin_ui'):
                     raise Denied()
+            elif self.command == 'GET' and self._absent(self.path):
+                # A name no container has: answer as the daemon does (404 NotFound), revealing nothing.
+                # Admin's host-network HOSTNAME lookup is such a name; a 403 here is not daemon behaviour.
+                status, body = 404, json.dumps({'message': 'No such container: ' + self._absent(self.path)}).encode()
             elif self.command == 'GET' and not re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/(admin_ui|ai_engine|local_ai_server)/json', self.path) and (
                     re.search(r'/containers/json\?', self.path) or re.search(r'/archive\?', self.path)
                     or re.fullmatch(r'(?:/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12}/json', self.path)

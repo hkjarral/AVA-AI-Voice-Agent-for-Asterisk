@@ -656,3 +656,140 @@ async def test_four_slack_handler_abandons_keep_all_workers_and_next_message_ans
         await until(lambda: h['replies']() == ['scoped reply'])
         assert channel_workers(session.channel) == workers
         assert len(h['attempts']) == 5  # Four unsent attempts, one newly admitted message.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("threaded", [False, True])
+async def test_two_early_acked_slack_dms_get_fixed_notices_during_core_outage_and_socket_reconnect(threaded):
+    async with native('slack', 'healthy') as h:
+        session, baseline = h['runtime'].sessions['slack'], h['core'].post
+        retrying, release, reconnecting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        outage = [True]
+        async def post(path, payload):
+            if payload.get('op') == 'connected' and outage[0]:
+                reconnecting.set()
+                raise core_client.CoreUnavailable()
+            if path == MESSAGE and 'want_receipt' in payload and outage[0]:
+                h['attempts'].append(payload.copy())
+                raise core_client.CoreNotSent()
+            return await baseline(path, payload)
+        h['core'].post = post
+        async def sleep(delay):
+            h['tick'][0] += delay
+            retrying.set()
+            await release.wait()
+            await asyncio.sleep(0)
+        h['runtime'].ingress_sleep = sleep
+        captured, sent_contexts = {}, []
+        ack, send = h['slack'].api.ack, session.channel.send_ingress_failure
+        async def checked_ack(key):
+            # Snapshot ownership must exist before any early native ACK await.
+            contexts = list(session.channel._admission_context.values())
+            fresh = [context for context in contexts if all(context is not value for value in captured.values())]
+            assert len(fresh) == 1
+            captured[key] = fresh[0]
+            await ack(key)
+        async def checked_send(context):
+            sent_contexts.append(context)
+            await send(context)
+        h['slack'].api.ack = checked_ack
+        session.channel.send_ingress_failure = checked_send
+        for number, text in [(1, 'one'), (2, 'two')]:
+            frame = envelope('dm')
+            frame['envelope_id'] = str(number)
+            frame['payload']['event_id'] = 'EvFixed' + str(number)
+            frame['payload']['event']['text'] = text
+            if threaded:
+                frame['payload']['event']['thread_ts'] = '2000.00000' + str(number)
+            h['slack'].api.frames.put_nowait(frame)
+        try:
+            await asyncio.wait_for(retrying.wait(), 1)
+            await until(lambda: h['slack'].api.acks == ['1', '2'])
+            h['slack'].api.frames.put_nowait({'type': 'disconnect'})
+            await until(lambda: not session.channel._peer.bound)
+            h['slack'].retries.put_nowait(None)
+            await asyncio.wait_for(reconnecting.wait(), 1)
+            assert session.authority is None
+            release.set()
+            await until(lambda: h['replies']() == [UNREACHABLE, UNREACHABLE])
+            assert not h['admitted'] and len(h['attempts']) == 1
+            assert sent_contexts == [captured['1'], captured['2']]
+            assert captured['1'] is not captured['2']
+            assert [write.get('thread_ts') for write in h['slack'].api.writes] == (['2000.000001', '2000.000002'] if threaded else [None, None])
+            assert session.channel._peer.bound is False
+            assert session.channel._work.size == 0
+            h['tick'][0] = 43
+            outage[0] = False
+            h['slack'].retries.put_nowait(None)
+            await until(lambda: session.authority is not None)
+            assert h['replies']() == [UNREACHABLE, UNREACHABLE]
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
+async def test_retained_slack_notice_client_does_not_restore_pre_reconnect_button_authority():
+    from ava_bot.channels.base import Button, Card, EXPIRED_CARD
+    async with native('slack', 'healthy') as h:
+        session = h['runtime'].sessions['slack']
+        card = Card('action_review', (('Action', 'Update sample'),),
+                    (Button('Confirm', 'confirm', 'e' * 32, 1, 'f' * 64),))
+        await session.channel.send_card('D00000001', card)
+        controls = next(block['elements'] for block in h['slack'].api.writes[-1]['blocks'] if 'elements' in block)
+        press = envelope('bound-button')
+        press['payload']['actions'][0].update(action_id='confirm', value=controls[0]['value'])
+        press['payload']['channel']['id'] = 'D00000001'
+        press['payload']['container']['channel_id'] = 'D00000001'
+        before = h['slack'].api.auth_calls
+        h['slack'].api.frames.put_nowait({'type': 'disconnect'})
+        await until(lambda: not session.channel._peer.bound)
+        h['slack'].retries.put_nowait(None)
+        await until(lambda: h['slack'].api.auth_calls > before and session.channel._peer.bound)
+        h['slack'].api.frames.put_nowait(press)
+        await until(lambda: len(h['slack'].api.writes) == 2)
+        assert h['slack'].api.writes[-1]['text'] == EXPIRED_CARD
+        assert not h['attempts']
+        assert not any(path == '/internal/chat/proposal-decision' for path, _ in h['core'].posts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('boundary', ['clock', 'ambiguous_message', 'accepted_message', 'accepted_redeem'])
+async def test_slack_authority_loss_at_await_boundary_has_truthful_single_disposition(boundary, caplog):
+    import logging
+    from ava_bot.runtime import REDEEM
+    caplog.set_level(logging.INFO)
+    async with native('slack', 'healthy') as h:
+        session, baseline = h['runtime'].sessions['slack'], h['core'].post
+        entered, release, posted = asyncio.Event(), asyncio.Event(), []
+        advance = h['runtime']._advance_clock
+        async def paused_clock(*args):
+            if boundary == 'clock':
+                entered.set()
+                await release.wait()
+            return await advance(*args)
+        h['runtime']._advance_clock = paused_clock
+        async def post(path, payload):
+            if path == REDEEM or (path == MESSAGE and 'want_receipt' in payload):
+                posted.append((path, payload.copy()))
+                if boundary != 'clock':
+                    entered.set()
+                    await release.wait()
+                    if boundary == 'ambiguous_message':
+                        raise core_client.CoreUnavailable()
+            return await baseline(path, payload)
+        h['core'].post = post
+        h['offer']('avl_' + 'a' * 22 if boundary == 'accepted_redeem' else 'one')
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            await session.connected({})  # Same scope, new authority object while old await is pending.
+            release.set()
+            await until(lambda: session.channel._work.size == 0)
+            assert not h['replies']()
+            assert len(posted) == (0 if boundary == 'clock' else 1)
+            dispositions = [record.getMessage() for record in caplog.records
+                            if record.getMessage().startswith('Ingress abandoned:')]
+            expected = ('AuthorityChanged' if boundary == 'clock' else
+                        'AmbiguousOutcomeWithheld' if boundary == 'ambiguous_message' else 'ReplyAuthorityChanged')
+            assert dispositions == ['Ingress abandoned: ' + expected + '.']
+        finally:
+            release.set()

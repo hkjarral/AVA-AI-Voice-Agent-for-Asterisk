@@ -88,7 +88,9 @@ def page_retry():
     rendered = (detail if status in (409, 503) and detail else RETRY_GENERIC) if status >= 400 else 'success'
     _out({'case': 'page-retry', 'http': status, 'detail': detail, 'elapsed': round(time.time() - started, 3),
           'channel_state': bot.get('channel_state'), 'connection': c, 'agent': agent, 'page_offers_retry': can_retry,
-          'page_text_after_retry': rendered, 'page_pause_visible': bool(c.get('clock') or c.get('signing')), 'at': started})
+          'page_text_after_retry': rendered, 'page_pause_visible': bool(c.get('clock') or c.get('signing')), 'at': started,
+          # Exact bodies the page received, for replay into the rendered component.
+          'raw': {'summary': summary, 'bot': bot, 'retry': {'status': status, 'body': raw.decode(errors='replace')[:2000]}}})
 
 
 def unlink(room):
@@ -98,6 +100,37 @@ def unlink(room):
         row = db.execute("SELECT id FROM chat_links WHERE channel='telegram' AND external_id=?", (str(room),)).fetchone()
     removed = bool(row) and remove_link(row[0])
     _out({'case': 'unlink', 'room': int(room), 'removed': bool(removed)})
+
+
+def slack_link(user, room):
+    """Link one more synthetic Slack user through the real onboarding path (code sent as a DM), then warm it up."""
+    from services import chat_links
+
+    def dm(text):
+        stamp = str(S._ids.next())
+        S.peers({'slack': {'type': 'events_api', 'envelope_id': 'synthetic-' + stamp,
+            'payload': {'type': 'event_callback', 'team_id': 'TSYNTH', 'api_app_id': 'ASYNTH',
+                'event_id': 'Ev' + stamp, 'event_time': int(time.time()),
+                'authorizations': [{'is_bot': True, 'is_enterprise_install': False, 'user_id': 'USYNTHBOT', 'team_id': 'TSYNTH'}],
+                'event': {'type': 'message', 'channel_type': 'im', 'channel': room, 'user': user,
+                    'ts': f'{int(time.time())}.{int(stamp) % 1000000:06d}', 'text': text}}}})
+    if not chat_links.resolve_account('slack', user):
+        store = AccountStore()
+        account = store.get_by_username('synthetic-slack-' + user.lower())
+        if account is None:
+            account = store.create('synthetic-slack-' + user.lower(), secrets.token_urlsafe(24), 'admin')
+        dm(chat_links.issue(account.id, 'slack')['code'])
+        S.wait(lambda: chat_links.resolve_account('slack', user))
+    for attempt in range(3):
+        start = len(S.peers()['messages'])
+        dm('Synthetic Slack warmup ' + user)
+        delivered = S.wait(lambda: next((m for m in S.peers()['messages'][start:] if m['channel'] == 'slack'
+                                         and m['body'].get('channel') == room), None))
+        if 'Synthetic offline answer.' in json.dumps(delivered['body']):
+            break
+    else:
+        raise AssertionError('linked Slack user never answered')
+    _out({'case': 'slack-link', 'user': user, 'room': room, 'linked': True, 'attempts': attempt + 1})
 
 
 def call_setup(number):
@@ -162,7 +195,7 @@ def call_state():
     """Core and one-shot job truth for every call.place draft (no message content)."""
     from src.core import oneshot_jobs as jobs
     with AccountStore()._connect() as db:
-        intents = [dict(r) for r in db.execute("SELECT id,state,result,notice,payload,created,updated,deadline FROM chat_action_intents WHERE name='call.place' ORDER BY created")]
+        intents = [dict(r) for r in db.execute("SELECT id,state,result,notice,lease,payload,created,updated,deadline FROM chat_action_intents WHERE name='call.place' ORDER BY created")]
         cards = [dict(r) for r in db.execute("SELECT c.receipt,c.item,c.action,c.used,c.expires FROM chat_decision_cards c JOIN chat_action_intents i ON i.id=c.item WHERE i.name='call.place'")]
         approvals = [dict(r) for r in db.execute('SELECT * FROM chat_call_approvals')] if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='chat_call_approvals'").fetchone() else []

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot connection status and clock or signing recovery reasons remain visible with the shipped read-only package and its temporary filesystem.
 - AVA Bot keeps conversation workers available when an individual event is abandoned, without acknowledging unfinished Telegram updates.
 - AVA Bot reports restart refusals for approved calls through compatible read-only outcome cards, closes never-approved call cards silently, and shows recovery details when Retry is paused. Connection status verifies the Admin container belongs to the current checkout.
 - AVA Bot handles Telegram chats concurrently while keeping unacknowledged updates bounded and acknowledging only handled updates in order. Recent messages delivered after a restart remain eligible under current authorization; older messages receive explicit guidance to send them again.
@@ -21,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restarting AVA Bot keeps an in-progress agent turn and its pending replies recoverable, so it resumes after the restart instead of waiting for the turn deadline; an explicit cancel, revocation or timeout still ends the turn.
 
 ### Changed
+- Approval cards open while upgrading from an older preview can expire as that older package reconnects; ask again after the update finishes. The updated package preserves established chat sessions during temporary Core outages.
 - The licence-boundary check lets Core's own test suite exercise the optional AVA Bot package; shipped Core code still never imports it.
 - Agent evaluation dry-runs check local engine signing as the app user without sending a request. Unknown pre-restart Telegram and Slack confirmation buttons return the existing expired-card guidance without executing an action. The AVA Bot guide describes one optional service with a separately reported agent lane. AVA Bot's container memory limit is now 256 MB, based on measured use.
 - Upgrade and contributor guides describe the one optional ELv2 AVA Bot package, separate channel and agent-lane readiness, and supported pre-release missing-definition recovery; MIT Core remains independent.

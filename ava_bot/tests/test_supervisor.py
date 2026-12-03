@@ -409,3 +409,115 @@ async def test_cleanup_does_not_start_resume_waiting_on_previous_turn():
     await asyncio.sleep(0)
     await agent.cleanup()
     assert resumed == []
+
+
+def test_public_status_is_typed_nonsecret_projection_on_existing_shared_mount(tmp_path):
+    import json
+    import stat
+    from ava_bot.supervisor import Supervisor
+    public = tmp_path / 'public'
+    public.mkdir(mode=0o755)
+    supervisor = Supervisor(None, status=tmp_path/'private-status', public_status=public/'status.json',
+                            channel_install=lambda: 'a'*32, wall_clock=lambda: 100,
+                            channels_healthy=lambda: True,
+                            channel_diagnostic=lambda: {'reason':'clock_moved_back','install_id':'a'*32,
+                                                        'resume_at':130,'observed_at':100})
+    supervisor.states['channels']['state'] = 'running'
+    supervisor.states['harness'].update(reason='private harness failure', extra='private')
+    supervisor.publish()
+    value = json.loads((public/'status.json').read_text())
+    assert value == {'version':1,'install_id':'a'*32,'observed_at':100,'channels':{
+        'state':'running','clock':{'reason':'clock_moved_back','install_id':'a'*32,'resume_at':130,'observed_at':100}}}
+    assert stat.S_IMODE((public/'status.json').stat().st_mode) == 0o644
+    assert 'private harness failure' not in (public/'status.json').read_text()
+    assert 'private harness failure' in (tmp_path/'private-status').read_text()
+
+
+def test_no_known_install_never_blocks_initial_pairing_and_removes_old_status(tmp_path):
+    from ava_bot.pairing import BotPairing
+    from ava_bot.supervisor import Supervisor
+    state, public = tmp_path/'private', tmp_path/'public'
+    state.mkdir(mode=0o700)
+    public.mkdir(mode=0o755)
+    supervisor = Supervisor(None, status=tmp_path/'status', public_status=public/'status.json',
+                            channel_install=lambda: None)
+    supervisor.publish()
+    assert not list(public.iterdir())
+    pairing = BotPairing(state=state, public=public)
+    pairing.ensure()
+    assert sorted(path.name for path in public.iterdir()) == ['bot.pub']
+    (public/'status.json').write_text('stale running')
+    supervisor.publish()
+    assert sorted(path.name for path in public.iterdir()) == ['bot.pub']
+
+
+def test_public_status_start_unready_and_stop_are_not_running(tmp_path):
+    import json
+    from ava_bot.supervisor import Supervisor
+    public=tmp_path/'public'; public.mkdir(mode=0o755)
+    healthy=[False]
+    supervisor=Supervisor(None,status=tmp_path/'status',public_status=public/'status.json',
+                          channel_install=lambda:'a'*32,wall_clock=lambda:100,
+                          channels_healthy=lambda:healthy[0])
+    for internal, expected in [('starting','starting'),('running','starting'),('stopped','stopped')]:
+        supervisor.states['channels']['state']=internal
+        supervisor.publish()
+        assert json.loads((public/'status.json').read_text())['channels']['state']==expected
+    healthy[0]=True
+    supervisor.states['channels']['state']='running'
+    supervisor.publish()
+    assert json.loads((public/'status.json').read_text())['channels']['state']=='running'
+
+
+def test_public_status_atomic_replace_never_follows_scratch_or_parent_symlink(tmp_path,monkeypatch):
+    import json
+    import os
+    from ava_bot.supervisor import Supervisor
+    public=tmp_path/'public';public.mkdir(mode=0o755)
+    outside=tmp_path/'outside';outside.write_text('must remain unchanged')
+    (public/'.status.json.tmp').symlink_to(outside)
+    status=public/'status.json';status.write_text('{"old":"complete"}')
+    supervisor=Supervisor(None,status=tmp_path/'private',public_status=status,
+                          channel_install=lambda:'a'*32,wall_clock=lambda:100)
+    replace=os.replace
+    def observed(source,destination,**kwargs):
+        if destination=='status.json':
+            assert json.loads(status.read_text())=={'old':'complete'}
+            assert kwargs['src_dir_fd']==kwargs['dst_dir_fd']
+        return replace(source,destination,**kwargs)
+    monkeypatch.setattr(os,'replace',observed)
+    supervisor.publish()
+    assert outside.read_text()=='must remain unchanged'
+    assert json.loads(status.read_text())['version']==1
+    alias=tmp_path/'alias';alias.symlink_to(public,target_is_directory=True)
+    supervisor.public_status=alias/'status.json'
+    with pytest.raises(OSError):supervisor.publish()
+
+
+@pytest.mark.asyncio
+async def test_package_public_identity_comes_only_from_current_runtime_or_typed_prehandshake_diagnostic(monkeypatch):
+    from types import SimpleNamespace
+    from ava_bot import main
+    from ava_bot.supervisor import PUBLIC_STATUS
+    observed={}
+    class Supervisor:
+        def __init__(self,channels,*args,**kwargs):
+            self.channels=channels
+            observed.update(kwargs)
+        async def run(self,stop):
+            assert observed['public_status']==PUBLIC_STATUS
+            assert observed['channel_install']() is None
+            await self.channels(stop)
+    async def run(*,pairing,stop,on_runtime):
+        runtime=SimpleNamespace(clock_install=None,signing_status=None,clock_status=None)
+        on_runtime(runtime)
+        assert observed['channel_install']() is None
+        runtime.signing_status={'install_id':'b'*32,'reason':'health_time_missing','repair':'validated_marker','observed_at':100}
+        assert observed['channel_install']()=='b'*32
+        runtime.signing_status=None
+        runtime.clock_install='a'*32
+        assert observed['channel_install']()=='a'*32
+    monkeypatch.setattr(main,'Supervisor',Supervisor)
+    monkeypatch.setattr(main,'run',run)
+    monkeypatch.setenv('AVA_BOT_ENABLED','true')
+    await main.run_package(asyncio.Event(),pairing=object())
