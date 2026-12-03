@@ -20,13 +20,20 @@ _AA_TAPS = 129
 _AA_CUTOFF = 0.45  # fraction of the output rate; 3.6 kHz for 8 kHz output
 
 
-def _ratecv(pcm: bytes, input_rate: int, output_rate: int) -> bytes:
+def _ratecv(
+    pcm: bytes, input_rate: int, output_rate: int, *, antialias: bool = True
+) -> bytes:
     """Resample mono PCM16, low-pass filtering first when downsampling."""
-    if output_rate < input_rate and pcm:
+    if antialias and output_rate < input_rate and pcm:
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
         t = np.arange(_AA_TAPS) - (_AA_TAPS - 1) / 2
         taps = np.sinc(2 * _AA_CUTOFF * output_rate / input_rate * t) * np.hamming(_AA_TAPS)
-        filtered = np.convolve(samples, taps / taps.sum(), mode="same")
+        # "same" returns max(len(samples), len(taps)), stretching short clips.
+        # Center-crop the full convolution to preserve every clip's duration.
+        start = (_AA_TAPS - 1) // 2
+        filtered = np.convolve(samples, taps / taps.sum(), mode="full")[
+            start:start + len(samples)
+        ]
         pcm = np.clip(np.rint(filtered), -32768, 32767).astype("<i2").tobytes()
     resampled, _ = audioop.ratecv(pcm, 2, 1, input_rate, output_rate, None)
     return resampled
@@ -58,16 +65,21 @@ class AudioProcessor:
         output_rate: int,
         input_format: str = "raw",
         output_format: str = "raw",
+        *,
+        antialias: bool = False,
     ) -> bytes:
         """Resample raw PCM16 mono audio in-process via audioop.
 
+        Whole-clip TTS callers opt into anti-alias filtering. Streaming STT
+        callers retain their existing packet conversion: a stateless FIR would
+        otherwise introduce zero-padding transients at every packet boundary.
         Falls back to sox subprocess on failure.
         """
         if input_rate == output_rate:
             return input_data
 
         try:
-            resampled = _ratecv(input_data, input_rate, output_rate)
+            resampled = _ratecv(input_data, input_rate, output_rate, antialias=antialias)
             return resampled
         except Exception as exc:
             logging.warning("audioop resample failed (%s), falling back to sox", exc)
