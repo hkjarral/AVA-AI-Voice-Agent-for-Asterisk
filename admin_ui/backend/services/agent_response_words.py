@@ -1,6 +1,8 @@
 """Trusted operator wording. Never use model prose for permissions or refusals."""
 
 REFUSALS = {
+    'disabled': "That action is disabled. Open AVA Bot Actions in Admin to review its switch.",
+    'approver_required': "This chat cannot approve that operation. Ask a linked administrator with permission to prepare and confirm it in their direct chat.",
     'not_found': "AVA could not find that target. Ask me to list the available targets.",
     'target_not_found': "AVA could not find that target. Ask me to list the available targets.",
     'not_proposable': "AVA cannot change that target from chat. Ask me to list the targets I can change.",

@@ -44,12 +44,17 @@ def joined(flow,tmp_path,monkeypatch):
     core=Bridge(None,origin="http://127.0.0.1")
     local_store=Store(tmp_path/"harness.db")
     harness=Agent(None,local_store,core)
+    model.hold_harness=False
+    async def deliver_harness(payload):
+        accepted=await harness.accept_turn(TurnBody.model_validate(payload))
+        while harness.tasks:await asyncio.gather(*list(harness.tasks.values()))
+        return 202,{"accepted":accepted}
+    model.deliver_harness=deliver_harness
     async def post(path,payload):
         if path=="/turn":
             model.turns.append(payload)
-            accepted=await harness.accept_turn(TurnBody.model_validate(payload))
-            while harness.tasks:await asyncio.gather(*list(harness.tasks.values()))
-            return 202,{"accepted":accepted}
+            if model.hold_harness:return 202,{'accepted':True}
+            return await deliver_harness(payload)
         if path=="/cancel":
             await harness.cancel(payload["turn_id"],payload.get("reason","cancelled"))
             return 200,{}
@@ -126,6 +131,32 @@ def test_explicit_current_action_confirm_executes_once_through_actual_harness(jo
     _confirm(signed,person);_settle(clock)
     _confirm(signed,person);_settle(clock)
     assert restarts==["admin_ui"]
+
+
+def test_late_harness_card_is_shown_and_still_approves_after_owner_followup(joined,monkeypatch):
+    from services import agent_routing
+    store,person,signed,model,restarts,clock,scripted,wires,local=joined
+    monkeypatch.setattr(agent_routing,'SYNC_WINDOW',0.01)
+    model.hold_harness=True
+    first=_message(signed,person,'Please restart Admin.')
+    assert first['kind']=='text' and first['text']==agent_routing.STILL_WORKING
+    old=model.turns[-1]
+    scripted.append(call('request_action',{'declared_intent':'action:service.restart','name':'service.restart','inputs':{'service':'admin_ui'}}))
+    # Deliver the accepted request after the original sync waiter timed out.
+    # The actual harness now prepares its card through the real signed gateway.
+    asyncio.run(model.deliver_harness(old))
+    assert agent_store.read('SELECT late_card FROM agent_turns WHERE turn_id=?',(old['turn_id'],))[0][0]
+    model.hold_harness=False
+    scripted.append({'content':'The earlier request is still waiting for your decision.'})
+    card=_message(signed,person,'What happened to that request?')
+    assert card['kind']=='card' and card['card']['kind']=='action_review'
+    assert model.turns[-1]['turn_id']!=old['turn_id']
+    assert agent_store.read('SELECT declared_intent FROM agent_turns WHERE turn_id=?',(model.turns[-1]['turn_id'],))[0][0]=='read'
+    assert agent_store.read('SELECT count(*) FROM agent_queue')[0][0]==0
+    _shown(signed,person,card)
+    _confirm(signed,person);_settle(clock)
+    _confirm(signed,person);_settle(clock)
+    assert restarts==['admin_ui']
 
 
 def test_bad_arguments_shape_reaches_model_then_real_bounded_read_succeeds(joined,tmp_path,monkeypatch):

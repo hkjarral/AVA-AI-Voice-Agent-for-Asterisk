@@ -166,7 +166,8 @@ def test_late_reply_goes_to_the_delivery_outbox(agent):
 def test_action_denied_when_switched_off(agent):
     post, turn, _, _ = agent
     data = post("action", env(turn, name="service.restart", inputs={"service": "ai_engine"}, declared_intent="action:service.restart")).json()
-    assert data == {"error": "denied(disabled)"}
+    from services.agent_response_words import refusal_sentence
+    assert data == {"error": "denied(disabled)","answer_text":refusal_sentence("disabled"),"terminal":True}
     assert post("action", env(turn, name="service.restart", inputs={"service": "nope"})).json() == {"error": "denied(bad_args)"}
 
 

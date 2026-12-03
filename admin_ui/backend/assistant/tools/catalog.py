@@ -137,7 +137,10 @@ def _fit(data):
 async def ava_read(principal, args: ReadArgs):
     resource = catalog.resources().get(args.resource)
     if resource is None or args.resource not in catalog.index():
-        raise ToolError("bad_args", valid_arguments={"resource": "name from discover", "params": {}})
+        namespace=args.resource.split('.',1)[0]+'.'
+        permitted=[name for name in catalog.index() if not needs(principal,catalog.resources()[name])]
+        candidates=sorted(permitted,key=lambda name:(not name.startswith(namespace),name))[:16]
+        raise ToolError("bad_args", valid_arguments={"resource":"name from resource_candidates","resource_candidates":candidates,"params":{}})
     if needs(principal, resource):
         raise ToolError("forbidden")
     try:

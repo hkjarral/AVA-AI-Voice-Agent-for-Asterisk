@@ -399,12 +399,19 @@ async def tool(request: Request):
         result, detected = wrapped["result"], bool(wrapped.get("taint_added"))
     except Denied as exc:
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"deny:{exc.reason}", turn=turn)
-        return _stale() if exc.reason == "stale_turn" else {"error": exc.reason if exc.reason == "not_requested" else f"denied({exc.reason})"}
+        if exc.reason=='stale_turn':
+            return _stale()
+        from services.agent_request_safety import PROPOSALS
+        from services.agent_response_words import refusal_sentence
+        sentence=refusal_sentence(exc.reason) if body.name in PROPOSALS else None
+        return {"error":exc.reason if exc.reason=='not_requested' else f"denied({exc.reason})",
+                **({"answer_text":sentence,"terminal":True} if sentence else {})}
     except ToolError as exc:
         code = exc.code if exc.code in {"unknown_tool", "forbidden", "bad_args", "not_found", "too_large", "not_requested"} else "denied(unavailable)"
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"error:{exc.code}", turn=turn)
         from services.agent_response_words import refusal_sentence
-        sentence=refusal_sentence(exc.code)
+        from services.agent_request_safety import PROPOSALS
+        sentence=refusal_sentence(exc.code) if body.name in PROPOSALS else None
         return {"error": code, **({"valid_arguments": exc.valid_arguments} if getattr(exc,"valid_arguments",None) is not None else {}),
                 **({"answer_text":sentence,"terminal":True} if sentence else {})}
     taint = detected or body.name in TAINT_TOOLS
@@ -528,10 +535,18 @@ async def action(request: Request):
         return {"error": "denied(unavailable)"}
     card, proof = offer
     if card.get("kind") != "card":
-        # Guidance for someone who cannot approve: shown as text, nothing prepared.
-        agent_routing.deliver(turn.turn_id, None, agent_routing.Item("text", card.get("text", "")))
-        # Undo is only on the original change card; anything else here is guidance for someone who cannot approve.
-        return {"error": "denied(undo_on_card)" if body.name == "proposal.undo" else "denied(approver_required)"}
+        if body.name=='proposal.undo':
+            # Undo retains the exact original-card guidance and cannot mint a card.
+            agent_routing.deliver(turn.turn_id,None,agent_routing.Item('text',card.get('text','')))
+            return {'error':'denied(undo_on_card)'}
+        from contextlib import closing
+        with closing(agent_store.store()._connect()) as db:
+            can_approve=chat_actions.permitted_in(db,actor,registered,approve=True)
+        if can_approve:
+            # Privacy/setup/size guidance is not an authorization refusal.
+            return {'error':'denied(review_required)','answer_text':card.get('text',''),'terminal':True}
+        from services.agent_response_words import refusal_sentence
+        return {'error':'denied(approver_required)','answer_text':refusal_sentence('approver_required'),'terminal':True}
     ref = await asyncio.to_thread(_record_card, turn, proof, body.name, inputs)
     if proof is not None and ref is None:
         return _stale()

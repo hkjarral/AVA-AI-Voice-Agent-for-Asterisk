@@ -28,12 +28,13 @@ def writes(offered_tools):
     return [t for t in offered_tools if name(t) == ACTION_TOOL or name(t).startswith(_WRITES)]
 
 
-def offered(context, *, verify_only=False):
+def offered(context, *, verify_only=False, declared_intent=None):
     """Core's list as sent, in Core's order; verification keeps the reads only."""
     tools = context.get("tools") if isinstance(context, dict) else None
     if not isinstance(tools, list):
         return []
     out = [t for t in tools if name(t)]
-    if verify_only:
+    intent=declared_intent if declared_intent is not None else ((context or {}).get('turn') or {}).get('declared_intent')
+    if verify_only or intent=='read':
         out = [t for t in out if name(t) != ACTION_TOOL and not name(t).startswith(_WRITES)]
     return out

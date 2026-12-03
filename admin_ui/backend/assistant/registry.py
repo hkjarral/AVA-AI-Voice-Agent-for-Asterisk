@@ -47,6 +47,15 @@ PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "prop
 def permits_tool(principal, spec):
     if getattr(principal, "kind", None) == "phone":
         return spec.name in PHONE_TOOLS
+    if spec.name == 'self_description':
+        # Describing current grants reveals no operational data and cannot
+        # require one of those grants. Keep service/phone identities excluded.
+        from services.chat_authority import ChatPrincipal
+        person=getattr(principal,'on_behalf_of',None)
+        return ((getattr(principal,'kind',None)=='user' and person is None)
+                or (isinstance(principal,ChatPrincipal) and principal.kind=='service'
+                    and principal.id=='gateway' and person is not None and person.kind=='user')
+                or (isinstance(principal,ChatPrincipal) and principal.kind=='group_guest' and principal.group_id is not None))
     if getattr(principal, "audience", None) == "counts":
         from services.chat_authority import COUNT_TOOLS
         return spec.name in COUNT_TOOLS and principal.has(spec.capability)

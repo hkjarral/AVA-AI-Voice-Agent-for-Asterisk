@@ -423,6 +423,9 @@ def chat_decision(request: Request):
     )
     if not result:
         return withheld()
+    if result.get('cancelled'):
+        receipt=bot_control.issue_receipt(person,cmd.delivery_room)
+        return {"kind":"text","text":result['text'],**({"receipt":receipt} if receipt else {})}
     rev = result["revision"]
     from services.chat_approval_settings import FIRST_USE
 

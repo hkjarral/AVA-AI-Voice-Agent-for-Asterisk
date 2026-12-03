@@ -36,6 +36,7 @@ STILL_WORKING = "I'm still working on this; the answer will land here."
 TIMED_OUT = "I couldn't finish this in time, and nothing changed. Send it again to retry."
 QUEUED = "I'm finishing your previous request first. I'll answer this one next."
 QUEUE_FULL = "I'm still working on earlier requests. Send this again in a few minutes."
+HANDOFF_FAILED = "I couldn't start your new request. Send it again."
 DROPPED = "I couldn't get to a queued request in time. Send it again."
 CARD_LATE = "I prepared a confirmation card for this. Send me any message and I'll show it here."
 PROGRESS_SEQ = 0
@@ -234,7 +235,7 @@ def take_late_card(principal, conversation):
 async def route(principal, conversation, request_id, text, language):
     """Admit and hand off a message. Returns an Item, or None when Core should answer itself.
 
-    A card that arrived after the previous message stopped waiting is shown now; this message waits its turn.
+    Show an earlier late card while handing an admitted owner follow-up to its own turn.
     """
     from services import agent_client
     budget = (await asyncio.to_thread(agent_config))["budget"]
@@ -244,8 +245,14 @@ async def route(principal, conversation, request_id, text, language):
                                            budget=budget, external_admission=True)
     except agent_turns.Stale:
         return None
-    late = None if isinstance(admitted,agent_turns.Admitted) else await asyncio.to_thread(take_late_card, principal, conversation)
+    late = await asyncio.to_thread(take_late_card, principal, conversation)
     if late is not None:
+        if isinstance(admitted,agent_turns.Admitted):
+            # The card occupies this HTTP reply. The follow-up still starts now;
+            # its eventual answer uses the durable delivery outbox, not FIFO.
+            if not await _post_turn(admitted.turn,text,language):
+                await asyncio.to_thread(agent_turns.set_state,admitted.turn.turn_id,"failed")
+                await asyncio.to_thread(_enqueue,admitted.turn.turn_id,"notice",HANDOFF_FAILED,reply_seq=1_000_000)
         return Item("card", offer=late)
     if isinstance(admitted, agent_turns.Queued):
         return Item("text", QUEUED)

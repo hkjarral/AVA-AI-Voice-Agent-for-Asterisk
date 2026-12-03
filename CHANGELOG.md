@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- AVA Bot keeps questions read-only, lets you cancel pending requests and follow up immediately, summarizes recent calls within a bounded read, and reports effective greetings, permissions and refusals in Core-verified words.
+- AVA Bot's request-safety assistant keeps questions and all budget-final rounds read-only, lets you cancel pending requests and follow up without losing late cards, summarizes recent calls within a bounded read, and reports effective greetings, permissions and refusals in Core-verified words.
 - AVA Bot can read a requested saved Agent greeting for administrators in direct chats and keeps outbound call references usable for follow-up questions.
 - Temporary Slack reconnect errors no longer discard queued messages whose verified identity and permissions are unchanged.
 - A failed optional connection-status display write no longer stops AVA Bot chat channels; private health checks remain required.

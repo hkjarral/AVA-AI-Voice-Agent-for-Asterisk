@@ -9,7 +9,7 @@ class IdentityArgs(BaseModel):
 class IdentityResult(BaseModel):
     text: str
 
-@tool('self_description', capability='calls.read', args=IdentityArgs, returns=IdentityResult,
+@tool('self_description', capability='authenticated', args=IdentityArgs, returns=IdentityResult,
       summary='Explain exactly what AVA can do for this sender in this chat. Core supplies the final wording.')
 async def describe(principal, args):
     return {'text': self_description(principal)}

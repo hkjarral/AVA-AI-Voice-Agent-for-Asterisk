@@ -32,6 +32,12 @@ def requested(turn, name, args=None):
     row=rows[0]
     if row['wrap_up'] or row['rounds'] >= agent_turns.TURN_ROUNDS or row['tool_calls'] >= agent_turns.TURN_TOOL_CALLS:
         return False
+    # Turn allowances alone do not authorize the final round of an older topic.
+    # Use Core's persisted investigation accounting, never only harness flags.
+    from services import agent_routing
+    budget={**agent_turns.DEFAULT_BUDGET,**agent_routing.agent_config().get('budget',{})}
+    if any(value<=0 for value in agent_turns.remaining(turn,budget).values()):
+        return False
     classes={name}
     if name=='proposal.apply' and isinstance(args,dict) and isinstance(args.get('id'),str):
         from assistant import proposals

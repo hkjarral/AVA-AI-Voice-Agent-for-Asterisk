@@ -255,7 +255,7 @@ def test_flow_4_undo_from_chat_points_to_the_change_card(flow, monkeypatch):
     assert reply["text"] == "Press Undo on your original change card. It is available for ten minutes after the change."
 
 
-def test_flow_5_a_late_card_does_not_block_an_owner_followup(flow, monkeypatch):
+def test_flow_5_a_late_card_shows_and_still_approves_without_blocking_owner_followup(flow, monkeypatch):
     store, person, _, signed, agent, restarts, _, clock = flow
     monkeypatch.setattr(agent_routing, "SYNC_WINDOW", 0.05)
     first = _message(signed, person, "Restart Admin")
@@ -269,9 +269,13 @@ def test_flow_5_a_late_card_does_not_block_an_owner_followup(flow, monkeypatch):
         agent.call('reply',turn,reply_seq=1,kind='final',text='The earlier card is still pending.')
     agent.on_turn=followup
     answer=_message(signed,person,"What is still pending?")
-    assert answer['kind']=='text' and agent.turns[-1]['turn_id']!=old['turn_id']
+    assert answer['kind']=='card' and answer['card']['kind']=='action_review'
+    assert agent.turns[-1]['turn_id']!=old['turn_id']
+    _shown(signed,person,answer)
+    _confirm(signed,person)
+    _settle(clock)
     assert agent_store.read('SELECT count(*) FROM agent_queue')[0][0]==0
-    assert not restarts
+    assert restarts==['admin_ui']
 
 
 def test_flow_6_a_deferred_outcome_keeps_the_turn_awaiting_across_an_agent_restart(flow):

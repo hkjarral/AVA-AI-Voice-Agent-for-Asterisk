@@ -58,9 +58,9 @@ An expired licence with no removal retains the data. The page shows **Licence ex
 
 ## Follow up in the same chat
 
-Questions and summaries remain read-only. If an answer suggests a change, AVA asks first; your reply can start a separate action request. Only the action you requested can produce an approval card, and the final answer never introduces a new action. You do not need special wording.
+In the updated assistant, questions and summaries remain read-only. If an answer suggests a change, AVA asks first; your reply can start a separate action request. Only the action class requested at the start can produce an approval card, and the final answer never introduces a new action. You do not need special wording. These guarantees apply to the request-safety assistant; the legacy Core fallback's action handling is a separate follow-up.
 
-Use **Cancel** on a pending card, or tell AVA in your own words that you want to decline it. A follow-up is accepted while a card waits, so you can reject it without waiting for expiry. Cancellation needs no approval and does not undo an action that already ran. Confirming an old cancelled card cannot execute it. On channels without a Cancel button, ask AVA to decline the pending request.
+Use **Cancel** on a pending card, or tell AVA in your own words that you want to decline it. A follow-up is accepted while a card waits, so you can reject it without waiting for expiry. While that card is pending, follow-ups can read or cancel it; resolve it before asking for another action. If a card arrived after your earlier message stopped waiting, your next message shows it and is still handled. Cancellation needs no approval and does not undo an action that already ran. Confirming an old cancelled card cannot execute it. On channels without a Cancel button, ask AVA to decline the pending request.
 
 When you ask what AVA can do, Core supplies the answer from your current grants. Greeting reads in an administrator's direct chat distinguish an agent's stored opening from the effective default it inherits. Recent-call summaries use a bounded read of up to ten selected calls; asking about more calls needs another read.
 

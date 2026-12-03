@@ -33,6 +33,7 @@ def test_counts_chat_description_respects_real_audience_ceiling():
     import catalog
     from assistant.tools.catalog import needs
     actor = ChatPrincipal('service', 'gateway', 'gateway', CEILINGS['counts'], False,
+                          on_behalf_of=Principal('user','group-member','Member',CEILINGS['counts'],False),
                           group_id='group-fixture', audience='counts')
     load_tools()
     assert permits_tool(actor, REGISTRY['self_description'])

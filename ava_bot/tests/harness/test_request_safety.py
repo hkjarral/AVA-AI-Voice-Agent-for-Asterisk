@@ -69,6 +69,31 @@ async def test_final_round_has_no_writes_and_rejects_fabricated_action(harness):
     assert any(e["payload"].get("error")=="not_requested" for e in harness.events() if e["kind"]=="tool_result")
 
 
+@pytest.mark.parametrize('limit,value',[('rounds',1),('tool_calls',0)])
+async def test_investigation_ceiling_without_prior_data_is_tool_less(harness,limit,value):
+    harness.fake.context['turn']['budgets_remaining'][limit]=value
+    harness.fake.completions=[answer('I restarted Admin.',[tool_call('request_action',{
+        'declared_intent':'action:service.restart','name':'service.restart','inputs':{'service':'admin_ui'}})])]
+    await harness.turn('Please restart Admin.')
+    completions=harness.fake.bodies('complete')
+    assert all(completion['tools']==[] for completion in completions)
+    if limit=='rounds':assert len(completions)==1
+    assert harness.fake.bodies('action')==[] and harness.fake.bodies('tool')==[]
+    assert harness.store.turn('t1')['state']=='finished'
+
+
+async def test_read_intent_strips_writes_from_every_following_completion(harness):
+    harness.fake.completions=[answer('',[tool_call('query_calls',{'declared_intent':'read','last_minutes':2})]),
+                              answer('',[tool_call('query_calls',{'last_minutes':4})]),answer('Two calls completed.')]
+    await harness.turn('Summarize recent calls.')
+    first,*later=harness.fake.bodies('complete')
+    assert 'request_action' in {t['function']['name'] for t in first['tools']}
+    for completion in later:
+        names={t['function']['name'] for t in completion['tools']}
+        assert 'query_calls' in names
+        assert not any(name=='request_action' or name.startswith(('propose_','prepare_')) for name in names)
+
+
 async def test_core_terminal_words_bypass_model_and_rewrite(harness):
     harness.fake.tool_handler=lambda name,args:{"answer_text":"You can read calls.","terminal":True,"result":{}}
     harness.fake.completions=[answer("",[tool_call("system_health",{"declared_intent":"read"})]),answer("invented role")]

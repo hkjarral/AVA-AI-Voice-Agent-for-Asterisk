@@ -529,7 +529,7 @@ class Runner:
                 await self._budget_stop(work, reason)
                 return "budget"
             ceiling = None if verify else work.budget.ceiling()
-            if ceiling and work.found:
+            if ceiling:
                 # The last step goes to a summary of what was found, not to a read nobody sees.
                 messages[0] = {**messages[0], "content": messages[0]["content"] + "\n\n" + WRAP_UP}
                 work.wrap_up=True
@@ -546,6 +546,8 @@ class Runner:
                 await self._budget_stop(work, ceiling, summary=content)
                 return "budget"
             first=work.declared_intent is None
+            offered=tools.offered(work.context,verify_only=verify or bool((work.context.get('turn') or {}).get('verify_only')),
+                                  declared_intent=work.declared_intent)
             if first:
                 messages=request_safety.first_messages(work.context,events,work.turn_id)
             response = await self._complete(work, messages, request_safety.schemas(offered) if first else offered)

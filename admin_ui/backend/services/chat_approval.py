@@ -537,6 +537,9 @@ def _decide_bound(person, room, *, action, native, proof, implicit=False):
             if claim is None:
                 return None
             bound, card_receipt = claim
+            from services import agent_cancellation
+            if db.execute("SELECT 1 FROM agent_card_cancellations WHERE ref_id=? AND kind='proposal'",(bound['id'],)).fetchone():
+                return {'cancelled':True,'text':agent_cancellation.CANCELLED}
             recorded = db.execute(
                 """SELECT revision FROM chat_approval_results WHERE item=? AND action=? AND version=? AND digest=?""",
                 (bound["id"], action, bound["version"], bound["hash"]),
