@@ -83,7 +83,14 @@ class KokoroTTSBackend:
             import numpy as np
 
             audio_chunks = []
-            generator = self.pipeline(text, voice=self.voice)
+            # A bare voice name makes KPipeline fetch it from HuggingFace on every new container;
+            # use the voice file from the local model folder when it is there.
+            voice = self.voice
+            if self.model_path and not voice.endswith(".pt"):
+                local_voice = os.path.join(self.model_path, "voices", f"{voice}.pt")
+                if os.path.isfile(local_voice):
+                    voice = local_voice
+            generator = self.pipeline(text, voice=voice)
 
             for _, (_, _, audio) in enumerate(generator):
                 if audio is not None:
