@@ -24,9 +24,10 @@ def display_id(value, fallback="unknown"):
 
 def call_reference(value):
     """Keep local UUIDs and Asterisk uniqueids routable, including the engine's own call ids,
-    which are the caller channel's uniqueid followed by ':' and the 32-hex conversation id."""
+    which are the caller channel's uniqueid followed by ':' and the 32-hex conversation id.
+    Outbound channels can use a 32-hex uniqueid instead of Asterisk's numeric uniqueid."""
     if isinstance(value, str) and re.fullmatch(
-            r"(?:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}|\d{9,12}\.\d{1,12}(?::[a-fA-F0-9]{32})?)", value):
+            r"(?:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}|[a-fA-F0-9]{32}:[a-fA-F0-9]{32}|\d{9,12}\.\d{1,12}(?::[a-fA-F0-9]{32})?)", value):
         return value
     return routing_id(value)
 
