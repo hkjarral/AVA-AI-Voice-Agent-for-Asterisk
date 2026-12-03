@@ -122,7 +122,11 @@ providers:
 ```
 
 Set `noise_reduction: null` to explicitly turn filtering off. Omitting that key
-preserves the historical payload and the new-session default (Off). Omitting
+preserves the historical payload and the new-session default (Off). In an
+operator-local YAML file, null removes the merged key, so the next fresh session
+uses that Off default; a null in the base YAML is sent as an explicit API null.
+Clearing local strength similarly removes it and restores the new-session
+default of 1. No active session is edited in place. Omitting
 `turn_detection`, or setting it to null, preserves automatic Server VAD; it does
 not enable manual turns. A present Server VAD block fills omitted fields with
 the historical AVA defaults: threshold 0.5, silence 200 ms, padding 200 ms.
@@ -143,7 +147,8 @@ reconnect uses the saved input settings. GA greeting protection continues to use
 AVA's existing caller-input transport guard and does not change VAD mode.
 The INFO event `OpenAI input processing acknowledged` records only VAD/noise
 operational fields from the provider acknowledgement; it does not log the full
-session. Call diagnostics retain call-time noise settings, including explicit Off.
+session. Call diagnostics retain configured call-time filter type/strength;
+an omitted noise setting means the new-session default (Off).
 
 For acceptance, compare the same model, voice, transport and call script with
 Server VAD/Off, Semantic VAD/Off, and then optional noise filtering. Check greeting,

@@ -5,10 +5,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 from pydantic import ValidationError
 from structlog.testing import capture_logs
 
-from src.config import GrokProviderConfig, OpenAIRealtimeProviderConfig, validate_provider_settings
+from src.config import GrokProviderConfig, OpenAIRealtimeProviderConfig, load_config, validate_provider_settings
 from src.config.normalization import ConfigValidationError
 from src.core.call_diagnostics import build_call_diagnostics_snapshot
 from src.engine import Engine
@@ -69,6 +70,38 @@ async def test_noise_reduction_payload_and_explicit_off(noise, expected):
     audio_input = provider._send_json.await_args.args[0]["session"]["audio"]["input"]
     assert "noise_reduction" in audio_input
     assert audio_input["noise_reduction"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_noise,expected", [
+    (None, "omitted"),
+    ({"type": "near_field", "strength": None}, {"type": "near_field"}),
+    ({"type": "near_field", "strength": 0}, {"type": "near_field", "strength": 0}),
+])
+async def test_operator_local_yaml_null_clears_filter_or_strength_before_runtime(
+    tmp_path, monkeypatch, local_noise, expected,
+):
+    monkeypatch.setenv("ASTERISK_ARI_USERNAME", "synthetic")
+    monkeypatch.setenv("ASTERISK_ARI_PASSWORD", "synthetic")
+    path = tmp_path / "ai-agent.yaml"
+    path.write_text(yaml.safe_dump({"default_provider": "sales", "providers": {
+        "sales": {"type": "openai_realtime", "turn_detection": {"type": "server_vad"},
+                  "noise_reduction": {"type": "far_field", "strength": 0.7}},
+    }}))
+    path.with_name("ai-agent.local.yaml").write_text(yaml.safe_dump({"providers": {"sales": {
+        "noise_reduction": local_noise, "turn_detection": {"type": "semantic_vad", "eagerness": "auto"},
+    }}}))
+    loaded = load_config(str(path))
+    provider = make_provider(**loaded.providers["sales"])
+    await provider._send_session_update()
+    audio_input = provider._send_json.await_args.args[0]["session"]["audio"]["input"]
+    assert audio_input["turn_detection"]["type"] == "semantic_vad"
+    if expected == "omitted":
+        # Shared local-override semantics delete null keys. A fresh session's
+        # noise default is Off, so preserve the historical omitted payload.
+        assert "noise_reduction" not in audio_input
+    else:
+        assert audio_input["noise_reduction"] == expected
 
 
 @pytest.mark.parametrize("settings", [
