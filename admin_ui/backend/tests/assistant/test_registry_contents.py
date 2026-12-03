@@ -13,7 +13,7 @@ def test_registry_contains_exactly_the_reviewed_read_and_propose_tools():
         "fm_count_extensions", "fm_count_trunks", "fm_list_extensions", "fm_list_trunks",
         "fm_list_ringgroups", "fm_get_ringgroup", "fm_module_status", "frogman_extension_context",
         "pbx_curated_read", "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",
-        "provider_health", "list_agents", "get_agent", "effective_settings",
+        "provider_health", "list_agents", "get_agent", "effective_settings", "self_description",
         "list_changes", "get_change", "search_knowledge", "propose_agent_create", "propose_agent_update", "propose_setting_change",
         "discover", "ava_read", "query_calls", "search_logs", "query_metrics",
     }

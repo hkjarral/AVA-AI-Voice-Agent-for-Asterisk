@@ -181,16 +181,24 @@ def admit_turn(principal, conversation, request_id, request=None, *, budget=None
         if room is None:
             raise Stale()
         db.execute("DELETE FROM agent_queue WHERE queued_at<=?", (now - QUEUE_SECONDS,))
-        live = db.execute(f"SELECT 1 FROM agent_turns WHERE conversation=? AND state IN ({','.join('?' * len(LIVE))})",
-                          (conversation, *LIVE)).fetchone()
-        if live is not None:
+        live = db.execute(f"SELECT state,sender_link_id FROM agent_turns WHERE conversation=? AND state IN ({','.join('?' * len(LIVE))})",
+                          (conversation, *LIVE)).fetchall()
+        owner_waiting = bool(live) and all(r["state"] == "awaiting" and r["sender_link_id"] == principal.link_id for r in live)
+        if live and not owner_waiting:
             waiting = db.execute("SELECT count(*) FROM agent_queue WHERE conversation=?", (conversation,)).fetchone()[0]
             if waiting >= QUEUE_LIMIT:
                 return Full()
             db.execute("INSERT INTO agent_queue(conversation,request_json,queued_at) VALUES(?,?,?)",
                        (conversation, json.dumps(request or {}, separators=(",", ":")), now))
             return Queued(waiting + 1)
-        investigation = _open_investigation(db, conversation, now, budget)
+        if owner_waiting:
+            # A follow-up has its own read-safe request; it cannot inherit the awaiting request's intent.
+            ident=secrets.token_hex(16)
+            epoch=db.execute("SELECT coalesce(max(conversation_epoch),1) FROM agent_investigations WHERE conversation=?",(conversation,)).fetchone()[0]
+            db.execute("INSERT INTO agent_investigations(id,conversation,conversation_epoch,state,opened_at,last_turn_at) VALUES(?,?,?,'active',?,?)",(ident,conversation,epoch,now,now))
+            investigation=db.execute('SELECT * FROM agent_investigations WHERE id=?',(ident,)).fetchone()
+        else:
+            investigation = _open_investigation(db, conversation, now, budget)
         turn_id = secrets.token_hex(16)
         text = " ".join(str((request or {}).get("text", "")).casefold().split()).rstrip(" ?.!")
         db.execute("""INSERT INTO agent_turns(turn_id,investigation,conversation,sender_link_id,audience,capabilities_hash,
@@ -198,6 +206,8 @@ def admit_turn(principal, conversation, request_id, request=None, *, budget=None
                    (turn_id, investigation["id"], conversation, principal.link_id, principal.audience,
                     authority_hash(principal), investigation["conversation_epoch"], request_id, now,
                     "new_topic" if text == NEW_TOPIC else None))
+        if owner_waiting:
+            db.execute("UPDATE agent_turns SET declared_intent='read' WHERE turn_id=?",(turn_id,))
         db.execute("UPDATE agent_investigations SET last_turn_at=? WHERE id=?", (now, investigation["id"]))
         row = db.execute("SELECT * FROM agent_turns WHERE turn_id=?", (turn_id,)).fetchone()
         return Admitted(_turn(row, investigation, room["room"]))
@@ -386,7 +396,7 @@ def next_queued(conversation):
         dropped = db.execute("SELECT id,request_json FROM agent_queue WHERE conversation=? AND queued_at<=?",
                              (conversation, now - QUEUE_SECONDS)).fetchall()
         db.execute("DELETE FROM agent_queue WHERE conversation=? AND queued_at<=?", (conversation, now - QUEUE_SECONDS))
-        live = db.execute(f"SELECT 1 FROM agent_turns WHERE conversation=? AND state IN ({','.join('?' * len(LIVE))})",
+        live = db.execute(f"SELECT state,sender_link_id FROM agent_turns WHERE conversation=? AND state IN ({','.join('?' * len(LIVE))})",
                           (conversation, *LIVE)).fetchone()
         row = None if live else db.execute("SELECT id,request_json FROM agent_queue WHERE conversation=? ORDER BY id LIMIT 1",
                                            (conversation,)).fetchone()

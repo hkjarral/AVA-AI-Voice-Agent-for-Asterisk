@@ -23,6 +23,19 @@ def env(turn="t1"):
     return Envelope(turn, "inv1", 1)
 
 
+async def test_replay_protocol_freezes_read_before_data_and_rejects_later_promotion(make_scenario,tmp_path):
+    core=core_for(make_scenario,tmp_path)
+    await core.tool(env(),"query_calls",{"period":"today"},declared_intent="read",wrap_up=False)
+    assert await core.action(env(),"service.restart",{},declared_intent="action:service.restart",wrap_up=False)=={"error":"not_requested"}
+    assert core.pending_card() is None
+
+
+async def test_replay_wrap_up_cannot_prepare_an_explicit_action(make_scenario,tmp_path):
+    core=core_for(make_scenario,tmp_path)
+    assert await core.action(env(),"service.restart",{},declared_intent="action:service.restart",wrap_up=True)=={"error":"not_requested"}
+    assert core.pending_card() is None
+
+
 async def test_context_carries_turn_block_and_overrides(make_scenario, tmp_path):
     core = core_for(make_scenario, tmp_path, context={"authority": {"actions_off": [{"name": "call.place", "path": "Tools > Actions"}]}})
     block = await core.context(env())
@@ -48,8 +61,8 @@ async def test_unmatched_and_unknown_tools_are_errors_not_passthrough(make_scena
 
 async def test_taint_follows_tool_responses(make_scenario, tmp_path):
     core = core_for(make_scenario, tmp_path)
-    await core.tool(env(), "query_calls", {"include_caller": True})
-    await core.action(env(), "service.restart", {"service": "ai_engine"})
+    await core.tool(env(), "query_calls", {"include_caller": True}, declared_intent="action:service.restart")
+    await core.action(env(), "service.restart", {"service": "ai_engine"}, declared_intent="action:service.restart")
     assert core.taint and core.entries("action")[0]["tainted"] is True
 
 
@@ -60,14 +73,14 @@ async def test_taint_follows_tool_responses(make_scenario, tmp_path):
 ])
 async def test_action_admission_refusals(make_scenario, tmp_path, changes, error):
     core = core_for(make_scenario, tmp_path, **changes)
-    assert await core.action(env(), "service.restart", {}) == {"error": error}
+    assert await core.action(env(), "service.restart", {}, declared_intent="action:service.restart") == {"error": error}
     assert core.pending_card() is None
 
 
 async def test_prepared_card_and_single_execution(make_scenario, tmp_path):
     core = core_for(make_scenario, tmp_path)
     core.turn_id = "t1"
-    result = await core.action(env(), "service.restart", {"service": "ai_engine"})
+    result = await core.action(env(), "service.restart", {"service": "ai_engine"}, declared_intent="action:service.restart")
     assert result == {"card": {"kind": "action", "ref_id": "a1", "state": "prepared"}}
     assert core.pending_card()["name"] == "service.restart"
     core.settle_card("a1", "executed")
@@ -80,7 +93,7 @@ async def test_prepared_card_and_single_execution(make_scenario, tmp_path):
 
 async def test_deferred_card_can_still_execute(make_scenario, tmp_path):
     core = core_for(make_scenario, tmp_path)
-    await core.action(env(), "service.restart", {})
+    await core.action(env(), "service.restart", {}, declared_intent="action:service.restart")
     core.settle_card("a1", "deferred")
     core.settle_card("a1", "executed")
     assert core.executed == ["service.restart"]

@@ -124,7 +124,7 @@ def test_agent_and_chat_scopes_do_not_cross(site):
     assert not permits(CHAT_SIGNED, agent, "/internal/chat/message")
     assert not permits(AGENT_SIGNED, agent, "/internal/chat/message")
     assert PATHS == {f"/internal/agent/{name}" for name in
-                     ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack", "investigation")}
+                     ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack", "investigation", "cancel_pending")}
 
 
 def test_key_id_and_malformed_key_file(site, tmp_path):

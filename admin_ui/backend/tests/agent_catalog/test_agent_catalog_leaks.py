@@ -18,7 +18,7 @@ async def _read(principal, name):
 
 
 def test_every_manifest_resource_has_a_fixture_read():
-    assert len(catalog.resources()) == 30
+    assert len(catalog.resources()) == 31
     assert set(PARAMS) <= set(catalog.resources())
 
 

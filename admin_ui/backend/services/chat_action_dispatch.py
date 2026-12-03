@@ -415,7 +415,7 @@ def _await_evidence(db, row, message):
 def _prune(db, now):
     db.execute("""DELETE FROM chat_action_intents WHERE id IN (SELECT id FROM chat_action_intents
         WHERE (state='draft' AND deadline<=? AND (name!='call.place' OR created+1800<=?)) OR
-        (state IN ('done','refused','expired','unknown') AND home_pending=0 AND updated<?) LIMIT 64)""",
+        (state IN ('done','refused','expired','unknown','cancelled') AND home_pending=0 AND updated<?) LIMIT 64)""",
         (now, now, now - RETENTION))
     db.execute("DELETE FROM chat_action_usage WHERE day<?", (now // 86400 - 1,))
 

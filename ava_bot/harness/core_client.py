@@ -130,11 +130,16 @@ class CoreClient:
             # Core enforces 30 s per completion and the shared slots; this only bounds the wait.
             return await self._post("complete", body, timeout=45)
 
-    async def tool(self, envelope, name, arguments):
-        return await self._post("tool", {**await envelope.next(), "name": name, "arguments": arguments})
+    async def tool(self, envelope, name, arguments, *, declared_intent=None, wrap_up=False):
+        return await self._post("tool", {**await envelope.next(), "name": name, "arguments": arguments,
+                                        "declared_intent":declared_intent,"wrap_up":wrap_up})
 
-    async def action(self, envelope, name, inputs):
-        return await self._post("action", {**await envelope.next(), "name": name, "inputs": inputs})
+    async def action(self, envelope, name, inputs, *, declared_intent=None, wrap_up=False):
+        return await self._post("action", {**await envelope.next(), "name": name, "inputs": inputs,
+                                          "declared_intent":declared_intent,"wrap_up":wrap_up})
+
+    async def cancel_pending(self, envelope, card):
+        return await self._post("cancel_pending",{**await envelope.next(),"card":card})
 
     async def reply(self, envelope, reply_seq, kind, text, evidence_refs, *, subject_closed=False):
         body = {

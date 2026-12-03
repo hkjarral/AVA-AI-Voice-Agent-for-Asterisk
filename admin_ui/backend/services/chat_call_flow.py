@@ -21,7 +21,7 @@ def create_tables(db):
 
 
 def decorate(card,proof):
-    labels=(("Approve and call","confirm"),("Edit wording","call_edit"),("Cancel","call_cancel"))
+    labels=(("Approve and call","confirm"),("Edit wording","call_edit"),("Cancel","cancel"))
     card["card"]["fields"].append(["Confirmation", "After 10 minutes, reply Refresh to this card for a new confirmation. Drafts expire after 30 minutes; two refreshes maximum."])
     card["card"]["buttons"]=[{"label":label,"action":action,"item_id":proof["id"],
                               "version":proof["version"],"hash":proof["hash"]} for label,action in labels]
@@ -75,6 +75,12 @@ def _retire(db,intent):
 def control(person,room,operation,native,proof=None):
     if operation not in CONTROLS:
         return None
+    if operation=='call_cancel':
+        # N-1 callbacks already bind the explicit call_cancel action in their signed envelope.
+        from services import agent_cancellation
+        result=agent_cancellation.native_decision(person,room,action='cancel',native=native,
+            proof={**proof,'action':'cancel'} if isinstance(proof,dict) and proof.get('action')=='confirm' else proof)
+        return ({'kind':'text','text':result['text']},None) if result else None
     from src.core import oneshot_jobs as jobs
     with chat_links._store().transaction() as db:
         create_tables(db)

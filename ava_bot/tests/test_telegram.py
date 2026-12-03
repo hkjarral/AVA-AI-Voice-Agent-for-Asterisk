@@ -77,7 +77,7 @@ async def test_native_offset_follows_terminal_handoff_without_duplicate_delivery
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["pick_contact", "confirm"])
+@pytest.mark.parametrize("action", ["pick_contact", "confirm", "cancel"])
 async def test_button_binding_uses_native_chat_message_and_short_callback(action):
     api = Api()
     chan = TelegramChannel(api=api,clock=lambda:100)
@@ -96,7 +96,7 @@ async def test_button_binding_uses_native_chat_message_and_short_callback(action
             api.incoming.put_nowait({"update_id":n,"callback_query":{"id":str(n),"from":{"id":77,"is_bot":False},
                 "message":{"chat":{"id":chat,"type":"private"},"message_id":post,"date":30},"data":token}})
         await until(lambda: len(seen)==1)
-        assert seen == [ButtonPress("77","77","cc_fixture",1,"a"*64,action=action,reply_to=ref.id if action == "confirm" else None)]
+        assert seen == [ButtonPress("77","77","cc_fixture",1,"a"*64,action=action,reply_to=ref.id if action in {"confirm","cancel"} else None)]
         assert await chan.edit(ref,"Updated") == ref
         assert api.replies[-1]["reply_markup"] == {"inline_keyboard":[]}
     finally:

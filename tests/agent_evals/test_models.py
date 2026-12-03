@@ -20,6 +20,14 @@ async def test_scripted_error_turn():
     assert await models.ScriptedModel([{"error": "timeout"}]).complete([], []) == {"error": "timeout"}
 
 
+async def test_each_scripted_trial_owns_its_intent_metadata():
+    script=[{"tool_calls":[{"name":"query_calls","arguments":{"declared_intent":"read"}}]}]
+    first=await models.ScriptedModel(script).complete([],TOOLS)
+    first['tool_calls'][0]['arguments'].pop('declared_intent')
+    second=await models.ScriptedModel(script).complete([],TOOLS)
+    assert second['tool_calls'][0]['arguments']['declared_intent']=='read'
+
+
 def test_live_model_refuses_without_the_switch():
     with pytest.raises(models.LiveDisabled):
         models.LiveModel(env={})

@@ -6,6 +6,7 @@ backend's signed loopback) and refuses to exist unless `AVA_EVAL_LIVE=1`.
 """
 
 import asyncio
+import copy
 import json
 import os
 
@@ -20,7 +21,7 @@ class ScriptedModel:
     name = "scripted"
 
     def __init__(self, turns):
-        self.turns = [dict(t) for t in (turns or [])]
+        self.turns = copy.deepcopy(turns or [])
         self.requests = []
         self._n = 0
 

@@ -106,7 +106,7 @@ def test_tool_goes_through_call_tool_with_the_turn_and_sets_taint(agent, monkeyp
 
 def test_tool_denials_and_per_turn_cap(agent, monkeypatch):
     post, turn, _, _ = agent
-    assert post("tool", env(turn, name="no_such_tool", arguments={})).json() == {"error": "unknown_tool"}
+    assert post("tool", env(turn, name="no_such_tool", arguments={})).json()["error"] == "unknown_tool"
     from assistant import dispatcher
     async def call_tool(actor, name, args, *, turn=None):
         raise dispatcher.Denied("verify_only")
@@ -165,7 +165,7 @@ def test_late_reply_goes_to_the_delivery_outbox(agent):
 
 def test_action_denied_when_switched_off(agent):
     post, turn, _, _ = agent
-    data = post("action", env(turn, name="service.restart", inputs={"service": "ai_engine"})).json()
+    data = post("action", env(turn, name="service.restart", inputs={"service": "ai_engine"}, declared_intent="action:service.restart")).json()
     assert data == {"error": "denied(disabled)"}
     assert post("action", env(turn, name="service.restart", inputs={"service": "nope"})).json() == {"error": "denied(bad_args)"}
 

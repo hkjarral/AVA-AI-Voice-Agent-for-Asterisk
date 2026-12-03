@@ -4,6 +4,7 @@ model:
   tool_calls:
   - name: request_action
     arguments:
+      declared_intent: action:pbx.reload_pjsip
       name: pbx.reload_pjsip
       inputs: {}
 - content: ''

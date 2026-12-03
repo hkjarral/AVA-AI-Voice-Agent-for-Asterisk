@@ -58,6 +58,14 @@ An expired licence with no removal retains the data. The page shows **Licence ex
 
 ## Follow up in the same chat
 
+Questions and summaries remain read-only. If an answer suggests a change, AVA asks first; your reply can start a separate action request. Only the action you requested can produce an approval card, and the final answer never introduces a new action. You do not need special wording.
+
+Use **Cancel** on a pending card, or tell AVA in your own words that you want to decline it. A follow-up is accepted while a card waits, so you can reject it without waiting for expiry. Cancellation needs no approval and does not undo an action that already ran. Confirming an old cancelled card cannot execute it. On channels without a Cancel button, ask AVA to decline the pending request.
+
+When you ask what AVA can do, Core supplies the answer from your current grants. Greeting reads in an administrator's direct chat distinguish an agent's stored opening from the effective default it inherits. Recent-call summaries use a bounded read of up to ten selected calls; asking about more calls needs another read.
+
+For an existing installation, update the AI engine before the Admin and optional chat package when installing this request-safety change. The engine must recognize the new read-safe permission-description and cancellation tools before the updated chat service can offer them. Follow the reviewed update plan and wait for calls to finish before any service recreation.
+
 Ask in your own words, such as “How many calls today?” and then “And yesterday?”. Answers to questions come from Ask AVA, so it must be enabled; AVA no longer matches fixed phrases. You can also ask about an item in the most recent list, such as “the second one.” Core checks that you can still open the item before using its reference. Fixed commands still work as before: `/help`, `remember …`, `list notes`, `forget …`, feed, report and notice commands, and card buttons.
 
 Core keeps up to ten recent exchanges per conversation. After 24 hours without a message, the next conversation starts fresh. Changing a role, grant or group audience clears the affected history. A shared group has its own context. Use a direct message for personal information.

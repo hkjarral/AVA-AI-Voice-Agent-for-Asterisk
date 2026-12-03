@@ -26,6 +26,7 @@ def test_mounted_routes_with_session_bearer_phone_and_chat_identities(tmp_path):
     assert not report["errors"], "\n".join(report["errors"])
     assert report.get("engine_phone_routes") == ["POST /internal/call-ava/revoke", "POST /internal/call-ava/tools/{name}", "POST /internal/call-ava/verify"]
     assert report.get("chat_routes") == ["POST /internal/chat/control", "POST /internal/chat/deliveries", "POST /internal/chat/live-calls", "POST /internal/chat/message", "POST /internal/chat/proposal-decision", "POST /internal/chat/redeem"]
+    assert report.get("agent_cancel_route") == "POST /internal/agent/cancel_pending"
     assert report.get("viewer_agent_export") == "/api/agents/row_fixture/export"
     assert result.returncode == 0
     print("Mounted route matrix", json.dumps(report["counts"], sort_keys=True))
@@ -230,6 +231,20 @@ async def exercise(root, report):
         else:
             assert status in (401,403) and not labels, (method,path,status)
     report['chat_routes'] = sorted(admitted_chat)
+    # This changes owner-held approval state: only an agent-signed request can
+    # pass the policy, never a generic read capability or another signer.
+    from agent.signing import AgentKey
+    from services.agent_boundary import AgentVerifier
+    agent_key=AgentKey()
+    app.state.agent_verifier=AgentVerifier(agent_key.write(root/'matrix-agent.json'))
+    cancel_path='/internal/agent/cancel_pending'
+    assert reviewed['POST',cancel_path]=='service(agent)'
+    headers=agent_key.headers(cancel_path,body)
+    labels.clear()
+    status,_=await _request(bridge,cancel_path,method='POST',form=body,extra_headers=headers)
+    assert status==418 and labels==[routes[cancel_path,'POST'].endpoint]
+    report['agent_cancel_route']='POST '+cancel_path
+
     for method, path, rule in matrix:
         route = routes[path, method]
         if method == "WS":

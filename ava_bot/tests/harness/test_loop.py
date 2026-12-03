@@ -156,7 +156,9 @@ async def test_sensitive_result_shown_as_receipt_in_later_turns(harness):
     await harness.turn("And now?", turn_id="t2")
     later = harness.fake.bodies("complete")[-1]["messages"]
     assert not any("private words" in (m.get("content") or "") for m in later)
-    assert any(m.get("content") == loop.SENSITIVE_RECEIPT for m in later)
+    # The new request's declaration sees conversation only, never prior tool data.
+    assert not any(m.get("content") == loop.SENSITIVE_RECEIPT for m in later)
+    assert any(e["payload"].get("receipt")==loop.SENSITIVE_RECEIPT for e in harness.events())
 
 
 async def test_large_result_evicted_to_blob(harness):

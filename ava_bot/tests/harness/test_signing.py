@@ -42,7 +42,7 @@ def test_sign_bytes_headers_and_signature_verify():
 
 
 def test_agent_path_set_is_exactly_the_contract():
-    assert AGENT_PATHS == {f"/internal/agent/{n}" for n in ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack", "investigation")}
+    assert AGENT_PATHS == {f"/internal/agent/{n}" for n in ("bootstrap", "health", "context", "complete", "tool", "action", "cancel_pending", "reply", "ack", "investigation")}
     assert SERVER_PATHS == {"/turn", "/resume", "/cancel", "/revoke", "/health"}
 
 

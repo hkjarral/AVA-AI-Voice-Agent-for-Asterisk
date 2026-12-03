@@ -6,7 +6,7 @@ OperatorAssistantConfig = AppConfig.model_fields["operator_assistant"].annotatio
 
 
 def test_engine_allowlist_version_two_names_the_agent_reads():
-    assert assistant_model.ASSISTANT_TOOLS_VERSION == 2
+    assert assistant_model.ASSISTANT_TOOLS_VERSION == 3
     assert {"discover", "ava_read", "query_calls", "search_logs", "query_metrics"} <= assistant_model.READ_TOOLS
 
 
@@ -22,5 +22,5 @@ def test_operator_assistant_agent_defaults():
 def test_engine_health_reports_the_tools_version():
     import inspect
     from src import engine
-    assert engine._assistant_tools_version() == 2
+    assert engine._assistant_tools_version() == 3
     assert '"assistant_tools_version": _assistant_tools_version()' in inspect.getsource(engine.Engine._health_handler)

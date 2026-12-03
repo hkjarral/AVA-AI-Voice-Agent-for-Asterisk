@@ -8,7 +8,7 @@ import re
 import time
 
 from . import budget as limits
-from . import render, stuck, tools, view
+from . import render, request_safety, stuck, tools, view
 from .budget import Budget
 from .core_client import CoreRejected, CoreUnavailable, Envelope, StaleTurn
 from .store import digest
@@ -31,9 +31,8 @@ SUBJECT_PROMPT = (
     "it asks about a different subject, for example call counts and then the health of the phone system."
 )
 WRAP_UP = (
-    "This is your last step for this message. Do not read anything more; if the next step is an action, you may "
-    "still request it for approval. Otherwise, in two to four plain sentences, say what you found so far and the "
-    "next step you would take."
+    "This is your last step for this message. Do not call tools or propose actions. "
+    "Answer from the evidence already read, or say what you could not finish and offer the next step in words."
 )
 CONTINUE = "Say continue and I'll go on."
 PROGRESS = "Checking {what}…"
@@ -222,6 +221,8 @@ class Work:
         self.reads = []
         self.found = []  # reads that returned a result this turn
         self.started = time.monotonic()
+        self.declared_intent=(context.get("turn") or {}).get("declared_intent")
+        self.wrap_up=False
 
     @property
     def investigation(self):
@@ -304,6 +305,12 @@ class Runner:
         work = Work(turn, env, context, Budget(turn_block.get("budgets_remaining"), rounds_used=rounds, tool_calls_used=tool_calls,
                                                investigation=turn_block.get("investigation_remaining"),
                                                investigation_ceilings=turn_block.get("investigation_ceilings")))
+        if work.declared_intent is None:
+            prior=next((e for e in mine if e["kind"]=="request_intent"),None)
+            if prior:work.declared_intent=prior["payload"].get("declared_intent","read")
+            elif any(e["kind"] in ("tool_result","tool_result_ref") for e in mine):
+                # Recovering a pre-contract turn after data: never reclassify it.
+                work.declared_intent="read"
         for e in mine:
             for ref in e["payload"].get("evidence_refs", []) if isinstance(e["payload"], dict) else []:
                 if ref not in work.refs:
@@ -316,7 +323,15 @@ class Runner:
     async def _final(self, work, text, *, rewrite=True, budget_line=True, one_shot=False):
         text = render.finish(text) or "I don't have an answer for that yet."
         if rewrite and not await self._executed_since_admission(work):
-            text, changed = render.rewrite_unverified(text)
+            cards=(work.context.get("turn") or {}).get("pending_cards") or []
+            refs={card.get("ref_id") for card in cards if isinstance(card,dict)
+                  and card.get("state") in {"prepared","awaiting","awaiting_approval","awaiting_dispatch"}}
+            pending=False
+            if refs:
+                pending=any(e["turn_id"]==work.turn_id and e["kind"]=="approval_requested"
+                    and e["payload"].get("card",{}).get("ref_id") in refs
+                    for e in await self.store.events(work.investigation))
+            text, changed = render.rewrite_unverified(text,pending=pending)
             if changed:
                 await self._event(work, "error", {"code": "unverified_claim"})
         if rewrite:
@@ -492,6 +507,8 @@ class Runner:
                     await self._budget_stop(work, "timeout")
                 return "timeout"
             events, summary, messages = await self._view(work)
+            if work.declared_intent is None:
+                messages=request_safety.first_messages(work.context,events,work.turn_id)
             if view.needs_compaction(messages, work.context.get("model")):
                 if compactions >= 2:
                     await self._final(work, NO_SUMMARY, rewrite=False)
@@ -515,7 +532,8 @@ class Runner:
             if ceiling and work.found:
                 # The last step goes to a summary of what was found, not to a read nobody sees.
                 messages[0] = {**messages[0], "content": messages[0]["content"] + "\n\n" + WRAP_UP}
-                response = await self._complete(work, messages, tools.writes(offered))
+                work.wrap_up=True
+                response = await self._complete(work, messages, [])
                 failed = bool(response.get("error"))
                 content = response.get("content") if isinstance(response.get("content"), str) and not failed else ""
                 content = content[: limits.MODEL_CONTENT_CHARS]
@@ -527,7 +545,10 @@ class Runner:
                     return "awaiting"
                 await self._budget_stop(work, ceiling, summary=content)
                 return "budget"
-            response = await self._complete(work, messages, offered)
+            first=work.declared_intent is None
+            if first:
+                messages=request_safety.first_messages(work.context,events,work.turn_id)
+            response = await self._complete(work, messages, request_safety.schemas(offered) if first else offered)
             rounds += 1
             if response.get("error"):
                 code = "context_overflow" if any(w in str(response["error"]).lower() for w in ("context", "too_large", "too many")) else "model_error"
@@ -543,6 +564,10 @@ class Runner:
             content = response.get("content") if isinstance(response.get("content"), str) else ""
             content = content[: limits.MODEL_CONTENT_CHARS]
             calls = _calls(response)
+            if first and calls:
+                work.declared_intent=request_safety.declaration(calls,offered)
+                await self._event(work,"request_intent",{"declared_intent":work.declared_intent})
+            for call in calls:call["arguments"].pop(request_safety.FIELD,None)
             if not calls:
                 await self._event(work, "assistant", {"content": content, "tool_call_ids": []})
                 if not verify:
@@ -550,6 +575,8 @@ class Runner:
                 return "answered"
             await self._event(work, "assistant", {"content": content, "tool_call_ids": [c["id"] for c in calls]})
             card = await self._run_calls(work, calls, verify)
+            if card and card.get("cancelled"):
+                return "answered"
             if card is not None:
                 await self._awaiting(work, content, card)
                 return "awaiting"
@@ -560,7 +587,7 @@ class Runner:
                 return "verified"
 
     async def _awaiting(self, work, content, card):
-        text, _ = render.rewrite_unverified(render.finish(content)) if content else ("", False)
+        text, _ = render.rewrite_unverified(render.finish(content),pending=True) if content else ("", False)
         text = text or AWAITING.format(name=card.get("title") or card.get("name") or "it")
         await self.outbox.send(work.turn, "interim", text, work.refs[: render.MAX_REFS], state="awaiting")
 
@@ -595,8 +622,18 @@ class Runner:
                 await self._error_result(work, call, "discover_limit",
                                          "discover already ran twice this turn. Use ava_read with a resource it listed.")
                 continue
-            if last and call["name"] != tools.ACTION_TOOL:
-                await self._error_result(work, call, "last_step", "Not run: this was the last step for this message.")
+            if last:
+                await self._error_result(work, call, "not_requested", "No operations run during the final answer.")
+                continue
+            if call["name"]=="cancel_pending":
+                response=await self.core.cancel_pending(work.env,call["arguments"].get("card"))
+                work.budget.take_tool()
+                if response.get("error"):
+                    await self._error_result(work,call,response["error"],"That pending request is unavailable.")
+                else:
+                    await self._event(work,"tool_result",{"tool_call_id":call["id"],"name":call["name"],"content":json.dumps(response)})
+                    await self._final(work,response.get("text") or "This request was cancelled. Nothing was changed.",rewrite=False)
+                    return {"cancelled":True}
                 continue
             if call["name"] == tools.ACTION_TOOL:
                 if verify:
@@ -606,7 +643,8 @@ class Runner:
                 continue
             if work.reads:
                 await self._progress(work, call["name"])
-            await self._tool(work, call)
+            terminal=await self._tool(work, call)
+            if terminal:return {"cancelled":True}
         return card
 
     async def _progress(self, work, name):
@@ -622,20 +660,32 @@ class Runner:
                                                 "content": content, "not_run": True, "result_sha256": digest(content)})
 
     async def _tool(self, work, call):
-        response = await self.core.tool(work.env, call["name"], call["arguments"])
+        response = await self.core.tool(work.env, call["name"], call["arguments"],declared_intent=work.declared_intent or "read",wrap_up=work.wrap_up)
         work.budget.take_tool()
         work.reads.append(call["name"])
+        if response.get("terminal") is True and isinstance(response.get("answer_text"),str):
+            await self._event(work,"tool_result",{"tool_call_id":call["id"],"name":call["name"],"content":json.dumps({"text":response["answer_text"]})})
+            await self._final(work,response["answer_text"],rewrite=False,budget_line=False)
+            return True
         if response.get("error"):
             if response["error"] == "stale_turn":
                 raise StaleTurn()
             error = {"error": response["error"]}
+            guide=response.get("valid_arguments")
+            if response["error"]=="bad_args" and isinstance(guide,dict):
+                try:
+                    size=len(json.dumps(guide,ensure_ascii=False,allow_nan=False).encode("utf-8"))
+                except (TypeError,ValueError):
+                    size=8193
+                if size<=4096:error["valid_arguments"]=guide
             if response["error"] in ID_ERRORS and _call_arg(call):
                 # Not a permission problem: the id was wrong. Point at the latest call this chat knows.
                 latest = _latest_call(work, await self.store.events(work.investigation))
                 error.update(hint=ID_HINT, **({"latest_call": latest} if latest else {}))
-            content = json.dumps(error)
+            content = json.dumps(error,ensure_ascii=False)
             await self._event(work, "tool_result", {"tool_call_id": call["id"], "name": call["name"], "error": response["error"],
-                                                    "content": content, "result_sha256": digest(content)})
+                                                    "content": content, "result_sha256": digest(content),
+                                                    **({"bounded_arguments":True} if "valid_arguments" in error else {})})
             return
         result = response.get("result")
         work.found.append(call["name"])
@@ -646,11 +696,15 @@ class Runner:
             if note not in work.notes:
                 work.notes.append(note)
         body = json.dumps(result, ensure_ascii=False, sort_keys=True)
+        bounded_summary=call["name"]=="ava_read" and call["arguments"].get("resource")=="calls.recent_summaries"
+        if bounded_summary and len(body.encode("utf-8"))>EVICT_BYTES:
+            body=json.dumps({"error":"too_large","hint":"Request fewer call summaries."})
         refs = render.collect_refs(result, [])
         for ref in refs:
             if ref not in work.refs:
                 work.refs.append(ref)
         base = {"tool_call_id": call["id"], "name": call["name"], "result_sha256": digest(body), "evidence_refs": refs}
+        if bounded_summary:base["bounded_summary"]=True
         if response.get("sensitive"):
             seq = await self._event(work, "tool_result", {**base, "receipt": SENSITIVE_RECEIPT}, sensitive=True)
             work.overlay[seq] = body
@@ -663,8 +717,12 @@ class Runner:
         args = call["arguments"]
         name = args.get("name") if isinstance(args.get("name"), str) else ""
         inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else {}
-        response = await self.core.action(work.env, name, inputs)
+        response = await self.core.action(work.env, name, inputs,declared_intent=work.declared_intent or "read",wrap_up=work.wrap_up)
         work.budget.take_tool()
+        if response.get("terminal") is True and isinstance(response.get("answer_text"),str):
+            await self._event(work,"tool_result",{"tool_call_id":call["id"],"name":call["name"],"content":json.dumps({"text":response["answer_text"]})})
+            await self._final(work,response["answer_text"],rewrite=False,budget_line=False)
+            return {"cancelled":True}
         card = response.get("card")
         if response.get("error") or not isinstance(card, dict) or card.get("state") != "prepared":
             error = response.get("error") or "not_prepared"

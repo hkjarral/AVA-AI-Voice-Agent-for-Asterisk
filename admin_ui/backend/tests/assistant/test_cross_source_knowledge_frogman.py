@@ -207,14 +207,15 @@ def test_combined_registry_and_wire_have_no_retired_preview(site):
     from src.core.assistant_model import READ_TOOLS, ASSISTANT_TOOLS, _MODEL_TOOLS
 
     principal, _, _ = site
-    # Version 2 adds the five agent reads; they are registered by the catalog slice.
-    agent_reads = {"discover", "ava_read", "query_calls", "search_logs", "query_metrics"}
+    # Version 2 adds five catalog reads; version 3 adds the trusted description.
+    # cancel_pending is a signed gateway operation, not a dispatcher registration.
+    agent_reads = {"discover", "ava_read", "query_calls", "search_logs", "query_metrics", "self_description"}
     assert (
-        len(READ_TOOLS) == 35 and len(ASSISTANT_TOOLS) == 38 and len(_MODEL_TOOLS) == 40
+        len(READ_TOOLS) == 37 and len(ASSISTANT_TOOLS) == 40 and len(_MODEL_TOOLS) == 42
     )
     from assistant.registry import AGENT_TOOLS
     # Agent-phase tools are registered and allowlisted, but Ask does not offer them before the version gate.
-    assert set(REGISTRY) == set(ASSISTANT_TOOLS) and AGENT_TOOLS == agent_reads
+    assert set(REGISTRY) == set(ASSISTANT_TOOLS) - {"cancel_pending"} and AGENT_TOOLS == agent_reads
     assert {"search_knowledge", *ASSISTANT_NAMES} <= READ_TOOLS
     assert _MODEL_TOOLS == ASSISTANT_TOOLS | {
         "request_action",
@@ -223,6 +224,7 @@ def test_combined_registry_and_wire_have_no_retired_preview(site):
     assert "frogman_ringgroup_preview" not in _MODEL_TOOLS | set(REGISTRY)
     offered = {item["function"]["name"] for item in tool_schemas(principal)}
     assert {"search_knowledge", *ASSISTANT_NAMES} <= offered
+    assert not offered & {"cancel_pending", "self_description"}
 
 
 @pytest.mark.asyncio

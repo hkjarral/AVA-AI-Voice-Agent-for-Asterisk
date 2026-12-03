@@ -2,7 +2,7 @@
 
 The agent answers a chat message only when it is enabled, bootstrapped, seen within the
 last 30 seconds, on agent API version 1, and the engine's assistant allowlist is version
-2 or later. Otherwise Core answers with its own runtime.
+3 or later. Otherwise Core answers with its own runtime.
 
 Once the agent accepts a turn (202) there is no fallback for that message. The bot's
 message request waits for the reply for at most ``SYNC_WINDOW`` seconds (the bot gives up
@@ -28,7 +28,7 @@ import time
 from services import agent_store, agent_turns
 
 AGENT_API_VERSION = 1
-ENGINE_TOOLS_VERSION = 2
+ENGINE_TOOLS_VERSION = 3
 HEALTH_SECONDS = 30
 SYNC_WINDOW = 45
 TURN_SECONDS = 220
@@ -129,6 +129,8 @@ def _enqueue(turn_id, kind, text, *, reply_seq=None, evidence=()):
 def store_reply(turn_id, reply_seq, kind, text, evidence):
     """Record an agent reply; returns False for a duplicate (turn_id, reply_seq)."""
     with agent_store.store().transaction() as db:
+        if db.execute("SELECT 1 FROM agent_turns WHERE turn_id=? AND state IN ('admitted','running','awaiting')",(turn_id,)).fetchone() is None:
+            return False
         cursor = db.execute("""INSERT OR IGNORE INTO agent_replies(turn_id,reply_seq,kind,text,evidence_json,created)
             VALUES(?,?,?,?,?,?)""", (turn_id, reply_seq, kind, text[:4000], json.dumps(list(evidence)), _now()))
         return cursor.rowcount == 1
@@ -185,6 +187,10 @@ def remember_answer(turn, actor, text):
 def deliver(turn_id, reply_seq, item):
     """Hand a reply to the waiting message request, or queue it for the delivery poll."""
     with agent_store.store().transaction() as db:
+        if db.execute("SELECT 1 FROM agent_cancel_outbox WHERE turn_id=?",(turn_id,)).fetchone():
+            if reply_seq is not None:
+                db.execute("UPDATE agent_replies SET delivery='withheld',receipt=NULL WHERE turn_id=? AND reply_seq=?",(turn_id,reply_seq))
+            return "withheld"
         if item.kind == "card":
             from services import bot_removal
             from services import agent_card_recovery
@@ -238,7 +244,7 @@ async def route(principal, conversation, request_id, text, language):
                                            budget=budget, external_admission=True)
     except agent_turns.Stale:
         return None
-    late = await asyncio.to_thread(take_late_card, principal, conversation)
+    late = None if isinstance(admitted,agent_turns.Admitted) else await asyncio.to_thread(take_late_card, principal, conversation)
     if late is not None:
         return Item("card", offer=late)
     if isinstance(admitted, agent_turns.Queued):
@@ -411,7 +417,8 @@ def _admit_resume(row):
 
 
 async def _resumes():
-    from services import agent_client
+    from services import agent_client, agent_cancellation
+    await agent_cancellation.deliver_cancels()
     rows = await asyncio.to_thread(agent_store.read, """SELECT r.*, t.investigation, t.conversation_epoch, a.name, a.inputs_json
         FROM agent_resumes r JOIN agent_turns t ON t.turn_id=r.turn_id
         LEFT JOIN agent_action_refs a ON a.ref_id=r.ref_id WHERE r.delivered_at IS NULL ORDER BY r.outcome_seq LIMIT 16""")
@@ -511,6 +518,8 @@ async def maintenance():
         retained = 0.0
         while not stop.is_set():
             try:
+                from services import agent_cancellation
+                await agent_cancellation.deliver_cancels()
                 if await asyncio.to_thread(enabled):
                     await refresh_engine_version()
                     await tick()

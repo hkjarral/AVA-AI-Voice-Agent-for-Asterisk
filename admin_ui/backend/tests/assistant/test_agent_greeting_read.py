@@ -29,7 +29,7 @@ async def test_explicit_admin_read_reports_saved_state_without_claiming_effectiv
     assert result['saved_opening']['state'] == state
     assert result['saved_opening']['source'] == 'saved_agent'
     assert result['saved_opening']['text'] == value
-    assert result['saved_opening']['effective_resolved'] is False
+    assert result['saved_opening']['effective_resolved'] is bool(value and value.strip())
     assert 'PRIVATE PROMPT' not in str(result)
     assert 'saved_opening' not in await call_tool(ADMIN, 'get_agent', {'slug': 'sample'})
     assert 'saved_opening' not in str(await call_tool(ADMIN, 'list_agents', {}))
@@ -175,3 +175,26 @@ def test_signed_gateway_reads_saved_greeting_and_discovers_switch(directory, age
     response = post('tool', env(turn, name='get_agent', arguments={'slug': 'sample', 'include_greeting': True}))
     assert response.status_code == 200
     assert 'Signed direct welcome' in response.text
+
+
+@pytest.mark.asyncio
+async def test_inherited_greeting_uses_runtime_resolver_read_only(directory, monkeypatch):
+    from types import SimpleNamespace
+    from src.config import LLMConfig
+    import src.config
+    path, create = directory
+    create(None)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE agents SET provider='deepgram'")
+    config = SimpleNamespace(default_provider='deepgram', active_pipeline=None, pipelines={},
+                             providers={'deepgram': {'type':'deepgram', 'greeting':'Provider default welcome'}},
+                             llm=LLMConfig(initial_greeting='LLM default welcome'))
+    monkeypatch.setattr(src.config, 'load_config', lambda path: config)
+    before = path.read_bytes()
+    result = await call_tool(ADMIN, 'get_agent', {'slug':'sample','include_greeting':True})
+    opening = result['saved_opening']
+    assert opening['state'] == 'unset'
+    assert opening['effective_text'] == 'Provider default welcome'
+    assert opening['effective_source'] == 'provider:deepgram'
+    assert opening['display_text'] == 'Greeting: uses the default greeting (Provider default welcome)'
+    assert path.read_bytes() == before

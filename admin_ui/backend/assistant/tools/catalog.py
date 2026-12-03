@@ -137,13 +137,13 @@ def _fit(data):
 async def ava_read(principal, args: ReadArgs):
     resource = catalog.resources().get(args.resource)
     if resource is None or args.resource not in catalog.index():
-        raise ToolError("bad_args")
+        raise ToolError("bad_args", valid_arguments={"resource": "name from discover", "params": {}})
     if needs(principal, resource):
         raise ToolError("forbidden")
     try:
         params = resource.adapter.params.model_validate(args.params)
     except ValidationError:
-        raise ToolError("bad_args") from None
+        raise ToolError("bad_args", valid_arguments={"resource": args.resource, "params_schema": _params(resource.adapter.params.model_json_schema())}) from None
     try:
         result = await resource.adapter.run(principal, params)
     except catalog.Refused:

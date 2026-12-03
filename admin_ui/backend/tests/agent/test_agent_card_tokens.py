@@ -93,7 +93,7 @@ def test_catalog_call_resources_take_the_token_too(card, monkeypatch):
 
 def test_the_agent_route_reports_not_found_for_a_bad_id(agent, card):
     post, turn, _, _ = agent
-    assert post("tool", env(turn, name="get_call_stages", arguments={"call_id": "ef" * 16})).json() == {"error": "not_found"}
+    assert post("tool", env(turn, name="get_call_stages", arguments={"call_id": "ef" * 16})).json()["error"] == "not_found"
 
 
 def test_a_card_the_feed_sent_is_in_recent_with_its_call(card):

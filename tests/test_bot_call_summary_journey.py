@@ -1,5 +1,6 @@
 """Cross-component integration stays in root tests, outside shipped Admin code."""
 import json
+import pytest
 import sys
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -91,3 +92,51 @@ async def test_last_two_call_summary_uses_real_core_results_within_bot_budget(tm
         assert not any(event["kind"] == "budget" for event in harness.events())
     finally:
         await harness.close()
+
+
+@pytest.mark.parametrize("count",[2,10])
+async def test_compact_call_read_reaches_model_without_raw_blob_or_recovery(tmp_path,monkeypatch,count):
+    from api import calls as calls_api
+    from services.accounts import AccountStore
+    from ava_bot.harness import signing
+    from ava_bot.tests.harness.conftest import Harness,answer,context_block,tool_call
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR",str(tmp_path));AccountStore()
+    monkeypatch.setenv("CALL_HISTORY_ENABLED","true")
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED","false")
+    store=CallHistoryStore(str(tmp_path/"compact.db"))
+    monkeypatch.setattr(calls_api,"_get_call_history_store",lambda:store)
+    now=datetime.now(timezone.utc)
+    references=[OUTBOUND,INBOUND,*[f"1796010993.{n}:"+"d4"*16 for n in range(8)]][:count]
+    for n,ref in enumerate(references):
+        assert await store.save(CallRecord(call_id=ref,start_time=now-timedelta(minutes=n),end_time=now,
+            duration_seconds=12345+n,total_turns=1000+n,avg_turn_latency_ms=1234.5,
+            context_name="desk"+"x"*60,provider_name="provider"+"y"*56,outcome="completed",
+            conversation_history=[{"role":"user","content":"PRIVATE_BLOB_"+"語"*12000}]))
+    actor=FakePrincipal("calls.read")
+    result=await call_tool(actor,"ava_read",{"resource":"calls.recent_summaries","params":{"limit":count}})
+    encoded=json.dumps(result,ensure_ascii=False)
+    assert len(encoded.encode())<7400
+    if count==10:assert len(encoded)>2000
+    assert "PRIVATE_BLOB" not in str(result)
+    assert [row["call_id"] for row in result["data"]["calls"]]==references
+    bot=tmp_path/"bot";bot.mkdir()
+    monkeypatch.setattr(signing,"PRIVATE_MOUNT",bot)
+    monkeypatch.setattr(signing,"_mounts",lambda:[(bot,["rw"],"ext4")])
+    harness=await Harness(bot).start()
+    try:
+        await harness.agent.bootstrap()
+        from assistant.registry import tool_schemas
+        harness.fake.context=context_block(tools=tool_schemas(actor,agent_tools=True))
+        harness.fake.tool_handler=lambda name,args:{"result":result,"sensitive":False}
+        def finish(request):
+            data=json.loads(request["messages"][-1]["content"])
+            assert [row["call_id"] for row in data["data"]["calls"]]==references
+            assert data["data"]["calls"][-1]["total_turns"]==1000+count-1
+            return answer("Both recent calls completed.")
+        harness.fake.completions=[answer("",[tool_call("ava_read",{
+            "resource":"calls.recent_summaries","params":{"limit":count},"declared_intent":"read"})]),finish]
+        await harness.turn("Summarize the last two calls.")
+        assert harness.fake.replies()[-1]["text"]=="Both recent calls completed."
+        assert len(harness.fake.bodies("complete"))==2 and len(harness.fake.bodies("tool"))==1
+        assert not any(e["kind"] in ("budget","tool_result_ref","approval_requested") for e in harness.events())
+    finally:await harness.close()

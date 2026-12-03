@@ -117,7 +117,9 @@ def test_signed_generic_preview_then_quoted_confirmation_consumes_exact_card(peo
     identity = wire(person)
     response = signed(MESSAGE, {**identity, "text": "Request action test.update for sample", "want_receipt": True}).json()
     assert response["card"]["kind"] == "action_review" and response["receipt"] and not changes
-    button, = response["card"]["buttons"]
+    button, cancel = response["card"]["buttons"]
+    assert cancel["action"] == "cancel"
+    assert (cancel["item_id"],cancel["version"],cancel["hash"]) == (button["item_id"],button["version"],button["hash"])
     assert button["action"] == "confirm"
     native = "821"
     command = {"action": "confirm", "native": native}

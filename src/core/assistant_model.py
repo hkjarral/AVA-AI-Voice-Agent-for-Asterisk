@@ -23,6 +23,7 @@ from aiohttp import web
 
 
 READ_TOOLS = frozenset({
+    "cancel_pending", "self_description",
     "list_calls", "find_contact", "call_stats", "list_active_calls", "get_call", "get_call_stages", "compare_calls",
     "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose", "pbx_curated_read",
     "get_call_logs", "latency_by_stack", "system_health", "provider_health", "list_agents",
@@ -33,8 +34,8 @@ READ_TOOLS = frozenset({
     # Agent phase 1 reads (catalog and primitives); advertised only to a version-2 Core.
     "discover", "ava_read", "query_calls", "search_logs", "query_metrics",
 })
-# 1 = the allowlist before agent phase 1; 2 = plus the five agent reads above.
-ASSISTANT_TOOLS_VERSION = 2
+# 1 = original reads; 2 = agent primitives; 3 = request-safe cancel/description reads.
+ASSISTANT_TOOLS_VERSION = 3
 ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
 _MODEL_TOOLS = ASSISTANT_TOOLS | {"request_action", "prepare_agent_text_update"}
 _MAX_BODY = 128 * 1024

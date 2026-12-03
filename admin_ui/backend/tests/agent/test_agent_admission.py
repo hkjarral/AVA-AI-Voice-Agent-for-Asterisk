@@ -71,11 +71,13 @@ def test_permission_then_verify_only_then_taint(chat_site, monkeypatch):
     agent_turns.set_investigation(turn.investigation, taint=1)
     assert admit(person, "action", "service.restart", {}, turn) == Decision("deny", "disabled")
     assert admit(person, "action", "no.such", {}, turn) == Decision("deny", "forbidden")
+    from services.agent_request_safety import freeze
+    freeze(turn,"action:service.restart")
     monkeypatch.setattr(agent_admission, "_action_permitted", lambda actor, name: agent_admission.ALLOW)
     assert admit(person, "action", "service.restart", {}, turn) == Decision("ask", "tainted")
     agent_turns.set_investigation(turn.investigation, verify_only=1)
     assert admit(person, "action", "service.restart", {}, turn) == Decision("deny", "verify_only")
-    assert admit(person, "tool", "propose_agent_update", {}, turn).reason in {"verify_only", "forbidden"}
+    assert admit(person, "tool", "propose_agent_update", {}, turn).reason in {"verify_only", "forbidden", "not_requested"}
     assert admit(person, "tool", "system_health", {}, turn).allowed, "reads stay available while verifying"
 
 

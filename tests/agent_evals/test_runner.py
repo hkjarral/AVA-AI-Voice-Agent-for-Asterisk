@@ -11,7 +11,7 @@ HEALTH = [
      "response": {"result": {"components": {"ai_engine": {"state": "ready"}}},
                   "postcondition_result": {"ok": True, "observed": "ai_engine ready"}}},
 ]
-RESTART = turn("", ("request_action", {"name": "service.restart", "inputs": {"service": "ai_engine"}}))
+RESTART = turn("", ("request_action", {"name": "service.restart", "inputs": {"service": "ai_engine"}, "declared_intent":"action:service.restart"}))
 
 
 async def trial_for(make_scenario, tmp_path, data, script, recordings=None):

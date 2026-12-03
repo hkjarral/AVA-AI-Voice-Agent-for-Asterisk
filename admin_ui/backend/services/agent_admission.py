@@ -191,6 +191,10 @@ def admit(actor, kind, name, args, turn=None, *, permitted=False):
         found = _tool_permitted(actor, name) if kind == "tool" else _action_permitted(actor, name)
         if not found.allowed:
             return found
+    if turn is not None:
+        from services import agent_request_safety
+        if (kind == "action" or name in agent_request_safety.PROPOSALS) and not agent_request_safety.requested(turn, name, args):
+            return Decision("deny", "not_requested")
     if turn is not None and turn.verify_only and (kind == "action" or not is_read(name)):
         return Decision("deny", "verify_only")
     if kind == "action":

@@ -41,6 +41,7 @@ INVENTORY = {
     "propose_agent_update": PROPOSAL,
     "propose_setting_change": PROPOSAL,
     "list_calls": paths("calls", CALL) + " " + BOUND,
+    "self_description": "text",
     "find_contact": "count matches.handle matches.match matches.observed_on matches.source truncated",
     "call_stats": "answer_unknown answered avg_duration_seconds completed failed period total transferred window_hours",
     "list_active_calls": "active_calls available " + paths("sessions","call_id context conversation_state pipeline provider status"),
@@ -55,7 +56,7 @@ INVENTORY = {
     "effective_settings": "available section settings",
     "search_knowledge": "status " + paths("passages", "text source note section effective linked_from"),
     "list_agents": paths("agents",AGENT) + " next_after " + BOUND,
-    "get_agent": paths("agent",AGENT) + " found " + paths("saved_opening", "text source state effective_resolved truncated"),
+    "get_agent": paths("agent",AGENT) + " found " + paths("saved_opening", "text source state effective_resolved effective_text effective_source display_text scope truncated"),
     "list_changes": "available next_before reason " + BOUND + " " + paths("revisions",REV),
     "get_change": "available found reason " + BOUND + " " + paths("revision",REV+" changes.after changes.before changes.path"),
     # Agent-phase tools. ava_read's data is projected by the catalog's reviewed field classes first.
@@ -72,12 +73,12 @@ INVENTORY = {
 # Counts/durations/flags are typed values rather than telephone numbers.
 # Contact handles use cc_ plus lowercase letters, so text scrubbing preserves them.
 # Saved opening text/source/state use free-text scrubbing. effective_resolved is a
-# fixed False literal: the text fallback preserves its bool without widening policy.
+# typed boolean: the text fallback preserves its bool without widening policy.
 CLASSES = {
     "phone": "called_number caller_number",
     "identifier": "channel_id routing_method proposal_id content_hash id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before extension trunkid grpnum tech disabled strategy members",
     "value": "sanitized observed_bridges observed_bridge_member_channels observed_bridge_technologies observed_suspended_technologies observed_registrations registered_registrations unregistered_registrations rejected_registrations stopped_registrations reported_taskprocessors queued_tasks nonempty_queues largest_current_queue historical_max_depth processed_tasks reported_alerted_subsystems registered_applications observed_modules running_modules not_running_modules unavailable_contacts observed_codecs audio_codecs video_codecs image_codecs text_codecs registered_channeltypes registered_file_formats registered_image_formats max_active_calls schema_version in_use_endpoints not_in_use_endpoints listed_contacts nonqualified_contacts observed_queues observed_members observed_endpoints unavailable_endpoints observed_contacts available_contacts inventory_complete uptime_seconds reload_seconds active_channels calls_processed use_count version count answered answer_unknown avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change configured member_count directory_exists",
-    "text": "effective_resolved abandon_rate abandoned agent allowlist caller_name calls calls_without_turns complete current data delta denominator duration_avg_s duration_p50_s end error_class event failing_stages group groups_capped label labels latency_p50_ms latency_p95_ms latency_turns logger matched metric needs next_cursor params projection refused scanned stage stale start topic trunk trunk_unknown turns_capped tz tz_fallback window_s output measurement value pjproject_version coverage handle match observed_on period reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix limitations observed_at unknown_since technology resource since until registration live_channels queued_callers wait_seconds cause clarification choices tool description text note effective linked_from",
+    "text": "effective_text effective_source display_text scope effective_resolved abandon_rate abandoned agent allowlist caller_name calls calls_without_turns complete current data delta denominator duration_avg_s duration_p50_s end error_class event failing_stages group groups_capped label labels latency_p50_ms latency_p95_ms latency_turns logger matched metric needs next_cursor params projection refused scanned stage stale start topic trunk trunk_unknown turns_capped tz tz_fallback window_s output measurement value pjproject_version coverage handle match observed_on period reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix limitations observed_at unknown_since technology resource since until registration live_channels queued_callers wait_seconds cause clarification choices tool description text note effective linked_from",
 }
 
 

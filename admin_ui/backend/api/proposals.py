@@ -195,6 +195,9 @@ def approve_proof(id, body, principal):
         raise HTTPException(403, "Access denied")
     store = RevisionStore()
     with writer_lock(store):
+        from services import agent_cancellation
+        if agent_cancellation.proposal_cancelled(id):
+            raise HTTPException(409,"cancelled")
         item = _fresh(id, body, store)
         if item["state"] == "approved":
             return _receipt(item, store)
@@ -241,6 +244,9 @@ def approve_proof(id, body, principal):
 def reject(id: str, body: Proof, principal: Principal = Depends(get_principal)):
     store = RevisionStore()
     with writer_lock(store):
+        from services import agent_cancellation
+        if agent_cancellation.proposal_cancelled(id):
+            raise HTTPException(409,"cancelled")
         item = _fresh(id, body, store)
         if item["state"] == "rejected":
             return item
@@ -263,6 +269,9 @@ def reject(id: str, body: Proof, principal: Principal = Depends(get_principal)):
 def revise(id: str, body: Edit, principal: Principal = Depends(get_principal)):
     store = RevisionStore()
     with writer_lock(store):
+        from services import agent_cancellation
+        if agent_cancellation.proposal_cancelled(id):
+            raise HTTPException(409,"cancelled")
         item = _fresh(id, body, store)
         if item["state"] != "pending":
             raise _state_refusal(item)
@@ -297,7 +306,7 @@ chat_router = APIRouter()
 
 class ChatProof(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["apply", "undo", "confirm"]
+    action: Literal["apply", "undo", "confirm", "cancel"]
     id: str = Field(pattern=r"^[0-9a-f]{32}$")
     version: int = Field(ge=1, lt=2**63)
     hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -305,7 +314,7 @@ class ChatProof(BaseModel):
 
 class ChatDecision(Sender):
     implicit: bool = False
-    action: Literal["apply", "undo", "confirm", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"]
+    action: Literal["apply", "undo", "confirm", "cancel", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"]
     native: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     proof: ChatProof | None = None
 
@@ -373,6 +382,16 @@ def chat_decision(request: Request):
         if receipt and cmd.action=="call_edit":
             chat_call_flow.bind_edit_receipt(person,cmd.delivery_room,receipt)
         return {**response,"receipt":receipt} if receipt else withheld()
+    from services import agent_cancellation
+    if cmd.action == "cancel" and cmd.implicit:
+        return withheld()
+    cancellation=agent_cancellation.native_decision(person,cmd.delivery_room,action=cmd.action,native=cmd.native,
+                                                   proof=cmd.proof.model_dump() if cmd.proof else None)
+    if cancellation:
+        receipt=bot_control.issue_receipt(person,cmd.delivery_room)
+        return {"kind":"text","text":cancellation["text"],**({"receipt":receipt} if receipt else {})}
+    if cmd.action=="cancel":
+        return withheld()
     suspension = chat_approval.suspension_notice(
         person, cmd.delivery_room, action=cmd.action, native=cmd.native,
         proof=cmd.proof.model_dump() if cmd.proof else None, implicit=cmd.implicit)

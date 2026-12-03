@@ -13,7 +13,7 @@ PER_CHANNEL = 120
 PER_GROUP = 30
 # A group's audience is the ceiling for everyone in it. An unlinked member gets exactly this.
 CEILINGS = {"counts": frozenset({"calls.read", "config.read"}), "call_content": frozenset({"calls.read", "calls.content"})}
-COUNT_TOOLS = frozenset({"call_stats", "list_active_calls", "system_health", "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",
+COUNT_TOOLS = frozenset({"self_description","call_stats", "list_active_calls", "system_health", "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",
                          # ava_read serves a counts audience only resources that declare it.
                          "discover", "ava_read"})
 

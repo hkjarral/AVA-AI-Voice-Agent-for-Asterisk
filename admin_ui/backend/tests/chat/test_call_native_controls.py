@@ -55,7 +55,7 @@ def test_call_card_has_bound_approval_edit_cancel_and_refresh_controls(call_card
     *_,card,proof=call_card
     buttons=card["card"]["buttons"]
     assert [(button["label"],button["action"]) for button in buttons] == [
-        ("Approve and call","confirm"),("Edit wording","call_edit"),("Cancel","call_cancel")]
+        ("Approve and call","confirm"),("Edit wording","call_edit"),("Cancel","cancel")]
     assert all((button["item_id"],button["version"],button["hash"]) == (proof["id"],proof["version"],proof["hash"]) for button in buttons)
 
 
@@ -71,7 +71,7 @@ def test_signed_cancel_only_exact_sender_card_and_native_are_authoritative(call_
     signed(DECIDE,{**wire(owner),**command})
     assert events==[("cancel",)]
     with store.transaction() as db:
-        assert db.execute("SELECT state FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()[0]=="refused"
+        assert db.execute("SELECT state FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()[0]=="cancelled"
 
 
 def test_edit_retires_original_control_then_literal_wording_updates_same_job(call_card,signed):

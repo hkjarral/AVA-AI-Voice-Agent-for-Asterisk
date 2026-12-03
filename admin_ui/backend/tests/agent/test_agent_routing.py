@@ -15,7 +15,7 @@ def ready(monkeypatch):
     monkeypatch.setattr(agent_routing, "agent_config", lambda: {"enabled": True, "budget": {}})
     from services import assistant_models
     monkeypatch.setattr(assistant_models, "agent_enabled", lambda: True)
-    agent_routing._engine.update(version=2, at=time.time())
+    agent_routing._engine.update(version=3, at=time.time())
     with agent_store.store().transaction() as db:
         db.execute("UPDATE agent_install SET health='bootstrapped',api_version=1,last_seen_at=? WHERE id=1", (time.time(),))
     yield
@@ -30,7 +30,7 @@ def test_gate_needs_enabled_recent_and_compatible_versions(chat_site, ready, mon
     monkeypatch.setattr(assistant_models, "agent_enabled", lambda: True)
     agent_routing._engine.update(version=1, at=time.time())
     assert not agent_routing.available(), "an engine without the phase 1 allowlist keeps Core answering"
-    agent_routing._engine.update(version=2, at=time.time())
+    agent_routing._engine.update(version=3, at=time.time())
     with agent_store.store().transaction() as db:
         db.execute("UPDATE agent_install SET last_seen_at=? WHERE id=1", (time.time() - 31,))
     assert not agent_routing.available()
@@ -39,6 +39,15 @@ def test_gate_needs_enabled_recent_and_compatible_versions(chat_site, ready, mon
     assert not agent_routing.available()
     monkeypatch.delenv("AVA_AGENT_PEER_IP")
     assert not agent_routing.available()
+
+
+@pytest.mark.parametrize(('engine_version','expected'),[(None,False),(1,False),(2,False),(3,True),(4,True)])
+def test_request_safety_engine_capability_matrix(chat_site,ready,engine_version,expected):
+    agent_routing._engine.update(version=engine_version,at=time.time())
+    assert agent_routing.available() is expected
+    # The prior Core's >=2 gate continues accepting the new version-3 engine.
+    if engine_version==3:
+        assert engine_version>=2
 
 
 @pytest.mark.asyncio

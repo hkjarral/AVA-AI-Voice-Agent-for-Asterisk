@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import timezone
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from api import calls as api
 from catalog import adapter
@@ -429,3 +429,63 @@ async def compare(actor, params: StageParams):
             return Comparison(found=False)
         raise
     return Comparison(found=True, **result)
+
+
+# ---- calls.recent_summaries: one compact read for a short narrative ----
+class RecentSummaryParams(Params):
+    limit: int | None = Field(None, ge=1, le=10, description="Last N calls; defaults to 2. Do not combine with call_ids.")
+    call_ids: list[str] | None = Field(None, min_length=1, max_length=10, description="Exact call references, at most 10.")
+
+    @model_validator(mode="after")
+    def selection(self):
+        if self.limit is not None and self.call_ids is not None:
+            raise ValueError("Choose limit or call_ids")
+        if self.call_ids and any(not value or len(value) > 160 or call_reference(value) != value for value in self.call_ids):
+            raise ValueError("Use valid call references")
+        return self
+
+
+class CompactCall(BaseModel):
+    call_id: str
+    start_time: str | None
+    context_name: str | None
+    provider_name: str | None
+    outcome: str | None
+    duration_seconds: float | None
+    total_turns: int | None
+    avg_turn_latency_ms: float | None
+
+
+class RecentSummaries(BaseModel):
+    calls: list[CompactCall]
+    missing_call_ids: list[str] = []
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=RecentSummaryParams,
+         result=RecentSummaries,
+         fields={**{f"calls[].{key}": "business" for key in CompactCall.model_fields},
+                 "missing_call_ids[]": "business", **{f"calls[].{key}": value for key, value in _SUMMARY_FIELDS.items()},
+                 **{key: "business" for key in ("page", "page_size", "total", "total_pages")}})
+async def recent_summaries(actor, params):
+    from assistant.redaction import redact_for
+    rows = await (await _store()).recent_summaries(limit=params.limit or 2, call_ids=params.call_ids)
+    # Historical labels are untrusted prose even for an administrator. Keep only
+    # public routing identifiers and omit caller identity and all raw blobs.
+    for row in rows:
+        row["call_id"] = call_reference(row["call_id"])
+        for key in ("context_name", "provider_name", "outcome"):
+            row[key] = display_id(row[key], None)
+        row.update(redact_for(actor, row))
+        for key, value in row.items():
+            if isinstance(value, str):
+                row[key] = value.encode()[:160 if key == "call_id" else 64].decode("utf-8", "ignore")
+    found = {row["call_id"] for row in rows}
+    from assistant.dispatcher import ToolError, _size
+    result = RecentSummaries(calls=rows, missing_call_ids=[value for value in params.call_ids or [] if value not in found])
+    # Include the ava_read envelope in the bound. Keep a further 512 bytes for
+    # gateway metadata; this remains below the harness's 8192-byte blob cutoff.
+    data = result.model_dump(mode="json")
+    if any(_size(row) > 768 for row in data["calls"]) or _size(
+            {"data": data, "truncated": False, "next_cursor": None}) > 7400:
+        raise ToolError("too_large")
+    return result

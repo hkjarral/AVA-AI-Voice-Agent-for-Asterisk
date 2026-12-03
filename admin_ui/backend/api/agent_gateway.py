@@ -66,14 +66,24 @@ class Complete(Envelope):
     tools: list[dict] = Field(default_factory=list, max_length=128)
 
 
-class Tool(Envelope):
+class IntentStep(Envelope):
+    # Optional for N-1 readers; missing declarations fail closed for writes.
+    declared_intent: str | None = Field(None, max_length=160)
+    wrap_up: bool = False
+
+
+class Tool(IntentStep):
     name: str = Field(min_length=1, max_length=128)
     arguments: dict
 
 
-class Action(Envelope):
+class Action(IntentStep):
     name: str = Field(min_length=1, max_length=128)
     inputs: dict
+
+
+class CancelPending(Envelope):
+    card: str = Field(pattern=_ID)
 
 
 class Reply(Envelope):
@@ -230,6 +240,8 @@ async def context(request: Request):
     from assistant.prompts import RULES, SAFETY
     from services import agent_brief, business_profile, chat_conversation, chat_intro, chat_links
     authority, offered = await asyncio.to_thread(_authority, actor, turn.room)
+    from services import agent_cancellation
+    pending_cards = await asyncio.to_thread(agent_cancellation.pending,actor,turn.conversation)
     budget = (await asyncio.to_thread(agent_routing.agent_config))["budget"]
     pending = await asyncio.to_thread(agent_store.read, """SELECT ref_id,kind FROM agent_action_refs
         WHERE turn_id IN (SELECT turn_id FROM agent_turns WHERE investigation=?) ORDER BY created DESC LIMIT 1""",
@@ -265,6 +277,8 @@ async def context(request: Request):
         "commands": await asyncio.to_thread(chat_intro.commands, actor),
         "turn": {"turn_id": turn.turn_id, "investigation": turn.investigation, "conversation_epoch": turn.conversation_epoch,
                  "budgets_remaining": await asyncio.to_thread(agent_turns.remaining, turn, budget),
+                 "declared_intent": (await asyncio.to_thread(agent_store.read,"SELECT declared_intent FROM agent_turns WHERE turn_id=?",(turn.turn_id,)))[0][0],
+                 "pending_cards": pending_cards,
                  "verify_only": turn.verify_only,
                  "pending_card": {"kind": pending[0]["kind"], "ref_id": pending[0]["ref_id"],
                                   "state": investigation[0]["state"]} if pending and awaiting else None,
@@ -273,7 +287,7 @@ async def context(request: Request):
                  "investigation_ceilings": {"rounds": budget["rounds"], "tool_calls": budget["tool_calls"]}},
         "entitlement": await asyncio.to_thread(agent_brief.entitlement),
         "model": {"context_tokens": CONTEXT_TOKENS, "max_messages": MAX_MESSAGES, "max_bytes": MAX_WIRE},
-        "tools": await asyncio.to_thread(_tools, actor, offered),
+        "tools": [*await asyncio.to_thread(_tools, actor, offered), *([agent_cancellation.schema()] if pending_cards else [])],
     }
 
 
@@ -365,6 +379,11 @@ async def tool(request: Request):
     if resolved is None:
         return _stale()
     turn, actor = resolved
+    from services import agent_request_safety
+    try:
+        await asyncio.to_thread(agent_request_safety.freeze, turn, body.declared_intent, wrap_up=body.wrap_up)
+    except agent_turns.Stale:
+        return _stale()
     budget = (await asyncio.to_thread(agent_routing.agent_config))["budget"]
     try:
         await asyncio.to_thread(agent_turns.charge, turn, tool_calls=1, budget=budget)
@@ -380,11 +399,14 @@ async def tool(request: Request):
         result, detected = wrapped["result"], bool(wrapped.get("taint_added"))
     except Denied as exc:
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"deny:{exc.reason}", turn=turn)
-        return _stale() if exc.reason == "stale_turn" else {"error": f"denied({exc.reason})"}
+        return _stale() if exc.reason == "stale_turn" else {"error": exc.reason if exc.reason == "not_requested" else f"denied({exc.reason})"}
     except ToolError as exc:
-        code = exc.code if exc.code in {"unknown_tool", "forbidden", "bad_args", "not_found", "too_large"} else "denied(unavailable)"
+        code = exc.code if exc.code in {"unknown_tool", "forbidden", "bad_args", "not_found", "too_large", "not_requested"} else "denied(unavailable)"
         await asyncio.to_thread(agent_audit.record, actor, "tool", body.name, body.arguments, f"error:{exc.code}", turn=turn)
-        return {"error": code}
+        from services.agent_response_words import refusal_sentence
+        sentence=refusal_sentence(exc.code)
+        return {"error": code, **({"valid_arguments": exc.valid_arguments} if getattr(exc,"valid_arguments",None) is not None else {}),
+                **({"answer_text":sentence,"terminal":True} if sentence else {})}
     taint = detected or body.name in TAINT_TOOLS
     if taint and not turn.taint:
         await asyncio.to_thread(agent_turns.set_investigation, turn.investigation, taint=1)
@@ -395,6 +417,9 @@ async def tool(request: Request):
     shown = display_fields(body.name, result, body.arguments, **await display_view(actor))
     response = {"result": shown, "sensitive": body.name in SENSITIVE_TOOLS and actor.has("calls.content"),
                 "taint_added": taint and not turn.taint}
+    if body.name=='self_description':
+        from services.agent_response_words import self_description
+        response.update(answer_text=self_description(actor),terminal=True)
     if turn.verify_only:
         response["postcondition_result"] = await asyncio.to_thread(_postcondition_result, turn, body.name, result)
     return response
@@ -408,6 +433,11 @@ def _record_card(turn, decision, name, inputs):
     if not isinstance(ref, str):
         return None
     with agent_store.store().transaction() as db:
+        live=db.execute('SELECT state,sender_link_id FROM agent_turns WHERE turn_id=?',(turn.turn_id,)).fetchone()
+        if live is None or live['state'] not in agent_store.LIVE_TURN:
+            if kind=='action':
+                db.execute("DELETE FROM chat_action_intents WHERE id=? AND state='draft' AND link_id=? AND NOT EXISTS (SELECT 1 FROM agent_action_refs WHERE ref_id=?)",(ref,turn.sender_link_id,ref))
+            return None
         from services import bot_removal, agent_card_recovery
         incoming = getattr(decision, 'origin', None)
         incoming_stale = agent_card_recovery.stale_origin_in(db, incoming)
@@ -470,6 +500,13 @@ async def action(request: Request):
     if resolved is None:
         return _stale()
     turn, actor = resolved
+    from services import agent_request_safety
+    try:
+        await asyncio.to_thread(agent_request_safety.freeze, turn, body.declared_intent, wrap_up=body.wrap_up)
+    except agent_turns.Stale:
+        return _stale()
+    if not await asyncio.to_thread(agent_request_safety.requested, turn, body.name, body.inputs):
+        return {"error": "not_requested"}
     registered = chat_actions.ACTIONS.get(body.name)
     try:
         inputs = registered.inputs.model_validate(body.inputs, strict=True, extra="forbid").model_dump(mode="json") \
@@ -482,7 +519,11 @@ async def action(request: Request):
     await asyncio.to_thread(agent_audit.record, actor, "action", body.name, inputs,
                             decision.outcome if offer else f"deny:{decision.reason or 'unavailable'}", turn=turn)
     if not decision.allowed:
-        return _stale() if decision.reason == "stale_turn" else {"error": f"denied({decision.reason})"}
+        if decision.reason == 'stale_turn':
+            return _stale()
+        from services.agent_response_words import refusal_sentence
+        sentence=refusal_sentence(decision.reason)
+        return {"error":f"denied({decision.reason})",**({"answer_text":sentence,"terminal":True} if sentence else {})}
     if not offer:
         return {"error": "denied(unavailable)"}
     card, proof = offer
@@ -527,6 +568,8 @@ async def reply(request: Request):
         await asyncio.to_thread(agent_routing.withhold_progress, turn.turn_id)
     if await asyncio.to_thread(agent_routing.store_reply, turn.turn_id, body.reply_seq, body.kind, text, body.evidence_refs):
         mode = agent_routing.deliver(turn.turn_id, body.reply_seq, agent_routing.Item("text", text))
+        if mode == "withheld":
+            return {"ok":True,"turn_state":"finished"}
         if body.kind == "final" and mode == "due":
             await asyncio.to_thread(agent_routing.remember_answer, turn, actor, text)
         if body.kind == "final":
@@ -582,3 +625,21 @@ async def investigation(request: Request):
     except agent_turns.Stale:
         return _stale()
     return {"investigation": ident, "conversation_epoch": turn.conversation_epoch}
+
+
+@router.post("/cancel_pending")
+@policy(AGENT_SIGNED)
+@_wrap
+async def cancel_pending(request: Request):
+    body=await _body(request,CancelPending)
+    if body is None:
+        return _invalid()
+    resolved=await _resolve(body)
+    if resolved is None:
+        return _stale()
+    from services import agent_cancellation
+    result=await asyncio.to_thread(agent_cancellation.cancel_pending,resolved[0],resolved[1],body.card)
+    if result is None:
+        return {"error":"not_found"}
+    await agent_cancellation.deliver_cancels()
+    return result

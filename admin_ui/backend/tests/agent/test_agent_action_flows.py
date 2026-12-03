@@ -68,6 +68,8 @@ class Agent:
                 "conversation_epoch": turn["conversation_epoch"], "seq": self.seq, **extra}
 
     def call(self, route, turn, **body):
+        if route == "action":
+            body.setdefault("declared_intent", "action:" + body["name"])
         return self.gateway(route, self.env(turn, **body))
 
     async def post(self, path, payload):
@@ -111,7 +113,7 @@ def flow(people, signed, ready, tmp_path, monkeypatch):
         service["started"] = "2026-11-24T10:01:00Z"
         return {"status": "success"}
     monkeypatch.setattr(system, "_restart_via_sdk", native)
-    clock = [1800000000]
+    clock = [int(time.time())]
     monkeypatch.setattr(dispatch, "_now", lambda: clock[0])
     return store, person, viewer, signed, agent, restarts, counts, clock
 
@@ -253,25 +255,23 @@ def test_flow_4_undo_from_chat_points_to_the_change_card(flow, monkeypatch):
     assert reply["text"] == "Press Undo on your original change card. It is available for ten minutes after the change."
 
 
-def test_flow_5_a_late_card_shows_with_the_next_message_and_still_approves(flow, monkeypatch):
+def test_flow_5_a_late_card_does_not_block_an_owner_followup(flow, monkeypatch):
     store, person, _, signed, agent, restarts, _, clock = flow
     monkeypatch.setattr(agent_routing, "SYNC_WINDOW", 0.05)
     first = _message(signed, person, "Restart Admin")
     assert first["text"] == agent_routing.STILL_WORKING
-    turn = _turn(agent)
-    # The card is prepared after the message request stopped waiting.
-    assert agent.call("action", turn, name="service.restart", inputs={"service": "admin_ui"})["card"]["state"] == "prepared"
+    old = _turn(agent)
+    assert agent.call("action", old, name="service.restart", inputs={"service":"admin_ui"})["card"]["state"] == "prepared"
     assert _delivered(signed) == [agent_routing.CARD_LATE]
-    card = _message(signed, person, "ok")
-    assert card["kind"] == "card" and card["card"]["kind"] == "action_review"
-    _shown(signed, person, card)
-    _confirm(signed, person)
-    _settle(clock)
-    assert restarts == ["admin_ui"]
-    asyncio.run(agent_routing._resumes())
-    assert [r["outcome"] for r in agent.resumes] == ["executed"]
-    # The card is shown once; the message that brought it waits behind the card's turn.
-    assert agent_store.read("SELECT count(*) FROM agent_queue")[0][0] == 1
+    def followup(turn):
+        context=agent.call("context",turn)
+        assert context['turn']['pending_cards']
+        agent.call('reply',turn,reply_seq=1,kind='final',text='The earlier card is still pending.')
+    agent.on_turn=followup
+    answer=_message(signed,person,"What is still pending?")
+    assert answer['kind']=='text' and agent.turns[-1]['turn_id']!=old['turn_id']
+    assert agent_store.read('SELECT count(*) FROM agent_queue')[0][0]==0
+    assert not restarts
 
 
 def test_flow_6_a_deferred_outcome_keeps_the_turn_awaiting_across_an_agent_restart(flow):

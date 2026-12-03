@@ -58,6 +58,7 @@ NON_READ_CAPABILITIES = {
     ("POST", "/internal/agent/context"): "Return context for a Core-admitted turn after re-resolving its sender.",
     ("POST", "/internal/agent/complete"): "Forward one bounded model round for a Core-admitted turn.",
     ("POST", "/internal/agent/tool"): "Run one tool through the dispatcher and admission as the turn's sender.",
+    ("POST", "/internal/agent/cancel_pending"): "A signed assistant container declines one pending card only as its freshly resolved owner; persist cancellation and terminal turn settlement without execution or an approval grant.",
     ("POST", "/internal/agent/action"): "Prepare one confirmation card through admission; never an execution.",
     ("POST", "/internal/agent/reply"): "Store and deliver one reply for a Core-admitted turn, idempotent per sequence.",
     ("POST", "/internal/agent/ack"): "Acknowledge one delivered resume for a Core-admitted turn.",

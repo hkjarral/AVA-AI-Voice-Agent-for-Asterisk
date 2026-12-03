@@ -89,6 +89,10 @@ class ReplayCore:
         self.verify_only = bool(overrides.pop("verify_only", False))
         self.taint = bool(overrides.pop("taint", False))
         self.context_block = _merge(base_context(), overrides)
+        classes={item['name'] for key in ('actions_available','actions_off') for item in self.context_block['authority'].get(key,[])}
+        for tool in self.context_block['tools']:
+            if tool['function']['name']=='request_action':
+                tool['function']['parameters']['properties']['name']={'type':'string','enum':sorted(classes)}
         self.log = []  # every Core call in order: {op, ...}
         self.counts = {"tool": 0, "action": 0, "complete": 0}
         self.cards = {}
@@ -99,7 +103,17 @@ class ReplayCore:
         self.switches = 0
         self.exchanges = []  # Core's chat memory: {role, text}, oldest first
         self.investigation_turns = {}
+        self.declared_intents={}
+        self.wrap_ups=set()
+        self.rounds={}
         init_state(self.state_db)
+
+    def _freeze(self,turn,declaration,wrap_up):
+        if turn not in self.declared_intents:
+            classes={item['name'] for key in ('actions_available','actions_off') for item in self.context_block['authority'].get(key,[])}
+            valid=declaration=='read' or isinstance(declaration,str) and declaration.startswith('action:') and declaration[7:] in classes
+            self.declared_intents[turn]=declaration if valid else 'read'
+        if wrap_up or self.rounds.get(turn,0)>=6:self.wrap_ups.add(turn)
 
     # -- helpers ---------------------------------------------------------------------
 
@@ -145,11 +159,13 @@ class ReplayCore:
                          "conversation_epoch": env["conversation_epoch"],
                          "budgets_remaining": {"rounds": 40, "tool_calls": 120, "prompt_tokens": 400000, "model_wall_s": 1800},
                          "verify_only": self.verify_only, "pending_card": card, "resume_cursor": None}
+        block['turn']['declared_intent']=self.declared_intents.get(env['turn_id'])
         self._record("context", started, now=block["now"])
         return block
 
     async def complete(self, envelope, messages, tools):
-        await envelope.next()
+        env=await envelope.next()
+        self.rounds[env['turn_id']]=self.rounds.get(env['turn_id'],0)+1
         self._fault("complete")
         started = self.clock()
         response = await self.model.complete(messages, tools)
@@ -162,8 +178,9 @@ class ReplayCore:
                      error=response.get("error"))
         return response
 
-    async def tool(self, envelope, name, arguments):
-        await envelope.next()
+    async def tool(self, envelope, name, arguments, *, declared_intent=None, wrap_up=False):
+        env=await envelope.next()
+        self._freeze(env['turn_id'],declared_intent,wrap_up)
         self._fault("tool")
         started = self.clock()
         offered = {t["function"]["name"] for t in self.context_block["tools"]}
@@ -182,8 +199,9 @@ class ReplayCore:
                      postcondition=response.get("postcondition_result"))
         return response
 
-    async def action(self, envelope, name, inputs):
-        await envelope.next()
+    async def action(self, envelope, name, inputs, *, declared_intent=None, wrap_up=False):
+        env=await envelope.next()
+        self._freeze(env['turn_id'],declared_intent,wrap_up)
         self._fault("action")
         started = self.clock()
         authority = self.context_block["authority"]
@@ -196,6 +214,8 @@ class ReplayCore:
             error = "forbidden"
         elif self.verify_only:
             error = "denied(verify_only)"
+        elif self.declared_intents[env['turn_id']]!='action:'+name or env['turn_id'] in self.wrap_ups:
+            error = 'not_requested'
         else:
             error = None
         recording = self.recordings.find("action", name, inputs, self.executed) if error is None else None

@@ -218,7 +218,7 @@ def test_schema47_upgrade_adds_operation_turn_fence_without_rewriting_data(chat_
         db.execute('DELETE FROM schema_migrations WHERE version=48')
     upgraded = AccountStore()
     with upgraded.transaction() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 48
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 49
         assert db.execute('SELECT count(*) FROM bot_removal_turns').fetchone()[0] == 0
         assert db.execute('SELECT state FROM chat_action_intents WHERE id=?', (proof['id'],)).fetchone()[0] == 'draft'
         assert db.execute('SELECT state FROM agent_turns WHERE turn_id=?', (turn.turn_id,)).fetchone()[0] == 'awaiting'
@@ -281,7 +281,7 @@ def test_signed_action_paused_between_mint_and_record_cannot_reply_after_remove(
         return ({'kind':'card'}, proof), SimpleNamespace(allowed=True, outcome='ask', reason=None)
     monkeypatch.setattr(actions, 'request_card', paused)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(post, 'action', env(turn, name='service.restart', inputs={'service':'ai_engine'}))
+        pending = pool.submit(post, 'action', env(turn, name='service.restart', inputs={'service':'ai_engine'}, declared_intent='action:service.restart'))
         assert minted.wait(5)
         try:
             with store.transaction() as db:

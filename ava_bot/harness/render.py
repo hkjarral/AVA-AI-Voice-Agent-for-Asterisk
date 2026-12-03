@@ -8,7 +8,8 @@ from .budget import MODEL_CONTENT_CHARS
 # Verbatim copy of `ava_bot.runtime.LAPSED`: the agent image does not ship the bot package.
 # `tests/test_render.py` asserts the two stay identical.
 LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
-UNVERIFIED = "I've requested it; it needs approval before anything changes"
+UNVERIFIED = "I couldn't verify that a change was made"
+PENDING_UNVERIFIED = "The request is waiting for approval; no change is confirmed"
 EVIDENCE_KEYS = {
     "call_id": "call", "call_ids": "call", "revision": "revision", "revision_id": "revision",
     "alert_id": "alert", "alert_ids": "alert", "change_id": "change", "log_id": "log",
@@ -119,7 +120,7 @@ def finish(text):
     return capped(clean(text))[:MODEL_CONTENT_CHARS]
 
 
-def rewrite_unverified(text):
+def rewrite_unverified(text, *, pending=False):
     """Replace sentences that assert a change happened. Returns (text, rewritten)."""
     if not _CLAIM.search(text):
         return text, False
@@ -128,7 +129,7 @@ def rewrite_unverified(text):
         if _CLAIM.search(piece):
             if not replaced:
                 lead = piece[: len(piece) - len(piece.lstrip())]
-                out.append(lead + UNVERIFIED + ".")
+                out.append(lead + (PENDING_UNVERIFIED if pending else UNVERIFIED) + ".")
                 replaced = True
             continue
         out.append(piece)

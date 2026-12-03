@@ -16,6 +16,7 @@ import threading
 import time
 
 EVENT_KINDS = frozenset({
+    "request_intent",
     "user", "assistant", "tool_call", "tool_result", "tool_result_ref", "approval_requested",
     "resume", "verification", "condensation", "budget", "stuck", "error", "carryover",
 })

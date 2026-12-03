@@ -378,7 +378,9 @@ def test_decisions_are_absent_from_model_http_and_dispatch_tables():
     names = set(REGISTRY)
     offered = {entry["function"]["name"] for entry in tool_schemas(ADMIN)}
     from assistant.registry import AGENT_TOOLS
-    assert names == ASSISTANT_TOOLS and len(names) == 38
+    # cancel_pending is a signed Core endpoint offered only for owner-held cards, never a dispatcher decision tool.
+    assert names == ASSISTANT_TOOLS - {"cancel_pending"} and len(names) == 39
+    assert "cancel_pending" not in offered
     assert AGENT_TOOLS.isdisjoint(offered)
     optional_reads = {
         "fm_count_extensions", "fm_count_trunks", "fm_list_extensions", "fm_list_trunks",

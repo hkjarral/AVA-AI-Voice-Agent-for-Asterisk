@@ -32,7 +32,7 @@ def migrate(db):
         rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)""")
     # question: the message text, kept only until its answer is recorded in chat memory (survives an Admin restart).
     # late_card: a confirmation card prepared after the message request stopped waiting; the next message shows it.
-    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT", "late_card": "TEXT"})
+    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT", "late_card": "TEXT", "declared_intent": "TEXT", "wrap_up": "INTEGER NOT NULL DEFAULT 0"})
     # Verification after an executed resume has its own allowance (contract L1.5).
     db.execute("""CREATE TABLE IF NOT EXISTS agent_verification(
         resume_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, investigation TEXT NOT NULL,
@@ -94,6 +94,8 @@ def migrate(db):
         UPDATE agent_investigations SET state='revoked', conversation_epoch=conversation_epoch+1,
             closed_at=coalesce(closed_at, {NOW}) WHERE conversation=OLD.epoch AND state!='revoked';
         DELETE FROM agent_queue WHERE conversation=OLD.epoch; END""")
+    from services import agent_cancellation
+    agent_cancellation.migrate(db)
     # The dispatch state machine is authoritative; one resume per (ref, monotonic outcome).
     db.execute("""CREATE TRIGGER IF NOT EXISTS agent_action_outcome AFTER UPDATE OF state ON chat_action_intents
         WHEN OLD.state != NEW.state AND NEW.state IN ('done','refused','expired','unknown','deferred')

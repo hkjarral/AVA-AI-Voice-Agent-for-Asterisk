@@ -75,7 +75,7 @@ def _contact(action, item_id, version, digest):
 
 def _decision_ref(action, item, version, digest):
     if (
-        action in {"apply", "undo", "confirm"}
+        action in {"apply", "undo", "confirm", "cancel"}
         and isinstance(item, str)
         and re.fullmatch(r"[a-f0-9]{32}", item)
         and type(version) is int
@@ -117,7 +117,7 @@ def _card(obj):
         raise ValueError("invalid_card")
     mapped = tuple(Button(**button) for button in buttons)
     expected = {"proposal_review": "apply", "change_applied": "undo", "action_review": "confirm"}.get(obj["kind"])
-    call_card=(obj["kind"] == "action_review" and {b.action for b in mapped} == {"confirm","call_edit","call_cancel"})
+    call_card=(obj["kind"] == "action_review" and {b.action for b in mapped} in ({"confirm","call_edit","call_cancel"},{"confirm","call_edit","cancel"}))
     if obj["kind"] == "call_review_page":
         if (len(mapped)!=2 or {b.action for b in mapped}!={"call_page_next","call_page_retry"}
                 or len({(b.item_id,b.version,b.hash) for b in mapped})!=1
@@ -129,9 +129,12 @@ def _card(obj):
             raise ValueError("invalid_call_card")
     elif expected:
         if (
-            len(mapped) != 1
+            len(mapped) not in (1,2)
             or mapped[0].action != expected
             or not _decision_ref(expected, mapped[0].item_id, mapped[0].version, mapped[0].hash)
+            or (len(mapped)==2 and (mapped[1].action!="cancel"
+                or (mapped[1].item_id,mapped[1].version,mapped[1].hash)!=(mapped[0].item_id,mapped[0].version,mapped[0].hash)
+                or not _decision_ref("cancel",mapped[1].item_id,mapped[1].version,mapped[1].hash)))
         ):
             raise ValueError("invalid_card")
     elif any(not _contact(b.action, b.item_id, b.version, b.hash) for b in mapped):

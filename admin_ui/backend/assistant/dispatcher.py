@@ -16,8 +16,9 @@ SCHEMA_TOOLS = frozenset({"discover"})
 
 
 class ToolError(Exception):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, valid_arguments=None):
         self.code = code
+        self.valid_arguments = valid_arguments
         super().__init__(code)
 
 
@@ -205,6 +206,8 @@ async def call_tool(principal: Principal, name: str, raw_args: dict, *, turn=Non
     except CurrentValues:
         raise
     except ToolError as exc:
+        if exc.code == 'bad_args' and exc.valid_arguments is not None:
+            raise
         from assistant.tools.frogman_reads import PassiveUnavailable
         from services.frogman_reads import ASSISTANT_NAMES
         if name in ASSISTANT_NAMES and isinstance(exc, PassiveUnavailable):

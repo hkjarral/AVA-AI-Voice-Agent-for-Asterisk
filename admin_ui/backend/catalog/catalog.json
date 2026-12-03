@@ -952,6 +952,96 @@
     "call_content"
    ],
    "fields": {
+    "calls[].agent_name": "business",
+    "calls[].agent_slug": "business",
+    "calls[].avg_turn_latency_ms": "business",
+    "calls[].barge_in_count": "business",
+    "calls[].call_id": "business",
+    "calls[].called_number": "caller_pii",
+    "calls[].caller_name": "caller_pii",
+    "calls[].caller_number": "caller_pii",
+    "calls[].context_name": "business",
+    "calls[].created_at": "business",
+    "calls[].duration_seconds": "business",
+    "calls[].end_time": "business",
+    "calls[].ended_by": "business",
+    "calls[].error_message": "caller_pii",
+    "calls[].external_call_id": "drop",
+    "calls[].external_direction": "drop",
+    "calls[].external_disposition": "drop",
+    "calls[].external_platform": "drop",
+    "calls[].has_recording": "business",
+    "calls[].has_transcript": "business",
+    "calls[].id": "business",
+    "calls[].interruptions": "business",
+    "calls[].match_in[]": "business",
+    "calls[].median_latency_ms": "business",
+    "calls[].outcome": "business",
+    "calls[].pipeline_name": "business",
+    "calls[].provider_name": "business",
+    "calls[].routing_method": "business",
+    "calls[].start_time": "business",
+    "calls[].total_turns": "business",
+    "calls[].turns": "business",
+    "missing_call_ids[]": "business",
+    "page": "business",
+    "page_size": "business",
+    "total": "business",
+    "total_pages": "business"
+   },
+   "name": "calls.recent_summaries",
+   "params": {
+    "additionalProperties": false,
+    "properties": {
+     "call_ids": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 10,
+        "minItems": 1,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Exact call references, at most 10.",
+      "title": "Call Ids"
+     },
+     "limit": {
+      "anyOf": [
+       {
+        "maximum": 10,
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Last N calls; defaults to 2. Do not combine with call_ids.",
+      "title": "Limit"
+     }
+    },
+    "title": "RecentSummaryParams",
+    "type": "object"
+   },
+   "policy": "cap:calls.read",
+   "route": "GET /api/calls",
+   "route_policy": "cap(calls.read)",
+   "summary": "Operational facts for last N calls or exact ids; no conversation topics (max 10).",
+   "topic": "calls"
+  },
+  {
+   "audiences": [
+    "direct",
+    "call_content"
+   ],
+   "fields": {
     "explain.evidence[]": "business",
     "explain.failing_stage": "business",
     "explain.legacy": "business",
@@ -2150,5 +2240,5 @@
    "topic": "system"
   }
  ],
- "version": "45eda4ce36920560a066dc5ec51cd6861438591bfffa4bbba20f2d7210ce2ee7"
+ "version": "69aa135255e944ff59532629073ee87d78f9fdd8735fdb48f9de0944e4fd81fe"
 }

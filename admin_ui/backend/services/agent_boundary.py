@@ -26,7 +26,7 @@ from src.core.admin_request_auth import AGENT_PUBLIC_KEY, MAX_BODY, Refused
 PATHS = frozenset({
     "/internal/agent/bootstrap", "/internal/agent/health", "/internal/agent/context", "/internal/agent/complete",
     "/internal/agent/tool", "/internal/agent/action", "/internal/agent/reply", "/internal/agent/ack",
-    "/internal/agent/investigation",
+    "/internal/agent/investigation", "/internal/agent/cancel_pending",
 })
 CLAIM = "ava.agent"
 SKEW_SECONDS = 60

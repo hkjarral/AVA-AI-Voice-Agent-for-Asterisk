@@ -2,6 +2,7 @@
 #   python scripts/generate_catalog.py
 # Each entry's policy and audiences must equal its adapter's POLICY and AUDIENCES.
 resources:
+  - {name: calls.recent_summaries, adapter: "calls:recent_summaries", route: "GET /api/calls", policy: "cap:calls.read", audiences: [direct, call_content], topic: calls, summary: "Operational facts for last N calls or exact ids; no conversation topics (max 10)."}
   - {name: calls.list, adapter: "calls:list_calls", route: "GET /api/calls", policy: "cap:calls.read", audiences: [direct, call_content], topic: calls, summary: "Page through call history with the Call History filters."}
   - {name: calls.stats, adapter: "calls:call_stats", route: "GET /api/calls/stats", policy: "cap:calls.read", audiences: [direct, call_content], topic: calls, summary: "Totals, durations, outcome and provider counts for filtered calls."}
   - {name: calls.summary, adapter: "calls:call_summary", route: "GET /api/calls/summary", policy: "cap:calls.read", audiences: [direct, call_content], topic: calls, summary: "Call History cards: volume buckets, outcomes, hangups and top tools."}

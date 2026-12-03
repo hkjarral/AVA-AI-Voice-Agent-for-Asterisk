@@ -34,11 +34,11 @@ _BUILTINS = (
     "assistant.tools.calls", "assistant.tools.system", "assistant.tools.agents",
     "assistant.tools.changes", "assistant.tools.propose", "assistant.tools.knowledge",
     "assistant.tools.pbx", "assistant.tools.pbx_catalog", "assistant.tools.frogman_reads",
-    "assistant.tools.catalog", "assistant.tools.primitives",
+    "assistant.tools.catalog", "assistant.tools.primitives", "assistant.tools.identity",
 )
-# Agent-phase tools. The engine accepts them only from assistant_tools_version 2, so the
-# Ask schema list omits them unless a caller that checked the engine asks for them.
-AGENT_TOOLS = frozenset({"discover", "ava_read", "query_calls", "search_logs", "query_metrics"})
+# Agent-only schemas. Core gates the current lane on assistant_tools_version 3;
+# legacy Ask omits these unless a caller has checked the engine's capabilities.
+AGENT_TOOLS = frozenset({"discover", "ava_read", "query_calls", "search_logs", "query_metrics", "self_description"})
 
 
 PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "propose_setting_change"})

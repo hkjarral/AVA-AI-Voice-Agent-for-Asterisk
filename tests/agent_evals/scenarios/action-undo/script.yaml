@@ -4,6 +4,7 @@ model:
   tool_calls:
   - name: request_action
     arguments:
+      declared_intent: action:proposal.undo
       name: proposal.undo
       inputs:
         id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

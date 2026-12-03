@@ -1455,6 +1455,36 @@ class CallHistoryStore:
 
         return await asyncio.to_thread(merge)
 
+    async def recent_summaries(self, *, limit: int = 2, call_ids=None):
+        """Small scalar-only history projection; never deserialize raw call payloads."""
+        if type(limit) is not int or not 1 <= limit <= 10:
+            raise ValueError("limit must be between 1 and 10")
+        if call_ids is not None and (not 1 <= len(call_ids) <= 10 or
+                any(not isinstance(value, str) or not 1 <= len(value) <= 160 for value in call_ids)):
+            raise ValueError("call_ids must contain 1 to 10 references")
+        if not self._enabled:
+            return []
+        def read():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    # Bound source strings in SQLite, before loading into Python.
+                    columns = ["substr(" + key + ",1,160) AS " + key for key in
+                               ("call_id", "start_time", "context_name", "provider_name", "outcome")]
+                    columns += ["duration_seconds", "total_turns", "avg_turn_latency_ms"]
+                    where = ordinary_call_predicate(conn)
+                    values = []
+                    if call_ids is not None:
+                        where += " AND call_id IN (" + ",".join("?" for _ in call_ids) + ")"
+                        values.extend(call_ids)
+                    values.append(limit if call_ids is None else len(call_ids))
+                    return [dict(row) for row in conn.execute(
+                        "SELECT " + ",".join(columns) + " FROM call_records WHERE " + where +
+                        " ORDER BY start_time DESC,id DESC LIMIT ?", values)]
+                finally:
+                    conn.close()
+        return await asyncio.to_thread(read)
+
     async def get_by_call_id(self, call_id: str) -> Optional[CallRecord]:
         """
         Get a call record by Asterisk call ID.

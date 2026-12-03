@@ -757,14 +757,16 @@ class EvolutionChannel(ManagedChannel):
         if card.kind in decision_actions:
             action = decision_actions[card.kind]
             call_card=(card.kind=="action_review" and len(card.buttons)==3
-                       and {button.action for button in card.buttons}=={"confirm","call_edit","call_cancel"}
+                       and {button.action for button in card.buttons} in ({"confirm","call_edit","call_cancel"},{"confirm","call_edit","cancel"})
                        and len({(button.item_id,button.version,button.hash) for button in card.buttons})==1)
-            if not call_card and (len(card.buttons) != 1 or card.buttons[0].action != action):
+            generic_cancel=(len(card.buttons)==2 and card.buttons[0].action==action and card.buttons[1].action=="cancel"
+                            and len({(button.item_id,button.version,button.hash) for button in card.buttons})==1)
+            if not call_card and not generic_cancel and (len(card.buttons) != 1 or card.buttons[0].action != action):
                 raise ValueError("invalid_decision_card")
             self._peer.choices.pop(room, None)
             lines = [f"{label}: {value}" for label, value in card.fields]
             lines.append('Reply directly to this message with "Approve and call", "Edit wording" or "Cancel". After confirmation expiry reply "Refresh".'
-                         if call_card else f'Reply directly to this message with "{action}".')
+                         if call_card else f'Reply directly to this message with "{action}". You can also ask AVA to decline this pending request.' if generic_cancel else f'Reply directly to this message with "{action}".')
             return await super().send_text(room, "\n".join(lines))
         if len(card.buttons) > 24 or any(
             b.action != "pick_contact" and (card.kind not in feed.KINDS or not feed.command_for(b))

@@ -26,7 +26,7 @@ def fresh_links(monkeypatch):
 async def test_discover_without_arguments_lists_every_resource_in_one_small_page(site):
     first = await call_tool(ADMIN, "discover", {})
     assert first == await call_tool(ADMIN, "discover", {})
-    assert len(first["resources"]) == 30 and first["total"] == 30 and first["truncated"] is False
+    assert len(first["resources"]) == 31 and first["total"] == 31 and first["truncated"] is False
     # The topic is the name's prefix, so a brief row is the name and a summary of at most 72 characters.
     assert all(set(row) == {"resource", "summary"} for row in first["resources"])
     assert all(len(row["summary"]) <= 72 for row in first["resources"])
@@ -46,7 +46,7 @@ def test_brief_summaries_are_cut_only_in_the_brief_page():
 @pytest.mark.asyncio
 async def test_a_topic_page_carries_params_and_needs_within_four_kilobytes(site):
     page = await call_tool(ADMIN, "discover", {"topic": "calls"})
-    assert page["total"] == 9 and page["truncated"] is True and 0 < len(page["resources"]) < 9
+    assert page["total"] == 10 and page["truncated"] is True and 0 < len(page["resources"]) < 10
     assert all(set(row) == {"resource", "topic", "summary", "params", "needs"} for row in page["resources"])
     assert _size(page) <= 4096
     small = await call_tool(ADMIN, "discover", {"topic": "agents"})
@@ -134,7 +134,7 @@ def test_mcp_counts_and_phone_exposure_is_explicit():
     from services.chat_authority import COUNT_TOOLS
     from src.core.phone_tools import PHONE_TOOLS
     assert READ_TOOLS & AGENT_TOOLS == {"query_calls"}
-    assert COUNT_TOOLS & AGENT_TOOLS == {"discover", "ava_read"}
+    assert COUNT_TOOLS & AGENT_TOOLS == {"discover", "ava_read", "self_description"}
     assert not set(PHONE_TOOLS) & AGENT_TOOLS
     counts_ok = {name for name, res in catalog.resources().items() if "counts" in res.audiences}
     assert counts_ok == {"system.health", "knowledge.summary"}

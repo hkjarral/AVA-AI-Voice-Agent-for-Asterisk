@@ -4,13 +4,15 @@
 import json
 import time
 
-from ava_bot.harness import loop
+from ava_bot.harness import loop, request_safety
 from ava_bot.tests.harness.conftest import answer, context_block, tool_call
 from ava_bot.tests.harness.test_view import SUMMARY_OK
 
 
 def seed_history(harness, n, size=20, at=None, investigation="inv1"):
     """Insert earlier events directly, with an optional old timestamp."""
+    # These fixtures exercise evidence compaction after Core froze read intent.
+    harness.fake.context["turn"]["declared_intent"]="read"
     at = at if at is not None else time.time()
     db = harness.store._db
     for i in range(n):
@@ -54,6 +56,7 @@ async def test_compaction_on_bytes(harness):
     seed_history(harness, 8, size=14000)
     harness.fake.completions = [answer("same"), answer(SUMMARY_OK), answer("ok")]
     harness.fake.context = context_block(model={"context_tokens": 10**6, "max_messages": 64, "max_bytes": 131072})
+    harness.fake.context["turn"]["declared_intent"]="read"
     await harness.turn()
     assert harness.store.latest_summary("inv1") is not None
 
@@ -61,6 +64,7 @@ async def test_compaction_on_bytes(harness):
 async def test_compaction_on_tokens(harness):
     seed_history(harness, 6, size=1500)
     harness.fake.context = context_block(model={"context_tokens": 3000})
+    harness.fake.context["turn"]["declared_intent"]="read"
     harness.fake.completions = [answer("same"), answer(SUMMARY_OK), answer("ok")]
     await harness.turn()
     assert harness.store.latest_summary("inv1") is not None
@@ -130,7 +134,7 @@ async def test_subject_check_includes_the_summary(harness):
     await harness.turn()
     check, real = harness.fake.bodies("complete")
     assert check["tools"] == [] and "OLD SUMMARY" in check["messages"][1]["content"]
-    assert "OLD SUMMARY" in real["messages"][0]["content"]
+    assert "OLD SUMMARY" in real["messages"][0]["content"]  # fixture has already-frozen read intent
 
 
 async def test_subject_new_starts_view_fresh(harness):
@@ -208,7 +212,7 @@ async def test_failed_switch_still_finalises(harness):
 async def test_tools_come_only_from_context(harness):
     harness.fake.completions = [answer("ok"), answer("ok")]
     await harness.turn()
-    assert harness.fake.bodies("complete")[0]["tools"] == context_block()["tools"]
+    assert harness.fake.bodies("complete")[0]["tools"] == request_safety.schemas(context_block()["tools"])
     harness.fake.context = {k: v for k, v in context_block(turn_id="t2").items() if k != "tools"}
     await harness.turn("again", turn_id="t2")
     assert harness.fake.bodies("complete")[1]["tools"] == []

@@ -211,6 +211,7 @@
     "POST /internal/agent/ack",
     "POST /internal/agent/action",
     "POST /internal/agent/bootstrap",
+    "POST /internal/agent/cancel_pending",
     "POST /internal/agent/complete",
     "POST /internal/agent/context",
     "POST /internal/agent/health",

@@ -851,4 +851,7 @@ def make_card(kind, fields, bound):
         "version": bound["version"],
         "hash": bound["hash"],
     }
-    return {"kind": "card", "card": {"kind": kind, "fields": fields, "buttons": [button]}}
+    buttons=[button]
+    if kind in {"action_review","proposal_review"}:
+        buttons.append({**button,"label":"Cancel","action":"cancel"})
+    return {"kind": "card", "card": {"kind": kind, "fields": fields, "buttons": buttons}}
