@@ -9,7 +9,27 @@ import tempfile
 import wave
 from dataclasses import dataclass
 
+import numpy as np
+
 from constants import ULAW_SAMPLE_RATE
+
+# Low-pass FIR applied before downsampling. audioop.ratecv interpolates without
+# band-limiting, so energy above the new Nyquist (e.g. 4-12 kHz sibilants from
+# 24 kHz Kokoro output) folds back into the speech band and sounds like a lisp.
+_AA_TAPS = 129
+_AA_CUTOFF = 0.45  # fraction of the output rate; 3.6 kHz for 8 kHz output
+
+
+def _ratecv(pcm: bytes, input_rate: int, output_rate: int) -> bytes:
+    """Resample mono PCM16, low-pass filtering first when downsampling."""
+    if output_rate < input_rate and pcm:
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        t = np.arange(_AA_TAPS) - (_AA_TAPS - 1) / 2
+        taps = np.sinc(2 * _AA_CUTOFF * output_rate / input_rate * t) * np.hamming(_AA_TAPS)
+        filtered = np.convolve(samples, taps / taps.sum(), mode="same")
+        pcm = np.clip(np.rint(filtered), -32768, 32767).astype("<i2").tobytes()
+    resampled, _ = audioop.ratecv(pcm, 2, 1, input_rate, output_rate, None)
+    return resampled
 
 
 @dataclass(frozen=True)
@@ -47,7 +67,7 @@ class AudioProcessor:
             return input_data
 
         try:
-            resampled, _ = audioop.ratecv(input_data, 2, 1, input_rate, output_rate, None)
+            resampled = _ratecv(input_data, input_rate, output_rate)
             return resampled
         except Exception as exc:
             logging.warning("audioop resample failed (%s), falling back to sox", exc)
@@ -105,9 +125,7 @@ class AudioProcessor:
         original_pcm = pcm_data
         try:
             if input_rate != ULAW_SAMPLE_RATE:
-                pcm_data, _ = audioop.ratecv(
-                    pcm_data, 2, 1, input_rate, ULAW_SAMPLE_RATE, None
-                )
+                pcm_data = _ratecv(pcm_data, input_rate, ULAW_SAMPLE_RATE)
             return audioop.lin2ulaw(pcm_data, 2)
         except Exception as exc:
             logging.warning(
@@ -151,9 +169,7 @@ class AudioProcessor:
 
             # Resample to 8 kHz
             if framerate != ULAW_SAMPLE_RATE:
-                pcm_data, _ = audioop.ratecv(
-                    pcm_data, 2, 1, framerate, ULAW_SAMPLE_RATE, None
-                )
+                pcm_data = _ratecv(pcm_data, framerate, ULAW_SAMPLE_RATE)
 
             # PCM16 → µ-law
             ulaw_data = audioop.lin2ulaw(pcm_data, 2)
