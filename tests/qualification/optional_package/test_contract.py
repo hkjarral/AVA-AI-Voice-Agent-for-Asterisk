@@ -402,10 +402,60 @@ def test_public_status_isolation_row_requires_distinct_mount_and_real_control():
     scope={};exec(compile(ast.Module(body=[fn],type_ignores=[]),'public-status-isolation','exec'),scope)
     online={'connection':{'status':'online'}};unknown={'connection':{'status':'not_ready'}}
     check=scope['public_status_isolation_checks']
-    assert all(check(online,[unknown],online,'shared','empty','shared',True).values())
-    assert not all(check(online,[online],online,'shared','empty','shared',True).values())
+    assert all(check(online,[online],online,'shared','empty','shared',True).values())
+    assert not all(check(online,[unknown],online,'shared','empty','shared',True).values())
     assert not all(check(online,[],online,'shared','empty','shared',True).values())
-    assert not all(check(online,[unknown],unknown,'shared','empty','shared',True).values())
-    assert not all(check(online,[unknown],online,'shared','shared','shared',True).values())
-    assert not all(check(online,[unknown],online,'shared','empty','other',True).values())
-    assert not all(check(online,[unknown],online,'shared','empty','shared',False).values())
+    assert not all(check(online,[online],unknown,'shared','empty','shared',True).values())
+    assert not all(check(online,[online],online,'shared','shared','shared',True).values())
+    assert not all(check(online,[online],online,'shared','empty','other',True).values())
+    assert not all(check(online,[online],online,'shared','empty','shared',False).values())
+
+    assert not all(check(online,[{'connection':{'status':'online','clock':{'reason':'clock_moved_back'}}}],online,'shared','empty','shared',True).values())
+
+
+def test_typing_row_requires_admitted_chat_timing_and_stops_at_ownership_end():
+    import ast
+    tree = ast.parse((ROOT / 'k2fu_journeys.py').read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'typing_progress_checks')
+    scope = {}; exec(compile(ast.Module(body=[fn], type_ignores=[]), 'typing-progress', 'exec'), scope)
+    check = scope['typing_progress_checks']
+    turn = {'turn_id': 'synthetic-turn', 'admitted_at': 100.0, 'state': 'finished'}
+    actions = [{'method': 'sendChatAction', 'chat_id': '10973', 'action': 'typing', 'at': 104.0}]
+    assert all(check(10973, turn, actions, 115.0, 116.0, 122.0).values())
+    for bad in ([], [{**actions[0], 'at': 106.01}], [{**actions[0], 'at': 99.0}],
+                [{**actions[0], 'chat_id': '10974'}], [{**actions[0], 'action': 'upload_photo'}],
+                [{**actions[0], 'method': 'sendMessage'}], actions + [{**actions[0], 'at': 117.0}]):
+        assert not all(check(10973, turn, bad, 115.0, 116.0, 122.0).values())
+    assert not all(check(10973, {**turn, 'state': 'running'}, actions, 115.0, 116.0, 122.0).values())
+    assert not all(check(10973, turn, actions, 105.0, 106.0, 112.0).values())
+    assert not all(check(10973, turn, actions, 115.0, 116.0, 119.0).values())
+    assert not all(check(10973, turn, actions + [{**actions[0], 'at': 124.0}],
+                         115.0, 116.0, 130.0, retired_at=123.0).values())
+
+
+def test_typing_retirement_observation_keeps_real_working_turn_and_boot_barrier():
+    import ast
+    tree = ast.parse((ROOT / 'k2fu_journeys.py').read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'typing_group')
+    text = ast.get_source_segment((ROOT / 'k2fu_journeys.py').read_text(), fn)
+    assert 'completion_delay=15' in text
+    assert "working_when_retirement_requested = turn['state'] in ('admitted', 'running')" in text
+    assert "rig.compose('stop', '-t', '30', 'ava_bot')" in text
+    assert 'time.sleep(6)' in text
+    assert "R.peer_state(rig)['actions']" in text
+    assert 'boot_id' not in text and 'Health' not in text
+    peers = (ROOT / 'peers.py').read_text()
+    assert "actions.append({'method': method, 'chat_id': str(body.get('chat_id')), 'action': body.get('action'), 'at': time.time()})" in peers
+
+
+def test_admin_phone_trust_mount_matches_shipped_read_only_mode():
+    import yaml
+    rig = module('rig')
+    shipped = yaml.safe_load((ROOT.parents[2] / 'docker-compose.yml').read_text())['services']['admin_ui']
+    expected = [m for m in shipped['volumes'] if m.split(':')[1] == '/var/lib/ava-phone-trust']
+    assert expected == ['phone_trust:/var/lib/ava-phone-trust:ro']
+    config = rig.configuration('ava-qualification-synthetic-test', '/tmp/synthetic', '/tmp/source',
+                               'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64)
+    mounts = [m for m in config['services']['admin_ui']['volumes'] if m['target'] == '/var/lib/ava-phone-trust']
+    assert mounts == [{'type': 'volume', 'source': 'phone_trust',
+                       'target': '/var/lib/ava-phone-trust', 'read_only': True}]

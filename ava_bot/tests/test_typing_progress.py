@@ -86,8 +86,7 @@ async def test_typing_repeats_every_four_seconds_until_the_reply():
         if len(delays) == 3:
             scheduler.working.stop("telegram", "9876")
 
-    rounds = iter(range(5))
-    await scheduler.keep_typing(channel, lambda: next(rounds, None) is not None, sleep=sleep)
+    await scheduler.keep_typing(channel, lambda: True, owned=lambda: len(delays) < 5, sleep=sleep)
     assert channel.typed == ["9876"] * 3 and delays[:3] == [TYPING_EVERY] * 3
 
 
@@ -197,3 +196,85 @@ async def test_telegram_typing_is_a_chat_action():
         await channel.typing("9876; drop")
     assert Api.calls == [("sendChatAction", {"chat_id": "9876", "action": "typing"}),
                          ("sendChatAction", {"chat_id": "-100123", "action": "typing"})]
+
+
+async def test_new_working_chat_gets_immediate_typing_without_four_second_phase_delay():
+    clock, channel = Clock(), Typist()
+    core, scheduler = working_core(), DeliveryScheduler(None, clock=clock)
+    scheduler.core=core
+    await tick(scheduler,core,channel)
+    assert channel.typed==['9876']
+    await scheduler.typing(channel)
+    assert channel.typed==['9876']  # Immediate poll and keeper share the same cadence.
+    clock.now+=TYPING_EVERY-.1
+    await scheduler.typing(channel)
+    assert channel.typed==['9876']
+    core.working.append({'channel':'telegram','chat_id':'1234','since':1})
+    await tick(scheduler,core,channel)
+    assert channel.typed==['9876','1234']
+    clock.now+=.1
+    await scheduler.typing(channel)
+    assert channel.typed==['9876','1234','9876']
+
+
+async def test_typing_keeper_survives_temporary_unready_but_sends_only_while_current():
+    clock, channel = Clock(), Typist()
+    scheduler=DeliveryScheduler(None,clock=clock)
+    scheduler.working.update('telegram',[{'channel':'telegram','chat_id':'9876'}])
+    ready, owned, rounds=[False],[True],[]
+    async def sleep(seconds):
+        rounds.append(seconds);clock.now+=seconds
+        if len(rounds)==1:ready[0]=True
+        elif len(rounds)==2:ready[0]=False
+        else:owned[0]=False
+    await scheduler.keep_typing(channel,lambda:ready[0],owned=lambda:owned[0],sleep=sleep)
+    assert rounds==[TYPING_EVERY]*3 and channel.typed==['9876']
+
+
+async def test_late_working_listing_for_retired_authority_cannot_start_typing():
+    core, channel=working_core(),Typist()
+    scheduler=DeliveryScheduler(core)
+    current=[True]
+    baseline=core.post
+    async def post(path,body):
+        result=await baseline(path,body)
+        current[0]=False
+        return result
+    core.post=post
+    await scheduler.poll(channel,AUTH,current=lambda:current[0],licensed=lambda:True)
+    assert not scheduler.busy('telegram') and channel.typed==[]
+
+
+async def test_typing_checks_current_before_each_native_room_and_license_before_first_signal():
+    channel,clock=Typist(),Clock()
+    core=working_core();core.working.append({'channel':'telegram','chat_id':'1234'})
+    scheduler=DeliveryScheduler(core,clock=clock)
+    await scheduler.poll(channel,AUTH,current=lambda:True,licensed=lambda:False)
+    assert channel.typed==[]
+    current=[True]
+    async def send(room):
+        channel.typed.append(room);current[0]=False
+    channel.typing=send
+    await scheduler.typing(channel,current=lambda:current[0])
+    assert len(channel.typed)==1
+
+
+async def test_immediate_and_keeper_typing_cannot_overlap_a_slow_native_send():
+    import asyncio
+    channel,clock=Typist(),Clock()
+    scheduler=DeliveryScheduler(None,clock=clock)
+    scheduler.working.update('telegram',[{'channel':'telegram','chat_id':'9876'}])
+    entered,release=asyncio.Event(),asyncio.Event()
+    async def send(room):
+        channel.typed.append(room);entered.set();await release.wait()
+    channel.typing=send
+    first=asyncio.create_task(scheduler.typing(channel))
+    await entered.wait()
+    try:
+        clock.now+=TYPING_EVERY
+        await scheduler.typing(channel)
+        assert channel.typed==['9876']
+    finally:
+        release.set();await first
+    await scheduler.typing(channel)
+    assert channel.typed==['9876','9876']

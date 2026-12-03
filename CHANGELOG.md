@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Temporary Slack reconnect errors no longer discard queued messages whose verified identity and permissions are unchanged.
+- A failed optional connection-status display write no longer stops AVA Bot chat channels; private health checks remain required.
+- AVA Bot keeps signed channel Health status when optional local diagnostics are missing, while still showing verified clock and signing pauses.
+- Telegram shows typing during slow AVA Bot turns and stops after the turn or channel session ends.
 - AVA Bot connection status and clock or signing recovery reasons remain visible with the shipped read-only package and its temporary filesystem.
 - AVA Bot keeps conversation workers available when an individual event is abandoned, without acknowledging unfinished Telegram updates.
 - AVA Bot reports restart refusals for approved calls through compatible read-only outcome cards, closes never-approved call cards silently, and shows recovery details when Retry is paused. Connection status verifies the Admin container belongs to the current checkout.

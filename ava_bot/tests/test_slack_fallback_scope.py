@@ -356,3 +356,199 @@ async def test_native_notice_failure_is_bounded_and_logs_only_opaque_reason(monk
             assert h['replies']() == [] and h['slack'].api.opened == []
             assert len(h['attempts']) == 1 and h['admitted'] == []
             assert_opaque_disposition(caplog)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure',[TimeoutError,ConnectionError])
+async def test_temporary_auth_test_failure_keeps_two_acked_dms_eligible_after_same_scope_recovery(failure,monkeypatch):
+    async with native('slack','healthy') as h:
+        channel=h['runtime'].sessions['slack'].channel
+        contexts=capture_admissions(channel,h['slack'].api,monkeypatch)
+        baseline,offer=h['core'].post,h['offer']
+        h['offer']=lambda text,key=1:offer(text+str(key),key)
+        async with pending_notice(h,queued=2) as pending:
+            auth=h['slack'].api.auth_test
+            async def temporary():
+                h['slack'].api.auth_calls+=1
+                raise failure(PRIVATE_FAILURE)
+            h['slack'].api.auth_test=temporary
+            await reconnect(h)
+            assert all(channel.ingress_notice_valid(context) for context in contexts)
+            h['slack'].api.auth_test=auth
+            h['core'].post=baseline
+            h['slack'].retries.put_nowait(None)
+            await until(lambda:channel._peer.bound and pending.session.authority is not None)
+            pending.release.set()
+            await until(lambda:channel._work.size==0)
+            assert h['replies']()==[UNREACHABLE,'scoped reply']
+            assert len(h['attempts'])==2 and h['attempts'][1]['text']==PRIVATE_TEXT+'2'
+            assert len(h['admitted'])==1  # First old unsent request is noticed, not replayed.
+
+
+@pytest.mark.asyncio
+async def test_temporary_auth_failure_keeps_retained_fixed_notice_when_core_stays_down(monkeypatch):
+    async with native('slack','healthy') as h:
+        channel=h['runtime'].sessions['slack'].channel
+        contexts=capture_admissions(channel,h['slack'].api,monkeypatch)
+        async with pending_notice(h) as pending:
+            async def temporary():
+                h['slack'].api.auth_calls+=1
+                raise TimeoutError(PRIVATE_FAILURE)
+            h['slack'].api.auth_test=temporary
+            await reconnect(h)
+            assert channel.ingress_notice_valid(contexts[0])
+            h['tick'][0]=43;pending.release.set()
+            await until(lambda:channel._work.size==0)
+            assert h['replies']()==[UNREACHABLE] and h['admitted']==[]
+            assert len(h['attempts'])==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('token_field',['token','app_token'])
+async def test_known_token_change_is_fenced_even_if_auth_test_times_out(token_field,monkeypatch,caplog):
+    caplog.set_level(logging.INFO,logger='ava_bot')
+    async with native('slack','healthy') as h:
+        h['slack'].api.token='fixture-before-bot'
+        h['slack'].api.app_token='fixture-before-app'
+        await reconnect(h,succeeds=True)
+        channel=h['runtime'].sessions['slack'].channel
+        contexts=capture_admissions(channel,h['slack'].api,monkeypatch)
+        async with pending_notice(h) as pending:
+            setattr(h['slack'].api,token_field,PRIVATE_TOKEN)
+            async def temporary():
+                h['slack'].api.auth_calls+=1
+                raise TimeoutError(PRIVATE_FAILURE)
+            h['slack'].api.auth_test=temporary
+            await reconnect(h)
+            assert not channel.ingress_notice_valid(contexts[0])
+            h['tick'][0]=43;pending.release.set()
+            await until(lambda:channel._work.size==0)
+            assert h['replies']()==[] and len(h['attempts'])==1
+            assert_opaque_disposition(caplog)
+
+
+def identity_failure(case):
+    import aiohttp
+    import ssl
+    from slack_sdk.errors import SlackApiError
+    if case=='connect_timeout':return aiohttp.ConnectionTimeoutError(PRIVATE_FAILURE)
+    if case=='read_timeout':return aiohttp.SocketTimeoutError(PRIVATE_FAILURE)
+    if case=='disconnect':return aiohttp.ServerDisconnectedError(PRIVATE_FAILURE)
+    if case=='connector':return aiohttp.ClientConnectorError(None,OSError(111,PRIVATE_FAILURE))
+    if case=='wrapped_tls':return aiohttp.ClientConnectorError(None,ssl.SSLError(PRIVATE_FAILURE))
+    if case.startswith('http_'):return aiohttp.ClientResponseError(None,(),status=int(case[5:]),message=PRIVATE_FAILURE)
+    if case=='ws_503':return aiohttp.WSServerHandshakeError(None,(),status=503,message=PRIVATE_FAILURE)
+    if case=='invalid_url':return aiohttp.InvalidURL(PRIVATE_FAILURE)
+    if case=='certificate':return aiohttp.ClientConnectorCertificateError(None,ssl.CertificateError(PRIVATE_FAILURE))
+    if case=='tls':return aiohttp.ClientConnectorSSLError(None,ssl.SSLError(PRIVATE_FAILURE))
+    if case=='fingerprint':return aiohttp.ServerFingerprintMismatch(b'a',b'b','fixture.invalid',443)
+    if case=='payload':return aiohttp.ClientPayloadError(PRIVATE_FAILURE)
+    if case=='content_type':return aiohttp.ContentTypeError(None,(),status=500,message=PRIVATE_FAILURE)
+    if case=='unknown':return RuntimeError(PRIVATE_FAILURE)
+    status,code={'sdk_503':(503,'internal_error'),'sdk_429':(429,'ratelimited'),
+                 'sdk_auth':(401,'invalid_auth'),'sdk_scope':(200,'missing_scope'),
+                 'sdk_revoked_503':(503,'token_revoked'),'sdk_unknown':(200,'unknown_failure'),
+                 'sdk_malformed_503':(503,['malformed'])}[case]
+    class Response(dict):pass
+    response=Response(ok=False,error=code);response.status_code=status
+    return SlackApiError(PRIVATE_FAILURE,response)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case,retained',[
+    ('connect_timeout',True),('read_timeout',True),('disconnect',True),('connector',True),
+    ('http_429',True),('http_503',True),('ws_503',True),('sdk_503',True),('sdk_429',True),
+    ('http_401',False),('http_403',False),('invalid_url',False),('certificate',False),('tls',False),
+    ('fingerprint',False),('wrapped_tls',False),('payload',False),('content_type',False),('unknown',False),
+    ('sdk_auth',False),('sdk_scope',False),('sdk_revoked_503',False),('sdk_unknown',False),('sdk_malformed_503',False),
+])
+async def test_actual_preidentity_failure_classification_preserves_only_temporary_scope(case,retained,monkeypatch):
+    async with native('slack','healthy') as h:
+        channel=h['runtime'].sessions['slack'].channel
+        contexts=capture_admissions(channel,h['slack'].api,monkeypatch)
+        async with pending_notice(h):
+            async def fail():
+                h['slack'].api.auth_calls+=1
+                raise identity_failure(case)
+            h['slack'].api.auth_test=fail
+            await reconnect(h)
+            assert channel.ingress_notice_valid(contexts[0]) is retained
+
+
+@pytest.mark.asyncio
+async def test_cancelled_identity_probe_propagates_without_creating_authority(monkeypatch):
+    async with native('slack','healthy') as h:
+        channel=h['runtime'].sessions['slack'].channel
+        contexts=capture_admissions(channel,h['slack'].api,monkeypatch)
+        async with pending_notice(h):
+            before=len([body for _,body in h['core'].posts if body.get('op')=='connected'])
+            async def cancelled():raise asyncio.CancelledError
+            h['slack'].api.auth_test=cancelled
+            with pytest.raises(asyncio.CancelledError):await channel._peer.connect()
+            assert channel.ingress_notice_valid(contexts[0])
+            assert len([body for _,body in h['core'].posts if body.get('op')=='connected'])==before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('changed',['team','user','bot_id','app'])
+async def test_unpinned_known_identity_change_fences_before_later_socket_timeout(changed,monkeypatch,caplog):
+    from ava_bot.tests import test_ingress_recovery as fixture_module
+    caplog.set_level(logging.INFO,logger='ava_bot')
+    monkeypatch.setattr(fixture_module,'Harness',lambda **kwargs:Harness(installation=None,**kwargs))
+    async with native('slack','healthy') as h:
+        channel=h['runtime'].sessions['slack'].channel
+        contexts=capture_admissions(channel,h['slack'].api,monkeypatch)
+        async with pending_notice(h) as pending:
+            if changed=='team':h['slack'].api.team='T00000009'
+            elif changed=='user':h['slack'].api.user='U00000009'
+            elif changed=='app':h['slack'].api.bots_app='A00000009'
+            else:
+                auth=h['slack'].api.auth_test
+                async def changed_bot():
+                    result=await auth();result['bot_id']='B00000009';return result
+                h['slack'].api.auth_test=changed_bot
+            entered,release=asyncio.Event(),asyncio.Event()
+            async def socket_timeout():
+                entered.set();await release.wait();raise TimeoutError(PRIVATE_FAILURE)
+            h['slack'].api.connect=socket_timeout
+            h['slack'].api.frames.put_nowait({'type':'disconnect'})
+            await until(lambda:h['slack'].api.closed)
+            h['slack'].retries.put_nowait(None)
+            try:
+                await asyncio.wait_for(entered.wait(),1)
+                assert not channel.ingress_notice_valid(contexts[0])  # Known fact precedes timeout.
+                release.set()
+                await until(lambda:h['slack'].api.closed)
+                h['tick'][0]=43;pending.release.set()
+                await until(lambda:channel._work.size==0)
+                assert h['replies']()==[] and h['admitted']==[] and len(h['attempts'])==1
+                assert_opaque_disposition(caplog)
+            finally:release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('body',[b'non-json binary failure','non-json text failure'])
+async def test_real_sdk_malformed_failure_body_is_fenced_and_original_error_preserved(body,monkeypatch,caplog):
+    from slack_sdk.web.async_slack_response import AsyncSlackResponse
+    caplog.set_level(logging.INFO,logger='ava_bot')
+    response=AsyncSlackResponse(client=None,http_verb='POST',api_url='https://fixture.invalid/auth.test',
+                                req_args={},data=body,headers={},status_code=500)
+    try:
+        response.validate()
+    except Exception as error:
+        failure=error  # Binary SDK error construction itself raises ValueError.
+    else:raise AssertionError('the actual SDK must reject this response')
+    async with native('slack','healthy') as h:
+        channel=h['runtime'].sessions['slack'].channel
+        contexts=capture_admissions(channel,h['slack'].api,monkeypatch)
+        async with pending_notice(h) as pending:
+            async def fail():raise failure
+            h['slack'].api.auth_test=fail
+            with pytest.raises(type(failure)) as raised:
+                await channel._peer.connect()
+            assert raised.value is failure
+            assert not channel.ingress_notice_valid(contexts[0])
+            h['tick'][0]=43;pending.release.set()
+            await until(lambda:channel._work.size==0)
+            assert h['replies']()==[] and h['admitted']==[] and len(h['attempts'])==1
+            assert_opaque_disposition(caplog)

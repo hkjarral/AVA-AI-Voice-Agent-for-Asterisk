@@ -380,6 +380,9 @@ class ChannelSession:
 
     def ensure_worker(self):
         if self.runtime.running and self.authority is not None and self.worker is None:
+            reset = getattr(self.runtime.scheduler, "reset_working", None)
+            if reset is not None:
+                reset(self.name)  # Cached rooms from a retired authority cannot drive typing.
             self.worker = asyncio.create_task(self.delivery_loop(self.channel, self.authority))
 
     async def stop_worker(self):
@@ -391,7 +394,9 @@ class ChannelSession:
     async def delivery_loop(self, channel, authority):
         def current():
             # A failed inbound handler marks the channel degraded; outbound delivery still works.
-            return not self.runtime.removing and self.current(authority) and channel.health().state in {"ready", "degraded"}
+            return (self.runtime.running and not self.runtime.removing and not self.runtime.stopping
+                    and not getattr(channel, "_quiescing", False) and self.current(authority)
+                    and channel.health().state in {"ready", "degraded"})
 
         def licensed():
             # Refuse new deliveries past expiry even while a native request spans a clock tick.
@@ -416,7 +421,14 @@ class ChannelSession:
                 self.runtime.delivery_inflight.discard(task)
 
         keep_typing = getattr(self.runtime.scheduler, "keep_typing", None)
-        typing = asyncio.create_task(keep_typing(channel, current)) if keep_typing else None
+        def owned():
+            return (self.runtime.running and not self.runtime.stopping and not self.runtime.removing
+                    and self.channel is channel and self.current(authority))
+
+        def typing_current():
+            return (owned() and current() and not getattr(channel, "_quiescing", False) and licensed())
+
+        typing = asyncio.create_task(keep_typing(channel, typing_current, owned=owned)) if keep_typing else None
         try:
             while self.runtime.running and self.current(authority):
                 try:
@@ -444,6 +456,7 @@ class ChannelSession:
         finally:
             if typing is not None:
                 typing.cancel()
+                await asyncio.gather(typing, return_exceptions=True)
 
     async def _poll_live(self, channel, authority, current, licensed):
         poll_live = getattr(self.runtime.scheduler, "poll_live", None)

@@ -491,7 +491,9 @@ def test_public_status_atomic_replace_never_follows_scratch_or_parent_symlink(tm
     assert json.loads(status.read_text())['version']==1
     alias=tmp_path/'alias';alias.symlink_to(public,target_is_directory=True)
     supervisor.public_status=alias/'status.json'
-    with pytest.raises(OSError):supervisor.publish()
+    supervisor.publish()
+    assert outside.read_text()=='must remain unchanged'
+    assert json.loads(status.read_text())['version']==1
 
 
 @pytest.mark.asyncio
@@ -521,3 +523,64 @@ async def test_package_public_identity_comes_only_from_current_runtime_or_typed_
     monkeypatch.setattr(main,'run',run)
     monkeypatch.setenv('AVA_BOT_ENABLED','true')
     await main.run_package(asyncio.Event(),pairing=object())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['full', 'unsafe', 'oversize'])
+async def test_optional_public_status_failure_keeps_channels_and_pulse_alive(tmp_path,monkeypatch,caplog,failure):
+    import errno
+    import json
+    import logging
+    import os
+    from ava_bot.supervisor import Supervisor
+    public=tmp_path/'public';public.mkdir(mode=0o755)
+    target=public/'status.json';target.write_text('previous display')
+    private=tmp_path/'private';alive=tmp_path/'alive'
+    entered=asyncio.Event();stopped=asyncio.Event();stop=asyncio.Event()
+    async def channels(done):
+        entered.set()
+        await done.wait()
+        stopped.set()
+    supervisor=Supervisor(channels,status=private,alive=alive,public_status=target,
+                          channel_install=lambda:'a'*32,wall_clock=lambda:100)
+    replace=os.replace;dumps=json.dumps
+    def full(source,destination,**kw):
+        if destination=='status.json':raise OSError(errno.ENOSPC,'synthetic private detail')
+        return replace(source,destination,**kw)
+    def oversized(value,*args,**kw):
+        return 'x'*(16*1024+1) if isinstance(value,dict) and value.get('version')==1 else dumps(value,*args,**kw)
+    if failure=='full':monkeypatch.setattr(os,'replace',full)
+    elif failure=='unsafe':public.chmod(0o777)
+    else:monkeypatch.setattr(json,'dumps',oversized)
+    with caplog.at_level(logging.INFO,logger='ava_bot.supervisor'):
+        running=asyncio.create_task(supervisor.run(stop))
+        try:
+            await asyncio.wait_for(entered.wait(),1)
+            await asyncio.sleep(0)
+            assert not running.done()
+            assert alive.is_file()
+            assert json.loads(private.read_text())['channels']['state']=='running'
+            supervisor.publish()
+            messages=[r.getMessage() for r in caplog.records if r.name=='ava_bot.supervisor']
+            assert messages==['Public status display unavailable.']
+            assert 'synthetic private detail' not in caplog.text
+            assert target.exists() is (failure=='unsafe')
+            if failure=='unsafe':assert target.read_text()=='previous display'
+            public.chmod(0o755)
+            monkeypatch.setattr(os,'replace',replace);monkeypatch.setattr(json,'dumps',dumps)
+            supervisor.publish()
+            assert json.loads(target.read_text())['version']==1
+            monkeypatch.setattr(os,'replace',full)
+            supervisor.publish()
+            assert [r.getMessage() for r in caplog.records if r.name=='ava_bot.supervisor']==messages*2
+        finally:
+            monkeypatch.setattr(os,'replace',replace);monkeypatch.setattr(json,'dumps',dumps)
+            public.chmod(0o755);stop.set()
+            await asyncio.wait_for(running,2)
+        assert stopped.is_set()
+
+
+def test_private_status_write_failure_remains_critical(tmp_path):
+    from ava_bot.supervisor import Supervisor
+    missing=tmp_path/'missing'/'private'
+    with pytest.raises(OSError):Supervisor(None,status=missing).publish()

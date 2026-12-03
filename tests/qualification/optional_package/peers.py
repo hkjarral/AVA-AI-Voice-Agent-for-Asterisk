@@ -72,7 +72,7 @@ async def telegram(request):
         result = True
     else:
         if method == 'sendChatAction':
-            actions.append({'chat_id': str(body.get('chat_id')), 'action': body.get('action'), 'at': time.time()})
+            actions.append({'method': method, 'chat_id': str(body.get('chat_id')), 'action': body.get('action'), 'at': time.time()})
         result = True
     return web.json_response({'ok': True, 'result': result})
 

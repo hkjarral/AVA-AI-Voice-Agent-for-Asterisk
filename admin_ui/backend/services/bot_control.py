@@ -282,9 +282,7 @@ def summary(*, verifier_started_ns=0):
     diagnostic = None if status.get("removal") or not (seen or view) else bot_clock_status.read(
         status["install_id"], now=now, verifier_started_ns=verifier_started_ns)
     clock = signing = None
-    if diagnostic is bot_clock_status.UNAVAILABLE:
-        connection_status = "not_ready"
-    elif diagnostic:
+    if isinstance(diagnostic, dict):
         connection_status = "not_ready"
         if diagnostic["reason"] == "clock_moved_back":
             clock = diagnostic

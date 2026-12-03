@@ -37,6 +37,7 @@ class Supervisor:
         self.channel_signing_diagnostic = channel_signing_diagnostic
         self.public_status = Path(public_status) if public_status is not None else None
         self.channel_install, self.wall_clock = channel_install, wall_clock
+        self._public_status_failed = False
         self.states = {name: {'state': 'starting', 'restarts': 0}
                        for name in ('channels', 'harness')}
         if harness is None:
@@ -56,7 +57,32 @@ class Supervisor:
         tmp = self.status.with_suffix('.tmp')
         tmp.write_text(json.dumps(self.states, sort_keys=True))
         tmp.replace(self.status)
-        self._publish_public()
+        try:
+            self._publish_public()
+        except (OSError, ValueError):
+            if not self._public_status_failed:
+                log.info('Public status display unavailable.')
+            self._public_status_failed = True
+            self._invalidate_public()
+        else:
+            self._public_status_failed = False
+
+    def _invalidate_public(self):
+        if self.public_status is None:
+            return
+        directory = None
+        try:
+            directory = os.open(self.public_status.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            info = os.fstat(directory)
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+                return
+            os.unlink(self.public_status.name, dir_fd=directory)
+            os.fsync(directory)
+        except OSError:
+            pass
+        finally:
+            if directory is not None:
+                os.close(directory)
 
     def _publish_public(self):
         if self.public_status is None:

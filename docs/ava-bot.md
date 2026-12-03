@@ -13,7 +13,7 @@ Later package or channel restarts close cards from the previous channel session.
 
 Keep the complete private service volumes, including pairing metadata, in confidential backups. Supported 8.0.x backup restores retain identity, signing-time protection and recovery records together. Downgrading to an older preview does not undo an executed action or recreate expired approval cards; older code cannot provide these newer recovery guarantees. Restore a matching backup and compatible version rather than reusing stale chat buttons.
 
-If the server clock moves backwards slightly, signing advances by one nanosecond while staying inside the verifier's safety window. A larger backwards jump pauses chat. **AVA Bot → Overview → Connection** says **The server clock moved back; chat resumes at <time>.** This time also accounts for the current Admin verifier's start. Correct the host clock and wait until the shown time; no messages are automatically repeated. An absent, unreadable or invalid local status report temporarily shows **Not ready**, even when an earlier Health report is still fresh. This indicates status uncertainty; it does not assert that the chat service disconnected or change its authorization. AVA does not guess a clock cause.
+If the server clock moves backwards slightly, signing advances by one nanosecond while staying inside the verifier's safety window. A larger backwards jump pauses chat. **AVA Bot → Overview → Connection** says **The server clock moved back; chat resumes at <time>.** This time also accounts for the current Admin verifier's start. Correct the host clock and wait until the shown time; no messages are automatically repeated. An absent, unreadable or invalid local diagnostic report leaves the status from signed channel Health unchanged, without guessing a clock or signing reason. After a pause or crash, a previous healthy report can remain visible for up to the existing 60-second freshness window. This display does not grant authorization or bypass a verified recovery pause. Failure to update this optional display does not stop the chat channels. AVA removes the previous display file only when its directory is safe; if removal also fails, its previous diagnostic can remain visible for up to 60 seconds.
 
 If the Health signing-time file is missing but its private timestamp backup is intact, run the following from your installation directory, retaining any Compose project or file options used by your installation:
 
@@ -63,6 +63,8 @@ Ask in your own words, such as “How many calls today?” and then “And yeste
 Core keeps up to ten recent exchanges per conversation. After 24 hours without a message, the next conversation starts fresh. Changing a role, grant or group audience clears the affected history. A shared group has its own context. Use a direct message for personal information.
 
 ### How AVA writes replies
+
+Telegram shows typing while an admitted chat turn is working, including while AVA waits for a slow answer. It stops when the turn ends or its channel session retires. Typing is a progress indicator; it does not approve or execute an action.
 
 AVA answers first, in the first person, without a preamble or a "Note:" line under the answer, and offers at most one next step. A status, a count or a yes/no question gets one to three lines. Ask it to explain, to go step by step, for everything about something, or why, and you get the full detail. Send `more` after any reply to get the rest of that answer; it continues the same topic.
 

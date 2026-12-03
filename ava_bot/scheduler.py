@@ -118,6 +118,8 @@ class DeliveryScheduler:
         self._active = set()
         self._live_paused_until = {}
         self.working = Working(clock)
+        self._typing_at = {}
+        self._typing_inflight = set()
         self._progress = {}  # (channel, conversation) -> (SentRef, shown at)
         self.return_prefix = None  # Package-local decoration, after normal current authorization.
 
@@ -133,22 +135,40 @@ class DeliveryScheduler:
         ref, at = self._progress.pop((name, conversation), (None, 0))
         return ref if ref is not None and self.clock() - at < TYPING_LIMIT else None
 
-    async def typing(self, channel):
+    def reset_working(self, name):
+        self.working.update(name, [])
+
+    async def typing(self, channel, *, current=lambda: True, only=None):
         """One typing signal for each working chat; best effort."""
         send = getattr(channel, "typing", None)
         if send is None:
             return
+        now = self.clock()
+        self._typing_at = {key: at for key, at in self._typing_at.items() if now - at < TYPING_LIMIT}
         for chat in self.working.active(channel.name):
+            if not current():
+                return
+            now = self.clock()
+            key = (channel.name, chat)
+            if key in self._typing_inflight:
+                continue
+            if (only is not None and chat not in only) or now - self._typing_at.get(key, -float('inf')) < TYPING_EVERY:
+                continue
+            self._typing_at[key] = now  # Reserve before awaiting the native request.
+            self._typing_inflight.add(key)
             try:
                 kind = "group" if chat.startswith("-") or chat.endswith("@g.us") else "direct"
                 async with asyncio.timeout(5):
                     await send(_route(channel, {"destination": chat, "destination_kind": kind}))
             except Exception:
                 pass
+            finally:
+                self._typing_inflight.discard(key)
 
-    async def keep_typing(self, channel, current, *, sleep=asyncio.sleep):
-        while current():
-            await self.typing(channel)
+    async def keep_typing(self, channel, current, *, owned=None, sleep=asyncio.sleep):
+        while (owned or current)():
+            if current():
+                await self.typing(channel, current=current)
             await sleep(TYPING_EVERY)
 
     async def poll_live(self, channel, authority, *, current, licensed):
@@ -224,9 +244,14 @@ class DeliveryScheduler:
         if key in self._active:
             return
         self._active.add(key)
+        first_typing = set()
         try:
             listing = await self.core.post(PATH, {**scope, "op": "list"})
+            if not current():
+                return
+            before = set(self.working.active(channel.name))
             self.working.update(channel.name, listing.get("working"))
+            first_typing = set(self.working.active(channel.name)) - before
             items = listing.get("items")
             if not isinstance(items, list):
                 return
@@ -249,6 +274,8 @@ class DeliveryScheduler:
             return
         finally:
             self._active.discard(key)
+            if first_typing and not asyncio.current_task().cancelling() and current() and licensed():
+                await self.typing(channel, current=lambda: current() and licensed(), only=first_typing)
 
     async def _deliver(self, channel, scope, handle, current, licensed, operator_buttons=()):
         deadline = self.clock() + 60

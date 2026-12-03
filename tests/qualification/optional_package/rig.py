@@ -60,7 +60,7 @@ def configuration(project, directory, source, admin_image, package_image, prefix
                      volume('agent_public', '/run/ava-agent-public', True),
                      volume('agent_trust', '/run/ava-agent-trust'),
                      volume('engine_trust', '/var/lib/ava-engine-trust'),
-                     volume('phone_trust', '/var/lib/ava-phone-trust'),
+                     volume('phone_trust', '/var/lib/ava-phone-trust', True),
                      bind(str(Path(directory).resolve() / 'project'), '/app/project', False)]
     common = {'AVA_CHAT_CORE_HOST': '10.253.240.4', 'AVA_CHAT_CORE_PORT': '3003',
               'AVA_AGENT_ENABLED': 'true', 'AVA_CHAT_BOT_PEER_IP': '10.253.240.2'}

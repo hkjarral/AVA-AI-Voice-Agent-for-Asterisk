@@ -180,17 +180,30 @@ def test_clock_display_uses_actual_middleware_verifier_start(site, monkeypatch):
     assert seen[0]['verifier_started_ns']==987654321
 
 
-def test_unreadable_local_status_is_not_ready_despite_fresh_signed_health(site,monkeypatch):
+def test_unavailable_diagnostic_preserves_signed_health_without_enrichment(site,monkeypatch):
     from services import bot_clock_status
     client,store,*_=site
     activate(store); report()
     monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw: bot_clock_status.UNAVAILABLE)
     body=client.get('/api/ava-bot/summary').json()
-    assert body['connection']['status']=='not_ready'
+    assert body['connection']['status']=='online'
     assert 'clock' not in body['connection']
+    assert 'signing' not in body['connection']
     assert bot_control.public()['channel_state']=='ready'
     monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw: None)
     assert client.get('/api/ava-bot/summary').json()['connection']['status']=='online'
+
+
+@pytest.mark.parametrize('age,expected', [(59, 'online'), (61, 'offline')])
+def test_old_package_without_public_status_keeps_existing_health_freshness(site,monkeypatch,age,expected):
+    from services import bot_clock_status
+    client,store,_,clock=site
+    activate(store); report()
+    clock[0]=NOON+age
+    monkeypatch.setattr(bot_clock_status,'read',lambda *a,**kw: bot_clock_status.UNAVAILABLE)
+    body=client.get('/api/ava-bot/summary').json()['connection']
+    assert body['status']==expected
+    assert 'clock' not in body and 'signing' not in body
 
 
 def test_handshake_presence_cannot_refresh_successful_channel_health(site):

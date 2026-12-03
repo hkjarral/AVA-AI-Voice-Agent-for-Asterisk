@@ -771,7 +771,9 @@ print(json.dumps({'hostname': socket.gethostname(), 'HOSTNAME': os.getenv('HOSTN
 def public_status_isolation_checks(owner, samples, control, own_public, other_public, control_public, no_docker):
     return {
         'owner_stack_online': (owner.get('connection') or {}).get('status') == 'online',
-        'empty_public_volume_never_online': bool(samples) and all((v.get('connection') or {}).get('status') == 'not_ready' for v in samples),
+        'empty_public_volume_preserves_signed_health_without_diagnostic': bool(samples) and all(
+            (v.get('connection') or {}).get('status') == 'online'
+            and not any(k in (v.get('connection') or {}) for k in ('clock', 'signing')) for v in samples),
         'same_install_actual_shared_public_online': (control.get('connection') or {}).get('status') == 'online',
         'public_volume_isolation_proved': other_public is not None and other_public != own_public and control_public == own_public,
         'no_docker_access_for_observers': no_docker is True,
@@ -928,7 +930,7 @@ def hostnet_group(rig, run):
                                                      public_name(observer), public_name(control_name), no_docker)
             return verdict(checks, owner=own, samples=samples, control=control,
                            observer_public_volume=public_name(observer), control_public_volume=public_name(control_name),
-                           method='real Admin image, same current install; separate empty public volume stays not_ready, actual shared public volume reads online, no Docker access')
+                           method='real Admin image, same current install; separate empty public volume adds no diagnostic and preserves signed Health; actual shared public volume reads online, no Docker access')
 
         run.row('HOSTNET-online', healthy)
         run.row('HOSTNET-clock', clock)
@@ -1002,6 +1004,74 @@ def concurrency_group(rig, run):
                        method='fake engine holds each completion %d s; offset checked against each update\'s answer time (peer clock)' % delay)
 
     run.row('TG-two-chat-concurrency', two_chat)
+
+
+# ---------------------------------------------------------------- actual Telegram typing progress
+
+def typing_progress_checks(room, turn, actions, reply_at, ended_at, sampled_at, retired_at=None):
+    matched = [a for a in actions if a.get('method') == 'sendChatAction'
+               and a.get('chat_id') == str(room) and a.get('action') == 'typing']
+    admitted = turn['admitted_at']
+    relevant = [a for a in matched if a['at'] >= admitted]
+    end = retired_at if retired_at is not None else ended_at
+    return {
+        'first_typing_within_six_seconds_of_admission': bool(relevant) and 0 <= relevant[0]['at'] - admitted <= 6,
+        'deterministic_slow_answer_or_explicit_retirement': retired_at is not None or (reply_at is not None and reply_at - admitted >= 14),
+        'terminal_or_retired_ownership': retired_at is not None or turn['state'] in ('finished', 'failed', 'closed', 'revoked'),
+        'observed_beyond_typing_cadence': sampled_at - end >= 6,
+        'no_typing_after_ownership_ended': not any(a['at'] > end for a in relevant),
+    }
+
+
+def typing_group(rig, run):
+    room = 10973
+    KJ.K(rig, 'typing-link', 'link', str(room))
+    R.control(rig, mode='answer', completion_delay=15, send_delay=0, hold_queue=False)
+
+    def current_turn(since):
+        rows = rig.query("SELECT turn_id,admitted_at,state FROM agent_turns WHERE sender_link_id="
+                         "(SELECT id FROM chat_links WHERE channel='telegram' AND external_id='10973') "
+                         "AND admitted_at>=" + str(since) + " ORDER BY admitted_at DESC")
+        return rows[0] if rows else None
+
+    def progress(retire=False):
+        sent = time.time()
+        ident = tg_send(rig, room, 'Synthetic fifteen-second typing progress turn')
+        turn = rig.wait(lambda: current_turn(sent), timeout=20)
+        rig.wait(lambda: [a for a in R.peer_state(rig)['actions'] if a.get('chat_id') == str(room)
+                          and a.get('action') == 'typing' and a['at'] >= turn['admitted_at']], timeout=20)
+        reply_at = None
+        working_when_retirement_requested = None
+        if retire:
+            turn = current_turn(sent)
+            working_when_retirement_requested = turn['state'] in ('admitted', 'running')
+            # Return from graceful stop is the ownership-drained boundary, not stop request time.
+            rig.compose('stop', '-t', '30', 'ava_bot')
+            ended = time.time()
+        else:
+            reply = rig.wait(lambda: next((m for m in R.texts(rig, room, sent)
+                                          if m['body'].get('text') == ANSWER), None), timeout=90)
+            reply_at = reply['at']
+            turn = rig.wait(lambda: (lambda t: t if t and t['state'] in ('finished','failed','closed','revoked') else None)(current_turn(sent)), timeout=20)
+            ended = time.time()
+        time.sleep(6)  # Existing four-second cadence plus two seconds of transport grace.
+        sampled = time.time()
+        actions = [a for a in R.peer_state(rig)['actions'] if a.get('chat_id') == str(room) and a['at'] >= turn['admitted_at']]
+        checks = typing_progress_checks(room, turn, actions, reply_at, ended, sampled,
+                                       retired_at=ended if retire else None)
+        if retire:
+            checks['working_when_retirement_requested'] = working_when_retirement_requested
+        checks['one_admitted_turn_for_this_message'] = len(rig.query("SELECT turn_id FROM agent_turns WHERE sender_link_id="
+            "(SELECT id FROM chat_links WHERE channel='telegram' AND external_id='10973') AND admitted_at>=" + str(sent))) == 1
+        return verdict(checks, update_id=ident, turn=turn, sent_at=sent, actions=actions,
+                       reply_at=reply_at, ownership_ended_at=ended, sampled_at=sampled,
+                       method='actual Bot API sendChatAction arrivals versus exact Core turn admission; synthetic completion delayed fifteen seconds; no boot barrier change')
+
+    try:
+        run.row('TG-typing-within-six-seconds-and-terminal-stop', progress)
+        run.row('TG-typing-stops-after-session-retirement', lambda: progress(retire=True))
+    finally:
+        R.control(rig, completion_delay=0)
 
 
 # ---------------------------------------------------------------- pre-boot ordinary messages and callbacks
@@ -1486,7 +1556,7 @@ def explore_group(rig, run):
     print(json.dumps(page(rig, 'explore')), flush=True)
 
 
-GROUPS = {'shipped-status': shipped_status_group, 'explore': explore_group, 'signing': signing_group, 'ingress': ingress_group, 'call': call_group, 'retention': retention_group,
+GROUPS = {'typing': typing_group, 'shipped-status': shipped_status_group, 'explore': explore_group, 'signing': signing_group, 'ingress': ingress_group, 'call': call_group, 'retention': retention_group,
           'hostnet': hostnet_group, 'concurrency': concurrency_group, 'preboot': preboot_group, 'telegram': telegram_group,
           'ingress-confirm': ingress_group, 'worker': worker_group, 'worker-parent-control': worker_group}
 # Confirmation run of the two ingress reds on a fresh rig (reported beside run 1, never instead of it).
