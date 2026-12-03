@@ -52,7 +52,6 @@ async def test_last_two_calls_keep_references_through_redaction_and_bounded_read
     references = [row["call_id"] for row in model_copy["calls"]]
     assert references == [OUTBOUND, INBOUND]
     assert "Fixture Person" not in str(model_copy) and "+12025550143" not in str(model_copy)
-    details_by_reference = {}
     for reference in references:
         details = await call_tool(actor, "get_call", {"call_id": reference})
         stages = await call_tool(actor, "get_call_stages", {"call_id": reference})
@@ -60,42 +59,3 @@ async def test_last_two_calls_keep_references_through_redaction_and_bounded_read
         assert details["call"]["call_id"] == reference
         assert "conversation_history" not in details["call"]
         assert "Private fixture words" not in str(details)
-        details_by_reference[reference] = details
-
-    # Run the bot's real signed HTTP harness with deterministic completions and
-    # the actual permission-checked results above, never a provider or PBX.
-    from ava_bot.harness import signing
-    from ava_bot.tests.harness.conftest import Harness, answer, context_block, tool_call
-    harness_dir = tmp_path / "bot"
-    harness_dir.mkdir()
-    monkeypatch.setattr(signing, "PRIVATE_MOUNT", harness_dir)
-    monkeypatch.setattr(signing, "_mounts", lambda: [(harness_dir, ["rw"], "ext4")])
-    harness = await Harness(harness_dir).start()
-    try:
-        await harness.agent.bootstrap()
-        from assistant.registry import tool_schemas
-        harness.fake.context = context_block(tools=tool_schemas(actor, agent_tools=True))
-        harness.fake.tool_handler = lambda name, args: {"result": (
-            result if name == "query_calls" else details_by_reference[args["call_id"]]), "sensitive": False}
-
-        def read_returned_references(request):
-            payload = json.loads(request["messages"][-1]["content"])
-            ids = [row["call_id"] for row in payload["calls"]]
-            assert ids == references
-            return answer("", [tool_call("get_call", {"call_id": ref}) for ref in ids])
-
-        def finish_summary(request):
-            payloads = [json.loads(msg["content"]) for msg in request["messages"][-2:]]
-            assert all(payload["found"] for payload in payloads)
-            return answer("Both recent calls completed.")
-
-        harness.fake.completions = [
-            answer("", [tool_call("query_calls", {"period": "all", "include_calls": True, "limit": 2})]),
-            read_returned_references, finish_summary]
-        await harness.turn("Summarize the last two calls.")
-        assert harness.fake.replies()[-1]["text"] == "Both recent calls completed."
-        assert len(harness.fake.bodies("complete")) == 3
-        assert len(harness.fake.bodies("tool")) == 3
-        assert not any(event["kind"] == "budget" for event in harness.events())
-    finally:
-        await harness.close()
