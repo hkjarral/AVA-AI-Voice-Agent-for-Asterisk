@@ -47,7 +47,19 @@ class KokoroTTSBackend:
                         config=config_path,
                         model=model_path,
                         repo_id="hexgrad/Kokoro-82M",
-                    ).to(device).eval()
+                    )
+                    try:
+                        kmodel = kmodel.to(device)
+                    except RuntimeError as exc:
+                        if device != "cuda":
+                            raise
+                        logging.warning(
+                            "⚠️ KOKORO - CUDA model placement failed (%s), falling back to CPU",
+                            exc,
+                        )
+                        device = "cpu"
+                        kmodel = kmodel.to(device)
+                    kmodel = kmodel.eval()
                     logging.info("🎙️ KOKORO - Local model on %s", device)
                     self.pipeline = KPipeline(
                         lang_code=self.lang_code,

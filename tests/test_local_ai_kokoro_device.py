@@ -67,3 +67,46 @@ def test_local_model_follows_available_device(backend_module, monkeypatch, cuda,
     assert model.device == expected
     assert model.evaluated is True
     assert backend.pipeline.model is model
+
+
+def test_local_model_falls_back_to_cpu_when_cuda_placement_fails(backend_module, monkeypatch, caplog):
+    mod, model_dir = backend_module
+    _fake_torch(monkeypatch, True)
+    attempted = []
+
+    def move(model, device):
+        attempted.append(device)
+        if device == "cuda":
+            raise RuntimeError("CUDA out of memory")
+        model.device = device
+        return model
+
+    monkeypatch.setattr(_FakeKModel, "to", move)
+    backend = mod.KokoroTTSBackend(model_path=str(model_dir))
+
+    assert backend.initialize() is True
+    (model,) = _FakeKModel.instances
+    assert attempted == ["cuda", "cpu"]
+    assert model.device == "cpu"
+    assert model.evaluated is True
+    assert backend.pipeline.model is model
+    assert "falling back to CPU" in caplog.text
+
+
+@pytest.mark.parametrize("cuda", [True, False])
+def test_local_model_reports_failure_if_cpu_placement_fails(backend_module, monkeypatch, cuda):
+    mod, model_dir = backend_module
+    _fake_torch(monkeypatch, cuda)
+    attempted = []
+
+    def fail_move(_model, device):
+        attempted.append(device)
+        raise RuntimeError("device placement failed")
+
+    monkeypatch.setattr(_FakeKModel, "to", fail_move)
+    backend = mod.KokoroTTSBackend(model_path=str(model_dir))
+
+    assert backend.initialize() is False
+    assert attempted == (["cuda", "cpu"] if cuda else ["cpu"])
+    assert backend.pipeline is None
+    assert backend._initialized is False

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A Kokoro model loaded from the local model folder now runs on the GPU when CUDA is available, matching the HuggingFace download path. `KPipeline` only chooses a device when it builds the model itself, so the locally loaded `KModel` stayed on the CPU even on GPU builds, adding seconds of TTS latency per sentence.
+- A Kokoro model loaded from the local model folder now uses the GPU when CUDA is available, with a logged CPU fallback if GPU placement fails (for example, insufficient VRAM). `KPipeline` only chooses a device when it builds the model itself, so the locally loaded `KModel` stayed on the CPU even on GPU builds, adding seconds of TTS latency per sentence.
 - Configuration exports fail without a ZIP when an existing Agents snapshot cannot be verified, and report absent/included Agents consistently in a manifest, download status and UI instead of silently omitting the database (#922).
 - Document owner-only Agents backup access and use verified private SQLite snapshots in host backup examples, with WAL-aware backup/restore regression coverage (#915).
 - The Barge-in page clears its partial-reload restart fallback after a successful status refresh confirms that no restart is needed, preventing a later status outage from offering an obsolete restart action.
