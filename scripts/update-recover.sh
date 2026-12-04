@@ -1768,6 +1768,10 @@ prepare_updater_state_tree() {
 import os
 import stat
 import sys
+import json
+import subprocess
+import re
+import time
 
 repo = sys.argv[1]
 uid = int(sys.argv[2])
@@ -1792,15 +1796,114 @@ def open_verified_dir(name, parent_fd, display_path):
         raise
 
 
+def admin_writer_group(repo, checkout_gid):
+    """Observe the normal legacy Admin writer; never guess a host group."""
+    if checkout_gid <= 0:
+        return None
+    deadline = time.monotonic() + 5
+    stage = "inspect"
+
+    def refuse(code):
+        print("Web writer qualification: " + code, file=sys.stderr)
+        return None
+
+    def query(args, limit):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError
+        result = subprocess.run(
+            ['docker', *args], capture_output=True, text=True,
+            timeout=min(1.5, remaining),
+        )
+        if result.returncode or len(result.stdout.encode()) > limit:
+            raise ValueError
+        return json.loads(result.stdout)
+
+    def inspect():
+        rows = query(['inspect', '--type', 'container', 'admin_ui'], 1024 * 1024)
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise ValueError
+        row = rows[0]
+        state, config = row.get('State'), row.get('Config')
+        if not isinstance(state, dict) or not isinstance(config, dict):
+            raise ValueError
+        labels, mounts = config.get('Labels'), row.get('Mounts')
+        if (not isinstance(labels, dict) or not isinstance(mounts, list)
+                or any(not isinstance(mount, dict) for mount in mounts)):
+            raise ValueError
+        if (not isinstance(row.get('Id'), str)
+                or re.fullmatch('[a-f0-9]{64}', row['Id']) is None
+                or state.get('Running') is not True
+                or any(state.get(key) is not False for key in ('Paused', 'Restarting', 'Dead'))
+                or type(state.get('Pid')) is not int or state['Pid'] <= 0
+                or labels.get('com.docker.compose.service') != 'admin_ui'
+                or labels.get('com.docker.compose.project.working_dir') != repo):
+            raise ValueError
+        bound = [mount for mount in mounts if mount.get('Destination') == '/app/project']
+        if (len(bound) != 1 or bound[0].get('Type') != 'bind'
+                or bound[0].get('Source') != repo or bound[0].get('RW') is not True
+                or any(str(mount.get('Destination', '')).startswith('/app/project/') for mount in mounts)):
+            raise ValueError
+        return (row['Id'], row.get('Image'), state['Pid'], state.get('StartedAt'),
+                row.get('RestartCount'), mounts, labels)
+
+    source = """import json
+text = open('/proc/1/status').read(16385)
+if len(text) > 16384:
+    raise ValueError('process identity exceeds limit')
+rows = dict(line.split(':', 1) for line in text.splitlines() if ':' in line)
+value = {key: [int(v) for v in rows[name].split()]
+         for key, name in [('uid', 'Uid'), ('gid', 'Gid'), ('groups', 'Groups')]}
+value.update({name: open('/proc/1/' + name).read(4097).strip()
+              for name in ('uid_map', 'gid_map')})
+print(json.dumps(value))
+"""
+    try:
+        before = inspect()
+        stage = "process"
+        while time.monotonic() < deadline:
+            # Bind exec to the inspected full ID, never a name that can be reused.
+            value = query(['exec', '--user', '0:0', before[0], 'python3', '-c', source], 32768)
+            if not isinstance(value, dict):
+                return refuse("process_shape")
+            # Compose can return while the normal entrypoint still runs as root.
+            # Give that bounded startup a chance to reach its actual serving UID.
+            if value.get('uid') == [0] * 4:
+                time.sleep(min(.2, max(0, deadline - time.monotonic())))
+                continue
+            if (value.get('uid') != [1000] * 4
+                    or not isinstance(value.get('gid'), list) or len(value['gid']) != 4
+                    or any(type(group) is not int or group != value['gid'][0] for group in value['gid'])
+                    or not isinstance(value.get('groups'), list)
+                    or any(type(group) is not int for group in value['groups'])
+                    or any(str(value.get(key, '')).split() != ['0', '0', '4294967295']
+                           for key in ('uid_map', 'gid_map'))
+                    or checkout_gid not in value['groups'] + value['gid']):
+                return refuse("process_identity")
+            stage = "reinspect"
+            return checkout_gid if inspect() == before else refuse("container_changed")
+        return refuse("startup_deadline")
+    except OSError as error:
+        return refuse(stage + "_oserror_" + str(error.errno))
+    except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        return refuse(stage + "_" + type(error).__name__)
+
+
 repo_fd = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | no_follow)
 try:
+    root_info=os.fstat(repo_fd)
+    if root_info.st_uid!=uid:raise SystemExit('checkout owner changed; Web access was not prepared')
+    shared_gid=admin_writer_group(repo,root_info.st_gid) if uid==0 else None
+    if (os.fstat(repo_fd).st_uid,os.fstat(repo_fd).st_gid)!=(root_info.st_uid,root_info.st_gid):
+        raise SystemExit('checkout ownership changed; Web access was not prepared')
+    state_gid=shared_gid if shared_gid is not None else gid
     try:
         os.mkdir(".agent", 0o750, dir_fd=repo_fd)
     except FileExistsError:
         pass
     agent_fd = open_verified_dir(".agent", repo_fd, os.path.join(repo, ".agent"))
     try:
-        os.fchown(agent_fd, uid, gid)
+        os.fchown(agent_fd, uid, state_gid)
         os.fchmod(agent_fd, 0o750)
         for child in ("updates", "update-backups"):
             display_path = os.path.join(repo, ".agent", child)
@@ -1810,12 +1913,24 @@ try:
                 pass
             child_fd = open_verified_dir(child, agent_fd, display_path)
             try:
-                os.fchown(child_fd, uid, gid)
-                os.fchmod(child_fd, 0o750)
+                os.fchown(child_fd, uid, state_gid if child=='updates' else gid)
+                os.fchmod(child_fd, 0o2770 if child=='updates' and shared_gid is not None else 0o750)
+                if child=='updates':
+                    try:os.mkdir('jobs',0o750,dir_fd=child_fd)
+                    except FileExistsError:pass
+                    jobs_fd=open_verified_dir('jobs',child_fd,os.path.join(display_path,'jobs'))
+                    try:
+                        os.fchown(jobs_fd,uid,state_gid)
+                        os.fchmod(jobs_fd,0o2770 if shared_gid is not None else 0o750)
+                    finally:os.close(jobs_fd)
             finally:
                 os.close(child_fd)
     finally:
         os.close(agent_fd)
+    if shared_gid is not None:
+        print('Web updater handoff prepared for the bound Admin writer and checkout group.')
+    elif uid==0:
+        print('WARNING: Web updater handoff NOT PREPARED: no bound normal Admin writer shares the checkout group. No shared permissions were granted. Start the normal Admin UI and rerun this target-versioned recovery script with --plan-only, or resolve the checkout group mismatch first.',file=sys.stderr)
 finally:
     os.close(repo_fd)
 PY
@@ -2079,6 +2194,9 @@ main() {
   confirm_update
   refresh_overwrite_artifacts_before_update
   run_update
+  # Reobserve the target Admin after normal recreation; no writer identity is
+  # inferred from the source image or an assumed host group.
+  prepare_updater_state_dirs
   print_restore_guidance
 }
 

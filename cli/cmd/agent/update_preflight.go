@@ -7,7 +7,6 @@ import (
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/updatepreflight"
 	"github.com/spf13/cobra"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -22,12 +21,14 @@ type resourcePreflightReport struct {
 func runUpdateResourcePreflight(root string, services []string, sourceCommit, targetCommit string, preliminary bool, report *resourcePreflightReport) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
 	defer cancel()
-	code := "EMBEDDED_SOURCE=" + strconv.Quote(updatepreflight.Script) + "\n" + updatepreflight.Script
+	code := "import sys; EMBEDDED_SOURCE=sys.stdin.read(); exec(compile(EMBEDDED_SOURCE, '<aava-update-preflight>', 'exec'))"
 	args := []string{"-c", code, "--project", root, "--services", strings.Join(services, ","), "--source-commit", sourceCommit, "--target-commit", targetCommit}
 	if preliminary {
 		args = append(args, "--phase", "preliminary")
 	}
-	out, err := exec.CommandContext(ctx, "python3", args...).Output()
+	command := exec.CommandContext(ctx, "python3", args...)
+	command.Stdin = strings.NewReader(updatepreflight.Script)
+	out, err := command.Output()
 	var result struct {
 		OK       bool                    `json:"ok"`
 		Detail   string                  `json:"detail"`

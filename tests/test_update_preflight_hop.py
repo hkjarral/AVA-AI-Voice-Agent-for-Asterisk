@@ -125,6 +125,9 @@ def test_web_missing_proof_remeasures_base_and_does_not_mask_base_failure(monkey
         if args[:2]==['docker','inspect']:
             return p.json.dumps([dict(Image='sha256:'+'a'*64,Config=dict(Labels={'com.docker.compose.service':'admin_ui'},Env=['PROJECT_ROOT=/app/project']),Mounts=[dict(Source=root,Destination='/app/project')])])
         mode=args[args.index('--helper')+1]
+        assert '--interactive' in args
+        assert max(map(len,args)) < 1024
+        assert isinstance(kwargs.get('input'),str) and 'class Refusal' in kwargs['input']
         phases.append(mode)
         if mode=='storage-discover':
             raise p.Refusal('external evidence mount unavailable')

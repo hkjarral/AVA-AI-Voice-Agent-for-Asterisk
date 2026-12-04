@@ -178,6 +178,10 @@ recovery and the seven operator checks.
 
 ## Safe updates
 
+These commands assume the 7.7.6 CLI is already installed. For the first hop from
+7.7.5 or older, use the [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#source-775-cli-fallback)
+so the selected CLI supplies Admin’s preparation identity. Do not use the old CLI alone.
+
 Preview an update before applying it:
 
 ```bash

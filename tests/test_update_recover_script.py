@@ -766,6 +766,14 @@ def test_update_recover_hands_new_metadata_to_checkout_owner_with_no_repair(tmp_
     uid = os.getuid()
     gid = os.getgid()
 
+    private = repo / ".agent" / "update-backups" / "private-fixture"
+    private.parent.mkdir(parents=True)
+    private.write_text("private fixture")
+    private.chmod(0o600)
+    def private_state():
+        info=private.stat()
+        return (info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_mtime_ns,info.st_ctime_ns,private.read_bytes())
+    before = private_state()
     harness = f"""
 set -euo pipefail
 source "$SOURCE"
@@ -777,7 +785,8 @@ prepare_updater_state_dirs
 """
     _run_bash_harness(harness, tmp_path)
 
-    for path in (repo / ".agent", repo / ".agent" / "updates", repo / ".agent" / "update-backups"):
+    assert before == private_state()
+    for path in (repo / ".agent", repo / ".agent" / "updates", repo / ".agent" / "updates" / "jobs", repo / ".agent" / "update-backups"):
         st = path.stat()
         assert stat.S_IMODE(st.st_mode) == 0o750
         assert st.st_uid == uid
@@ -1197,3 +1206,80 @@ def test_source_fallback_requires_target_bootstrap_and_preserves_uncertain_job_g
     assert 'ownershipRecoveryTemplate' in section
     assert 'agent update --ref release/7.7' not in section
     assert 'target-versioned' in section
+
+
+def _recovery_admin_group_probe():
+    import ast
+    start=_script().index('prepare_updater_state_tree() {')
+    begin=_script().index("<<'PY'\n",start)+len("<<'PY'\n")
+    end=_script().index('\nPY\n}',begin)
+    tree=ast.parse(_script()[begin:end])
+    function=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='admin_writer_group')
+    namespace={}
+    exec('import os,json,subprocess,re,time,sys',namespace)
+    exec(compile(ast.Module(body=[function],type_ignores=[]),'<actual-recovery-group-probe>','exec'),namespace)
+    return namespace
+
+
+def test_update_recover_shares_only_bound_live_admin_checkout_group(monkeypatch):
+    from types import SimpleNamespace
+    namespace=_recovery_admin_group_probe()
+    row={'Id':'a'*64,'Image':'sha256:'+'b'*64,'RestartCount':0,'State':{'Running':True,'Paused':False,'Restarting':False,'Dead':False,'Pid':123,'StartedAt':'fixture'},
+        'Config':{'Labels':{'com.docker.compose.service':'admin_ui','com.docker.compose.project.working_dir':'/fixture'}},
+        'Mounts':[{'Type':'bind','Source':'/fixture','Destination':'/app/project','RW':True}]}
+    process={'uid':[1000]*4,'gid':[1000]*4,'groups':[1000,999],'uid_map':'0 0 4294967295','gid_map':'0 0 4294967295'}
+    calls=[]
+    def invoke(argv,**kwargs):
+        calls.append(argv);assert 0<kwargs['timeout']<=1.5
+        return SimpleNamespace(returncode=0,stdout=json.dumps(process if 'exec' in argv else [row]))
+    monkeypatch.setattr(namespace['subprocess'],'run',invoke)
+    assert namespace['admin_writer_group']('/fixture',1000)==1000
+    assert len(calls)==3 and 'admin_ui' in calls[0] and 'a'*64 in calls[1] and 'admin_ui' in calls[2]
+    for kind in ('wrong_group','foreign_root','stopped','root_process','remapped','nested_mount'):
+        other=json.loads(json.dumps(row));proc=json.loads(json.dumps(process))
+        if kind=='wrong_group':proc['gid']=[2000]*4;proc['groups']=[2000]
+        elif kind=='foreign_root':other['Mounts'][0]['Source']='/other'
+        elif kind=='stopped':other['State']['Running']=False
+        elif kind=='root_process':proc['uid']=[0]*4
+        elif kind=='remapped':proc['gid_map']='0 100000 65536'
+        else:other['Mounts'].append({'Destination':'/app/project/.agent'})
+        monkeypatch.setattr(namespace['subprocess'],'run',lambda argv,**kw:SimpleNamespace(returncode=0,stdout=json.dumps(proc if 'exec' in argv else [other])))
+        assert namespace['admin_writer_group']('/fixture',1000) is None
+
+
+def test_recovery_rig_content_reader_preserves_stale_index_and_detects_real_changes(tmp_path):
+    import importlib.util
+    import hashlib
+    spec=importlib.util.spec_from_file_location('recovery_identity_rig',ROOT/'tests/rigs/update_recover_identity.py')
+    rig=importlib.util.module_from_spec(spec);spec.loader.exec_module(rig)
+    def git(*args):
+        subprocess.run(['git','-C',str(tmp_path),*args],check=True,capture_output=True)
+    git('init','-q')
+    tracked=tmp_path/'tracked';tracked.write_text('fixture')
+    git('add','tracked');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Fixture')
+    index=tmp_path/'.git/index'
+    def identity():
+        info=index.stat()
+        return (hashlib.sha256(index.read_bytes()).hexdigest(),info.st_ino,info.st_uid,info.st_gid,info.st_mode)
+    before=identity()
+    tracked.chmod(0o664)  # Same tracked content/mode; stale stat cache.
+    os.utime(tracked,(946684800,946684800))  # Avoid same-clock-tick/racy-clean variance.
+    subprocess.run(['git','-C',str(tmp_path),'diff','--quiet','HEAD','--'],
+                   env={**os.environ,'GIT_OPTIONAL_LOCKS':'0'},check=True,capture_output=True)
+    assert identity()!=before,'Regression must expose quiet-diff index refresh'
+    before=identity();tracked.chmod(0o644)
+    os.utime(tracked,(946684801,946684801))
+    assert rig.checkout_contents_clean(tmp_path)
+    assert identity()==before
+    tracked.write_text('real content change')
+    assert not rig.checkout_contents_clean(tmp_path)
+    assert identity()==before
+
+
+def test_update_recover_writer_exec_failure_reports_fixed_errno(monkeypatch, capsys):
+    namespace = _recovery_admin_group_probe()
+    def unavailable(*args, **kwargs):
+        raise OSError(7, 'fixture detail must not be exposed')
+    monkeypatch.setattr(namespace['subprocess'], 'run', unavailable)
+    assert namespace['admin_writer_group']('/fixture', 1000) is None
+    assert capsys.readouterr().err == 'Web writer qualification: inspect_oserror_7\n'

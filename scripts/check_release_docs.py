@@ -201,7 +201,8 @@ def main(*, release: bool = False, verify_published: bool = False) -> int:
             f"## Upgrade to v{latest} (Existing Checkout)",
             "upgrade heading",
         ),
-        ("docs/INSTALLATION.md", f"agent update --ref v{latest}", "pinned CLI command"),
+        # First-hop instructions bootstrap the pinned target CLI; an older
+        # installed CLI must not be presented as an equivalent direct route.
         ("docs/INSTALLATION.md", f"AAVA_RECOVERY_REF=v{latest}", "pinned recovery command"),
         ("docs/MIGRATION.md", f"to v{latest}", "current migration section"),
         (

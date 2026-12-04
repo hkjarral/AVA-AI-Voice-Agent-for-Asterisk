@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/updatepreflight"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -125,5 +129,57 @@ func TestCapacityEnvContentSurvivesOnlyIdenticalAtomicRestore(t *testing.T) {
 	}
 	if err := bound.verifyCapacityEnvironment(); err == nil || !strings.Contains(err.Error(), "capacity profile") {
 		t.Fatalf("changed environment accepted: %v", err)
+	}
+}
+
+func TestEmbeddedResourceProbeUsesStdinAndActuallyExecutes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX executable shims; native Linux qualification covers argv transport")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	bin := t.TempDir()
+	capture := filepath.Join(bin, "transport.json")
+	// A transparent launcher records the actual argv/stdin boundary, then runs
+	// real Python and the full embedded probe. Docker is an inert error fixture.
+	launcher := "#!" + python + "\n" + `import json,os,subprocess,sys
+source=sys.stdin.read()
+with open(os.environ['TRANSPORT_CAPTURE'],'w') as stream:
+    json.dump({'largest_arg':max(map(len,sys.argv[1:])), 'source':source},stream)
+result=subprocess.run([sys.executable]+sys.argv[1:],input=source,text=True,capture_output=True)
+sys.stdout.write(result.stdout);sys.stderr.write(result.stderr)
+raise SystemExit(result.returncode)
+`
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(launcher), 0700); err != nil {
+		t.Fatal(err)
+	}
+	docker := "#!/bin/sh\necho \"docker: 'buildx' is not a docker command.\" >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TRANSPORT_CAPTURE", capture)
+	err = runUpdateResourcePreflight(t.TempDir(), nil, "", "", false, nil)
+	if err == nil || !strings.Contains(err.Error(), "Buildx is missing") {
+		t.Fatalf("real probe did not execute/refuse normally: %v", err)
+	}
+	raw, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed struct {
+		LargestArg int    `json:"largest_arg"`
+		Source     string `json:"source"`
+	}
+	if err := json.Unmarshal(raw, &observed); err != nil {
+		t.Fatal(err)
+	}
+	if observed.LargestArg > 1024 {
+		t.Fatalf("embedded code remains in argv: %d bytes", observed.LargestArg)
+	}
+	if observed.Source != updatepreflight.Script {
+		t.Fatal("embedded probe source was not streamed exactly")
 	}
 }

@@ -21,6 +21,9 @@ import uuid
 
 G = 1024**3
 
+# Keep source out of argv: per-argument exec limits can be smaller than ARG_MAX.
+STDIN_BOOTSTRAP = "import sys; EMBEDDED_SOURCE=sys.stdin.read(); exec(compile(EMBEDDED_SOURCE, '<aava-update-preflight>', 'exec'))"
+
 
 class Refusal(Exception):
     pass
@@ -687,7 +690,7 @@ def measure_web(info, project):
     require_web_version(info)
     def helper_command(args, *, external_proof=False):
         try:
-            return command(args)
+            return command(args, input=source)
         except Refusal:
             # Only launches which consume the external evidence are classified
             # as unavailable proof. A fresh base measurement still must pass.
@@ -733,6 +736,7 @@ def measure_web(info, project):
         "docker",
         "run",
         "--rm",
+        "--interactive",
         "--pull=never",
         "--network=none",
         "--read-only",
@@ -759,7 +763,7 @@ def measure_web(info, project):
             mounts += ["--mount", "type=bind,src=" + info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE + ",dst=/evidence,readonly"]
             storage_args = ["--storage-info", json.dumps({key: info[key] for key in ("ID", "DockerRootDir", "Containerd")})]
             discovery = json.loads(helper_command(base + ["--user=0:0"] + mounts + [
-                image, "-c", source, "--helper", "storage-discover", "--expected-id", info["ID"],
+                image, "-c", STDIN_BOOTSTRAP, "--helper", "storage-discover", "--expected-id", info["ID"],
             ] + storage_args, external_proof=True))
             evidence = validate_external_evidence(discovery["evidence"], info)
             for name in ("dockerd", "containerd"):
@@ -778,7 +782,7 @@ def measure_web(info, project):
             mounts, storage_args, evidence = original_mounts, [], None
     def measurement():
         return json.loads(helper_command(base + ["--user=0:0"] + mounts +
-            [image, "-c", source, "--helper", "measure", "--expected-id", info["ID"],
+            [image, "-c", STDIN_BOOTSTRAP, "--helper", "measure", "--expected-id", info["ID"],
              "--host-project", project, "--host-docker-root", info["DockerRootDir"]] + storage_args, external_proof=evidence is not None))
     try:
         measured = measurement()
@@ -816,10 +820,11 @@ def measure_web(info, project):
                 + [
                     image,
                     "-c",
-                    source,
+                    STDIN_BOOTSTRAP,
                     "--helper",
                     "spool" if index == 0 else "spool-only",
-                ]
+                ],
+                input=source,
             )
         )
         if index == 0:

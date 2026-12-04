@@ -223,3 +223,15 @@ def test_security_metadata_cannot_be_empty_or_a_known_placeholder(release_projec
     notes=publication_notes().replace('Assessment complete; see the release security record.',value)
     checker=candidate_project(release_project, heading='2026-12-03', notes=notes)
     assert checker.main(release=True)==1
+
+
+def test_first_hop_bootstrap_remains_release_pinned_without_old_cli_command(release_project):
+    checker = candidate_project(release_project)
+    installation = checker.ROOT / 'docs/INSTALLATION.md'
+    installation.write_text(installation.read_text().replace(
+        'agent update --ref v7.7.6',
+        'Use the target-versioned recovery bootstrap before the first hop.'))
+    assert checker.main() == 0
+    installation.write_text(installation.read_text().replace(
+        'AAVA_RECOVERY_REF=v7.7.6', 'AAVA_RECOVERY_REF=main'))
+    assert checker.main() == 1
