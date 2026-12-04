@@ -142,6 +142,24 @@ If neither is provided, the wrapper should fall back to:
 - `message = "<short summary>"` (e.g., “I’ve fetched the result.”)
 - Keep the raw JSON in `data` for the LLM to reason about in a follow-up turn.
 
+## Tool Errors
+
+When a tool result has `isError: true`, the LLM is told only "The tool reported an error." so internal error
+detail never reaches a caller. A server whose error text is written for the conversation (for example "Not
+saved: ask the caller for their name first.") can set `share_error_text: true`; the LLM then gets
+"The tool reported an error. <the server's text>", whitespace collapsed and trimmed to 300 characters, and can
+act on the reason. Python SDK servers produce such text with `raise ToolError("...")`; other exceptions are
+masked by the SDK as "Error executing tool <name>".
+
+```yaml
+mcp:
+  servers:
+    house:
+      transport: streamable_http
+      url: http://192.0.2.10:8097/mcp
+      share_error_text: true
+```
+
 ## Slow Response Announcements
 
 Some MCP tools may take seconds. For good caller UX, support a “please wait” announcement:

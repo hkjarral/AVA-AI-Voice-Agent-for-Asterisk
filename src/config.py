@@ -1048,6 +1048,10 @@ class MCPServerConfig(BaseModel):
     restart: MCPServerRestartConfig = Field(default_factory=MCPServerRestartConfig)
     defaults: MCPServerDefaultsConfig = Field(default_factory=MCPServerDefaultsConfig)
     tools: List[MCPToolConfig] = Field(default_factory=list)  # optional allowlist; if empty => expose all discovered
+    # When a tool result has isError, give the LLM the server's own error text (trimmed) instead of a generic
+    # line, so it can act on the reason (for example "ask the caller for their name first"). Off by default:
+    # only for servers whose error text is written for the conversation, not raw exception output.
+    share_error_text: bool = Field(default=False)
 
 
 class MCPConfig(BaseModel):

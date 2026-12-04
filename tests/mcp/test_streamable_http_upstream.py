@@ -13,6 +13,7 @@ import pytest
 import structlog
 import uvicorn
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from src.config import MCPConfig, MCPServerConfig
@@ -609,3 +610,34 @@ def test_requires_secret_environment_reference_and_rejects_protocol_headers(monk
     monkeypatch.delenv("MISSING_SECRET", raising=False)
     with pytest.raises(MCPError, match="missing a header environment variable"):
         client._resolve_headers()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("share", [False, True])
+async def test_server_error_text_reaches_the_llm_only_when_shared(share):
+    server = MCPServer("local-test")
+
+    @server.tool()
+    def save() -> str:
+        # A deliberate, conversation-ready error (raw exceptions are masked by the SDK anyway).
+        raise ToolError("Not saved: ask the caller for their name first. " + "x" * 400)
+
+    app = server.streamable_http_app(host="127.0.0.1", stateless_http=True, json_response=True)
+    async with local_http(app) as url:
+        cfg = MCPConfig(
+            enabled=True,
+            servers={"remote": MCPServerConfig(transport="streamable_http", url=url, share_error_text=share)},
+        )
+        manager = MCPClientManager(cfg)
+        await manager.start()
+        registry = ToolRegistry.isolated()
+        manager.register_tools(registry)
+        result = await registry.get("mcp_remote_save").execute({}, SimpleNamespace(call_id="test"))
+        assert result["status"] == "error"
+        if share:
+            assert result["message"].startswith("The tool reported an error. ")
+            assert "ask the caller for their name first" in result["message"]
+            assert len(result["message"]) <= len("The tool reported an error. ") + 300
+        else:
+            assert result["message"] == "The tool reported an error."
+        await manager.stop()

@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MCP servers can opt in to `share_error_text: true` so the LLM hears why a tool failed: an `isError` result then reaches it as "The tool reported an error." plus the server's own error text (trimmed to 300 characters) instead of the generic line alone, letting it act on reasons such as "ask the caller for their name first". The default is unchanged.
 - OpenAI Realtime full-agent GA providers support opt-in Semantic VAD/eagerness and input noise reduction with optional strength through aligned Admin UI, save validation and runtime payloads. Existing Server VAD defaults and other providers remain unchanged; unsupported Push to Talk is no longer offered (#926).
 - Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
 
