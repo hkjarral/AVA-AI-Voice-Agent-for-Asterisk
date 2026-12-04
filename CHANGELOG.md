@@ -19,7 +19,7 @@ migration and no new service; the Compose layout is unchanged from 7.7.5. See th
 [Prepare for 8.0](docs/PREPARE_FOR_8.md) and
 [validation matrix](docs/baselines/golden/v7.7.6-validation-matrix.md).
 
-Candidate status: the installed upgrade, complete 36-call run, final security disposition and publication remain pending. Automated checks do not replace those gates.
+Candidate status: the installed upgrade, complete 36-call run, new-candidate Admin scan confirmation, tag-time security disposition and publication remain pending. Automated checks do not replace those gates.
 
 ### Added
 
@@ -62,13 +62,13 @@ Candidate status: the installed upgrade, complete 36-call run, final security di
 
 ### Security
 
-- Build the updater and released CLI with Go 1.26, force fixed Debian zlib/libzstd/PAM runtime package floors, and use Admin `urllib3>=2.8.0,<3` after compatibility review. These changes still require the recorded final-image rescan.
-- Include the updater image in CI Trivy scanning and preserve its scan artifacts.
+- Build the updater and released CLI with Go 1.26, force fixed Debian zlib/libzstd/PAM runtime package floors, and use Admin `urllib3>=2.8.0,<3` after compatibility review. The recorded arm64 candidate scan verified the runtime fixes; standalone release artifacts still require tag-build verification.
+- Include the updater and Admin images in CI Trivy build/scan/SARIF coverage and preserve their scan artifacts.
 - The Admin UI keeps `agents.db` and its `-wal` and `-shm` files readable only by their owner where the system allows it, and checks and changes permissions on the same file even if a link is swapped during opening (#918).
 - Backup guidance keeps Agents data owner-only and uses verified private database snapshots in host backup examples (#923).
 - Host recovery refuses shared files and unsafe links before it changes file ownership.
 - The backup completion record contains no secrets or backup contents and does not loosen the permissions of the private backup.
-- <<TBD: v7.7.6 security disposition. The v7.7.5-only exception does not carry forward; record the fresh image rescan result and either the remediation or a new v7.7.6-only exception approved by the maintainer.>>
+- The maintainer approved a fresh v7.7.6-only residual security exception, with remediation review due 2026-12-31 or the next stable tag, whichever comes first. The validation matrix retains exact scanned local image IDs and limits. New-candidate Admin confirmation and a tag-time rescan remain required; no previous waiver carries forward.
 
 ## [7.7.5] - 2026-11-25
 

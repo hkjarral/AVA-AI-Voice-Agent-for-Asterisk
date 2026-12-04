@@ -58,6 +58,29 @@ no carried-over live-call/testing waiver. Publication requires the gates below:
   Before then those six specifically named placeholders may remain; no other
   field, contributor identity or checksum-verification result is invented.
 
+### Approved v7.7.6-only security exception
+
+The v7.7.5-only exception has expired. The maintainer approved only the residual
+inventory in the [v7.7.6 security disposition](baselines/golden/v7.7.6-validation-matrix.md#security-disposition):
+manifest alerts, retained Python packaging tools, vendor-built Docker CLI plugin
+modules, the updater's pinned golang.org/x/sys module, Local AI passwd/login.defs,
+copied-Dockerfile configuration findings and the disclosed unfixed Debian inventory.
+No earlier waiver applies. Remediation review is due **2026-12-31 or the next
+stable tag, whichever comes first**. New findings require separate assessment.
+
+Go 1.26, the zlib/zstd/PAM floors and urllib3 2.8 are fixes, not waived items.
+The matrix preserves the original source SHA, local image IDs, architecture,
+scanner/database versions and limits. Admin CI build/scan/SARIF coverage is added;
+require new exact-head six-green CI and an Admin-only confirming scan before the
+maintenance-branch push. Do not relabel the prior image IDs as the new candidate.
+The Local AI passwd/login.defs floor and copied Admin Dockerfile cleanup defer to 8.0.
+
+Every base uses a floating tag: **rescan at tag time**, inspect released CLI
+artifact toolchains, and record actual published registry digests in addition to
+the local image IDs. Finalize the security disposition before publication and
+verify published digest/workflow facts after successful builds. Security acceptance
+does not authorize a tag, publication, or a live-call waiver.
+
 ### Historical v7.7.5 evidence acceptance
 
 For v7.7.5, use the [historical validation matrix](baselines/golden/v7.7.5-validation-matrix.md).
