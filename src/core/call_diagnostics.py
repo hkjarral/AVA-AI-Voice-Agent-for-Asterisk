@@ -241,6 +241,15 @@ def build_call_diagnostics_snapshot(
                 ),
             },
         }
+        # OpenAI-only input filtering is operational metadata. Copy declared
+        # scalar keys, never an arbitrary vendor/config object into exports.
+        from src.config.provider_instances import provider_kind
+        if provider_kind(provider_name, provider_cfg) == "openai_realtime":
+            noise = _get(provider_cfg, "noise_reduction")
+            if noise is not None:
+                existing["configured"]["provider"]["noise_reduction"] = _pick(noise, ("type", "strength"))
+            elif isinstance(provider_cfg, dict) and "noise_reduction" in provider_cfg:
+                existing["configured"]["provider"]["noise_reduction"] = None
 
     resolved = existing.setdefault("resolved", {})
     resolved["voice"] = _get(session, "session_voice")
