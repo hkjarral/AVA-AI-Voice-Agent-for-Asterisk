@@ -1,4 +1,7 @@
 fastapi==0.162.0
+# FastAPI 0.162 uses positional logger arguments removed in OpenTelemetry 1.46.
+# Revisit when FastAPI supports the stabilized logs API; keep default telemetry enabled.
+opentelemetry-api==1.45.3
 uvicorn==0.54.0
 python-dotenv==1.2.4
 pyyaml==6.0.3
