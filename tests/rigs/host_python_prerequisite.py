@@ -1,55 +1,65 @@
-"""Run inside a real below-floor Python container with the checkout read-only.
-
-Example: docker run --rm --network none --read-only -v "$PWD:/repo:ro"
-python:3.6.15-slim-buster python -B /repo/tests/rigs/host_python_prerequisite.py
-"""
-import hashlib
+"""Real Python 3.6+ host compatibility: read-only root/repo, no network."""
+import importlib
 import os
 from pathlib import Path
 import subprocess
+import re
 import sys
 
 root = Path(__file__).resolve().parents[2]
-if sys.version_info >= (3, 8):
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(root / "scripts"))
-    import importlib
-    import sqlite3
-    import build_prepare8_identity
-    assert build_prepare8_identity.source_release(root) == "7.7.6"
-    for name in ("backup", "restore", "common", "images", "volumes", "host_command", "backup_receipt"):
-        importlib.import_module("upgrade_recovery." + name)
-    with sqlite3.connect(":memory:") as source, sqlite3.connect(":memory:") as target:
-        source.execute("CREATE TABLE witness (value TEXT)")
-        source.commit()
-        source.backup(target)
-        assert target.execute("SELECT count(*) FROM witness").fetchone()[0] == 0
-    for launcher in ("ava-upgrade-backup.sh", "ava-restore-7x.sh"):
-        result = subprocess.run(["bash", str(root / "scripts" / launcher), "--help"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert result.returncode == 0, result.stderr
-    print("Python " + sys.version.split()[0] + ": source identity, seven modules, SQLite backup and launcher prerequisites pass")
-    sys.exit(0)
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root / 'scripts'))
+import build_prepare8_identity
+assert build_prepare8_identity.source_release(root) == '7.7.6'
+import ast
+original_parse = ast.parse
+try:
+    for invalid_source in ('app = FastAPI(version=7)', 'app = FastAPI()'):
+        ast.parse = lambda source: original_parse(invalid_source)
+        try:
+            build_prepare8_identity.source_release(root)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Numeric or missing release version accepted')
+finally:
+    ast.parse = original_parse
 
+for name in ('backup', 'restore', 'common', 'images', 'volumes', 'host_command', 'backup_receipt'):
+    importlib.import_module('upgrade_recovery.' + name)
+import sqlite3
+with sqlite3.connect(':memory:') as database:
+    assert database.execute('SELECT 1').fetchone() == (1,)
 
-def snapshot():
-    return sorted((str(p.relative_to(root)), p.lstat().st_mode,
-                   p.lstat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
-                  for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+source = (root / 'scripts/update-recover.sh').read_text()
+for marker, code in re.findall(r"<<'([A-Z_]+)'\n(.*?)\n\1", source, re.S):
+    if marker in ('PY', 'INTEGRATION_BACKUP_PY'):
+        compile(code, 'host-inline-' + marker, 'exec')
+source = source.replace('\nmain "$@"\n', '\n')
+result = subprocess.run(['bash', '-c', source + '\nneed_python3\n'],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+assert result.returncode == 0, result.stderr
+assert result.stdout == b'', result.stdout
+assert result.stderr == b'', result.stderr
+for launcher in ('ava-upgrade-backup.sh', 'ava-restore-7x.sh'):
+    result = subprocess.run(['bash', str(root / 'scripts' / launcher), '--help'],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert result.returncode == 0, result.stderr
+    assert b'usage:' in result.stdout.lower(), result.stdout
+print('Python ' + sys.version.split()[0] + ': source identity, seven imports, sqlite3, recovery guard and both launchers pass')
 
-
-before = snapshot()
-for launcher in ("update-recover.sh", "ava-upgrade-backup.sh", "ava-restore-7x.sh"):
-    result = subprocess.run(["bash", str(root / "scripts" / launcher)],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            universal_newlines=True,
-                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
-    assert result.returncode == 2, (launcher, result.stdout, result.stderr)
-    prefix = "ERROR: " if launcher == "update-recover.sh" else "Recovery refused: "
-    expected = (prefix + "Python " + sys.version.split()[0] + " detected; recovery requires "
-                "Python 3.8 or newer with sqlite3.Connection.backup. Install a supported "
-                "interpreter as python3, then rerun recovery.\n")
-    assert result.stderr == expected, result.stderr
-    assert result.stdout == "", result.stdout
-    assert snapshot() == before, "Recovery modified the checkout before refusing"
-    print(launcher + ": refused cleanly; checkout unchanged")
+# No online SQLite inputs: the legacy interpreter remains usable. Existing
+# input: only this operation needs the newer online-snapshot API.
+result = subprocess.run(['bash', '-c', source + '\nREPO=/nonexistent-ava-fixture\ncheck_online_sqlite_prerequisite\n'],
+                        env=dict(os.environ, CALENDLY_DB_PATH=''), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+assert result.returncode == 0, result.stderr
+if not callable(getattr(sqlite3.Connection, 'backup', None)):
+    env = dict(os.environ, CALENDLY_DB_PATH='README.md')
+    result = subprocess.run(['bash', '-c', source + '\nREPO=/repo\ncheck_online_sqlite_prerequisite\n'],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert result.returncode == 2, result.stderr
+    assert b'online SQLite snapshot: README.md' in result.stderr, result.stderr
+    assert b'manual upgrade route with coherent snapshots' in result.stderr
+    assert b'Traceback' not in result.stderr
+    assert result.stdout == b''
+    print('Missing online SQLite backup capability is scoped to existing snapshot inputs; no-input recovery passes')

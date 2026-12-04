@@ -146,15 +146,18 @@ export const ownBackupLabel =
 export const preparationGuide =
     'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/PREPARE_FOR_8.md';
 
-export const hostBackupPrerequisite = 'AVA backup requires Python 3.8 or newer with SQLite backup support on the AVA host. AVA cannot verify the host Python prerequisite from this check.';
-export const hostBackupPrerequisiteNext = 'Run this read-only command in your SSH session on the AVA host before using AVA backup. If it fails, install supported host Python or use your own backup or snapshot; AVA does not verify that alternative.';
+export const hostBackupPrerequisite = 'AVA full backup requires Python 3.6 or newer with a working SQLite module on the AVA host. AVA cannot verify the host Python prerequisite from this check.';
+export const hostBackupPrerequisiteNext = 'Run this read-only command in your SSH session on the AVA host before using AVA backup. If it fails, install host Python with its SQLite module or use your own backup or snapshot; AVA does not verify that alternative.';
 export const hostBackupPrerequisiteCommand = `python3 -I -S -B -c 'import sys
+sqlite_ok = False
 try:
  import sqlite3
- sqlite_backup = hasattr(sqlite3.Connection, "backup")
-except ImportError:
- sqlite_backup = False
-ok = sys.version_info >= (3, 8) and sqlite_backup
-print("Host Python: " + sys.version.split()[0] + "; SQLite backup support: " + ("available" if sqlite_backup else "unavailable"))
-print("AVA backup prerequisite: " + ("met" if ok else "not met"))
+ connection = sqlite3.connect(":memory:")
+ sqlite_ok = connection.execute("SELECT 1").fetchone() == (1,)
+ connection.close()
+except Exception:
+ pass
+ok = sys.version_info >= (3, 6) and sqlite_ok
+print("Host Python: " + sys.version.split()[0] + "; SQLite module: " + ("working" if sqlite_ok else "unavailable"))
+print("AVA full-backup prerequisite: " + ("met" if ok else "not met"))
 sys.exit(0 if ok else 1)'`;

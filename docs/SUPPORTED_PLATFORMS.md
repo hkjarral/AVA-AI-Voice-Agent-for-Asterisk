@@ -17,7 +17,7 @@ We do **not** target macOS/Windows as production hosts for Asterisk. Those are d
 
 | Platform | Tier | Status | Notes |
 |----------|------|--------|------|
-| **PBX Distro** `12.7.8-2306-1.sng7` | Tier 2 | ✅ Verified (project dev server) | Runtime verified; host Python must separately meet the recovery-tool prerequisite below |
+| **PBX Distro** `12.7.8-2306-1.sng7` | Tier 2 | ✅ Verified (project dev server) | Runtime verified; host helpers retain Python 3.6 compatibility; online snapshots have separate prerequisites |
 | Ubuntu 22.04 | Tier 1 | ⏳ Pending | Add CI + community verification |
 | Ubuntu 24.04 | Tier 1 | ⏳ Pending | Add CI + community verification |
 | Debian 11/12 | Tier 2 | ⏳ Pending | Community verification requested |
@@ -41,7 +41,7 @@ ordinary service restarts and Local AI rebuilds do not inherit update-only
 policy. Upgrade Docker or follow the refusal’s guarded host-CLI instructions.
 Do not bypass a failed resource, source, ownership or active-call guard.
 
-Host recovery (`update-recover.sh`) and the host backup/restore launchers require **Python 3.8 or newer** with `sqlite3.Connection.backup`, available as `python3` on the command path. Install a supported interpreter before using those tools on older distributions, including Sangoma Linux 7. They refuse an unmet prerequisite before changing installation state. The Web page does not inspect the host Python version; without a qualifying verification record, the Prepare backup observation remains **Not observed**. The Admin/updater containers supply their own Python, which does not replace the host interpreter.
+The host full-backup and restore launchers support **Python 3.6 or newer** with a working standard-library `sqlite3` module, available as `python3` on the command path. They copy the installation with services stopped and do not require SQLite’s online backup API. The Web page does not inspect the host Python version; without a qualifying verification record, backup remains **Not observed**. Online integration snapshots during an update have a separate Python/SQLite prerequisite; see [integration backups](INTEGRATION_BACKUPS.md).
 
 Use Docker Compose v2 with the project’s supported `build --print`/Buildx
 `bake --allow/--load` capabilities. A future 8.0 release declares additional

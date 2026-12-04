@@ -338,7 +338,7 @@ func TestPrepare8HumanBackupPrerequisiteRemainsAdvisory(t *testing.T) {
 	if err := command.RunE(command, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Recovery backup: Not checked", "Python 3.8 or newer with SQLite backup support", "AVA cannot verify the host Python prerequisite from this check", "python3 -I -S -B -c", "own backup or snapshot"} {
+	for _, want := range []string{"Recovery backup: Not checked", "Python 3.6 or newer with a working SQLite module", "AVA cannot verify the host Python prerequisite from this check", "python3 -I -S -B -c", "own backup or snapshot"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q in %s", want, output)
 		}

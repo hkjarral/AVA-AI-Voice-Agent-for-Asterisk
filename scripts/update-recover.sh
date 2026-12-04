@@ -105,21 +105,84 @@ need_cmd() {
 
 need_python3() {
   local observed
-  command -v python3 >/dev/null 2>&1 || die "python3 not found; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+  command -v python3 >/dev/null 2>&1 || die "python3 not found; recovery requires Python 3.6 or newer with the sqlite3 module. Install a supported interpreter as python3, then rerun recovery."
   if ! observed="$(python3 -I -S -B -c '
 import sys
 print(".".join(str(part) for part in sys.version_info[:3]))
-if sys.version_info < (3, 8):
+if sys.version_info < (3, 6):
     sys.exit(1)
 try:
     import sqlite3
-    supported = callable(getattr(sqlite3.Connection, "backup", None))
+    supported = True
 except ImportError:
     supported = False
 sys.exit(0 if supported else 1)
 '
 )"; then
-    die "Python ${observed:-unknown} detected; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+    die "Python ${observed:-unknown} detected; recovery requires Python 3.6 or newer with the sqlite3 module. Install a supported interpreter as python3, then rerun recovery."
+  fi
+}
+
+# Inspect only the inputs this script snapshots, before creating recovery state.
+check_online_sqlite_prerequisite() {
+  local detail
+  if ! detail="$(python3 -I -S -B -c '
+import os, shlex, sqlite3, stat, sys
+root = sys.argv[1]
+if callable(getattr(sqlite3.Connection, "backup", None)):
+    sys.exit(0)
+try:
+    paths = [os.path.join(root, "data/operator/agents.db"), os.path.join(root, "data/call_history.db")]
+    configured = os.environ.get("CALENDLY_DB_PATH")
+    if not configured:
+        envfile = os.path.join(root, ".env")
+        if os.path.lexists(envfile):
+            if os.path.islink(envfile):
+                raise ValueError("symlinked .env")
+            fd = os.open(envfile, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                raise ValueError("non-file .env")
+            with os.fdopen(fd, encoding="utf-8") as stream:
+                for line in stream:
+                    line = line.strip()
+                    if line.startswith("export "):
+                        line = line[7:]
+                    key, separator, value = line.partition("=")
+                    if separator and key.strip() == "CALENDLY_DB_PATH":
+                        values = shlex.split(value, comments=True)
+                        if len(values) > 1:
+                            raise ValueError("ambiguous CALENDLY_DB_PATH")
+                        configured = values[0] if values else ""
+    configured = configured or "data/operator/calendly.db"
+    if "$" in configured:
+        raise ValueError("expanded CALENDLY_DB_PATH")
+    for prefix, relative in (("/app/project/", ""), ("/app/data/", "data/")):
+        if configured.startswith(prefix):
+            configured = relative + configured[len(prefix):]
+            break
+    journal = os.path.abspath(os.path.join(root, configured))
+    if journal == root or os.path.commonpath((root, journal)) != root:
+        raise ValueError("CALENDLY_DB_PATH is not a file inside checkout")
+    paths.append(journal)
+    for path in paths:
+        parent = os.path.dirname(path)
+        while parent != root:
+            if os.path.islink(parent):
+                raise ValueError("symlinked SQLite parent")
+            parent = os.path.dirname(parent)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        else:
+            print("Python " + sys.version.split()[0] + " lacks sqlite3.Connection.backup for online SQLite snapshot: " + os.path.relpath(path, root))
+            sys.exit(1)
+except (OSError, ValueError):
+    print("Cannot safely rule out online SQLite snapshot inputs without sqlite3.Connection.backup")
+    sys.exit(1)
+' "${REPO}")"; then
+    die "${detail}; online snapshot prerequisites are unmet. Use a supported host Python with SQLite backup support (Python 3.7+, for example an administrator-managed SCL/IUS interpreter), or the documented manual upgrade route with coherent snapshots. Do not skip preservation."
   fi
 }
 
@@ -641,6 +704,12 @@ detect_repo() {
   [ -d "${REPO}/.git" ] || die "automatic recovery requires a normal checkout with a .git directory: ${REPO}"
 }
 
+git_at() {
+  local directory="$1"
+  shift
+  (cd -- "${directory}" && git "$@")
+}
+
 git_repo() {
   run_as_checkout_owner_home git \
     -c "safe.directory=${REPO}" \
@@ -760,6 +829,7 @@ copy_unmerged_files() {
 }
 
 backup_sqlite_snapshot() {
+  check_online_sqlite_prerequisite
   local rel="$1"
   local backup_dir="$2"
   local dest owner_tmp owner_snapshot
@@ -789,6 +859,8 @@ except FileNotFoundError:
 
 if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
     raise SystemExit(f"refusing unsafe SQLite source: {source}")
+if not callable(getattr(sqlite3.Connection, "backup", None)):
+    raise SystemExit("online SQLite snapshot requires sqlite3.Connection.backup; preserve the database through the documented manual upgrade route")
 
 tmp = dest + ".tmp"
 try:
@@ -863,6 +935,7 @@ PY
 }
 
 backup_integration_state() {
+  check_online_sqlite_prerequisite
   local integration_dir
   integration_dir="$(mktemp -d "$1/integration-state.XXXXXXXXXX")" || return 1
   python3 - "${REPO}" "${integration_dir}" <<'INTEGRATION_BACKUP_PY'
@@ -991,6 +1064,8 @@ def backup(root, destination):
 
     journal, relative = configured("CALENDLY_DB_PATH", "data/operator/calendly.db")
     if journal.exists():
+        if not callable(getattr(sqlite3.Connection, "backup", None)):
+            raise SystemExit("online SQLite integration snapshot requires sqlite3.Connection.backup; preserve Calendly state through the documented manual upgrade route")
         if not stat.S_ISREG(journal.stat().st_mode):
             raise ValueError("non-file integration journal")
         target = destination / relative
@@ -1477,14 +1552,14 @@ install_branch_cli() {
     || die "failed to copy fetched CLI source into root-controlled storage"
   chmod -R u+rwX,go-rwx "${verified_clone}" \
     || die "failed to secure verified CLI source storage"
-  actual_oid="$(git -C "${verified_clone}" rev-parse --verify HEAD^{commit})" \
+  actual_oid="$(git_at "${verified_clone}" rev-parse --verify HEAD^{commit})" \
     || die "failed to inspect fetched CLI source commit"
   [ "${actual_oid}" = "${expected_oid}" ] \
     || die "fetched CLI source ${actual_oid} does not match expected ${expected_oid} for ${ref}"
-  git -C "${verified_clone}" fsck --no-progress \
+  git_at "${verified_clone}" fsck --no-progress \
     || die "fetched CLI source failed Git object validation"
   source_tar="${tmp_src}/source.tar"
-  git -C "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}" \
+  git_at "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}" \
     || die "failed to archive validated CLI source"
   tar -C "${build_repo}" -xf "${source_tar}" \
     || die "failed to unpack validated CLI source into root-owned build directory"
@@ -1829,7 +1904,7 @@ def admin_writer_group(repo, checkout_gid):
         if remaining <= 0:
             raise ValueError
         result = subprocess.run(
-            ['docker', *args], capture_output=True, text=True,
+            ['docker', *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
             timeout=min(1.5, remaining),
         )
         if result.returncode or len(result.stdout.encode()) > limit:
@@ -2198,6 +2273,7 @@ main() {
   command -v realpath >/dev/null 2>&1 || need_cmd readlink
 
   detect_repo
+  check_online_sqlite_prerequisite
   trap cleanup EXIT
   trap 'signal_exit 130' INT
   trap 'signal_exit 143' TERM

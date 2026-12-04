@@ -6,7 +6,33 @@ image, builder cache, stopped container, or recovery image is removed here.
 
 import argparse
 import ast
-from contextvars import ContextVar
+try:
+    from contextvars import ContextVar
+except ImportError:
+    # This probe is synchronous; Python 3.6 hosts need per-thread nesting only.
+    import threading
+
+    class ContextVar:
+        def __init__(self, name, *, default=None):
+            self.default = default
+            self.local = threading.local()
+
+        def get(self):
+            return getattr(self.local, 'value', self.default)
+
+        def set(self, value):
+            token = [self, threading.get_ident(), hasattr(self.local, 'value'), self.get(), False]
+            self.local.value = value
+            return token
+
+        def reset(self, token):
+            if token[0] is not self or token[1] != threading.get_ident() or token[4]:
+                raise ValueError('Invalid or already used context token')
+            token[4] = True
+            if token[2]:
+                self.local.value = token[3]
+            else:
+                del self.local.value
 import hashlib
 import json
 import os
@@ -49,8 +75,8 @@ def stepping_stone_hop(project, source_commit=None, target_commit=None):
     """
     try:
         def git(*args):
-            result = subprocess.run(["git", "-c", "safe.directory=" + project, "-C", project, *args], capture_output=True,
-                                    text=True, timeout=5)
+            result = subprocess.run(["git", "-c", "safe.directory=" + project, *args], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, universal_newlines=True, timeout=5, cwd=project)
             if result.returncode or len(result.stdout) > 512 * 1024:
                 raise ValueError()
             return result.stdout.strip()
@@ -64,9 +90,9 @@ def stepping_stone_hop(project, source_commit=None, target_commit=None):
             if git("rev-parse", "--verify", commit + "^{commit}") != commit:
                 return False
             tree = ast.parse(git("show", commit + ":admin_ui/backend/main.py"))
-            found = [kw.value.value for node in ast.walk(tree)
+            found = [getattr(kw.value, "s", getattr(kw.value, "value", None)) for node in ast.walk(tree)
                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "FastAPI"
-                     for kw in node.keywords if kw.arg == "version" and isinstance(kw.value, ast.Constant)]
+                     for kw in node.keywords if kw.arg == "version" and isinstance(kw.value, getattr(ast, "Str", getattr(ast, "Constant", ())))]
             if len(found) != 1 or not isinstance(found[0], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", found[0]):
                 return False
             versions.append(found[0])
@@ -149,8 +175,8 @@ def profile_target_files(project, target_commit):
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     files = {}
     for path in MEASURED_CPU_INPUTS:
-        result = subprocess.run(["git", "-c", "safe.directory=" + project, "-C", project,
-                                 "show", target_commit + ":" + path], capture_output=True, timeout=3, env=env)
+        result = subprocess.run(["git", "-c", "safe.directory=" + project,
+                                 "show", target_commit + ":" + path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3, env=env, cwd=project)
         if result.returncode or len(result.stdout) > 512 * 1024:
             return {}
         files[path] = result.stdout
@@ -402,7 +428,7 @@ def check_runner_spool(project):
 
 
 def command(args, timeout=12, *, input=None):
-    options = {"capture_output": True, "text": True, "timeout": timeout}
+    options = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "universal_newlines": True, "timeout": timeout}
     if input is not None:
         options["input"] = input
     try:

@@ -40,6 +40,8 @@ def source_release(root):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI':
             for keyword in node.keywords:
+                if keyword.arg == 'version' and isinstance(keyword.value, getattr(ast, "Str", ())):
+                    return keyword.value.s
                 if keyword.arg == 'version' and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
                     return keyword.value.value
     raise ValueError('The source release version is unavailable.')

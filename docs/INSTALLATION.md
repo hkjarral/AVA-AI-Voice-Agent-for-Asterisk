@@ -138,7 +138,7 @@ if the old updater cannot build, use the [manual build helper/Bake recovery](CLI
 The updater now needs Python 3.7+ with SQLite backup support when integration state
 exists. New updater images include it; rebuild/replace an older updater image
 before using UI-driven integration backups, or use the documented host recovery
-path with compatible Python. A CLI self-update cannot add Python to an old image. The target-versioned host recovery script and host backup/restore launchers require **Python 3.8 or newer** with `sqlite3.Connection.backup`, installed as `python3` on the command path. They refuse an unmet prerequisite before changing installation state. A running 7.x installation on an older host Python does not by itself qualify these host tools.
+path with compatible Python. A CLI self-update cannot add Python to an old image.
 
 > ### ⚠️ Upgrading from 6.x? v7.0.0 introduced breaking changes — read first
 > (v7.7 includes them; if you are already on 7.x this is an in-place upgrade.)

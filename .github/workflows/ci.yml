@@ -255,12 +255,15 @@ jobs:
       - name: Qualify selected Local AI capacity profiles
         run: python3 tests/rigs/update_capacity_profile.py
 
-      - name: Qualify host Python prerequisites
+      - name: Qualify host Python compatibility
         run: |
           for image in python:3.6.15-slim-buster python:3.7.17-slim-bullseye python:3.8.20-slim-bookworm; do
             docker run --rm --network none --read-only \
               -v "$GITHUB_WORKSPACE:/repo:ro" "$image" \
               python -B /repo/tests/rigs/host_python_prerequisite.py
+            docker run --rm --network none --read-only --tmpfs /tmp \
+              -v "$GITHUB_WORKSPACE:/repo:ro" "$image" \
+              python -B /repo/tests/rigs/prepare_python_compatibility.py
           done
 
       - name: Build ai-engine image

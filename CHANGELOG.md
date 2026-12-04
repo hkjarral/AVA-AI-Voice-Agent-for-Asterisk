@@ -45,7 +45,9 @@ Candidate status: the installed upgrade, complete 36-call run, new-candidate Adm
 
 ### Fixed
 
-- Host recovery and backup/restore launchers refuse unsupported Python or missing SQLite backup support before changing installation state. Prepare shows the host prerequisite and a read-only check without treating container Python as host evidence. Rollback guidance requires matching pre-upgrade data instead of a code-only downgrade.
+- Host recovery, update preflight and preparation preserve Python 3.6 compatibility and support older host Git. Full-backup and restore launchers check the basic Python/SQLite prerequisite before changing state; recovery separately checks online-backup capability when databases need preserving. Prepare offers a read-only host check without treating container Python as host evidence.
+- Rollback guidance requires restoring a matching pre-upgrade snapshot and data instead of downgrading code over migrated data.
+- Admin pins the compatible OpenTelemetry API so fresh dependency installs do not break HTTP requests in FastAPI telemetry.
 - Update previews show component and mount-specific storage capacity before confirmation; first-hop guidance fetches the target-versioned recovery script to install the selected CLI and qualify rebuilt Admin’s preparation identity.
 - CLI resource checks run correctly on Linux when the embedded preflight exceeds the operating system’s single-argument limit.
 - CLI recovery verifies Admin’s writer identity and checkout mounts before sharing update directories, names the receiving group, and protects records from deletion by other group members while retaining Admin’s interrupted-job controls. Root-owned installations can save preparation selections; backups and private preparation records retain their access limits.

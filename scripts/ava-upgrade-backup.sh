@@ -20,21 +20,21 @@ prerequisite_error() {
 }
 need_python3() {
   local observed
-  command -v python3 >/dev/null 2>&1 || prerequisite_error "python3 not found; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+  command -v python3 >/dev/null 2>&1 || prerequisite_error "python3 not found; recovery requires Python 3.6 or newer with the sqlite3 module. Install a supported interpreter as python3, then rerun recovery."
   if ! observed="$(python3 -I -S -B -c '
 import sys
 print(".".join(str(part) for part in sys.version_info[:3]))
-if sys.version_info < (3, 8):
+if sys.version_info < (3, 6):
     sys.exit(1)
 try:
     import sqlite3
-    supported = callable(getattr(sqlite3.Connection, "backup", None))
+    supported = True
 except ImportError:
     supported = False
 sys.exit(0 if supported else 1)
 '
 )"; then
-    prerequisite_error "Python ${observed:-unknown} detected; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+    prerequisite_error "Python ${observed:-unknown} detected; recovery requires Python 3.6 or newer with the sqlite3 module. Install a supported interpreter as python3, then rerun recovery."
   fi
 }
 need_python3

@@ -1,4 +1,6 @@
 fastapi==0.162.0
+# FastAPI 0.162 telemetry requires the pre-1.46 positional logger API.
+opentelemetry-api==1.45.3
 uvicorn==0.54.0
 python-dotenv==1.2.4
 pyyaml==6.0.3

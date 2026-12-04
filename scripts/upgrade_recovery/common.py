@@ -1,4 +1,4 @@
-"""Defensive, stdlib-only helpers for the standalone recovery tools (host Python 3.8+)."""
+"""Defensive, stdlib-only helpers for the standalone recovery tools (Python 3.6+)."""
 
 import contextlib
 import fcntl

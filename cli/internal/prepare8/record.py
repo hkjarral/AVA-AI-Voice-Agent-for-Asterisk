@@ -74,7 +74,8 @@ def _receipt_time(value):
     _require(type(value) is str and re.fullmatch(
         r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)', value))
     try:
-        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+        normalized = value[:-1] if value.endswith('Z') else value[:-6]
+        return datetime.strptime(normalized, '%Y-%m-%dT%H:%M:%S.%f' if '.' in normalized else '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc)
     except ValueError:
         raise Unavailable() from None
 

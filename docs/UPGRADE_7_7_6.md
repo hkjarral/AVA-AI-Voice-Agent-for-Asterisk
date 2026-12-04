@@ -10,8 +10,6 @@ Use the **target-versioned** recovery script fetched from the verified 7.7.6 ref
 
 First pause new calls, confirm the installation path and checkout owner, preserve local changes, and establish that no updater is running or unconfirmed. **This fallback must not bypass an [unreadable update record](#unreadable-update-record)** or a pending operation. Follow that record's recovery procedure instead. Resolve isolated ownership damage using the [smallest repair](#smallest-repair-only-gitindex); the broader script can repair bounded metadata, build and restart services, so review its prompts before proceeding. An installed old CLI is not required; the target-versioned script bootstraps it using Docker or verified release artifacts.
 
-The host recovery script requires **Python 3.8 or newer** with `sqlite3.Connection.backup`, available as `python3` on the command path. It checks this before changing installation state. If it names an older interpreter, install a supported `python3` with SQLite backup support and rerun the same reviewed command. Updating container Python or the CLI does not replace the host interpreter.
-
 After completion, verify the exact source SHA and service images, run `agent version`, then use **Updates → Prepare for 8.0 → Check this server** (or `agent prepare-8`). A zero exit code alone is not evidence that preparation identity is qualified. The recovery script also reports whether Web updater access was prepared for the verified Admin writer. If it reports `Web updater handoff NOT PREPARED`, resolve that warning before treating Web preparation as usable; retain the result and [get upgrade help](../README.md#community-and-support). Do not widen private files or remove saved jobs to bypass it. Preserve any tool-identity refusal and get upgrade help. This route does not change firewall rules or patch the old Admin page. Do not substitute `main` for the reviewed maintenance branch or a verified 7.7.6 release tag.
 
 ### Before the 7.7.6 tag
@@ -28,7 +26,7 @@ If source checkout succeeded but later Docker work failed or was interrupted, so
 
 An update failure does not automatically restore a preparation backup. Restore is a separate, explicit operation using the supported restore procedure and its verified recovery data. Keep that data until the installation and calls have been checked.
 
-To return to an older release after data migrations, restore the pre-upgrade snapshot or verified recovery copy with its matching source, service images, configuration and databases, including `data/operator/agents.db`. Checking out an old tag and recreating containers against newer data is unsupported. An engine refusal such as `existing Agent tool policy migration failed ... unsupported tool configuration scope(s): hangup_call` means the older code cannot read that Agent policy; restore the matching snapshot rather than deleting or editing the database to force startup.
+To return to an older release after data migrations, restore the pre-upgrade snapshot or verified recovery copy with its matching source, service images, configuration and databases, including `data/operator/agents.db`. Checking out an old tag and recreating containers against newer data is unsupported. An engine refusal such as `Legacy Context migration failed; refusing to start … unsupported tool configuration scope(s): hangup_call` means the older code cannot read that Agent policy; restore the matching snapshot rather than deleting or editing the database to force startup.
 
 ### Unreadable update record
 

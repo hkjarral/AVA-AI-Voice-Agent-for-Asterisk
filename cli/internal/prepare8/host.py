@@ -92,7 +92,7 @@ def command(args, *, maximum=1024*1024, timeout=5, cwd=None):
 
 
 def git(root, *args, maximum=32768):
-    return command(['git', '-c', 'safe.directory='+str(root), '-C', str(root), *args], maximum=maximum)
+    return command(['git', '-c', 'safe.directory='+str(root), *args], maximum=maximum, cwd=str(root))
 
 
 def read_tree(root, commit, path, maximum):
@@ -109,8 +109,8 @@ def tree_version(root, commit):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI':
             for key in node.keywords:
-                if key.arg == 'version' and isinstance(key.value, ast.Constant):
-                    versions.append(key.value.value)
+                if key.arg == 'version' and isinstance(key.value, getattr(ast, "Str", getattr(ast, "Constant", ()))):
+                    versions.append(getattr(key.value, "s", getattr(key.value, "value", None)))
     require(len(versions) == 1 and type(versions[0]) is str)
     readiness._version(versions[0])
     return versions[0]

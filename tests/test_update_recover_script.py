@@ -232,9 +232,8 @@ def test_update_recover_branch_bootstrap_builds_selected_ref(tmp_path: Path) -> 
         "  printf 'module x\\n' >\"$dest/cli/go.mod\"\n"
         "  exit 0\n"
         "fi\n"
-        "if [ \"$1\" = -C ]; then\n"
-        "  repo=\"$2\"\n"
-        "  shift 2\n"
+        "if true; then\n"
+        "  repo=\"$PWD\"\n"
         "  case \"$1\" in\n"
         "    rev-parse) printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' ;;\n"
         "    fsck) exit 0 ;;\n"
@@ -323,7 +322,9 @@ install_branch_cli codex/update-recovery-script
     assert "git ls-remote -- aava-recovery-origin:" in commands
     assert " clone --quiet --no-local --no-hardlinks --depth 1 --single-branch --branch codex/update-recovery-script" in commands
     assert " clone --quiet --no-local --no-hardlinks -- " in commands
-    assert "git -C " in commands
+    assert "git -C " not in commands
+    assert "git rev-parse --verify HEAD^{commit}" in commands
+    assert "git fsck --no-progress" in commands
     assert " archive --format=tar --output=" in commands
     assert "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa^{commit}" in commands
     assert ":/src:ro,Z" in commands
@@ -353,9 +354,9 @@ def test_update_recover_branch_bootstrap_does_not_hand_root_temp_to_owner() -> N
     assert 'git ls-remote -- "${clone_url}"' in install_branch
     assert 'git clone --quiet --no-local --no-hardlinks --depth 1 --single-branch --branch "${ref}" -- "${clone_url}" "${owner_clone}"' in install_branch
     assert 'git clone --quiet --no-local --no-hardlinks -- "${owner_clone}" "${verified_clone}"' in install_branch
-    assert 'actual_oid="$(git -C "${verified_clone}" rev-parse --verify HEAD^{commit})"' in install_branch
-    assert 'git -C "${verified_clone}" fsck --no-progress' in install_branch
-    assert 'git -C "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}"' in install_branch
+    assert 'actual_oid="$(git_at "${verified_clone}" rev-parse --verify HEAD^{commit})"' in install_branch
+    assert 'git_at "${verified_clone}" fsck --no-progress' in install_branch
+    assert 'git_at "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}"' in install_branch
     assert 'git -C "${owner_clone}" archive --format=tar --output="${source_tar}"' not in install_branch
     assert 'git -C "${owner_clone}" archive --format=tar --output="${source_tar}" HEAD' not in install_branch
     assert 'tar -C "${build_repo}" -xf "${source_tar}"' in install_branch
@@ -753,7 +754,7 @@ def test_update_recover_preflights_runtime_dependencies() -> None:
     for command in ("bash", "git", "stat", "mktemp", "chown", "chmod", "install", "date", "awk", "sed", "tr", "tee", "cp"):
         assert f"need_cmd {command}" in main
     assert "need_python3" in main
-    assert "Python 3.8 or newer with sqlite3.Connection.backup" in script
+    assert "Python 3.6 or newer with the sqlite3 module" in script
     assert "need_cmd find" not in main
     assert "need_cmd sort" not in main
     assert "need_cmd xargs" not in main
@@ -1351,15 +1352,15 @@ def test_python_prerequisite_refuses_before_mutation(tmp_path: Path) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     python = fake_bin / "python3"
-    python.write_text("#!/bin/sh\nprintf '3.6.15\\n'\nexit 1\n")
+    python.write_text("#!/bin/sh\nprintf '3.5.10\\n'\nexit 1\n")
     python.chmod(0o755)
     result = _run_bash_harness(
         'source "$SOURCE"; need_python3; touch "' + str(tmp_path / "mutation") + '"',
         tmp_path, check=False,
     )
     assert result.returncode == 2
-    assert "Python 3.6.15 detected" in result.stderr
-    assert "Python 3.8 or newer with sqlite3.Connection.backup" in result.stderr
+    assert "Python 3.5.10 detected" in result.stderr
+    assert "Python 3.6 or newer with the sqlite3 module" in result.stderr
     assert not (tmp_path / "mutation").exists()
 
 
@@ -1369,7 +1370,7 @@ def test_python_prerequisite_precedes_recovery_mutations() -> None:
     assert main.index("need_python3") < main.index("trap cleanup")
 
 
-def test_python_prerequisite_requires_sqlite_backup(tmp_path: Path) -> None:
+def test_python_prerequisite_does_not_require_sqlite_backup(tmp_path: Path) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     python = fake_bin / "python3"
@@ -1381,8 +1382,8 @@ def test_python_prerequisite_requires_sqlite_backup(tmp_path: Path) -> None:
     )
     python.chmod(0o755)
     result = _run_bash_harness('source "$SOURCE"; need_python3', tmp_path, check=False)
-    assert result.returncode == 2
-    assert "sqlite3.Connection.backup" in result.stderr
+    assert result.returncode == 0
+    assert "ERROR:" not in result.stderr
     assert "Traceback" not in result.stderr
 
 
@@ -1407,7 +1408,68 @@ def test_python_prerequisite_broken_interpreter_refuses_cleanly(tmp_path: Path) 
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr == (
-        "ERROR: Python unknown detected; recovery requires Python 3.8 or newer with "
-        "sqlite3.Connection.backup. Install a supported interpreter as python3, "
+        "ERROR: Python unknown detected; recovery requires Python 3.6 or newer with "
+        "the sqlite3 module. Install a supported interpreter as python3, "
         "then rerun recovery.\n"
     )
+
+
+def test_recovery_host_git_does_not_require_dash_c(tmp_path: Path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake = fake_bin / "git"
+    fake.write_text('#!/bin/sh\n[ "$1" != "-C" ] || exit 99\nprintf "%s" "$PWD"\n')
+    fake.chmod(0o755)
+    result = _run_bash_harness('source "$SOURCE"; git_at "' + str(tmp_path) + '" rev-parse HEAD', tmp_path)
+    assert result.stdout == str(tmp_path.resolve())
+    assert "git -C" not in _script()
+
+
+def test_online_snapshot_prerequisite_is_scoped_and_before_state(tmp_path: Path):
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    python = fake_bin / 'python3'
+    python.write_text('#!/usr/bin/python3\nimport sys, types\nsys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\ncode = sys.argv[-2]\nsys.argv = [sys.argv[0], sys.argv[-1]]\nexec(code)\n')
+    python.chmod(0o755)
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    harness = 'source "$SOURCE"; REPO="' + str(repo) + '"; check_online_sqlite_prerequisite'
+    assert _run_bash_harness(harness, tmp_path, check=False).returncode == 0
+    database = repo / 'data/operator/agents.db'
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b'fixture')
+    before = database.stat()
+    result = _run_bash_harness(harness, tmp_path, check=False)
+    assert result.returncode == 2
+    assert 'online SQLite snapshot: data/operator/agents.db' in result.stderr
+    assert 'manual upgrade route with coherent snapshots' in result.stderr
+    assert database.stat().st_mtime_ns == before.st_mtime_ns
+    assert not (repo / '.agent').exists()
+    main = _script().split('main() {', 1)[1]
+    assert main.index('check_online_sqlite_prerequisite') < main.index('trap cleanup')
+
+
+def test_online_snapshot_prerequisite_observes_configured_journal(tmp_path: Path):
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    python = fake_bin / 'python3'
+    python.write_text('#!/usr/bin/python3\nimport sys, types\nsys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\ncode = sys.argv[-2]\nsys.argv = [sys.argv[0], sys.argv[-1]]\nexec(code)\n')
+    python.chmod(0o755)
+    (tmp_path / 'custom.db').write_bytes(b'fixture')
+    (tmp_path / '.env').write_text('CALENDLY_DB_PATH=/app/project/custom.db\n')
+    result = _run_bash_harness('source "$SOURCE"; REPO="' + str(tmp_path) + '"; check_online_sqlite_prerequisite', tmp_path, check=False)
+    assert result.returncode == 2
+    assert 'online SQLite snapshot: custom.db' in result.stderr
+
+
+def test_online_snapshot_prerequisite_rejects_checkout_as_journal(tmp_path: Path):
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    python = fake_bin / 'python3'
+    python.write_text('#!/usr/bin/python3\nimport sys, types\nsys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\ncode = sys.argv[-2]\nsys.argv = [sys.argv[0], sys.argv[-1]]\nexec(code)\n')
+    python.chmod(0o755)
+    (tmp_path / '.env').write_text('CALENDLY_DB_PATH=.\n')
+    result = _run_bash_harness('source "$SOURCE"; REPO="' + str(tmp_path) + '"; check_online_sqlite_prerequisite', tmp_path, check=False)
+    assert result.returncode == 2
+    assert 'Cannot safely rule out online SQLite snapshot inputs' in result.stderr
+    assert 'Traceback' not in result.stderr

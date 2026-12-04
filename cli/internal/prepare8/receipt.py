@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 
 def _binding():
     spec = importlib.util.spec_from_file_location('_immutable_receipt_binding', Path(__file__).with_name('receipt_binding.py'))
@@ -14,6 +15,14 @@ def _binding():
     spec.loader.exec_module(module)
     return module
 binding = _binding()
+
+def _completed_time(value):
+    if not isinstance(value, str) or not re.fullmatch(
+            r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)', value):
+        raise ValueError('Invalid receipt completion time')
+    normalized = value[:-1] if value.endswith('Z') else value[:-6]
+    return datetime.strptime(normalized, '%Y-%m-%dT%H:%M:%S.%f' if '.' in normalized else '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc)
+
 
 def unavailable(reason='invalid'):
     return {'state': 'not_verified', 'reason': reason, 'receipt': None}
@@ -113,7 +122,14 @@ def read_receipts(root, expected, mapping, *, now):
             fd = child
         directory = os.fstat(fd)
         names = []
-        with os.scandir(fd) as entries:
+        # Python 3.6 lacks scandir(fd); Linux procfs keeps iteration bound to
+        # this owned descriptor without materializing an unbounded name list.
+        scan_path = fd
+        if os.scandir not in os.supports_fd:
+            if sys.version_info >= (3, 7) or not sys.platform.startswith('linux'):
+                raise ValueError
+            scan_path = '/proc/self/fd/' + str(fd)
+        with os.scandir(scan_path) as entries:
             for entry in entries:
                 names.append(entry.name)
                 if len(names) >= 64:
@@ -150,7 +166,7 @@ def read_receipts(root, expected, mapping, *, now):
                 if any((value[k] != expected[k] for k in expected)):
                     stale = True
                     continue
-                completed = datetime.fromisoformat(value['completed_at'].replace('Z', '+00:00'))
+                completed = _completed_time(value['completed_at'])
                 age = (now - completed).total_seconds()
                 if not 0 <= age <= 86400:
                     stale = True
@@ -165,8 +181,8 @@ def read_receipts(root, expected, mapping, *, now):
         for parent, name, child, witness in edges:
             if witness != identity(os.fstat(child)) or witness != identity(os.stat(name, dir_fd=parent, follow_symlinks=False)):
                 raise ValueError
-        candidates.sort(key=lambda item: datetime.fromisoformat(item['completed_at'].replace('Z', '+00:00')), reverse=True)
-        if len(candidates) > 1 and datetime.fromisoformat(candidates[0]['completed_at'].replace('Z', '+00:00')) == datetime.fromisoformat(candidates[1]['completed_at'].replace('Z', '+00:00')):
+        candidates.sort(key=lambda item: _completed_time(item['completed_at']), reverse=True)
+        if len(candidates) > 1 and _completed_time(candidates[0]['completed_at']) == _completed_time(candidates[1]['completed_at']):
             return unavailable('ambiguous')
         # Invalid records never authorize a pass or obscure a separately valid
         # newest record. Equal completion instants are ambiguous.
