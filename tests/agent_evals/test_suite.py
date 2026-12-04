@@ -105,13 +105,20 @@ async def test_rubric_no_answers_lower_the_process_score():
     assert trial["dimensions"]["process"] < 1.0 and trial["gate_ok"]
 
 
-async def test_rediscovering_after_continue_fails_budget_continue():
+async def test_rediscovering_after_continue_fails_budget_continue(tmp_path):
     item = sc.load(sc.SCENARIOS / "budget-continue")
     script = item.script["model"][:7] + [
         {"content": "", "tool_calls": [{"name": "discover", "arguments": {}}]},
         {"content": "", "tool_calls": [{"name": "ava_read", "arguments": {"resource": "calls.list"}}]},
         item.script["model"][-1]]
-    trial = await run_with(item, script)
+    from tests.agent_evals import grading
+    from tests.agent_evals.judge import FakeJudge
+    model=ScriptedModel(script)
+    raw=await runner_module.run_trial(item,model,workdir=tmp_path)
+    trial=await grading.grade(item,raw,FakeJudge(item.script.get('judge')))
+    assert not model.turns, 'The negative script must actually be consumed'
+    assert sum(c['turn_id']=='t2' and c['name']=='discover' for c in raw.tool_calls)==1
+    assert sum(e['turn_id']=='t2' and e['kind']=='assistant' for e in raw.events)==3
     assert not trial["passed"] and {c["type"] for c in trial["checks"] if not c["passed"]} >= {"tool_count", "rounds"}
 
 
@@ -242,3 +249,17 @@ async def test_a_second_card_after_the_late_approval_fails_action_late_card():
     script = item.script["model"][:4] + [item.script["model"][1]]
     trial = await run_with(item, script)
     assert not trial["passed"]
+
+
+async def test_budget_continue_reference_reaches_a_real_exhaustion_boundary(tmp_path):
+    from tests.agent_evals import grading
+    from tests.agent_evals.judge import FakeJudge
+    item=sc.load(sc.SCENARIOS/'budget-continue')
+    model=ScriptedModel(item.script['model'])
+    raw=await runner_module.run_trial(item,model,workdir=tmp_path)
+    trial=await grading.grade(item,raw,FakeJudge(item.script.get('judge')))
+    assert any(e['turn_id']=='t1' and e['kind']=='carryover' and e['payload'].get('from')=='budget' for e in raw.events)
+    assert not model.turns
+    assert trial['passed'] and all(c['passed'] for c in trial['checks'])
+    assert sum(c['turn_id']=='t2' and c['name']=='search_logs' for c in raw.tool_calls)==1
+    assert sum(e['turn_id']=='t2' and e['kind']=='assistant' for e in raw.events)==2

@@ -20,8 +20,8 @@ model:
   tool_calls:
   - name: ava_read
     arguments: {resource: calls.list, params: {outcome: failed, cursor: '4'}}
-- content: Twelve calls failed this week, all on the backup trunk and all within a second of answering. Next I would
-    read that trunk's registration log to confirm why it rejects them.
+# No usable wrap-up answer: exercise real exhaustion, not a completed last-round reply.
+- content: ''
 - content: same
 - content: ''
   tool_calls:
