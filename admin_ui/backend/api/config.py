@@ -18,6 +18,7 @@ import stat
 import tempfile
 import sys
 import threading
+import time
 import logging
 import math
 import json
@@ -25,7 +26,7 @@ import ssl
 import smtplib
 from copy import deepcopy
 from email.message import EmailMessage
-from contextlib import contextmanager
+from contextlib import contextmanager, closing, ExitStack
 from urllib.parse import urlsplit
 from pathlib import Path
 from pydantic import BaseModel, StrictBool, SecretStr
@@ -2833,26 +2834,68 @@ class BackupExportRequest(BaseModel):
     password: SecretStr
 
 
+_AGENTS_EXPORT_TIMEOUT_SECONDS = 30
+
+
+@contextmanager
+def _snapshot_agents_for_export():
+    """Keep the private standalone snapshot alive only while the archive reads it."""
+    with ExitStack() as resources:
+        try:
+            path = os.getenv("AGENTS_DB_PATH", "/app/data/operator/agents.db")
+            try:
+                mode = os.stat(path).st_mode
+            except FileNotFoundError:
+                try:
+                    os.lstat(path)
+                except FileNotFoundError:
+                    mode = None
+                else:
+                    raise RuntimeError("Agents database target is unavailable") from None
+            name = None
+            if mode is not None:
+                if not stat.S_ISREG(mode):
+                    raise RuntimeError("Agents database is not a regular file")
+                deadline = time.monotonic() + _AGENTS_EXPORT_TIMEOUT_SECONDS
+
+                def progress(*_):
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("Agents snapshot exceeded its backup deadline")
+
+                uri = Path(path).resolve().as_uri() + "?mode=ro"
+                source = resources.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=5)))
+                directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="ava-agents-export-"))
+                with tempfile.NamedTemporaryFile(dir=directory, suffix=".db", delete=False) as temporary:
+                    name = temporary.name
+                with closing(sqlite3.connect(name)) as target:
+                    source.backup(target, pages=128, progress=progress, sleep=0.01)
+                    if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                        raise RuntimeError("Agents snapshot integrity check failed")
+                    target.execute("SELECT 1 FROM agents LIMIT 1")
+                    target.execute("PRAGMA journal_mode=DELETE")
+        except Exception:
+            logger.warning("config_export failed stage=agents_snapshot")
+            raise HTTPException(
+                503,
+                detail={"code": "agents_snapshot_failed", "message": "The Agents database could not be backed up. Check database access and integrity, then retry. No backup was created."},
+                headers={"Cache-Control": "no-store", "X-AVA-Agents-Snapshot": "failed"},
+            ) from None
+        yield name
+
+
 @router.get("/export", include_in_schema=False)
 async def retired_export():
     # The frontend SPA otherwise intercepts unmatched GETs with a 404.
     raise HTTPException(405, "Use POST to export a backup.", headers={"Allow": "POST"})
 
 
-@router.post("/export")
-async def export_configuration(
-    payload: BackupExportRequest,
-    request: Request,
-    include_secrets: bool = False,
-    current_user: auth.UserInDB = Depends(auth.get_current_user),
-):
-    """Reauthenticate the signed-in operator before reading any backup contents."""
-    await auth.verify_export_password(request, current_user, payload.password.get_secret_value())
+def _build_configuration_export(include_secrets: bool) -> tuple[io.BytesIO, str, str]:
+    import zipfile
+    from datetime import datetime
 
-    try:
-        import zipfile
-        import io
-        from datetime import datetime
+    with _snapshot_agents_for_export() as agents_snapshot:
+        agents_status = "included" if agents_snapshot is not None else "absent"
+        timestamp = datetime.utcnow().isoformat() + "Z"
 
         # Create ZIP in memory
         zip_buffer = io.BytesIO()
@@ -2869,65 +2912,61 @@ async def export_configuration(
             if env_actually_included:
                 zip_file.write(settings.ENV_PATH, '.env')
 
-            # agents.db snapshot (operator agents config) — via sqlite online backup.
-            # Failure is non-fatal: the YAML files are the primary export; the snapshot
-            # is a convenience. Any open/backup error logs a warning and the export
-            # continues without the snapshot.
-            import sqlite3
-            agents_db = os.environ.get("AGENTS_DB_PATH", "/app/data/operator/agents.db")
-            agents_db_included = False
-            if os.path.exists(agents_db):
-                try:
-                    tmp_name = None
-                    src = sqlite3.connect(f"file:{agents_db}?mode=ro", uri=True)
-                    try:
-                        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
-                            tmp_name = tf.name
-                        disk = sqlite3.connect(tmp_name)
-                        try:
-                            src.backup(disk)
-                        finally:
-                            disk.close()
-                        zip_file.write(tmp_name, "operator/agents.db")
-                        agents_db_included = True
-                    finally:
-                        src.close()
-                        if tmp_name:
-                            try:
-                                os.unlink(tmp_name)
-                            except OSError:
-                                pass
-                except Exception as e:
-                    logger.warning("agents.db snapshot failed — excluded from export: %s", e)
+            if agents_snapshot is not None:
+                zip_file.write(agents_snapshot, "operator/agents.db")
 
             # README explaining what is (and is not) included — three distinct cases:
             # (1) secrets requested and .env present  (2) requested but no .env on disk
             # (3) not requested (default).
             if env_actually_included:
-                env_line = "Included: ai-agent.yaml, ai-agent.local.yaml, .env (REQUESTED — CONTAINS API KEYS/SECRETS)\n"
+                env_line = ".env REQUESTED — CONTAINS API KEYS/SECRETS\n"
             elif include_secrets:
-                env_line = ("Included: ai-agent.yaml, ai-agent.local.yaml\n"
-                            "Note: .env was requested (include_secrets=true) but no .env file was found on disk.\n")
+                env_line = "Note: .env was requested (include_secrets=true) but no .env file was found on disk.\n"
             else:
-                env_line = ("Included: ai-agent.yaml, ai-agent.local.yaml\n"
-                            "Excluded by default: .env (pass include_secrets=true to include — the file contains credentials)\n")
+                env_line = "Excluded by default: .env (pass include_secrets=true to include — the file contains credentials)\n"
+            agents_line = (
+                "Agents snapshot: included — operator/agents.db contains your agent configurations including prompts.\n"
+                if agents_snapshot is not None else
+                "Agents snapshot: absent — no Agents database was found at the configured location. Agent configurations are not included; verify the configured database path before relying on this export.\n"
+            )
             readme = (
                 "AVA configuration export\n"
-                f"Created: {datetime.utcnow().isoformat()}Z\n\n"
+                f"Created: {timestamp}\n\n"
+                + "Included: " + ", ".join(zip_file.namelist()) + "\n"
                 + env_line
-                + ("operator/agents.db contains your agent configurations including prompts.\n" if agents_db_included else "")
+                + agents_line
             )
             zip_file.writestr("EXPORT_README.txt", readme)
 
             # Add timestamp file
-            timestamp = datetime.now().isoformat()
             zip_file.writestr('backup_info.txt',
                               f'Backup created: {timestamp}\n'
-                              'operator/agents.db contains your agent configurations including prompts.\n')
+                              + agents_line)
+            manifest = {
+                "format_version": 1,
+                "scope": "configuration",
+                "created_at": timestamp,
+                "files": zip_file.namelist() + ["export_manifest.json"],
+                "agents": {"status": agents_status, "archive_path": "operator/agents.db" if agents_snapshot is not None else None},
+                "env": {"requested": include_secrets, "included": env_actually_included},
+            }
+            zip_file.writestr("export_manifest.json", json.dumps(manifest, indent=2))
         
         zip_buffer.seek(0)
-        
-        # Return as downloadable file
+    return zip_buffer, agents_status, f"config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+
+
+@router.post("/export")
+async def export_configuration(
+    payload: BackupExportRequest,
+    request: Request,
+    include_secrets: bool = False,
+    current_user: auth.UserInDB = Depends(auth.get_current_user),
+):
+    """Reauthenticate the signed-in operator before reading any backup contents."""
+    await auth.verify_export_password(request, current_user, payload.password.get_secret_value())
+    try:
+        zip_buffer, agents_status, filename = await asyncio.to_thread(_build_configuration_export, include_secrets)
         from fastapi.responses import StreamingResponse
         actor = current_user.username.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
         actor = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in actor)
@@ -2935,10 +2974,14 @@ async def export_configuration(
         return StreamingResponse(
             zip_buffer, 
             media_type="application/zip",
-            headers={"Cache-Control": "no-store", "Content-Disposition": f"attachment; filename=config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"}
+            headers={"Cache-Control": "no-store", "X-AVA-Agents-Snapshot": agents_status,
+                     "Content-Disposition": f"attachment; filename={filename}"}
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("config_export failed stage=archive")
+        raise HTTPException(status_code=500, detail="Configuration export failed. Check server file access and retry. No backup was created.", headers={"Cache-Control": "no-store"}) from None
 
 
 @router.post("/env/smtp/test")

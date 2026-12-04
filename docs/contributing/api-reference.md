@@ -69,11 +69,27 @@ curl -H "Authorization: Bearer eyJ..." \
 | POST | `/api/config/env` | Patch supplied settings. Omit a stored credential or echo its presence object to preserve it. Send a new string to replace it or JSON `null` to delete it. Credential keys reject `__DELETE__`. |
 | GET | `/api/config/env/status` | Check if containers are out-of-sync with .env |
 | POST | `/api/config/providers/test` | Test provider connection |
-| POST | `/api/config/export` | Export a configuration ZIP after verifying the signed-in user’s current password in the JSON body. Use the optional `include_secrets=true` query parameter to include the environment file. |
+| POST | `/api/config/export` | Export a configuration ZIP after verifying the signed-in user’s current password in the JSON body. Optional `include_secrets=true` includes the environment file when present. A failed existing Agents snapshot returns HTTP 503 and no ZIP; see the export contract below. |
 | POST | `/api/config/import` | Import configuration from ZIP |
 | POST | `/api/config/env/smtp/test` | Test SMTP settings |
 | GET | `/api/config/export-logs` | Deprecated compatibility alias for the bounded sanitized system-diagnostics package |
 | GET | `/api/config/options/{provider_type}` | Get provider options (models, voices) |
+
+**Configuration export contract:** successful responses remain ZIP downloads with
+`Cache-Control: no-store`. `X-AVA-Agents-Snapshot` is `included` or `absent`.
+`export_manifest.json` has `format_version: 1`, `scope: "configuration"`, a UTC
+`created_at`, actual archive member names in `files`, `agents.status` and
+`agents.archive_path` (`operator/agents.db` or JSON `null`), plus
+`env.requested`/`env.included` booleans. It contains no database host path,
+credentials or Agent content. Human-readable metadata reflects those same states.
+
+A genuinely missing database is explicitly `absent` and is not created by export.
+An existing broken link, non-file source, denied access, invalid Agents database,
+failed backup/integrity check or snapshot deadline returns HTTP 503 with
+`detail.code: "agents_snapshot_failed"`, header `X-AVA-Agents-Snapshot: failed`,
+and no ZIP. Other archive failures return a safe HTTP 500 without a partial ZIP.
+Password reauthentication (401), throttling (429), and `.env` opt-in remain in
+force. Error responses do not disclose underlying exception messages or paths.
 
 ### System (`/api/system`)
 | Method | Endpoint | Description |
@@ -147,7 +163,7 @@ over HTTP here; see also [`docs/AGENTS.md`](../AGENTS.md).
 | GET | `/api/agents` | List all agents |
 | GET | `/api/agents/{slug}` | Get a single agent by slug |
 | POST | `/api/agents` | Create an agent (requires a provider **or** a pipeline) |
-| PATCH | `/api/agents/{slug}` | Update an agent (partial; `is_active` can promote default) |
+| PATCH | `/api/agents/{slug}` | Update an agent (partial; `is_active` can promote default; unknown fields return 422) |
 | DELETE | `/api/agents/{slug}` | Delete an agent (promotes a new default if needed) |
 | POST | `/api/agents/{slug}/default` | Make this agent the default |
 | GET | `/api/agents/{slug}/stats` | Per-agent stats (calls in last 30d, last call) |
@@ -160,6 +176,19 @@ over HTTP here; see also [`docs/AGENTS.md`](../AGENTS.md).
 | GET | `/api/agents-migration/status` | YAML→DB migration result and drift state |
 | POST | `/api/agents-migration/reconcile` | Re-import YAML context changes into the DB |
 | POST | `/api/agents-migration/acknowledge` | Keep the DB as-is and clear the drift flag |
+
+> **PATCH accepts only declared fields.** `PATCH /api/agents/{slug}` takes a partial body
+> of the writable fields that `POST /api/agents` accepts (except `slug`, which is fixed at
+> creation), plus `is_active`. Each value is still validated. A body that includes any
+> other key is rejected as a whole with HTTP 422 and nothing is written, even when the
+> same body also carries valid fields. That covers an unsupported field name and each
+> column that `GET` returns and `PATCH` does not declare: `id`, `slug`, `created_at`,
+> `updated_at`, `is_default`, `is_operator_managed`, and `source_file`. The `detail`
+> array names each unknown key (`type` is `extra_forbidden`). Request-body validation
+> errors on this route keep `loc` and `type`, omit `input` and `ctx`, and replace `msg`
+> with "Invalid field value" except for `extra_forbidden`, `missing`, and basic type
+> errors such as `string_type`. Errors that the handler raises itself keep their string
+> `detail`.
 
 > **`AI_AGENT` is a dialplan/runtime channel variable, not an HTTP parameter.** Set
 > `AI_AGENT=<slug>` (or the legacy `AI_CONTEXT=<slug>`) in your Asterisk dialplan to

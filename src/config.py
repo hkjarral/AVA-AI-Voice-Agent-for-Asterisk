@@ -1101,15 +1101,32 @@ class OpenAIRealtimeProviderConfig(CloudConnectionConfig, ProviderSettingsModel)
     egress_pacer_warmup_ms: int = Field(default=320)
     # Optional explicit greeting to speak immediately on connect
     greeting: Optional[str] = None
-    # Optional server-side turn detection configuration
-    # If provided, will be sent in session.update
+    # OpenAI-only turn controls. Keep historical server VAD defaults; inactive
+    # mode values may remain saved, but the provider sends only applicable keys.
     class TurnDetectionConfig(BaseModel):
-        type: str = Field(default="server_vad")
-        silence_duration_ms: int = Field(default=200)
-        threshold: float = Field(default=0.5)
-        prefix_padding_ms: int = Field(default=200)
+        type: Literal["server_vad", "semantic_vad"] = "server_vad"
+        silence_duration_ms: int = Field(default=200, ge=0)
+        threshold: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
+        prefix_padding_ms: int = Field(default=200, ge=0)
+        eagerness: Literal["auto", "low", "medium", "high"] = "auto"
 
     turn_detection: Optional[TurnDetectionConfig] = None
+
+    class NoiseReductionConfig(BaseModel):
+        type: Literal["near_field", "far_field"]
+        strength: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+
+    # Missing preserves the historical payload; explicit null disables filtering.
+    noise_reduction: Optional[NoiseReductionConfig] = None
+
+    @model_validator(mode="after")
+    def require_ga_for_input_processing(self):
+        if self.api_version.lower() != "ga" and (
+            self.turn_detection is not None and self.turn_detection.type == "semantic_vad"
+            or self.noise_reduction is not None
+        ):
+            raise ValueError("Semantic VAD and noise reduction require api_version=ga")
+        return self
 
 
 class GrokSessionSettings(ProviderSettingsModel):
@@ -1218,6 +1235,13 @@ class BargeInConfig(BaseModel):
     post_tts_end_protection_ms: int = Field(default=250)
     # Extra protection during the first greeting turn
     greeting_protection_ms: int = Field(default=0)
+    # Engine-gated Google Live sessions with a configured greeting only: substitute
+    # silence for caller input from call start until the first playback, normally the
+    # greeting, begins, for at most this many ms. Caller audio in that interval can
+    # let Google's server VAD cancel the in-progress greeting generation. The bound
+    # keeps a greeting that never arrives from leaving the call deaf to the caller.
+    # 0 disables the guard.
+    pre_greeting_input_suppress_ms: int = Field(default=8000, strict=True, ge=0, le=10000)
     # Provider-owned mode: local VAD fallback for providers whose server-side
     # interruption event may be disabled or unavailable for a given agent.
     provider_fallback_enabled: bool = Field(default=True)

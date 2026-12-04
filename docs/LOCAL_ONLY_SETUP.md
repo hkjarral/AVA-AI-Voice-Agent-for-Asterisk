@@ -193,6 +193,11 @@ SoXR for its BERT path, and the existing T-one source revision is adapted to Hub
 1.x. Faster-Whisper can reuse its persistent model cache after an HTTPX proxy
 connection failure; a missing cache still needs model access.
 
+Locally stored Kokoro models select CUDA when available and CPU otherwise. If
+moving the model to CUDA fails, initialization logs a warning and retries on CPU
+so limited VRAM or an unusable CUDA runtime can retain speech output. The chosen
+device is logged; real-GPU inference and call latency still require hardware checks.
+
 Torch and TorchAudio in the CUDA image use official CUDA 12.6 (`cu126`) wheels;
 the image base remains CUDA 12.4.1/cuDNN and managed Python 3.11.15. Hosted GPU
 packaging checks cover installed versions, imports, cuDNN loading, resampling

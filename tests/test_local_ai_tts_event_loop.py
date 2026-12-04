@@ -9,6 +9,7 @@ import wave
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 
@@ -287,3 +288,54 @@ async def test_unscoped_local_backends_truthfully_retain_legacy_output():
     assert result.data == b"legacy-ulaw"
     assert result.encoding == "mulaw"
     assert result.sample_rate_hz == 8000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend,native_rate", [("kokoro", 24000), ("piper", 22050)])
+async def test_wideband_tts_filters_above_output_nyquist(backend, native_rate):
+    server_mod = _server_module()
+    instance = _kokoro_server(server_mod)
+    instance.tts_backend = backend
+    t = np.arange(native_rate) / native_rate
+    pcm = (8000 * np.sin(2 * np.pi * 10000 * t)).astype("<i2").tobytes()
+    if backend == "piper":
+        instance.tts_model = object()
+        instance._synthesize_piper_pcm16 = lambda _text: pcm
+    else:
+        instance.kokoro_backend = SimpleNamespace(sample_rate=native_rate, synthesize=lambda _text: pcm)
+
+    result = await instance.process_tts_audio(
+        "sibilants", output_encoding="linear16", output_sample_rate_hz=16000
+    )
+
+    samples = np.frombuffer(result.data, dtype="<i2").astype(float)
+    assert result.encoding == "linear16"
+    assert result.sample_rate_hz == 16000
+    assert len(samples) == pytest.approx(16000, abs=1)
+    assert np.sqrt(np.mean(samples ** 2)) < 100
+
+
+@pytest.mark.asyncio
+async def test_tone_stt_packets_do_not_gain_filter_boundary_transients():
+    server_mod = _server_module()
+    audio_mod = importlib.import_module("audio_processor")
+    instance = object.__new__(server_mod.LocalAIServer)
+    instance.audio_processor = audio_mod.AudioProcessor()
+    received = []
+
+    def process_audio(_state, samples):
+        received.append(samples.copy())
+        return []
+
+    instance.tone_backend = SimpleNamespace(
+        create_session_state=object, process_audio=process_audio
+    )
+    session = server_mod.SessionContext()
+    t = np.arange(9600) / 16000
+    pcm = (8000 * np.cos(2 * np.pi * 1000 * t)).astype("<i2")
+    for packet in np.split(pcm, 30):
+        assert await instance._process_stt_stream_tone(session, packet.tobytes(), 16000) == []
+
+    assert len(received) == 2
+    np.testing.assert_array_equal(np.concatenate(received), pcm[::2])
+    assert session.tone_buffer_8k == b""

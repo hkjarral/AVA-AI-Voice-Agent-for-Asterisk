@@ -554,10 +554,27 @@ docker-compose.yml
 **Monitoring Data** (optional):
 If you run Prometheus/Grafana, back up their persistent storage per your monitoring stack.
 
-**Call History** (important for debugging):
+**Operator databases** (Agents are critical; Call History is important for debugging):
 ```
-./data/call_history.db (and SQLite WAL files)
+./data/operator/agents.db
+./data/call_history.db
 ```
+
+These are default host paths. Map `AGENTS_DB_PATH`, `CALL_HISTORY_DB_PATH` and
+custom bind mounts to the actual host files before backing up. Take SQLite
+online snapshots, including committed WAL data, rather than copying live files.
+Include the separate [integration state and managed credentials](INTEGRATION_BACKUPS.md)
+for every enabled integration; the example below covers configuration and these
+two databases, not a complete backup of every deployment.
+
+Completion-action evidence also uses `./data/operator/handoff_actions.db`; map
+`HANDOFF_JOURNAL_PATH` to its actual host file. Keep a coherent online snapshot
+and restore it with the operator state, including unresolved actions. See
+[completion recovery](Conversation-Completion.md) for that separate journal's
+contract. The two-database script below is a configuration/Agent/History example:
+extend both snapshot and restore inventories for this journal and enabled
+integrations before using it as a full-deployment backup. `COMPLETE` in this
+example attests only to the files that its commands actually snapshot.
 
 **Generated Audio Files** (optional):
 ```
@@ -574,40 +591,80 @@ System logs
 
 ### Backup Strategies
 
-#### Strategy 1: Simple File Backup
+#### Strategy 1: Configuration and online SQLite snapshots
+
+Run from the repository root as the database-owning UID, or root. The
+[Agents access policy](AGENTS.md#host-backup-access-policy) retains `0600` for the
+live DB/WAL/SHM files; do not grant a host backup group access to them. Confirm
+numeric UID/GID mappings and permissions on the real host paths. Python 3.7+ with
+SQLite backup support and a local POSIX destination filesystem are required.
+Use a trusted backup tree whose ancestors cannot be replaced by other users.
+The helper publishes a verified `0600` snapshot in an owned `0700` directory,
+refuses existing destinations, and removes temporary files on failure.
 
 ```bash
 #!/bin/bash
-# backup.sh - Simple backup script
+# backup.sh - Run from the repository root
+set -euo pipefail
+umask 077
 
-BACKUP_DIR="/backups/ai-voice-agent"
-DATE=$(date +%Y%m%d_%H%M%S)
-BACKUP_PATH="$BACKUP_DIR/backup_$DATE"
+BACKUP_DIR="${BACKUP_DIR:-/backups/ai-voice-agent}"
+# Replace these defaults with the actual HOST paths for custom mounts/overrides.
+AGENTS_DB_HOST_PATH="${AGENTS_DB_HOST_PATH:-./data/operator/agents.db}"
+HISTORY_DB_HOST_PATH="${HISTORY_DB_HOST_PATH:-./data/call_history.db}"
 
-mkdir -p "$BACKUP_PATH"
+mkdir -p "$BACKUP_DIR"
+BACKUP_PATH=$(mktemp -d "$BACKUP_DIR/backup_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+mkdir -m 700 "$BACKUP_PATH/config" "$BACKUP_PATH/operator"
 
 # Backup configuration
-cp .env "$BACKUP_PATH/"
-cp config/ai-agent.yaml "$BACKUP_PATH/"
-cp config/ai-agent.local.yaml "$BACKUP_PATH/" 2>/dev/null || true
-cp docker-compose*.yml "$BACKUP_PATH/"
+install -m 600 .env "$BACKUP_PATH/.env"
+install -m 600 config/ai-agent.yaml "$BACKUP_PATH/config/ai-agent.yaml"
+if [ -f config/ai-agent.local.yaml ]; then
+  install -m 600 config/ai-agent.local.yaml "$BACKUP_PATH/config/ai-agent.local.yaml"
+fi
+for file in docker-compose*.yml; do
+  install -m 600 "$file" "$BACKUP_PATH/"
+done
 
-# Backup Prometheus data
-# Backup Call History DB (SQLite uses WAL by default; include -wal/-shm if present)
-cp -a ./data/call_history.db* "$BACKUP_PATH/" 2>/dev/null || true
+python3 scripts/backup_sqlite.py "$AGENTS_DB_HOST_PATH" "$BACKUP_PATH/operator/agents.db"
+python3 scripts/backup_sqlite.py "$HISTORY_DB_HOST_PATH" "$BACKUP_PATH/call_history.db"
 
-# Monitoring backup (optional): back up Prometheus/Grafana per your monitoring stack.
-
-echo "Backup completed: $BACKUP_PATH"
-
-# Keep only last 7 days
-find "$BACKUP_DIR" -type d -mtime +7 -exec rm -rf {} +
+# Add required handoff-journal and integration/credential snapshots before this marker.
+touch "$BACKUP_PATH/COMPLETE"
+echo "Configuration/Agent/History backup completed: $BACKUP_PATH"
 ```
 
+Both database paths are required by this example. A missing, unreadable or corrupt
+database fails the job, without a `COMPLETE` marker; it is not silently skipped.
+If a fresh installation has not created a database, record that absence explicitly
+in your backup inventory before adapting the script. Alert on a nonzero cron exit
+or missing completion marker. Transfer/retain only completed sets, keep failed
+sets private for diagnosis, and apply retention only after verified backups exist.
+
+SQLite snapshots are individually consistent; separate database/config snapshots
+are not one atomic application-wide restore point. For coordinated integration
+recovery, follow the integration backup procedure and quiesce all relevant writers.
+See [SQLite's online backup API](https://www.sqlite.org/backup.html).
+
 **Schedule with cron**:
+
+Save the script above as `backup.sh` in the repository root. As the selected
+backup account, make it executable and provision a writable private log before
+adding the cron entry (a fresh checkout does not contain `backup.sh`):
+
+```bash
+# Prepare backup scheduling
+umask 077
+chmod 700 ./backup.sh
+install -d -m 700 "$HOME/.local/state/ava"
+touch "$HOME/.local/state/ava/backup.log"
+chmod 600 "$HOME/.local/state/ava/backup.log"
+```
+
 ```bash
 # Daily backup at 2 AM
-0 2 * * * /path/to/AVA-AI-Voice-Agent-for-Asterisk/backup.sh >> /var/log/ai-voice-backup.log 2>&1
+0 2 * * * cd "/path/to/AVA-AI-Voice-Agent-for-Asterisk" && ./backup.sh >> "$HOME/.local/state/ava/backup.log" 2>&1
 ```
 
 #### Strategy 2: Remote Backup
@@ -615,6 +672,10 @@ find "$BACKUP_DIR" -type d -mtime +7 -exec rm -rf {} +
 ```bash
 #!/bin/bash
 # remote-backup.sh - Backup to remote server
+set -euo pipefail
+umask 077
+BACKUP_DIR="${BACKUP_DIR:-/backups/ai-voice-agent}"
+export BACKUP_DIR
 
 REMOTE_HOST="backup-server.example.com"
 REMOTE_USER="backup"
@@ -623,10 +684,12 @@ REMOTE_PATH="/backups/ai-voice-agent"
 # Run local backup first
 ./backup.sh
 
-# Sync to remote server
-rsync -avz --delete \
-  /backups/ai-voice-agent/ \
-  "$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/"
+# Sync completed snapshots, never the live databases or a failed set.
+for set_dir in "$BACKUP_DIR"/backup_*; do
+  [ -f "$set_dir/COMPLETE" ] || continue
+  rsync -avz --exclude COMPLETE "$set_dir" "$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/"
+  rsync -avz "$set_dir/COMPLETE" "$REMOTE_USER@$REMOTE_HOST:$REMOTE_PATH/$(basename "$set_dir")/"
+done
 ```
 
 #### Strategy 3: Cloud Backup (S3)
@@ -634,17 +697,31 @@ rsync -avz --delete \
 ```bash
 #!/bin/bash
 # s3-backup.sh - Backup to AWS S3
+set -euo pipefail
+umask 077
+BACKUP_DIR="${BACKUP_DIR:-/backups/ai-voice-agent}"
+export BACKUP_DIR
 
 BUCKET="s3://my-company-backups/ai-voice-agent"
 
 # Run local backup
 ./backup.sh
 
-# Upload to S3
-aws s3 sync /backups/ai-voice-agent/ "$BUCKET/" \
-  --exclude "*" --include "backup_*/*" \
-  --storage-class STANDARD_IA
+# Upload completed sets to a private bucket with encryption/access policy configured.
+for set_dir in "$BACKUP_DIR"/backup_*; do
+  [ -f "$set_dir/COMPLETE" ] || continue
+  aws s3 sync "$set_dir/" "$BUCKET/$(basename "$set_dir")/" --exclude COMPLETE --storage-class STANDARD_IA
+  aws s3 cp "$set_dir/COMPLETE" "$BUCKET/$(basename "$set_dir")/COMPLETE" --storage-class STANDARD_IA
+done
 ```
+
+For a separate host backup account, hand off only completed snapshot artifacts
+through a private staging location with explicitly authorized ownership/access.
+Keep the live DB/WAL/SHM at `0600`; copying or transferring a completed standalone
+snapshot does not require widening the source files' modes.
+Keep completed sets immutable. Both transfer examples send data first and publish
+the remote completion marker only after a successful transfer; a partial remote
+set without that marker must not be selected for restore.
 
 ---
 
@@ -673,13 +750,86 @@ aws s3 sync /backups/ai-voice-agent/ "$BUCKET/" \
    cd AVA-AI-Voice-Agent-for-Asterisk
    ```
 
-4. **Restore configuration**:
+4. **Restore configuration and operator databases before starting services**:
+   Drain calls and stop **every writer**, including Admin UI, engine and updater,
+   when restoring onto an existing host. Stopping only the engine is insufficient.
+   Verify the selected set has a `COMPLETE` marker and all expected database and
+   integration snapshots. Preserve the current DB **together with its WAL/SHM** in
+   a separate private recovery directory while all writers are stopped; never
+   overlay a restored snapshot onto stale sidecars. Map custom paths explicitly.
+
    ```bash
-   LATEST_BACKUP="/backups/ai-voice-agent/backup_20251029_020000"
-   cp "$LATEST_BACKUP/.env" .
-   cp "$LATEST_BACKUP/config/ai-agent.yaml" config/
-   cp "$LATEST_BACKUP/config/ai-agent.local.yaml" config/ 2>/dev/null || true
+   set -euo pipefail
+   umask 077
+   # Replace with the verified completed set; run as the database-owning UID.
+   LATEST_BACKUP="/private/backup/verified-set"
+   if [ ! -f "$LATEST_BACKUP/COMPLETE" ]; then
+     echo "Refusing incomplete backup set" >&2
+     exit 1
+   fi
+   for file in .env config/ai-agent.yaml operator/agents.db call_history.db; do
+     test -f "$LATEST_BACKUP/$file" || { echo "Missing backup file: $file" >&2; exit 1; }
+   done
+   test -f "$LATEST_BACKUP/docker-compose.yml" || { echo "Missing Compose backup" >&2; exit 1; }
+   restore_identity=$(id -u)
+   if [ "$restore_identity" -eq 0 ]; then
+     : "${RESTORE_UID:?Set the verified numeric service UID before a root restore}"
+     : "${RESTORE_GID:?Set the verified numeric service GID before a root restore}"
+   fi
+   restore_file() {
+     if [ "$restore_identity" -eq 0 ]; then
+       install -o "$RESTORE_UID" -g "$RESTORE_GID" -m 600 "$@"
+     else
+       install -m 600 "$@"
+     fi
+   }
+   RECOVERY_PATH=$(mktemp -d ./restore-before-XXXXXX)
+   mkdir -p "$RECOVERY_PATH/config" "$RECOVERY_PATH/data/operator"
+   for file in .env config/ai-agent.yaml config/ai-agent.local.yaml docker-compose*.yml; do
+     if [ -e "$file" ] || [ -L "$file" ]; then
+       mv "$file" "$RECOVERY_PATH/$file"
+     fi
+   done
+   for database in data/operator/agents.db data/call_history.db; do
+     for suffix in "" -wal -shm; do
+       if [ -e "$database$suffix" ] || [ -L "$database$suffix" ]; then
+         mv "$database$suffix" "$RECOVERY_PATH/$database$suffix"
+       fi
+     done
+   done
+   restore_file "$LATEST_BACKUP/.env" .env
+   restore_file "$LATEST_BACKUP/config/ai-agent.yaml" config/ai-agent.yaml
+   if [ -f "$LATEST_BACKUP/config/ai-agent.local.yaml" ]; then
+     restore_file "$LATEST_BACKUP/config/ai-agent.local.yaml" config/ai-agent.local.yaml
+   fi
+   for file in "$LATEST_BACKUP"/docker-compose*.yml; do
+     restore_file "$file" .
+   done
+   mkdir -p data/operator
+   restore_file "$LATEST_BACKUP/operator/agents.db" data/operator/agents.db
+   restore_file "$LATEST_BACKUP/call_history.db" data/call_history.db
+   if [ "$restore_identity" -eq 0 ]; then
+     chown "$RESTORE_UID:$RESTORE_GID" config data data/operator
+   fi
    ```
+
+   These are default destinations: replace both the archive list and install
+   destinations for relocated/symlinked stores with their actual resolved host
+   files. Before a root restore, export `RESTORE_UID` and `RESTORE_GID` using the
+   verified numeric service identity. The block refuses to write without them,
+   assigns every restored file (including `.env` and both YAML files) and writable
+   config/data directories to that identity, and retains private file modes.
+   Confirm ownership and directory traversal/write access before starting services.
+   The restore block preserves existing configuration/Compose and DB/WAL/SHM files under the
+   private `restore-before-*` directory, so absent local overrides and old Compose
+   overlays cannot remain active after restoring the selected set.
+   Restore managed credentials/integration state using their own recovery guide.
+
+   Run `PRAGMA quick_check` on each restored database and check expected Agent
+   slugs/prompts and other application records, not just file existence. Rehearse
+   in an isolated directory: the standalone snapshot must open without copying
+   source sidecars. Then reopen the Agents store under the service UID and verify
+   new DB/WAL/SHM files are owner-only. Retain the pre-restore copy until acceptance.
 
 5. **Start services**:
    ```bash

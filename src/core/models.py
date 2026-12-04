@@ -158,6 +158,9 @@ class CallSession:
     google_playback_drained_monotonic: float = 0.0
     google_output_emission_end_monotonic: float = 0.0
     google_output_interrupted: bool = False
+    # Call start on the same process-local clock, for windows that must not move
+    # with wall-clock adjustments. Zero means unknown.
+    start_monotonic: float = 0.0
     # Barge-in detection accumulators
     barge_in_candidate_ms: int = 0
     last_barge_in_ts: float = 0.0
