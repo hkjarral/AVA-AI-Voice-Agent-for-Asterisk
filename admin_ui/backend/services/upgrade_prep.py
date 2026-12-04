@@ -165,9 +165,9 @@ def _validate_collected_observation(name,observation,stamp):
     return result
 
 
-def _validate_collection_message(value,stamp,aggregate=False,installed=False):
+def _validate_collection_message(value,stamp,aggregate=False,installed=False,receipts=False):
     field,version,kind = ('observations',3 if installed else 2,'observations') if aggregate else ('observation',1,'observation')
-    fields = {'schema_version','kind',field}|({'engine_identity'} if installed else set())
+    fields = {'schema_version','kind',field}|({'engine_identity'} if installed else set())|({'receipt_binding','backup'} if receipts else set())
     if (not isinstance(value,dict) or set(value)!=fields
             or type(value['schema_version']) is not int or value['schema_version']!=version
             or value['kind']!=kind):
@@ -180,11 +180,15 @@ def _validate_collection_message(value,stamp,aggregate=False,installed=False):
             for name,observation in value[field].items()}
     if installed:
         from services.upgrade_prep_engine import validate_identity
-        return {'observations':observations,'engine_identity':validate_identity(value['engine_identity'])}
+        result={'observations':observations,'engine_identity':validate_identity(value['engine_identity'])}
+        if receipts:
+            from services.upgrade_prep_receipt import validate_private
+            result.update(validate_private({key:value[key] for key in ('receipt_binding','backup')}))
+        return result
     return observations
 
 
-async def _read_collection(project_root,database,stamp,configured_source=None,aggregate=False,engine_profile=None,installed=False,deadline_ns=None):
+async def _read_collection(project_root,database,stamp,configured_source=None,aggregate=False,engine_profile=None,installed=False,deadline_ns=None,receipt_context=None):
     process = None
     complete = False
     before = None
@@ -203,6 +207,7 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
             env={'PATH':os.defpath,'LC_ALL':'C'},limit=128*1024)
         if installed:
             profile = {**engine_profile,'deadline_monotonic_ns':deadline_ns}
+            if receipt_context is not None:profile['receipt_context']=receipt_context
             encoded = json.dumps(profile,allow_nan=False).encode()+b'\n'
             if len(encoded)>8192:raise ValueError
             process.stdin.write(encoded);await process.stdin.drain()
@@ -240,7 +245,7 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
             value = json.loads(line)
         if len(line)>16384:
             raise ValueError
-        result = _validate_collection_message(value,stamp,aggregate,installed)
+        result = _validate_collection_message(value,stamp,aggregate,installed,receipt_context is not None)
         if await process.stdout.read(1) or await process.wait()!=0:
             raise ValueError
         if before is not None and before!={name:os.environ.get(name) for name in before}:
@@ -248,6 +253,8 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
                       {name:_canonical()._unchecked('input_changed') for name in result} if aggregate else _canonical()._unchecked('input_changed'))
         if installed and process_before!={name:os.environ.get(name) for name in process_before}:
             result = {'observations':{name:_canonical()._unchecked('input_changed') for name in result['observations']},'engine_identity':{'schema_version':1,'source_state':'changed'}}
+        if installed and receipt_context is not None and result['engine_identity'].get('source_state')!='observed':
+            result.update({'receipt_binding':None,'backup':{'state':'not_verified','reason':'unavailable','receipt':None}})
         complete = True
         return result
     finally:
@@ -259,7 +266,7 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
             await _finish(asyncio.create_task(process.wait()))
 
 
-async def _read_admitted_observations(project_root,database,checked_at,configured_source=None,aggregate=False,engine_profile=None,installed=False):
+async def _read_admitted_observations(project_root,database,checked_at,configured_source=None,aggregate=False,engine_profile=None,installed=False,receipt_context=None):
     """Fixed internal collection; no API, arbitrary worker or action dispatch.
 
     One shared preparation read slot and deadline include both finite protocol
@@ -275,6 +282,7 @@ async def _read_admitted_observations(project_root,database,checked_at,configure
     if installed:
         unavailable['active_calls']={'state':'not_observed','reason':'calls_unavailable','checked_at':stamp,'reachable':False}
         unavailable={'observations':unavailable,'engine_identity':{'schema_version':1,'source_state':'unavailable'}}
+        if receipt_context is not None:unavailable.update({'receipt_binding':None,'backup':{'state':'not_verified','reason':'unavailable','receipt':None}})
     if (stamp is None or installed and not isinstance(engine_profile,dict) or aggregate and not isinstance(configured_source,(str,os.PathLike))
             or not _READ_SLOT.acquire(blocking=False)):
         return unavailable
@@ -283,7 +291,7 @@ async def _read_admitted_observations(project_root,database,checked_at,configure
     try:
         if installed:
             work=asyncio.create_task(_read_collection(project_root,database,stamp,configured_source,True,engine_profile,True,
-                time.monotonic_ns()+max(1,int((deadline-asyncio.get_running_loop().time())*1e9))))
+                time.monotonic_ns()+max(1,int((deadline-asyncio.get_running_loop().time())*1e9)),receipt_context))
         else:
             work = asyncio.create_task(_read_collection(project_root,database,stamp,configured_source,aggregate))
         return await asyncio.wait_for(asyncio.shield(work),max(.001,deadline-asyncio.get_running_loop().time()))
@@ -309,9 +317,10 @@ async def read_preparation_observations(project_root,database,configured_source,
     return await _read_admitted_observations(project_root,database,checked_at,configured_source,True)
 
 
-async def read_installed_preparation_observations(project_root,database,configured_source,*,engine_profile,checked_at=None):
+async def read_installed_preparation_observations(project_root,database,configured_source,*,engine_profile,checked_at=None,source_commit=None,tool_identity=None):
     """Trusted internal profile only; not a public fact/URL/credential endpoint."""
-    return await _read_admitted_observations(project_root,database,checked_at,configured_source,True,engine_profile,True)
+    context=None if source_commit is None else {'source_commit':source_commit,'tool_identity':tool_identity}
+    return await _read_admitted_observations(project_root,database,checked_at,configured_source,True,engine_profile,True,context)
 
 
 

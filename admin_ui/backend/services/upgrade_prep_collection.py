@@ -241,7 +241,7 @@ def _account_observation(sources, configured_source, canonical, checked_at):
         return unavailable
 
 
-def _collect_observations(root, database, request_facts, *, checked_at, configured_source=None, engine_profile=None, request_health=None):
+def _collect_observations(root, database, request_facts, *, checked_at, configured_source=None, engine_profile=None, request_health=None, receipt_context=None):
     """Child-only: one transaction and one bracket for all selected sources."""
     canonical = _canonical()
     result = canonical._observation('config_inputs_unavailable',checked_at)
@@ -252,6 +252,7 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
     identity = {'schema_version':1,'source_state':'unavailable'}
     calls = {'state':'not_observed','reason':'calls_unavailable','checked_at':checked_at,'reachable':False}
     engine_changed = False
+    receipt_result = {'receipt_binding':None,'backup':{'state':'not_verified','reason':'unavailable','receipt':None}}
     try:
         sources = _Sources(root)
         accounts = _account_observation(sources,configured_source,canonical,checked_at)
@@ -297,6 +298,14 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
                 engine = engine_module.Observer(sources,engine_profile)
                 identity = engine.identity
                 calls = engine.calls(request_health(),checked_at)
+                if receipt_context is not None:
+                    from datetime import datetime, timezone
+                    from services.upgrade_prep_receipt import collect_current
+                    try:
+                        receipt_result = collect_current(sources,engine,receipt_context['source_commit'],
+                            receipt_context['tool_identity'],now=datetime.now(timezone.utc))
+                    except (OSError,ValueError,TypeError,KeyError,RecursionError,UnicodeError,_Unavailable,_Changed,_TooLarge):
+                        pass
             except (engine_module.Changed,_Changed):
                 engine_changed = True
             except (engine_module.TooLarge,_TooLarge):
@@ -318,6 +327,7 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
             accounts = canonical._unchecked('input_changed')
             calls = canonical._unchecked('input_changed')
             identity = {'schema_version':1,'source_state':'changed'}
+            receipt_result = {'receipt_binding':None,'backup':{'state':'not_verified','reason':'stale_or_changed','receipt':None}}
         except (_TooLarge,canonical._OversizedInput):
             result = canonical._unchecked('input_too_large')
             accounts = canonical._unchecked('input_too_large')
@@ -337,7 +347,12 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
     observations = {'accounts':accounts,'config_agents':result}
     if engine_profile is not None:
         observations['active_calls'] = calls
-        return {'observations':observations,'engine_identity':identity}
+        value = {'observations':observations,'engine_identity':identity}
+        if receipt_context is not None:
+            if identity.get('source_state')!='observed':
+                receipt_result = {'receipt_binding':None,'backup':{'state':'not_verified','reason':'unavailable','receipt':None}}
+            value.update(receipt_result)
+        return value
     return observations
 
 
@@ -373,6 +388,8 @@ def _collection_main(argv):
         line = sys.stdin.buffer.readline(8193)
         if len(line)>8192 or not line.endswith(b'\n'):return 2
         profile = json.loads(line)
+        receipt_context = profile.pop('receipt_context',None)
+        if receipt_context is not None and (not isinstance(receipt_context,dict) or set(receipt_context)!={'source_commit','tool_identity'}):return 2
         def health():
             print(json.dumps({'schema_version':1,'kind':'health_process_request'}),flush=True)
             line = sys.stdin.buffer.readline(16385)
@@ -383,7 +400,7 @@ def _collection_main(argv):
                     or value['kind']!='health_process_input'):raise _Unavailable
             return value['health_api_token']
         result = _collect_observations(argv[0],argv[1],request,checked_at=argv[2],
-                    configured_source=argv[3],engine_profile=profile,request_health=health)
+                    configured_source=argv[3],engine_profile=profile,request_health=health,receipt_context=receipt_context)
         value = {'schema_version':3,'kind':'observations',**result}
     elif len(argv)==4:
         observations = collect_preparation_observations(argv[0],argv[1],argv[3],request,checked_at=argv[2])

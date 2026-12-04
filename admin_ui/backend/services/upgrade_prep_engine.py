@@ -96,6 +96,66 @@ def _env(rows, name):
     return (bool(selected), selected[0] if selected else None)
 
 
+def _expanded_listener_yaml(text, environment):
+    """Match engine loader expansion using the inspected engine environment.
+
+    Expansion precedes YAML in the engine, including outside health. Applying
+    the actual finite environment here preserves that behavior without treating
+    ordinary credential references as unknown or exposing their values.
+    """
+    if not isinstance(environment, list) or len(environment) > 4096:
+        raise Unavailable
+    values = {}
+    for row in environment:
+        if not isinstance(row, str) or '=' not in row:
+            raise Unavailable
+        key, value = row.split('=', 1)
+        if key in values:
+            raise Unavailable
+        values[key] = value
+    parts = []
+    copied = 0
+    opening = None
+    size = 0
+    for token in re.finditer(r'\$\{|\}', text):
+        if token.group() == '${':
+            opening = token.start()
+            continue
+        if opening is None:
+            continue
+        body = text[opening + 2:token.start()]
+        name, separator, suffix = body.partition(':')
+        if name.isascii() and name.isidentifier() and (not separator or suffix and suffix[0] in '-='):
+            value = values.get(name)
+            replacement = (value or suffix[1:]) if separator else (value if value is not None else text[opening:token.end()])
+            fragment = text[copied:opening] + replacement
+            size += len(fragment)
+            if size > 1024 * 1024:
+                raise TooLarge
+            parts.append(fragment)
+            copied = token.end()
+        opening = None
+    parts.append(text[copied:])
+    expanded = ''.join(parts)
+    if len(expanded) > 1024 * 1024:
+        raise TooLarge
+    expanded_size = len(expanded)
+    def simple(match):
+        nonlocal expanded_size
+        name = match.group(1)
+        if name.startswith('{') and name.endswith('}'):
+            name = name[1:-1]
+        replacement = values.get(name, match.group(0))
+        expanded_size += len(replacement) - len(match.group(0))
+        if expanded_size > 1024 * 1024:
+            raise TooLarge
+        return replacement
+    expanded = re.sub(r'\$(\w+|\{[^}]*\})', simple, expanded, flags=re.ASCII)
+    if len(expanded.encode('utf-8')) > 1024 * 1024:
+        raise TooLarge
+    return expanded
+
+
 def listener(sources, environment):
     """Actual engine key presence; unsupported expansion never invents a port."""
     have_host, host = _env(environment,'HEALTH_BIND_HOST')
@@ -110,11 +170,7 @@ def listener(sources, environment):
             if raw is None:
                 if name=='ai-agent.yaml':raise Unavailable
                 continue
-            text = raw.decode('utf-8')
-            # Raw environment substitution happens before YAML in the engine.
-            # Until exact expansion is proved, it can reshape even another key.
-            if '$' in text:
-                raise Unavailable
+            text = _expanded_listener_yaml(raw.decode('utf-8'), environment)
             try:
                 node = yaml.compose(text,Loader=getattr(yaml,'CSafeLoader',yaml.SafeLoader))
                 if node is not None:_node_budget(node)
@@ -304,7 +360,10 @@ class Observer:
         # Only listener scalars participate in this fingerprint, never credentials.
         listener_env={name:_env(environment,name) for name in ('HEALTH_BIND_HOST','HEALTH_BIND_PORT')}
         return {'daemon':info['ID'],'admin':admin_core,'engine':core,'project':project,'host_root':host,
-                'siblings':sorted(siblings),'listener_environment':listener_env,'_environment':environment}
+                'siblings':sorted(siblings),'listener_environment':listener_env,'_environment':environment,
+                'receipt_runtime':sorted([[row['Id'],row.get('ImageID'),row.get('State'),
+                    row.get('Labels',{}).get(_PREFIX+'service'),
+                    row.get('Labels',{}).get(_PREFIX+'oneoff')] for row in rows.values()])}
 
     def check(self):
         metadata=os.stat(self.path)
