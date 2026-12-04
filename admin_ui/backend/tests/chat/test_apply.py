@@ -1197,3 +1197,93 @@ def test_non_http_failure_after_durable_apply_returns_journal_revision(draft, mo
         assert db.execute("SELECT COUNT(*) FROM chat_decision_outbox").fetchone()[0] == 0
     with store.transaction() as db:
         assert db.execute("SELECT SUM(count) FROM chat_apply_usage").fetchone()[0] == 1
+
+
+def test_owned_proposal_reference_that_matches_iban_keeps_review_disclosure(
+    people, tmp_path, monkeypatch, request, signed
+):
+    """An actual generated proposal ID can incidentally pass an IBAN checksum."""
+    from types import SimpleNamespace
+    from assistant import proposals
+    from services import chat_memory, chat_conversation
+    identifier = 'ab08aaaaaaaa4aaaaaaaaaaaaaaaaaaa'
+    assert chat_memory.contains_sensitive_text('show proposal ' + identifier)
+    assert not chat_conversation.ordinary_operator_text('show proposal ' + identifier)
+    monkeypatch.setattr(proposals, 'uuid4', lambda: SimpleNamespace(hex=identifier))
+    bound_draft = request.getfixturevalue('draft')
+    assert bound_draft[2]['id'] == identifier
+    test_each_review_and_result_carries_disclosure_and_owner_undo_window(bound_draft, signed)
+
+
+@pytest.fixture
+def checksum_draft(people, tmp_path, monkeypatch, request):
+    from types import SimpleNamespace
+    from assistant import proposals
+    monkeypatch.setattr(proposals, 'uuid4', lambda: SimpleNamespace(hex='ab08aaaaaaaa4aaaaaaaaaaaaaaaaaaa'))
+    return request.getfixturevalue('draft')
+
+
+@pytest.mark.parametrize('case', ['owned', 'wrong_owner', 'grant_expired', 'revoked', 'stale_version',
+                                  'stale_hash', 'stale_generation', 'wrong_scope', 'proposal_expired',
+                                  'superseded', 'deleted', 'unrelated_prose', 'surrounding_secret', 'link_revoked', 'account_stale'])
+def test_checksum_reference_eligibility_is_current_exact_and_canonical(checksum_draft, people, monkeypatch, signed, case):
+    from types import SimpleNamespace
+    from services import chat_conversation, chat_memory
+    from services.revisions import RevisionStore
+    store, person, proof = checksum_draft
+    text = 'show proposal ' + proof['id']
+    if case == 'wrong_owner':person = people[1][1]
+    elif case == 'link_revoked':
+        with store.transaction() as db:db.execute('DELETE FROM chat_links WHERE id=?', (person.link_id,))
+    elif case == 'account_stale':
+        with store.transaction() as db:db.execute('UPDATE accounts SET token_version=token_version+1 WHERE id=?', (person.on_behalf_of.id,))
+    elif case in {'grant_expired', 'revoked', 'stale_version', 'stale_hash', 'stale_generation', 'wrong_scope'}:
+        sql = {'grant_expired': 'UPDATE chat_review_grants SET expires=0',
+               'revoked': 'DELETE FROM chat_review_grants',
+               'stale_version': 'UPDATE chat_review_grants SET version=version+1',
+               'stale_hash': "UPDATE chat_review_grants SET digest='invalid'",
+               'stale_generation': 'UPDATE chat_review_grants SET generation=generation+1',
+               'wrong_scope': "UPDATE chat_review_grants SET scope='other'"}[case]
+        with store.transaction() as db:db.execute(sql)
+    elif case in {'proposal_expired', 'superseded', 'deleted'}:
+        sql = {'proposal_expired': "UPDATE proposals SET expires_at='2001-01-01T00:00:00Z'",
+               'superseded': "UPDATE proposals SET state='superseded'",
+               'deleted': 'DELETE FROM proposals'}[case]
+        with RevisionStore()._connect() as db:db.execute(sql)
+    elif case == 'unrelated_prose':text = 'My bank identifier is ' + proof['id']
+    elif case == 'surrounding_secret':text += ' password=synthetic-private-secret'
+    original_current = chat_memory.is_current
+    monkeypatch.setattr(chat_memory, 'is_current', lambda *args: False)
+    conversation = chat_conversation.Conversation(person, person.external_id, SimpleNamespace(epoch=0, turns=[]))
+    assert chat_memory.contains_sensitive_text(text)
+    before = store._connect().execute('SELECT count(*) FROM chat_review_grants').fetchone()[0]
+    assert conversation.operator_messages(text) == ((text,) if case == 'owned' else ())
+    assert store._connect().execute('SELECT count(*) FROM chat_review_grants').fetchone()[0] == before
+    monkeypatch.setattr(chat_memory, 'is_current', original_current)
+    if case != 'owned':
+        response = signed('/internal/chat/message', {**wire(person), 'text': text, 'want_receipt': True}).json()
+        assert 'card' not in response and 'Welcome' not in str(response) and 'Desk' not in str(response)
+
+
+def test_checksum_reference_quote_grounding_requires_fresh_current_conversation(checksum_draft, monkeypatch):
+    from types import SimpleNamespace
+    from assistant.draft_grounding import verified_quotes
+    from services import chat_conversation, chat_memory
+    store, person, proof = checksum_draft
+    text = 'show proposal ' + proof['id']
+    args = {'name': 'proposal.apply', 'inputs': {'id': proof['id']},
+            'operator_quotes': {'name': text, 'inputs.id': proof['id']}}
+    monkeypatch.setattr(chat_memory, 'is_current', lambda *args: True)
+    conversation = chat_conversation.Conversation(person, person.external_id, SimpleNamespace(epoch=0, turns=[]))
+    assert verified_quotes('request_action', args, (text,), directory=[]) is None
+    assert verified_quotes('request_action', args, (text,), directory=[], conversation=conversation) is not None
+    # A caller cannot smuggle a private history item alongside a granted current reference.
+    secret = 'password=synthetic-private-secret'
+    conversation.state.turns = [{'question': secret, 'refs': []}]
+    assert verified_quotes('request_action', args, (secret, text), directory=[], conversation=conversation) is None
+    monkeypatch.setattr(chat_memory, 'is_current', lambda *args: False)
+    assert verified_quotes('request_action', args, (text,), directory=[], conversation=conversation) is None
+    monkeypatch.setattr(chat_memory, 'is_current', lambda *args: True)
+    # Fresh resolution is mandatory even after a successful eligibility/quote check.
+    with store.transaction() as db:db.execute('DELETE FROM chat_review_grants')
+    assert verified_quotes('request_action', args, (text,), directory=[], conversation=conversation) is None

@@ -618,7 +618,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     ):
                         return Answer(text="This conversation changed. Please send your request again.", model=model)
                     keys = {_candidate_key(call) for call in requested}
-                    quote_maps = {call.id:verified_quotes(call.name,call.arguments,operator_words,directory=builder_directory) for call in requested}
+                    quote_maps = {call.id:await asyncio.to_thread(verified_quotes,call.name,call.arguments,operator_words,
+                        directory=builder_directory,conversation=conversation) for call in requested}
                     if bound_candidates is None:
                         if any(call.name not in allowed or quote_maps[call.id] is None for call in requested):
                             return Answer(text=redact_for(principal, draft_directory.missing_detail(operator_words, builder_directory, requested)), model=model, tool_trace=trace)

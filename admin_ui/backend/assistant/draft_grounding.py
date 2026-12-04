@@ -76,14 +76,21 @@ def _candidate(tool_name,arguments):
     raise ValueError("not a change")
 
 
-def verified_quotes(tool_name,arguments,operator_messages,*,directory=None):
+def verified_quotes(tool_name,arguments,operator_messages,*,directory=None,conversation=None):
     from assistant import draft_directory
     from services.chat_conversation import ordinary_operator_text
+    from services import chat_memory
     if (not isinstance(operator_messages,(tuple,list)) or not operator_messages
-            or not all(ordinary_operator_text(message) for message in operator_messages)
             or not isinstance(arguments,dict)):
         return None
     words=tuple(operator_messages)
+    if not all(ordinary_operator_text(message) for message in words):
+        # Only the current authenticated conversation can recognize Core's
+        # canonical granted reference. Standalone callers remain strict.
+        if (conversation is None
+                or not chat_memory.is_current(conversation.actor, conversation.room, conversation.state.epoch)
+                or conversation.operator_messages(words[-1]) != words):
+            return None
     args=dict(arguments)
     quotes=args.pop("operator_quotes",None)
     args.pop("operator_evidence",None)  # legacy metadata is never operand authority

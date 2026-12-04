@@ -240,7 +240,14 @@ class Conversation:
         lend operands to a later request.
         """
         if not ordinary_operator_text(current):
-            return ()
+            # Core's canonical review instruction contains a typed proposal ID.
+            # A generated UUID can accidentally pass an IBAN checksum. Only the
+            # complete canonical request with a fresh exact review grant may
+            # exclude that token from privacy eligibility; operands stay original.
+            match = re.fullmatch(r"show proposal ([0-9a-f]{32})", current) if isinstance(current, str) else None
+            if not (match and ordinary_operator_text("show proposal reference")
+                    and chat_approval.reviewable_reference(self.actor, self.room, match[1])):
+                return ()
         prior = ()
         if self.actor.group_id is None and chat_memory.is_current(self.actor, self.room, self.state.epoch):
             prior = tuple(turn["question"] for turn in self.state.turns

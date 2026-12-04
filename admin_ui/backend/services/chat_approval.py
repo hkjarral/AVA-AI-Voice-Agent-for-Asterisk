@@ -761,16 +761,16 @@ def review_exact(person, room, item_id):
     return review_many(person, room, {item_id}).get(item_id)
 
 
-def review_many(person, room, item_ids):
+def _reviewable_items(person, room, item_ids):
     from assistant import proposals
 
     ids = tuple(item for item in item_ids if PROPOSAL.fullmatch(item))
     if not ids:
-        return {}
+        return (), False
     store = chat_links._store()
     with store.transaction() as db:
         if not eligible(person, db) or not chat_authority.current_in(db, store, person):
-            return {}
+            return (), False
         slots = ",".join("?" for _ in ids)
         rows = db.execute(
             f"""SELECT item,version,digest FROM chat_review_grants WHERE
@@ -780,12 +780,23 @@ def review_many(person, room, item_ids):
         )
         grants = {(r["item"], r["version"], r["digest"]) for r in rows}
         shown = _privacy_shown(db, person)
+    return tuple(item for item in proposals.pending_many({key[0] for key in grants})
+                 if (item["id"], item["version"], item["content_hash"]) in grants), shown
+
+
+def reviewable_reference(person, room, item_id):
+    """Validate existing grants; pending reads may expire stale proposals, never mint authority."""
+    items, _ = _reviewable_items(person, room, {item_id})
+    return any(item["id"] == item_id for item in items)
+
+
+def review_many(person, room, item_ids):
+    items, shown = _reviewable_items(person, room, item_ids)
     offers = {}
-    for item in proposals.pending_many({key[0] for key in grants}):
-        if (item["id"], item["version"], item["content_hash"]) in grants:
-            offer = _offer(person, item, shown, room)
-            if offer:
-                offers[item["id"]] = offer
+    for item in items:
+        offer = _offer(person, item, shown, room)
+        if offer:
+            offers[item["id"]] = offer
     return offers
 
 
