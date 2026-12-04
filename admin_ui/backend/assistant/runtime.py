@@ -8,7 +8,7 @@ import sqlite3
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from assistant.dispatcher import CurrentValues, ToolError, call_tool, tool_schemas
 from assistant.prompts import LANGUAGE_CODE, instruction_messages
@@ -61,6 +61,7 @@ class _Message(BaseModel):
 
 
 class _Completion(ModelInfo):
+    operator_profile: dict | None = None
     qualification: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     message: _Message
     model_binding: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -74,6 +75,7 @@ class ProposalRef(BaseModel):
 
 
 class Answer(BaseModel):
+    _operator_profile_attested: bool = PrivateAttr(default=False)
     review_available: bool = False
     proposals: list[ProposalRef] = Field(default_factory=list)
     text: str
@@ -89,6 +91,10 @@ class Answer(BaseModel):
 
 class ModelChanged(Exception):
     """A synthetic evaluation cannot carry its result across model configurations."""
+
+
+class ModelProfileMismatch(ModelChanged):
+    """The selected profiled operator model was not attested by this engine."""
 
 
 class CompletionUnavailable(Exception):
@@ -389,6 +395,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
     frogman_data_seen = False
     frogman_followup_blocked = False
     refused_action = None
+    profile_attested = False
 
     def draft_answer(disclosure=""):
         if references:
@@ -413,7 +420,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
         else:
             disclosure = "No model was used."
         if call_id:
-            return _finding(stage_data, trace, f"{reason} This explanation is the built-in one. {disclosure}")
+            answer = _finding(stage_data, trace, f"{reason} This explanation is the built-in one. {disclosure}")
+            # This is local evaluation evidence, never model input or public API data.
+            answer._operator_profile_attested = profile_attested
+            return answer
         if operator_words is not None:
             return draft_answer(disclosure) or Answer(text=_CLARIFY_CHANGE, model=model, disclosure=disclosure, tool_trace=trace)
         return draft_answer(disclosure) or Answer(text=reason + " Check the chosen model on the Providers page.", disclosure=disclosure, tool_trace=trace)
@@ -446,12 +456,15 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     return Answer(text="This conversation changed. Please send your request again.")
                 delivery = "unknown"
                 completion = _Completion.model_validate(await _complete(wire))
+                if evaluation_model is not None and current.get("operator_profile") is not None and completion.operator_profile != current["operator_profile"]:
+                    raise ModelProfileMismatch
                 if evaluation_model is not None and (completion.model != evaluation_model or completion.provider != provider
                                                      or completion.qualification != evaluation_qualification):
                     raise ModelChanged
                 identity = ModelInfo.model_validate(redact_for(principal, {"provider": completion.provider, "model": completion.model}))
                 if completion.provider != provider or (binding != "auto" and (completion.model_binding != binding or model != identity)):
                     raise CompletionUnavailable
+                profile_attested = evaluation_model is not None and current.get("operator_profile") is not None
                 model = identity
                 requested = completion.message.tool_calls
                 request_intent.consume(requested)

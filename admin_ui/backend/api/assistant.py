@@ -75,7 +75,9 @@ def _gate_status():
         opened = gate.is_open(*selected)
     except (OSError, ValueError, sqlite3.Error, AdminStateError):
         raise HTTPException(503, "The saved model check could not be read.") from None
-    return {"open": opened, "reason": "passed" if opened else "check_required",
+    profile_required = not opened and gate.profile_check_required(*selected)
+    return {"open": opened, "reason": "passed" if opened else "profile_check_required" if profile_required else "check_required",
+            **({"instructions": gate.PROFILE_STEPS} if profile_required else {}),
             "provider": provider, "model": model, "qualification": qualification, "last_run": latest}
 
 
@@ -93,6 +95,8 @@ async def check_model(body: ModelCheck, request: Request, principal=Depends(get_
                                                        expected=(body.provider, body.model, body.qualification)))
     except evaluation.CheckUnavailable:
         raise HTTPException(409, "Enable a configured text provider before checking it.") from None
+    except evaluation.ModelProfileMismatch:
+        raise HTTPException(409, {"code":"operator_profile_mismatch", "message":gate.PROFILE_STEPS}) from None
     except evaluation.ModelChanged:
         raise HTTPException(409, "The selected model changed. Reload and check the new selection.") from None
     except Limited:

@@ -103,9 +103,11 @@ class Proposed(Strict):
 
 
 def require_qualified_model():
-    from assistant.gate import is_open
+    from assistant.gate import is_open, profile_check_required
     from assistant.settings import settings
 
+    saved = {}
+    actual = (None, None, None)
     try:
         saved = settings(include_model=True)
         actual = (saved.get("provider"), saved.get("model"), saved.get("qualification"))
@@ -118,6 +120,11 @@ def require_qualified_model():
         ):
             return
     except Exception:
+        pass
+    try:
+        if saved.get("enabled") and profile_check_required(*actual):
+            raise ToolError("profile_check_required")
+    except (KeyError, TypeError, OSError, ValueError):
         pass
     raise ToolError("proposals_disabled")
 

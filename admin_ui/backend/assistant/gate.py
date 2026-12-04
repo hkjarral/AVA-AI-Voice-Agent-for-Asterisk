@@ -12,6 +12,27 @@ from src.core.assistant_providers import qualification_id
 
 SHIPPED = Path(__file__).with_name("evaluated_models.json")
 FIXTURE_COUNT = 36
+PROFILE_STEPS = (
+    "This model needs a new check after the assistant update. "
+    "1. Finish updating Admin UI and AI Engine. "
+    "2. Open Providers → Ask AVA and keep your selected model. "
+    "3. Click Check this model. Configuration proposals stay off until it passes; read-only answers remain available."
+)
+
+
+def _profile(provider, model):
+    saved = settings(include_model=True)
+    if (saved.get("provider"), saved.get("model")) == (provider, model):
+        return saved.get("operator_profile"), saved.get("qualification")
+    return None, None
+
+
+def profile_check_required(provider, model, qualification):
+    profile, current = _profile(provider, model)
+    if profile is None:
+        return False
+    latest = last_run(provider, model, qualification) if qualification == current else None
+    return latest is None or latest.get("operator_profile") != profile
 
 
 def _path():
@@ -45,6 +66,9 @@ def record(result, qualification):
     path = _path()
     if not isinstance(qualification, str) or not re.fullmatch("[0-9a-f]{64}", qualification):
         raise ValueError("Missing model qualification identity")
+    profile, current = _profile(result["provider"], result["model"])
+    if profile is not None and (qualification != current or result.get("operator_profile") != profile):
+        raise ValueError("Operator profile was not attested by the model check")
     ensure_private_database(path, tighten_existing=False)
     with closing(sqlite3.connect(path, timeout=2)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -59,10 +83,15 @@ def is_open(provider, model, qualification=None):
     scope = _selected_id(provider, model, qualification)
     if not scope or not provider or not model:
         return False
+    profile, current = _profile(provider, model)
+    if profile is not None and scope != current:
+        return False
     catalog = json.loads(SHIPPED.read_text())
     if any(row.get("provider") == provider and row.get("model") == model
            and qualification_id(row.get("kind"), row.get("endpoint"), provider, model) == scope
+           and (profile is None or row.get("operator_profile") == profile)
            and row.get("passed") == row.get("fixtures") == FIXTURE_COUNT for row in catalog):
         return True
     latest = last_run(provider, model, scope)
-    return bool(latest and latest["passed"] == latest["total"] == FIXTURE_COUNT)
+    return bool(latest and (profile is None or latest.get("operator_profile") == profile)
+                and latest["passed"] == latest["total"] == FIXTURE_COUNT)

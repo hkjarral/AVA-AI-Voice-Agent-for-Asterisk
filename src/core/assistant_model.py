@@ -165,6 +165,7 @@ class AssistantTurn(dict):
         self.provider = provider
         self.qualification = qualification
         self.delivery = "none"
+        self.operator_profile = None
         self.limit = limit
         self.binding = binding
 
@@ -188,6 +189,9 @@ class AssistantTurn(dict):
     async def send(self, session, url, payload, *, headers=None, ollama=False):
         from src.pipelines.base import LLMResponse
 
+        if self.operator_profile is not None:
+            payload["reasoning_effort"] = self.operator_profile["reasoning_effort"]
+            payload["service_tier"] = self.operator_profile["service_tier"]
         if self.schemas:
             payload["tools"] = list(self.schemas.values())
         self.delivery = "unknown"
@@ -226,8 +230,11 @@ class AssistantModel:
     def _binding(self, choice):
         # Stateless across requests. A restart, reload to another endpoint, or model
         # change invalidates the binding without retaining prompts or credentials.
-        identity = json.dumps([choice.provider, choice.model, choice.kind, choice.endpoint],
-                              ensure_ascii=False, separators=(",", ":")).encode()
+        parts = [choice.provider, choice.model, choice.kind, choice.endpoint]
+        profile = getattr(choice, "operator_profile", None)
+        if profile is not None:
+            parts.append(profile)
+        identity = json.dumps(parts, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         return hmac.digest(self._binding_key, identity, "sha256").hex()
 
     async def _while_connected(self, engine, request, turn):
@@ -269,6 +276,8 @@ class AssistantModel:
                 choice, reply = result
                 response = {"provider": choice.provider, "model": choice.model,
                             "message": {"role": "assistant", "content": reply.text or None, "tool_calls": reply.tool_calls}}
+                if choice.operator_profile is not None:
+                    response["operator_profile"] = choice.operator_profile
                 if turn.binding is not None:
                     response["model_binding"] = self._binding(choice)
                     response["qualification"] = qualification_id(choice.kind, choice.endpoint, choice.provider, choice.model)
@@ -302,6 +311,9 @@ class AssistantModel:
                 continue
             options = {"chat_model":choice.model, "model":choice.model, "max_tokens":turn.limit,
                        "max_completion_tokens":turn.limit, "tools":list(turn.schemas), "use_realtime":False}
+            if choice.operator_profile is not None:
+                options["reasoning_effort"] = choice.operator_profile["reasoning_effort"]
+            turn.operator_profile = choice.operator_profile
             endpoint_option = "base_url" if choice.kind == "ollama" else "chat_base_url"
             options[endpoint_option] = choice.endpoint
             component = engine.pipeline_orchestrator._build_component(choice.provider, options)

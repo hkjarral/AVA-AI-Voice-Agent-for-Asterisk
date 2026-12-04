@@ -7,6 +7,9 @@ REFUSALS = {
     'target_not_found': "AVA could not find that target. Ask me to list the available targets.",
     'not_proposable': "AVA cannot change that target from chat. Ask me to list the targets I can change.",
     'forbidden': "Your current chat permissions do not allow that operation. Ask me what I can do here.",
+    'profile_check_required': ("This model needs a new check after the assistant update. 1. Finish updating Admin UI and AI Engine. "
+        "2. Open Providers → Ask AVA and keep your selected model. 3. Click Check this model. "
+        "Configuration proposals stay off until it passes; read-only answers remain available."),
     'proposals_disabled': "Configuration proposals are disabled. Open Admin to review the configuration.",
     'secret_in_proposal': "AVA cannot put credentials in a chat proposal. Set them in Admin.",
     'missing_reason': "This change needs a reason. Tell me why you want to make it.",

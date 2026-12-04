@@ -20,12 +20,32 @@ def ollama_supports_tools(model):
     return model.split(":")[0].lower() in _TOOL_CAPABLE_MODELS
 
 
+OPERATOR_PROFILE_VERSION = 1
+
+
+def operator_profile(kind, endpoint, model):
+    """Only the two qualified operator models use this isolated inference profile."""
+    if kind != "openai" or model not in {"gpt-6-luna", "gpt-6-sol"}:
+        return None
+    try:
+        url = urlsplit(endpoint)
+        if (url.scheme != "https" or url.hostname != "api.openai.com" or url.port not in (None, 443)
+                or url.path.rstrip("/") != "/v1" or url.username is not None or url.password is not None
+                or url.query or url.fragment):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return {"version": OPERATOR_PROFILE_VERSION, "api": "chat_completions",
+            "reasoning_effort": "none", "service_tier": "default"}
+
+
 @dataclass(frozen=True)
 class ProviderChoice:
     provider: str
     model: str
     kind: str
     endpoint: str
+    operator_profile: dict | None = None
 
 
 def qualification_id(kind, endpoint, provider, model):
@@ -46,7 +66,10 @@ def qualification_id(kind, endpoint, provider, model):
         parts = [provider, model, kind, parsed.scheme, parsed.hostname, port, parsed.path.rstrip("/")]
     except ValueError:
         return None
-    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+    profile = operator_profile(kind, endpoint, model)
+    if profile is not None:
+        parts.append(profile)
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _local(host):
@@ -113,7 +136,7 @@ def _choices(config):
             if url.hostname == "api.openai.com" and model.startswith("gpt-6.2-"):
                 continue
             priority = 0 if local else 2
-        result.append((priority, hosted_order.index(key) if key in hosted_order else 3, key, ProviderChoice(key, model, kind, endpoint)))
+        result.append((priority, hosted_order.index(key) if key in hosted_order else 3, key, ProviderChoice(key, model, kind, endpoint, operator_profile(kind, endpoint, model))))
     return [item[-1] for item in sorted(result)]
 
 

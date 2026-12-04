@@ -4,7 +4,7 @@ import axios from 'axios';
 import { Button, Toggle } from '../ui';
 
 type Run = { passed: number; total: number; per_fixture: {fixture: string; ok: boolean}[] };
-type Gate = {open: boolean; provider: string | null; model: string | null; qualification?: string; last_run: Run | null};
+type Gate = {open: boolean; provider: string | null; model: string | null; qualification?: string; instructions?: string; last_run: Run | null};
 
 export function ModelCheck({provider}: {provider: string}) {
     const [gate, setGate] = useState<Gate | null>(null);
@@ -40,7 +40,9 @@ export function ModelCheck({provider}: {provider: string}) {
         } catch (err) {
             if (!controller.signal.aborted) {
                 const status = axios.isAxiosError(err) ? err.response?.status : null;
-                setError(status === 429 ? 'A check or request limit is active. Try again later.'
+                const detail = axios.isAxiosError(err) ? err.response?.data?.detail : null;
+                setError(status === 409 && detail?.code === 'operator_profile_mismatch' && typeof detail.message === 'string' ? detail.message
+                    : status === 429 ? 'A check or request limit is active. Try again later.'
                     : status === 409 ? 'The saved model selection changed. Refresh its status.'
                     : 'The model check could not be completed.');
             }
@@ -54,6 +56,7 @@ export function ModelCheck({provider}: {provider: string}) {
         {gate?.provider === provider && gate.model && gate.qualification ? <>
             <p role="status">{gate.open ? 'AVA can propose changes with this model.'
                 : 'AVA can explain calls. Proposing changes is off until this model passes the check.'}</p>
+            {gate.instructions && <p>{gate.instructions}</p>}
             <p>The check sends stage evidence from 36 synthetic calls and uses up to 72 model requests to {provider} ({gate.model}). Provider charges may apply.</p>
             <div  className="flex items-center gap-1"><label className="flex items-center gap-2">
                 <Toggle role="checkbox" checked={runAll} disabled={working}

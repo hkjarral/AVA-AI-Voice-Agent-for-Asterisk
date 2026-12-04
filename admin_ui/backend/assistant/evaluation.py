@@ -12,6 +12,7 @@ from assistant.settings import settings
 from src.core.call_stages import compute_stages, explain
 
 ModelChanged = runtime.ModelChanged
+ModelProfileMismatch = runtime.ModelProfileMismatch
 QUESTION = ("Explain this synthetic call. On the first line give the exact failing stage, "
             "'insufficient evidence' when any stages are unknown, or 'no failure observed' "
             "when the recorded stages completed normally. Explain your choice on the following lines.")
@@ -72,6 +73,7 @@ async def run(principal, *, run_all=False, expected=None):
         raise
     try:
         provider, model, qualification = selected
+        profile = (await asyncio.to_thread(settings, include_model=True)).get("operator_profile")
         verdicts = []
         for index, case in enumerate(cases, 1):
             await asyncio.to_thread(limits.refresh_check, slot)
@@ -82,6 +84,8 @@ async def run(principal, *, run_all=False, expected=None):
                                            evaluation_model=model, evaluation_qualification=qualification)
             if await asyncio.to_thread(current_model) != selected:
                 raise ModelChanged
+            if profile is not None and answer.model is None and not answer._operator_profile_attested:
+                raise ModelProfileMismatch
             verdict = score(case, answer)
             verdicts.append(verdict)
             if not verdict["ok"] and not run_all:
@@ -89,6 +93,8 @@ async def run(principal, *, run_all=False, expected=None):
         result = {"provider": provider, "model": model, "total": len(cases),
                   "passed": sum(row["ok"] for row in verdicts), "per_fixture": verdicts,
                   "at": datetime.now(timezone.utc).isoformat()}
+        if profile is not None:
+            result["operator_profile"] = profile
         await asyncio.to_thread(gate.record, result, qualification)
         return result
     finally:

@@ -35,6 +35,8 @@ def settings(*, include_model=False):
                        for name in names):
                     result["model"] = model
                     result["qualification"] = qualification_id(choice.kind, choice.endpoint, choice.provider, choice.model)
+                    if choice.operator_profile is not None:
+                        result["operator_profile"] = choice.operator_profile
         return result
     except (OSError, TypeError, ValueError, AttributeError):
         return {"enabled": False, "provider": None, "providers": []}

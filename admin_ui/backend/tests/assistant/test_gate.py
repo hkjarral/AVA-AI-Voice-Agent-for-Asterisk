@@ -204,14 +204,15 @@ async def test_changed_setting_mid_response_leaves_no_record(operator, monkeypat
     assert len(original) == 1 and gate.last_run(PROVIDER, MODEL) is None
 
 
-def test_bundled_qualification_is_for_the_recorded_provider_and_model_only(tmp_path, monkeypatch):
+def test_bundled_profileless_qualification_requires_a_fresh_profile_check(tmp_path, monkeypatch):
     from api import config
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
         "operator_assistant":{"enabled":True,"provider":"openai_llm"},
         "providers":{"openai_llm":{"type":"openai","chat_model":"gpt-6-luna"}},
     })
-    assert gate.is_open("openai_llm", "gpt-6-luna")
+    assert not gate.is_open("openai_llm", "gpt-6-luna")
+    assert gate.profile_check_required("openai_llm", "gpt-6-luna", gate.settings(include_model=True)["qualification"])
     assert not gate.is_open("other_llm", "gpt-6-luna")
     assert not gate.is_open("openai_llm", "other-model")
 
@@ -231,6 +232,13 @@ def test_shipped_qualification_requires_official_adapter_and_exact_base(tmp_path
         "operator_assistant":{"enabled":True,"provider":"openai_llm"},
         "providers":{"openai_llm":{"type":kind, "chat_model":"gpt-6-luna","chat_base_url":endpoint}},
     })
+    # Unit-only attested artifact preserves the endpoint eligibility matrix.
+    from src.core.assistant_providers import operator_profile
+    catalog = tmp_path / "profiled-shipped.json"
+    catalog.write_text(json.dumps([{"provider":"openai_llm", "model":"gpt-6-luna",
+        "kind":"openai", "endpoint":"https://api.openai.com/v1", "fixtures":36, "passed":36,
+        "operator_profile":operator_profile("openai", "https://api.openai.com/v1", "gpt-6-luna")}]))
+    monkeypatch.setattr(gate, "SHIPPED", catalog)
     assert gate.is_open("openai_llm", "gpt-6-luna") is expected
 
 
