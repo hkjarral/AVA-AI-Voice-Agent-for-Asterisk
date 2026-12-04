@@ -45,7 +45,7 @@ def test_release_selection_keeps_valid_numeric_order_and_annotated_tag(peeled_fi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["head", "target", "tag"])
-async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp_path, field):
+async def test_status_release_contract_rejects_injected_values_before_shell(monkeypatch, tmp_path, field):
     root = tmp_path / "project"
     root.mkdir()
     binary = tmp_path / "bin"
@@ -59,6 +59,7 @@ async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp
     head = "x';touch${IFS}injected;#" if field == "head" else "a" * 40
     target = "x';touch${IFS}injected;#" if field == "target" else "b" * 40
     calls = []
+    shell_calls = []
 
     def helper(_root, *, command=None, release_tag_read=None, **_kwargs):
         calls.append(command)
@@ -68,6 +69,7 @@ async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp
             return 0, f"main\n{head}\nv0.0.1\nv0.0.1\n"
         if len(calls) == 2:
             return 0, f"{target}\trefs/tags/v0.0.2\n"
+        shell_calls.append(command)
         result = subprocess.run(["bash", "-c", command], cwd=root, capture_output=True, text=True,
                                 env={**os.environ, "PROJECT_ROOT": str(root),
                                      "PATH": str(binary) + os.pathsep + os.environ["PATH"]})
@@ -77,12 +79,18 @@ async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp
     monkeypatch.setattr(system, "_run_updater_ephemeral", helper)
     monkeypatch.setattr(system, "_UPDATES_STATUS_CACHE", {})
     if field == "tag":
-        # Quoting remains a defense even if a future selector returns an opaque tag.
+        # Even a broken selector cannot pass an opaque tag to the release reader.
         monkeypatch.setattr(system, "_select_latest_v_tag", lambda _text: {"tag": HOSTILE_TAGS[0], "sha": target})
-    result = await system.updates_status(check_remote=True, build_updater=True, force=True)
-    assert len(calls) == 4
+    with pytest.raises(ValueError, match='^Release comparison requires an exact stable tag and commit identities$'):
+        await system.updates_status(check_remote=True, build_updater=True, force=True)
+    # Local status and tag discovery are synthetic replies. The comparison
+    # rejects its data before constructing/executing any shell command, and
+    # neither a changelog request nor an offline cache entry hides the error.
+    assert len(calls) == 3
+    assert calls[-1] is None
+    assert shell_calls == []
+    assert not system._UPDATES_STATUS_CACHE
     assert not (root / "injected").exists()
-    assert result.error.startswith("Comparison needs the release tag fetched")
 
 
 def _git(root, *args):
