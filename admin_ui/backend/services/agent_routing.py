@@ -21,6 +21,7 @@ import asyncio
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 import json
+import hashlib
 import logging
 import secrets
 import time
@@ -53,6 +54,7 @@ class Item:
     kind: str  # text | card | none (a progress line already shows; the reply follows by the poll)
     text: str = ""
     offer: tuple | None = None
+    privacy_notice: bool = False
 
 
 def agent_config():
@@ -127,13 +129,13 @@ def _enqueue(turn_id, kind, text, *, reply_seq=None, evidence=()):
                                               secrets.token_hex(16)))
 
 
-def store_reply(turn_id, reply_seq, kind, text, evidence):
+def store_reply(turn_id, reply_seq, kind, text, evidence, *, privacy_notice=False):
     """Record an agent reply; returns False for a duplicate (turn_id, reply_seq)."""
     with agent_store.store().transaction() as db:
         if db.execute("SELECT 1 FROM agent_turns WHERE turn_id=? AND state IN ('admitted','running','awaiting')",(turn_id,)).fetchone() is None:
             return False
-        cursor = db.execute("""INSERT OR IGNORE INTO agent_replies(turn_id,reply_seq,kind,text,evidence_json,created)
-            VALUES(?,?,?,?,?,?)""", (turn_id, reply_seq, kind, text[:4000], json.dumps(list(evidence)), _now()))
+        cursor = db.execute("""INSERT OR IGNORE INTO agent_replies(turn_id,reply_seq,kind,text,evidence_json,created,privacy_notice)
+            VALUES(?,?,?,?,?,?,?)""", (turn_id, reply_seq, kind, text[:4000], json.dumps(list(evidence)), _now(), int(privacy_notice)))
         return cursor.rowcount == 1
 
 
@@ -346,6 +348,16 @@ def notice_exchange(db, store, cmd):
             return {"state": cmd.outcome}
         if row["delivery"] != "attempted" and not (row["delivery"] == "claimed" and cmd.outcome == "held"):
             raise chat_subscriptions.Conflict()
+        if cmd.outcome == 'sent' and row['privacy_notice']:
+            if (row['lease'] or 0) <= now:
+                raise chat_subscriptions.Conflict()
+            turn = db.execute('SELECT * FROM agent_turns WHERE turn_id=?', (row['turn_id'],)).fetchone()
+            room = db.execute('SELECT * FROM chat_memory_rooms WHERE epoch=?', (turn['conversation'],)).fetchone()
+            actor = agent_turns._actor_in(db, store, turn, room) if room is not None else None
+            from services import chat_approval
+            if actor is None or agent_turns.authority_hash(actor) != turn['capabilities_hash'] or not chat_approval.eligible(actor, db):
+                return {'state': 'held'}
+            db.execute('INSERT OR REPLACE INTO chat_privacy_notices(link_id,account_version,generation) VALUES(?,?,?)', (actor.link_id, actor.account_version, actor.generation))
         db.execute("UPDATE agent_replies SET delivery=?,lease=? WHERE turn_id=? AND reply_seq=?",
                    ("due" if cmd.outcome == "held" else cmd.outcome, now + 60, row["turn_id"], row["reply_seq"]))
         return {"state": cmd.outcome}
@@ -391,17 +403,95 @@ def notice_exchange(db, store, cmd):
 
 # Maintenance ---------------------------------------------------------------------------
 
+def _reconcile_proposals(*, timeout=False, turn_id=None):
+    """Fair bounded journal/account reconciliation; a timeout rechecks its exact turn."""
+    from services.agent_postconditions import proposal_authority
+    from services import chat_approval
+    query = """SELECT a.*,t.admitted_at FROM agent_action_refs a JOIN agent_turns t ON t.turn_id=a.turn_id
+        WHERE a.kind='proposal' AND a.name='proposal.apply' AND t.state='awaiting'"""
+    if turn_id is not None:
+        rows = agent_store.read(query + ' AND t.turn_id=?', (turn_id,))
+    else:
+        cursor = agent_store.read('SELECT proposal_cursor FROM agent_settings WHERE id=1')[0][0]
+        rows = agent_store.read(query + ' AND a.ref_id>? ORDER BY a.ref_id LIMIT 64', (cursor,))
+        if not rows and cursor:
+            rows = agent_store.read(query + ' ORDER BY a.ref_id LIMIT 64')
+        if rows:
+            with agent_store.store().transaction() as db:
+                db.execute('UPDATE agent_settings SET proposal_cursor=? WHERE id=1', (rows[-1]['ref_id'],))
+    for row in rows:
+        inputs = json.loads(row['inputs_json'])
+        record = proposal_authority(row['ref_id'], inputs)
+        proof = inputs.get('_proposal_proof')
+        if not isinstance(proof, dict):
+            proof = {'version':record.get('version'), 'digest':record.get('digest')} if '_proposal_proof' not in inputs else {}
+        outcome = record.get('outcome')
+        if outcome is None and timeout and row['admitted_at'] <= _now() - TURN_SECONDS - chat_approval.TTL:
+            outcome = 'unknown' if record.get('uncertain') else 'expired'
+        if outcome is None:
+            continue
+        version = proof.get('version')
+        version = version if type(version) is int and version >= 1 else 0
+        identity = hashlib.sha256(json.dumps(['proposal', row['ref_id'], version, proof.get('digest')], separators=(',', ':')).encode()).hexdigest()[:32]
+        with agent_store.store().transaction() as db:
+            # Cancellation/revocation may have won while the independent journal was read.
+            current = db.execute('SELECT state FROM agent_turns WHERE turn_id=?', (row['turn_id'],)).fetchone()
+            owner = db.execute('SELECT turn_id,inputs_json FROM agent_action_refs WHERE ref_id=?', (row['ref_id'],)).fetchone()
+            if current is None or current['state'] != 'awaiting' or owner is None or (owner['turn_id'],owner['inputs_json']) != (row['turn_id'],row['inputs_json']):
+                continue
+            db.execute("INSERT OR IGNORE INTO agent_resumes(resume_id,turn_id,kind,ref_id,outcome,outcome_seq) VALUES(?,?,'proposal',?,?,?)",
+                       (identity,row['turn_id'],row['ref_id'],outcome,version * 2))
+
+
+def _unknown_outcome(row):
+    """Core publishes uncertainty directly, including to N-1 harnesses without an unknown enum."""
+    text = 'AVA could not determine whether this operation completed. Check the current state before retrying.'
+    now = _now()
+    with agent_store.store().transaction() as db:
+        pending = db.execute('SELECT delivered_at FROM agent_resumes WHERE resume_id=?', (row['resume_id'],)).fetchone()
+        if pending is None or pending[0] is not None:
+            return
+        db.execute("INSERT OR IGNORE INTO agent_replies(turn_id,reply_seq,kind,text,created,delivery,handle) VALUES(?,?,'notice',?,?,'due',?)", (row['turn_id'],2_000_000+row['outcome_seq'],text,now,secrets.token_hex(16)))
+        db.execute('UPDATE agent_resumes SET delivered_at=?,acked_at=? WHERE resume_id=?', (now,now,row['resume_id']))
+        db.execute("UPDATE agent_turns SET state='finished',finished_at=?,question=NULL,late_card=NULL WHERE turn_id=?", (now,row['turn_id']))
+        db.execute("UPDATE agent_investigations SET state='closed',closed_at=?,close_reason='unknown_outcome' WHERE id=?", (now,row['investigation']))
+        db.execute('INSERT OR IGNORE INTO agent_cancel_outbox(turn_id,created) VALUES(?,?)', (row['turn_id'],now))
+
+
+def _timeout_text(turn_id):
+    outcomes = {r[0] for r in agent_store.read('SELECT outcome FROM agent_resumes WHERE turn_id=?', (turn_id,))}
+    if 'executed' in outcomes:
+        return 'The approved operation ran, but AVA could not finish checking the result. Check the current state before retrying.'
+    from services.agent_postconditions import proposal_authority
+    for ref in agent_store.read("SELECT ref_id,name,inputs_json FROM agent_action_refs WHERE turn_id=? AND kind='proposal'", (turn_id,)):
+        if ref['name'] != 'proposal.apply':
+            outcomes.add('unknown')
+            continue
+        record = proposal_authority(ref['ref_id'], json.loads(ref['inputs_json']))
+        if record.get('outcome') == 'executed':
+            return 'The approved operation ran, but AVA could not finish checking the result. Check the current state before retrying.'
+        if record.get('outcome') == 'unknown' or record.get('uncertain'):
+            outcomes.add('unknown')
+    uncertain = agent_store.read("""SELECT 1 FROM agent_action_refs a JOIN chat_action_intents i ON i.id=a.ref_id
+        WHERE a.turn_id=? AND a.kind='action' AND i.state NOT IN ('draft','refused','expired','cancelled') LIMIT 1""", (turn_id,))
+    if outcomes & {'unknown','deferred'} or uncertain:
+        return 'AVA could not determine whether this operation completed. Check the current state before retrying.'
+    return TIMED_OUT
+
+
 async def _timeouts():
     """Finalise turns past 220 s (and approval waits past the card lifetime) and cancel them."""
     from services import agent_client, chat_approval
+    await _resumes()  # Actual completion wins the timeout boundary, including browser approvals.
     now = _now()
     rows = await asyncio.to_thread(agent_store.read, """SELECT turn_id,state FROM agent_turns
         WHERE (state IN ('admitted','running') AND admitted_at<=?) OR (state='awaiting' AND admitted_at<=?)""",
                                    (now - TURN_SECONDS, now - TURN_SECONDS - chat_approval.TTL))
     for row in rows:
+        await _resumes(turn_id=row["turn_id"])  # Never let the global batch hide this turn's actual outcome.
         if await asyncio.to_thread(agent_turns.set_state, row["turn_id"], "failed", from_states=(row["state"],)):
             await asyncio.to_thread(withhold_progress, row["turn_id"])
-            await asyncio.to_thread(_enqueue, row["turn_id"], "notice", TIMED_OUT)
+            await asyncio.to_thread(_enqueue, row["turn_id"], "notice", await asyncio.to_thread(_timeout_text, row["turn_id"]))
             try:
                 await agent_client.cancel(row["turn_id"], "timeout")
             except agent_client.AgentUnavailable:
@@ -423,16 +513,23 @@ def _admit_resume(row):
     return admit(actor, "resume", "resume", {}, turn).allowed
 
 
-async def _resumes():
+async def _resumes(*, turn_id=None):
     from services import agent_client, agent_cancellation
     await agent_cancellation.deliver_cancels()
-    rows = await asyncio.to_thread(agent_store.read, """SELECT r.*, t.investigation, t.conversation_epoch, a.name, a.inputs_json
+    await asyncio.to_thread(_reconcile_proposals, timeout=True, turn_id=turn_id)
+    query = """SELECT r.*, t.investigation, t.conversation_epoch, a.name, a.inputs_json
         FROM agent_resumes r JOIN agent_turns t ON t.turn_id=r.turn_id
-        LEFT JOIN agent_action_refs a ON a.ref_id=r.ref_id WHERE r.delivered_at IS NULL ORDER BY r.outcome_seq LIMIT 16""")
+        LEFT JOIN agent_action_refs a ON a.ref_id=r.ref_id WHERE r.delivered_at IS NULL"""
+    rows = await asyncio.to_thread(agent_store.read,
+        query + (' AND t.turn_id=?' if turn_id is not None else '') + ' ORDER BY r.outcome_seq LIMIT 16',
+        (turn_id,) if turn_id is not None else ())
     for row in rows:
         # The same admission as every other agent call site: a stale or revoked turn gets nothing.
         if not await asyncio.to_thread(_admit_resume, row):
             await asyncio.to_thread(_skip_resume, row["resume_id"])
+            continue
+        if row["outcome"] == "unknown":
+            await asyncio.to_thread(_unknown_outcome, row)
             continue
         await asyncio.to_thread(_settle_outcome, row)
         payload = {"resume_id": row["resume_id"], "turn_id": row["turn_id"], "investigation": row["investigation"],

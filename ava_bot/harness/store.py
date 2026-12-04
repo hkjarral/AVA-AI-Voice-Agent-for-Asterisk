@@ -53,6 +53,10 @@ def digest(value):
     return hashlib.sha256(_dumps(value).encode("utf-8")).hexdigest()
 
 
+def resume_key(payload):
+    return tuple(payload.get(key) for key in ('resume_id','kind','ref_id','outcome_seq')) if isinstance(payload, dict) else None
+
+
 class Store:
     def __init__(self, path, *, clock=time.time):
         self._clock = clock
@@ -129,6 +133,28 @@ class Store:
                 (resume_id,),
             ).fetchone()
         return same is not None or any(seq is not None and seq >= outcome_seq for _, seq in rows)
+
+    def accept_resume(self, payload):
+        """Atomically deduplicate an outcome and retain the pending resume across a crash."""
+        def write(db):
+            turn = db.execute('SELECT investigation,state FROM turn_state WHERE turn_id=?', (payload['turn_id'],)).fetchone()
+            if turn is None or turn['investigation'] != payload['investigation']:
+                return 'unknown_turn'
+            seen = db.execute("""SELECT 1 FROM events WHERE kind='resume' AND
+                (json_extract(payload_json,'$.resume_id')=? OR
+                 (json_extract(payload_json,'$.kind')=? AND json_extract(payload_json,'$.ref_id')=?
+                  AND json_extract(payload_json,'$.outcome_seq')>=?)) LIMIT 1""",
+                (payload['resume_id'],payload['kind'],payload['ref_id'],payload['outcome_seq'])).fetchone()
+            if seen:
+                return 'duplicate'
+            if turn['state'] not in LIVE_STATES:
+                return 'closed'
+            self._append(db,payload['investigation'],payload['turn_id'],'resume',payload)
+            meta = self._meta(db,payload['turn_id'])
+            meta['resume'] = payload
+            db.execute("UPDATE turn_state SET state='running',outbox_json=? WHERE turn_id=?", (_dumps(meta),payload['turn_id']))
+            return 'accepted'
+        return self._tx(write)
 
     # -- summaries --------------------------------------------------------------------
 
@@ -261,11 +287,17 @@ class Store:
             db.execute("UPDATE turn_state SET outbox_json=? WHERE turn_id=?", (_dumps(meta), turn_id))
         self._tx(write)
 
-    def enqueue_reply(self, turn_id, kind, text, evidence_refs, *, state=None, subject_closed=False):
+    def enqueue_reply(self, turn_id, kind, text, evidence_refs, *, state=None, subject_closed=False, resume_identity=None):
         """Allocate the next reply_seq and persist the reply (and the new turn state) before delivery."""
 
         def write(db):
             meta = self._meta(db, turn_id)
+            if state in {"awaiting", "finished"}:
+                pending = resume_key(meta.get('resume'))
+                if pending != resume_identity:
+                    return None  # A newer outcome owns this turn; do not publish stale text/state.
+                if resume_identity is not None:
+                    meta['resume'] = None  # Consume exactly this outcome with its durable reply.
             meta["reply_seq"] = meta.get("reply_seq", 0) + 1
             item = {"reply_seq": meta["reply_seq"], "kind": kind, "text": text, "evidence_refs": evidence_refs}
             if subject_closed:

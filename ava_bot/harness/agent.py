@@ -187,18 +187,10 @@ class Agent:
         return existing is not None and existing["investigation"] == body.investigation
 
     async def accept_resume(self, body):
-        turn = await self.store.turn(body.turn_id)
-        if turn is None or turn["investigation"] != body.investigation:
-            return "unknown_turn"
-        if await self.store.resume_seen(body.resume_id, body.kind, body.ref_id, body.outcome_seq):
-            return "duplicate"
-        if turn["state"] not in ("awaiting", "running", "accepted"):
-            return "closed"
-        payload = body.model_dump()
-        await self.store.append(body.investigation, body.turn_id, "resume", payload)
-        await self.store.update_meta(body.turn_id, resume=payload, state="running")
-        self._spawn(body.turn_id, self.runner.run_resume)
-        return "accepted"
+        status = await self.store.accept_resume(body.model_dump())
+        if status == 'accepted':
+            self._spawn(body.turn_id, self.runner.run_resume)
+        return status
 
     async def cancel(self, turn_id, reason):
         task = self.tasks.get(turn_id)

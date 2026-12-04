@@ -11,7 +11,7 @@ from . import budget as limits
 from . import render, request_safety, stuck, tools, view
 from .budget import Budget
 from .core_client import CoreRejected, CoreUnavailable, Envelope, StaleTurn
-from .store import digest
+from .store import digest, resume_key
 
 log = logging.getLogger("ava_bot.harness.loop")
 EVICT_BYTES = 8 * 1024
@@ -145,9 +145,11 @@ class Outbox:
         self.wake = asyncio.Event()
         self._lock = asyncio.Lock()
 
-    async def send(self, turn, kind, text, refs, *, state=None, subject_closed=False):
+    async def send(self, turn, kind, text, refs, *, state=None, subject_closed=False, resume_identity=None):
         item = await self.store.enqueue_reply(turn["turn_id"], kind, text, refs, state=state,
-                                              subject_closed=subject_closed)
+                                              subject_closed=subject_closed, resume_identity=resume_identity)
+        if item is None:
+            return None
         await self.flush_turn(turn["turn_id"])
         return item
 
@@ -224,6 +226,7 @@ class Work:
         self.started = time.monotonic()
         self.declared_intent=(context.get("turn") or {}).get("declared_intent")
         self.wrap_up=False
+        self.resume_identity = resume_key(turn.get("meta", {}).get("resume"))
 
     @property
     def investigation(self):
@@ -368,7 +371,7 @@ class Runner:
         closed = one_shot and await self._finished(work, text)
         text = await self._capability_reply(work.turn, text)
         await self.outbox.send(work.turn, "final", text, work.refs[: render.MAX_REFS], state="finished",
-                               subject_closed=closed)
+                               subject_closed=closed, resume_identity=work.resume_identity)
 
     async def _id_errors_only(self, work):
         """This turn had a bad-id tool error and no permission refusal, so a reply about permission is wrong."""
@@ -879,10 +882,9 @@ class Runner:
         except CoreUnavailable:
             log.warning("resume ack not delivered")
         work = await self._context(turn, env)
-        await self.store.update_meta(turn["turn_id"], resume=None)
         if resume["outcome"] == "deferred":
             # Still queued: Core sends another outcome for the same card when it runs.
-            await self.outbox.send(turn, "interim", OUTCOME["deferred"], [], state="awaiting")
+            await self.outbox.send(turn, "interim", OUTCOME["deferred"], [], state="awaiting", resume_identity=resume_key(resume))
             return
         if resume["outcome"] != "executed":
             await self._final(work, OUTCOME.get(resume["outcome"], OUTCOME["failed"]), rewrite=False)
@@ -902,9 +904,11 @@ class Runner:
         await self._event(work, "verification", {"result": result, "observed": observed, "reads": work.reads,
                                                  "ref_id": resume["ref_id"], "kind": resume["kind"]})
         text = VERDICT[result]
+        if result == "verified" and isinstance(work.postcondition, dict) and isinstance(work.postcondition.get("summary"), str):
+            text += " " + work.postcondition["summary"][:2000]
         if observed is not None and observed not in VERDICT:
             text += " Observed: " + (observed if isinstance(observed, str) else json.dumps(observed, ensure_ascii=False))[:500] + "."
         if work.reads:
             text += " I checked " + ", ".join(dict.fromkeys(tools.plain(name) for name in work.reads)) + "."
         text = await self._capability_reply(turn, render.finish(text))
-        await self.outbox.send(turn, "final", text, work.refs[: render.MAX_REFS], state="finished")
+        await self.outbox.send(turn, "final", text, work.refs[: render.MAX_REFS], state="finished", resume_identity=resume_key(resume))

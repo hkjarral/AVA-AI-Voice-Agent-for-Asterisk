@@ -16,6 +16,8 @@ from services.config_writers import writer_lock
 
 # Populated by Ask for a real completion. A direct dispatch checks the active configuration.
 completion_identity = ContextVar("proposal_completion_identity", default=None)
+# Core handler-local receipts; only the real persistence path may populate these.
+creation_receipts = ContextVar("proposal_creation_receipts", default=None)
 Label = Annotated[
     str,
     StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=160),
@@ -198,7 +200,7 @@ def _create(principal, kind, target, requested, reasons, summary, *, expected_te
 
                     if not current(principal):
                         raise ToolError("forbidden")
-                return create(
+                saved = create(
                     kind,
                     target,
                     changes,
@@ -208,6 +210,11 @@ def _create(principal, kind, target, requested, reasons, summary, *, expected_te
                     requested_via=principal.channel if chat else "web",
                     **({"operator_quotes": session.operator_quotes} if session and session.operator_quotes else {}),
                 )
+
+                receipts = creation_receipts.get()
+                if receipts is not None:
+                    receipts.append((saved["id"], saved["version"], saved["content_hash"]))
+                return saved
 
             if session:
                 session.check_scope(kind, target, changes)

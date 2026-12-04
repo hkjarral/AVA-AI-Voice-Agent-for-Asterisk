@@ -430,10 +430,11 @@ def _postcondition_result(turn, name, result, arguments=None):
     if not rows:
         return None
     action = chat_actions.ACTIONS.get(rows[0]["name"])
-    verdict = evaluate(getattr(action, "postcondition", None), json.loads(rows[0]["inputs_json"]),
-                       dispatch_record(rows[0]["ref_id"], rows[0]["name"]), name, result)
+    dispatch = dispatch_record(rows[0]["ref_id"], rows[0]["name"])
+    verdict = evaluate(getattr(action, "postcondition", None), json.loads(rows[0]["inputs_json"]), dispatch, name, result)
     # `ok` is None for an inconclusive check so the agent never reports it as a failure.
-    return {"ok": {"verified": True, "not_verified": False}.get(verdict), "observed": verdict}
+    return {"ok": {"verified": True, "not_verified": False}.get(verdict), "observed": verdict,
+            **({"summary": dispatch["summary"]} if verdict == "verified" and rows[0]["name"] == "proposal.apply" and dispatch.get("summary") else {})}
 
 
 @router.post("/tool")
@@ -462,6 +463,9 @@ async def tool(request: Request):
         return _stale()
     started = time.monotonic()
     from assistant.dispatcher import call_tool_envelope
+    from assistant.tools.propose import creation_receipts
+    receipts = []
+    receipt_token = creation_receipts.set(receipts)
     try:
         # Agent tools are offered on this path, and Core detects taint from the result.
         wrapped = await call_tool_envelope(actor, body.name, body.arguments, turn=turn, agent_tools=True)
@@ -483,6 +487,17 @@ async def tool(request: Request):
         sentence=refusal_sentence(exc.code) if body.name in PROPOSALS else None
         return {"error": code, **({"valid_arguments": exc.valid_arguments} if getattr(exc,"valid_arguments",None) is not None else {}),
                 **({"answer_text":sentence,"terminal":True} if sentence else {})}
+    finally:
+        creation_receipts.reset(receipt_token)
+    from services.agent_request_safety import PROPOSALS
+    if body.name in PROPOSALS and isinstance(result, dict):
+        receipt = (result.get('proposal_id'), result.get('version'), result.get('content_hash'))
+        if receipt in receipts:
+            from assistant.runtime import ProposalRef
+            from services import chat_approval
+            await asyncio.to_thread(agent_turns.recheck, turn)
+            ref = ProposalRef(id=receipt[0], version=receipt[1], content_hash=receipt[2], summary=result.get('summary', ''))
+            await asyncio.to_thread(chat_approval.grant_prepared_review, actor, turn.room, [ref])
     taint = detected or body.name in TAINT_TOOLS
     if taint and not turn.taint:
         await asyncio.to_thread(agent_turns.set_investigation, turn.investigation, taint=1)
@@ -501,7 +516,8 @@ async def tool(request: Request):
         else:
             response.update(answer_text=canonical, terminal=True)
     if turn.verify_only:
-        response["postcondition_result"] = await asyncio.to_thread(_postcondition_result, turn, body.name, result)
+        from assistant.redaction import redact_for
+        response["postcondition_result"] = redact_for(actor, await asyncio.to_thread(_postcondition_result, turn, body.name, result))
     return response
 
 
@@ -542,6 +558,8 @@ def _record_card(turn, decision, name, inputs):
             db.execute("""DELETE FROM agent_action_refs WHERE ref_id=? AND kind='proposal'
                 AND turn_id IN (SELECT turn_id FROM agent_turns WHERE state IN ('failed','revoked','finished'))
                 AND NOT EXISTS (SELECT 1 FROM agent_resumes WHERE ref_id=?)""",(ref,ref))
+        if kind == 'proposal':
+            inputs = {**inputs, '_proposal_proof': {'version': decision['version'], 'digest': decision['hash']}}
         db.execute("INSERT OR IGNORE INTO agent_action_refs VALUES(?,?,?,?,?,?)",
                    (ref, turn.turn_id, kind, name, json.dumps(inputs, sort_keys=True), time.time()))
         owner=db.execute('SELECT turn_id FROM agent_action_refs WHERE ref_id=?',(ref,)).fetchone()
@@ -616,6 +634,9 @@ async def action(request: Request):
         with closing(agent_store.store()._connect()) as db:
             can_approve=chat_actions.permitted_in(db,actor,registered,approve=True)
         if can_approve:
+            if card.get('_privacy_notice') is True:
+                with agent_store.store().transaction() as db:
+                    db.execute("UPDATE agent_turns SET privacy_notice_text=? WHERE turn_id=? AND state IN ('admitted','running')", (card.get('text', ''), turn.turn_id))
             # Privacy/setup/size guidance is not an authorization refusal.
             return {'error':'denied(review_required)','answer_text':card.get('text',''),'terminal':True}
         from services.agent_response_words import refusal_sentence
@@ -651,11 +672,12 @@ async def reply(request: Request):
         if text and turn.state in agent_routing.WORKING:
             await asyncio.to_thread(agent_routing.store_progress, turn.turn_id, text)
         return {"ok": True, "turn_state": turn.state}
-    text = redact_for(actor, body.text.strip())[:4000] or "I have nothing more to add."
+    notice = (await asyncio.to_thread(agent_store.read, 'SELECT privacy_notice_text FROM agent_turns WHERE turn_id=?', (turn.turn_id,)))[0][0] if body.kind == 'final' else None
+    text = redact_for(actor, notice or body.text.strip())[:4000] or "I have nothing more to add."
     if body.kind == "final":
         await asyncio.to_thread(agent_routing.withhold_progress, turn.turn_id)
-    if await asyncio.to_thread(agent_routing.store_reply, turn.turn_id, body.reply_seq, body.kind, text, body.evidence_refs):
-        mode = agent_routing.deliver(turn.turn_id, body.reply_seq, agent_routing.Item("text", text))
+    if await asyncio.to_thread(agent_routing.store_reply, turn.turn_id, body.reply_seq, body.kind, text, body.evidence_refs, privacy_notice=bool(notice)):
+        mode = agent_routing.deliver(turn.turn_id, body.reply_seq, agent_routing.Item("text", text, privacy_notice=bool(notice)))
         if mode == "withheld":
             return {"ok":True,"turn_state":"finished"}
         if body.kind == "final" and mode == "due":
@@ -685,8 +707,8 @@ async def ack(request: Request):
     if not decision.allowed:
         return _stale()
     with agent_store.store().transaction() as db:
-        db.execute("UPDATE agent_resumes SET acked_at=coalesce(acked_at,?) WHERE resume_id=? AND turn_id=?",
-                   (time.time(), body.resume_id, body.turn_id))
+        db.execute("UPDATE agent_resumes SET acked_at=coalesce(acked_at,?),delivered_at=coalesce(delivered_at,?) WHERE resume_id=? AND turn_id=?",
+                   (time.time(), time.time(), body.resume_id, body.turn_id))
     return {"ok": True}
 
 

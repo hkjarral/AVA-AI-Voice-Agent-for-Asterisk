@@ -727,7 +727,7 @@ def allow_review_from_browser(actor, link_id, item_id, version, digest):
         return True
 
 
-def review_card(person, room, refs):
+def grant_prepared_review(person, room, refs):
     """An authoritative draft result grants review to the exact linked conversation which requested it."""
     from assistant import proposals
 
@@ -749,7 +749,12 @@ def review_card(person, room, refs):
         if not eligible(person, db) or not chat_authority.current_in(db, store, person):
             return None
         _grant(db, person, _scope(person, room), item)
-    return _offered(person, item, room)
+    return item
+
+
+def review_card(person, room, refs):
+    item = grant_prepared_review(person, room, refs)
+    return _offered(person, item, room) if item else None
 
 
 def review_exact(person, room, item_id):
@@ -801,6 +806,7 @@ def _offer(person, item, shown, room):
         company = {"telegram": "Telegram", "slack": "Slack", "whatsapp": "WhatsApp"}[person.channel]
         return {
             "kind": "text",
+            "_privacy_notice": True,
             "text": f"Change text, including agent prompt and greeting wording, is sent to and stored by {company}. "
             f"To view this change here, ask again to see proposal {item['id']}.",
         }, None

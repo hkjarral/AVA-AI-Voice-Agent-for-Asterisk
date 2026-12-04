@@ -126,6 +126,90 @@ def _agent_field(field, expected):
     return check
 
 
+def proposal_record(ref_id, proof=None, *, legacy=False):
+    """Read the proposal and its committed revision group, never model prose or chat claims."""
+    from services.revisions import RevisionStore
+    from services.config_writers import writer_lock
+    from assistant import proposals
+    from api.proposals import _settle
+    from fastapi import HTTPException
+    store = RevisionStore()
+    with writer_lock(store):
+        try:
+            _settle(store, ref_id)  # Existing crash recovery; it never replays apply_bound.
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+        item = proposals.get(ref_id)
+        with store._connect() as db:
+            rows = db.execute('SELECT rev,state,target,group_id FROM config_revisions WHERE group_id=? ORDER BY rev', (ref_id,)).fetchall()
+            deciding = db.execute('SELECT 1 FROM proposal_decisions WHERE id=?', (ref_id,)).fetchone()
+        record = {'state': None if item is None else item['state'], 'outcome': None}
+        receipt = None
+        if legacy:
+            from services import agent_store
+            with closing(agent_store.store()._connect()) as account:
+                receipt = account.execute("SELECT version,digest,revision FROM chat_approval_results WHERE item=? AND action='apply' ORDER BY revision DESC LIMIT 1", (ref_id,)).fetchone()
+            if receipt is not None:
+                record.update(state='done', revision=receipt['revision'], version=receipt['version'], digest=receipt['digest'])
+                proof = {'version':receipt['version'], 'digest':receipt['digest']}
+            elif item is not None and item['state'] == 'approved':
+                return {**record, 'outcome':'unknown'}  # Legacy execution requires its actual recorded authority.
+        if item is None:
+            return {**record, 'outcome': 'unknown'}
+        if not (legacy and receipt is None) and (not isinstance(proof, dict) or (proof.get('version'), proof.get('digest')) != (item['version'], item['content_hash'])):
+            return {**record, 'outcome': 'unknown' if rows or deciding else 'denied'}
+        if item['state'] == 'approved':
+            revisions = [r['rev'] for r in rows]
+            if (not revisions or revisions != item['applied_revs'] or any(r['state'] != 'committed' for r in rows)
+                    or (legacy and receipt is not None and receipt['revision'] not in revisions)):
+                return {**record, 'outcome': 'unknown'}
+            summary = 'The approved change is saved.'
+            if len(item['changes']) == 1 and item['changes'][0]['path'] == 'greeting':
+                value = item['changes'][0]['after']
+                if isinstance(value, str):
+                    summary = 'Saved greeting: ' + value[:2000]
+            return {**record, 'outcome': 'executed', 'state': 'done', 'revision': max(revisions),
+                    'target': item['target'], 'summary': summary}
+        if rows or deciding:
+            return {**record, 'uncertain': True}
+        if item['state'] in {'rejected', 'superseded'}:
+            record['outcome'] = 'denied'
+        elif item['state'] == 'expired':
+            record['outcome'] = 'expired'
+        elif item['state'] == 'failed':
+            record['outcome'] = 'failed'
+        return record
+
+
+def proposal_authority(ref_id, inputs):
+    """One absence-aware resolver for verification, reconciliation and timeout reporting."""
+    if not isinstance(inputs, dict):
+        return proposal_record(ref_id, None)
+    if '_proposal_proof' in inputs:
+        return proposal_record(ref_id, inputs['_proposal_proof'])
+    return proposal_record(ref_id, legacy=True)
+
+
+def _proposal_committed(inputs, dispatch, read, result):
+    target = dispatch.get('target')
+    if read == 'get_change':
+        observed = _revision_committed(inputs, dispatch, read, result)
+        if observed is not True:
+            return observed
+    else:
+        agent = result.get('agent')
+        if (read != 'get_agent' or not isinstance(target, str) or not target.startswith('agent:')
+                or not result.get('found') or not isinstance(agent, dict) or agent.get('slug') != target[6:]):
+            return None
+        if dispatch.get('state') != 'done' or dispatch.get('revision') is None:
+            return None
+    if target is None:
+        return True if read == 'get_change' else None  # Legacy recorded revision, no current-value summary.
+    from assistant import proposals
+    return proposals.current_revision(target) == dispatch['revision']
+
+
 def _revision_committed(inputs, dispatch, read, result):
     revision = dispatch.get("revision")
     if revision is None:
@@ -165,7 +249,7 @@ POSTCONDITIONS = {
     "agent.set_enabled": Postcondition(("get_agent",), 60, "The agent shows the requested enabled state.",
                                        _agent_field("is_active", lambda i: i.get("enabled"))),
     "agent.set_default": Postcondition(("get_agent",), 60, "The agent is the default.", _agent_field("is_default", lambda i: True)),
-    "proposal.apply": Postcondition(("get_change",), 60, "The change shows the revision committed.", _revision_committed),
+    "proposal.apply": Postcondition(("get_change", "get_agent"), 60, "The approved change is committed and its target is current.", _proposal_committed),
     "proposal.undo": Postcondition(("get_change",), 60, "The change shows the revision committed.", _revision_committed),
     "call.place": Postcondition(("list_active_calls", "list_calls"), 60, "The placed call appears in the call lists.", _call_seen),
 }
@@ -185,6 +269,10 @@ def dispatch_record(ref_id, name):
     from services import agent_store
     record = {}
     with closing(agent_store.store()._connect()) as db:
+        if name == 'proposal.apply':
+            ref = db.execute("SELECT inputs_json FROM agent_action_refs WHERE ref_id=? AND kind='proposal'", (ref_id,)).fetchone()
+            inputs = json.loads(ref[0]) if ref else {}
+            return proposal_authority(ref_id, inputs)
         if name in {"proposal.apply", "proposal.undo"}:
             row = db.execute("SELECT max(revision) FROM chat_approval_results WHERE item=? AND action=?",
                              (ref_id, name.split(".")[1])).fetchone()

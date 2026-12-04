@@ -32,7 +32,7 @@ def migrate(db):
         rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)""")
     # question: the message text, kept only until its answer is recorded in chat memory (survives an Admin restart).
     # late_card: a confirmation card prepared after the message request stopped waiting; the next message shows it.
-    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT", "late_card": "TEXT", "declared_intent": "TEXT", "intent_status": "TEXT", "intent_claim": "TEXT", "wrap_up": "INTEGER NOT NULL DEFAULT 0"})
+    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT", "late_card": "TEXT", "declared_intent": "TEXT", "intent_status": "TEXT", "intent_claim": "TEXT", "privacy_notice_text": "TEXT", "wrap_up": "INTEGER NOT NULL DEFAULT 0"})
     # Verification after an executed resume has its own allowance (contract L1.5).
     db.execute("""CREATE TABLE IF NOT EXISTS agent_verification(
         resume_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, investigation TEXT NOT NULL,
@@ -66,12 +66,14 @@ def migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_settings(
         id INTEGER PRIMARY KEY CHECK(id=1), eval_capture INTEGER NOT NULL DEFAULT 0, eval_capture_by TEXT,
         eval_capture_at REAL)""")
+    _columns(db, "agent_settings", {"proposal_cursor": "TEXT NOT NULL DEFAULT ''"})
     db.execute("INSERT OR IGNORE INTO agent_settings(id) VALUES(1)")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_replies(
         turn_id TEXT NOT NULL, reply_seq INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('interim','final','notice')),
         text TEXT NOT NULL, evidence_json TEXT NOT NULL DEFAULT '[]', created REAL NOT NULL,
         delivery TEXT CHECK(delivery IN ('sync','due','claimed','attempted','sent','held','uncertain','withheld')),
         handle TEXT UNIQUE, receipt TEXT UNIQUE, lease INTEGER, PRIMARY KEY(turn_id, reply_seq))""")
+    _columns(db, "agent_replies", {"privacy_notice": "INTEGER NOT NULL DEFAULT 0"})
     db.execute("CREATE INDEX IF NOT EXISTS agent_replies_due ON agent_replies(delivery,lease)")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_action_refs(
         ref_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('action','proposal')),
@@ -97,22 +99,26 @@ def migrate(db):
     from services import agent_cancellation
     agent_cancellation.migrate(db)
     # The dispatch state machine is authoritative; one resume per (ref, monotonic outcome).
+    db.execute("DROP TRIGGER IF EXISTS agent_action_outcome")
+    db.execute("DROP TRIGGER IF EXISTS agent_action_lapsed")
     db.execute("""CREATE TRIGGER IF NOT EXISTS agent_action_outcome AFTER UPDATE OF state ON chat_action_intents
         WHEN OLD.state != NEW.state AND NEW.state IN ('done','refused','expired','unknown','deferred')
          AND EXISTS (SELECT 1 FROM agent_action_refs WHERE ref_id=NEW.id AND kind='action') BEGIN
         INSERT OR IGNORE INTO agent_resumes(resume_id, turn_id, kind, ref_id, outcome, outcome_seq)
             SELECT lower(hex(randomblob(16))), r.turn_id, 'action', NEW.id,
                    CASE NEW.state WHEN 'done' THEN 'executed' WHEN 'refused' THEN 'denied'
-                        WHEN 'expired' THEN 'expired' WHEN 'deferred' THEN 'deferred' ELSE 'failed' END,
-                   (SELECT count(*) + 1 FROM agent_resumes WHERE kind='action' AND ref_id=NEW.id)
+                        WHEN 'expired' THEN 'expired' WHEN 'deferred' THEN 'deferred' ELSE 'unknown' END,
+                   CASE NEW.state WHEN 'deferred' THEN 1 ELSE 2 END
             FROM agent_action_refs r WHERE r.ref_id=NEW.id; END""")
     # A card nobody answered is pruned as a lapsed draft, not moved to 'expired': tell the agent it expired.
     db.execute("""CREATE TRIGGER IF NOT EXISTS agent_action_lapsed AFTER DELETE ON chat_action_intents
         WHEN OLD.state='draft' AND EXISTS (SELECT 1 FROM agent_action_refs WHERE ref_id=OLD.id AND kind='action') BEGIN
         INSERT OR IGNORE INTO agent_resumes(resume_id, turn_id, kind, ref_id, outcome, outcome_seq)
             SELECT lower(hex(randomblob(16))), r.turn_id, 'action', OLD.id, 'expired',
-                   (SELECT count(*) + 1 FROM agent_resumes WHERE kind='action' AND ref_id=OLD.id)
+                   2
             FROM agent_action_refs r WHERE r.ref_id=OLD.id; END""")
+    db.execute("""UPDATE agent_resumes SET outcome='unknown' WHERE kind='action' AND outcome='failed'
+        AND delivered_at IS NULL AND ref_id IN (SELECT id FROM chat_action_intents WHERE state='unknown')""")
 
 
 def _columns(db, table, columns):

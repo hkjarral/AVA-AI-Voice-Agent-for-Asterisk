@@ -145,6 +145,12 @@ def _cancel_in(db, store, person, room, ref, *, proof=None, native=None, from_tu
             return None
         if proposal['state']!='pending':
             return {'state':proposal['state'],'text':EXPIRED if proposal['state']=='expired' else 'This change is no longer pending.'}
+        from services.revisions import RevisionStore
+        with RevisionStore(read_only=True)._connect() as journal:
+            decided = journal.execute('SELECT 1 FROM proposal_decisions WHERE id=?', (ref,)).fetchone()
+            written = journal.execute('SELECT 1 FROM config_revisions WHERE group_id=?', (ref,)).fetchone()
+        if decided or written:
+            return {'state':'unknown','text':'This change already has an approval decision. AVA cannot cancel it safely; check the current state.'}
         if card is None:
             return None
         kind,version,digest='proposal',card['version'],card['digest']
