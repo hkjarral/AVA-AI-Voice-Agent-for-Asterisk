@@ -111,6 +111,11 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
   It bridges to one killable Local AI worker, with live-call setup priority and
   disconnect/timeout cleanup. This is not a new live STT transport or a browser
   transcription screen; CPU Faster-Whisper evidence does not qualify every backend.
+- **OpenAI input processing:** full-agent GA providers can opt into Semantic VAD
+  (`eagerness`) and near/far-field noise reduction with optional strength. Server
+  VAD defaults/payloads remain unchanged; serialize only mode-applicable fields.
+  Provider changes require restart. Other providers, modular adapters, local VAD
+  and no-input policy are separate. See [OpenAI setup](docs/Provider-OpenAI-Setup.md#semantic-vad-and-input-noise-reduction).
 
 - **Routing/personas:** Agents in `agents.db` are the runtime source of truth.
   `AI_AGENT` selects a slug; legacy `AI_CONTEXT` uses display-name-first lookup.

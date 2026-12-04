@@ -43,6 +43,9 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
         onChange({
             ...config,
             [parent]: {
+                ...(parent === 'turn_detection' && !config.turn_detection
+                    ? { type: 'server_vad', threshold: 0.5, silence_duration_ms: 500, prefix_padding_ms: 300 }
+                    : {}),
                 ...config[parent],
                 [field]: value,
             },
@@ -55,6 +58,9 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
             ? config.response_modalities
             : 'audio');
     const isGaApi = String(config.api_version || 'ga').toLowerCase() === 'ga';
+    const turnDetectionType = config.turn_detection?.type || 'server_vad';
+    const isSemanticVad = turnDetectionType === 'semantic_vad';
+    const unsupportedTurnDetection = !['server_vad', 'semantic_vad'].includes(turnDetectionType);
 
     return (
         <div className="space-y-6">
@@ -410,15 +416,16 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="space-y-2">
                             <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Type</label>
+                                <label htmlFor="openai-turn-detection" className="text-sm font-medium">Type</label>
                                 <HelpTooltip
                                     content={
                                         <>
                                             <strong>Turn Detection Type</strong> — how the model decides the user is done speaking.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li><code>server_vad</code> — OpenAI's server-side voice activity detection (recommended for phone calls)</li>
-                                                <li><code>none</code> — push-to-talk; you must explicitly commit audio buffers. Not normal for telephony</li>
+                                                <li><code>server_vad</code> — detects turns using volume and silence; preserves existing call behavior.</li>
+                                                <li><code>semantic_vad</code> — estimates whether the caller has finished speaking; may wait longer on hesitant speech. Requires GA.</li>
                                             </ul>
+                                            Push to Talk is unsupported for AVA telephone calls.
                                         </>
                                     }
                                     link="https://platform.openai.com/docs/guides/realtime"
@@ -426,24 +433,43 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 />
                             </div>
                             <select
+                                id="openai-turn-detection"
                                 className="w-full p-2 rounded border border-input bg-background"
-                                value={config.turn_detection?.type || 'server_vad'}
+                                value={turnDetectionType}
                                 onChange={(e) => handleNestedChange('turn_detection', 'type', e.target.value)}
                             >
                                 <option value="server_vad">Server VAD</option>
-                                <option value="none">None (Push to Talk)</option>
+                                <option value="semantic_vad" disabled={!isGaApi}>Semantic VAD</option>
+                                {unsupportedTurnDetection && <option value={turnDetectionType} disabled>Unsupported saved mode: {turnDetectionType}</option>}
                             </select>
+                            {unsupportedTurnDetection && <p role="alert" className="text-xs text-destructive">Choose Server VAD or Semantic VAD before saving. Push to Talk is unsupported.</p>}
                         </div>
+                        {isSemanticVad ? (
+                            <div className="space-y-2">
+                                <div className="flex items-center gap-1.5">
+                                    <label htmlFor="openai-vad-eagerness" className="text-sm font-medium">Eagerness</label>
+                                    <HelpTooltip content="Auto equals Medium. Low waits longer for the caller to continue; High responds sooner. This controls end-of-turn timing, not noise filtering. Server VAD tuning stays saved when switching modes." />
+                                </div>
+                                <select id="openai-vad-eagerness" className="w-full p-2 rounded border border-input bg-background"
+                                    value={config.turn_detection?.eagerness ?? 'auto'}
+                                    onChange={e => handleNestedChange('turn_detection', 'eagerness', e.target.value)}>
+                                    <option value="auto">Auto (Medium)</option>
+                                    <option value="low">Low — more patient</option>
+                                    <option value="medium">Medium</option>
+                                    <option value="high">High — faster response</option>
+                                </select>
+                            </div>
+                        ) : !unsupportedTurnDetection && (<>
                         <div className="space-y-2">
                             <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Threshold (0.0 - 1.0)</label>
+                                <label htmlFor="openai-vad-threshold" className="text-sm font-medium">Threshold (0.0 - 1.0)</label>
                                 <HelpTooltip
                                     content={
                                         <>
                                             <strong>VAD Threshold</strong> — how confident VAD must be that audio is speech.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                                 <li><code>0.3</code>–<code>0.5</code> — sensitive, picks up quiet callers but more false-starts on background noise</li>
-                                                <li><code>0.6</code> — balanced default for telephony</li>
+                                                <li><code>0.5</code> — default when this setting is omitted</li>
                                                 <li><code>0.7</code>–<code>0.9</code> — strict, fewer false triggers but may miss soft speech</li>
                                             </ul>
                                             Tune alongside Silence Duration and Prefix Padding.
@@ -454,23 +480,25 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 />
                             </div>
                             <input
+                                id="openai-vad-threshold"
                                 type="number"
                                 step="0.1"
+                                min="0" max="1"
                                 className="w-full p-2 rounded border border-input bg-background"
-                                value={config.turn_detection?.threshold || 0.6}
+                                value={config.turn_detection?.threshold ?? 0.5}
                                 onChange={(e) => handleNestedChange('turn_detection', 'threshold', parseFloat(e.target.value))}
                             />
                         </div>
                         <div className="space-y-2">
                             <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Silence Duration (ms)</label>
+                                <label htmlFor="openai-vad-silence" className="text-sm font-medium">Silence Duration (ms)</label>
                                 <HelpTooltip
                                     content={
                                         <>
                                             <strong>silence_duration_ms</strong> — how long the caller must stay silent before VAD declares end-of-turn.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                                 <li><code>500</code> — snappy responses, but cuts off thinkers ("uhh…")</li>
-                                                <li><code>1000</code> — balanced default</li>
+                                                <li><code>1000</code> — shipped provider template; omitted fields use 200 ms</li>
                                                 <li><code>1500</code>–<code>2000</code> — patient, good for older callers or non-native speakers</li>
                                             </ul>
                                             Lower = lower latency; higher = fewer interruptions.
@@ -481,15 +509,17 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 />
                             </div>
                             <input
+                                id="openai-vad-silence"
                                 type="number"
+                                min="0" step="1"
                                 className="w-full p-2 rounded border border-input bg-background"
-                                value={config.turn_detection?.silence_duration_ms || 1000}
+                                value={config.turn_detection ? (config.turn_detection.silence_duration_ms ?? 200) : 500}
                                 onChange={(e) => handleNestedChange('turn_detection', 'silence_duration_ms', parseInt(e.target.value))}
                             />
                         </div>
                         <div className="space-y-2">
                             <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Prefix Padding (ms)</label>
+                                <label htmlFor="openai-vad-prefix" className="text-sm font-medium">Prefix Padding (ms)</label>
                                 <HelpTooltip
                                     content={
                                         <>
@@ -506,15 +536,44 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 />
                             </div>
                             <input
+                                id="openai-vad-prefix"
                                 type="number"
+                                min="0" step="1"
                                 className="w-full p-2 rounded border border-input bg-background"
-                                value={config.turn_detection?.prefix_padding_ms || 300}
+                                value={config.turn_detection ? (config.turn_detection.prefix_padding_ms ?? 200) : 300}
                                 onChange={(e) => handleNestedChange('turn_detection', 'prefix_padding_ms', parseInt(e.target.value))}
                             />
                         </div>
+                        </>)}
+                        <div className="space-y-2">
+                            <div className="flex items-center gap-1.5">
+                                <label htmlFor="openai-noise-reduction" className="text-sm font-medium">Input Noise Reduction</label>
+                                <HelpTooltip content="Optional OpenAI filtering before provider VAD and model input. Off preserves existing behavior. Near field suits close microphones; Far field suits speakerphones or room microphones. Filtering may help false triggers but can suppress quiet speech. Requires GA; other providers and AVA's local VAD are unchanged." />
+                            </div>
+                            <select id="openai-noise-reduction" className="w-full p-2 rounded border border-input bg-background"
+                                value={config.noise_reduction?.type ?? 'off'} disabled={!isGaApi}
+                                onChange={e => handleChange('noise_reduction', e.target.value === 'off' ? null : { ...config.noise_reduction, type: e.target.value })}>
+                                <option value="off">Off (default)</option>
+                                <option value="near_field">Near field</option>
+                                <option value="far_field">Far field</option>
+                            </select>
+                        </div>
+                        {config.noise_reduction && (
+                            <div className="space-y-2">
+                                <div className="flex items-center gap-1.5">
+                                    <label htmlFor="openai-noise-strength" className="text-sm font-medium">Noise Reduction Strength (0.0 - 1.0)</label>
+                                    <HelpTooltip content="Higher values suppress more noise. Empty uses OpenAI's default of 1 on a new session. Zero is valid. Save provider changes and restart AI Engine after active calls finish." />
+                                </div>
+                                <input id="openai-noise-strength" type="number" min="0" max="1" step="0.1" disabled={!isGaApi}
+                                    className="w-full p-2 rounded border border-input bg-background" placeholder="Default (1)"
+                                    value={config.noise_reduction.strength ?? ''}
+                                    onChange={e => handleNestedChange('noise_reduction', 'strength', e.target.value === '' ? null : Number(e.target.value))} />
+                            </div>
+                        )}
                     </div>
+                    {!isGaApi && <p role="alert" className="text-xs text-destructive">Semantic VAD and input noise reduction require the GA API. Select GA before enabling these settings.</p>}
                     <p className="text-xs text-muted-foreground">
-                        <code>create_response</code> and <code>interrupt_response</code> are managed internally in GA mode.
+                        <code>create_response</code> and <code>interrupt_response</code> are managed internally in GA mode. Save changes, then restart AI Engine after active calls finish.
                     </p>
                 </div>
             </div>

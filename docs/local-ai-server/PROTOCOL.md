@@ -9,6 +9,7 @@ This document describes the WebSocket API exposed by the local AI server (defaul
 - Modes: `full`, `stt`, `llm`, `tts` (default `full`)
 - Binary messages (client → server): raw PCM16 mono frames (assumed 16 kHz unless you set `rate` on JSON `audio`)
 - Binary messages (server → client): negotiated TTS audio bytes. Legacy clients receive μ-law 8 kHz; Piper and Kokoro can emit linear PCM 16 kHz when requested per call.
+- Complete TTS clips are low-pass filtered before downsampling to the negotiated output rate. This applies to μ-law and PCM output, preserves short-clip duration, and requires no operator setting. Streaming STT packet conversion and upsampling retain their existing behavior.
 - JSON messages: control, status, text requests, or base64 audio frames
 
 Source of truth:
