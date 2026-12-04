@@ -614,12 +614,12 @@ def test_requires_secret_environment_reference_and_rejects_protocol_headers(monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("share", [False, True])
-async def test_server_error_text_reaches_the_llm_only_when_shared(share):
+async def test_share_error_text_controls_error_message(share):
     server = MCPServer("local-test")
 
     @server.tool()
     def save() -> str:
-        # A deliberate, conversation-ready error (raw exceptions are masked by the SDK anyway).
+        # A deliberate, conversation-ready error; sharing controls only the message field.
         raise ToolError("Not saved: ask the caller for their name first. " + "x" * 400)
 
     app = server.streamable_http_app(host="127.0.0.1", stateless_http=True, json_response=True)

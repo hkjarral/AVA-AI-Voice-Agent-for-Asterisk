@@ -144,12 +144,16 @@ If neither is provided, the wrapper should fall back to:
 
 ## Tool Errors
 
-When a tool result has `isError: true`, the LLM is told only "The tool reported an error." so internal error
-detail never reaches a caller. A server whose error text is written for the conversation (for example "Not
-saved: ask the caller for their name first.") can set `share_error_text: true`; the LLM then gets
-"The tool reported an error. <the server's text>", whitespace collapsed and trimmed to 300 characters, and can
-act on the reason. Python SDK servers produce such text with `raise ToolError("...")`; other exceptions are
-masked by the SDK as "Error executing tool <name>".
+When a tool result has `isError: true`, its `message` defaults to "The tool reported an error."
+A server whose error text is written for the conversation (for example "Not saved: ask the caller for their
+name first.") can set `share_error_text: true` to append that text to `message`. The appended text has
+whitespace collapsed and is trimmed to 300 characters. Python SDK servers can return deliberate error text
+with `raise ToolError("...")`.
+
+This setting controls only `message`; it is not an error-redaction or privacy boundary. The raw MCP response
+remains in the nested `result`, which provider adapters can send to the model even when `share_error_text`
+is `false`. The 300-character limit applies only to the text appended to `message`, not the nested result.
+Servers must keep secrets and other details unsuitable for the model or caller out of their tool responses.
 
 ```yaml
 mcp:
