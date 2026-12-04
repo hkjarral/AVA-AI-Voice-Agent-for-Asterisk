@@ -257,6 +257,68 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
         read=json.loads(run('docker','exec','--user','1000:1000','admin_ui','python','-c',
             'import json;from services.upgrade_prep_gate import load_selection;print(json.dumps(load_selection("/app/project")))'))
         assert read==selection,'Actual UID1000 reader could not load its persisted selection'
+        for relative in ('.agent/updates','.agent/updates/jobs'):
+            assert ((install/relative).stat().st_mode & 0o7777)==0o3770
+        lock=install/'.agent/updates/update.lock'
+        def lock_identity():
+            info=lock.lstat()
+            return (info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_mtime_ns,info.st_ctime_ns)
+        lock_before=lock_identity()
+        assert lock_before[1]==0,'Fixture must exercise a root-owned CLI lock'
+        sticky_probe="""import os
+from pathlib import Path
+root=Path('/app/project/.agent/updates')
+own=root/'fixture-other-writer'
+own.write_text('synthetic sticky-directory check')
+own.unlink()
+try:
+    (root/'update.lock').unlink()
+except PermissionError:
+    pass
+else:
+    raise AssertionError('cross-writer unlink unexpectedly allowed')
+"""
+        run('docker','exec','--user','1001:1000','admin_ui','python','-c',sticky_probe)
+        assert lock_identity()==lock_before,'Sticky test changed root CLI lock metadata'
+        # Root runner facts must remain replaceable by the verified control
+        # plane directory owner, using the real cancellation write primitive.
+        jobs=install/'.agent/updates/jobs'
+        assert jobs.stat().st_uid==1000,'Shared jobs directory must belong to the verified Admin writer'
+        assert (install/'.agent/updates').stat().st_uid==0
+        sample=jobs/'fixture-stopped-runner-metadata.json'
+        sample.write_text(json.dumps({'status':'running','fixture':True}))
+        os.chown(sample,0,1000);sample.chmod(0o644)
+        root_sample=jobs/'fixture-root-runner-metadata.json'
+        root_sample.write_text('{}');os.chown(root_sample,0,1000);root_sample.chmod(0o644)
+        replace_probe="""from pathlib import Path
+from services.update_job_control import _atomic_write
+path=Path('/app/project/.agent/updates/jobs/fixture-stopped-runner-metadata.json')
+_atomic_write(path, {'status':'cancelled','fixture':True})
+"""
+        run('docker','exec','--user','1000:1000','admin_ui','python','-c',replace_probe)
+        assert json.loads(sample.read_text())=={'status':'cancelled','fixture':True}
+        assert sample.stat().st_uid==1000 and (sample.stat().st_mode & 0o777)==0o644
+        jobs_probe="""from pathlib import Path
+root=Path('/app/project/.agent/updates/jobs')
+own=root/'fixture-other-writer'
+own.write_text('synthetic own-writer control')
+own.unlink()
+for name in ('fixture-stopped-runner-metadata.json','fixture-root-runner-metadata.json'):
+    try:
+        (root/name).unlink()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('cross-writer job unlink unexpectedly allowed')
+"""
+        run('docker','exec','--user','1001:1000','admin_ui','python','-c',jobs_probe)
+        assert sample.exists() and root_sample.exists()
+        sample.unlink();root_sample.unlink()
+        facts.update(shared_directory_mode='03770',cross_writer_lock_unlink_refused=True,
+            root_lock_metadata_unchanged=True,verified_admin_jobs_owner_uid=1000,
+            root_runner_metadata_replaced_by_real_admin_atomic_write=True,
+            cross_writer_job_unlink_refused=True)
+
         assert private_identity()==private_before,'Recovery changed a private backup file'
         assert not (install/'data/upgrade-prep').exists(),'Selection must not create preparation records'
         facts.update(selection_write_status=200,selection_read_status=200,selection_reader_uid=1000,

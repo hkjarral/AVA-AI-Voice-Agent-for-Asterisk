@@ -5651,7 +5651,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
         )
-    except Exception:
+    except HTTPException:
         code3, out3 = 1, ""
     relation = (out3 or "").strip().splitlines()[-1].strip() if code3 == 0 and (out3 or "").strip() else "unknown"
 

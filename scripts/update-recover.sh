@@ -1772,6 +1772,7 @@ import json
 import subprocess
 import re
 import time
+import grp
 
 repo = sys.argv[1]
 uid = int(sys.argv[2])
@@ -1920,21 +1921,26 @@ try:
             child_fd = open_verified_dir(child, agent_fd, display_path)
             try:
                 os.fchown(child_fd, uid, state_gid if child=='updates' else gid)
-                os.fchmod(child_fd, 0o2770 if child=='updates' and shared_gid is not None else 0o750)
+                os.fchmod(child_fd, 0o3770 if child=='updates' and shared_gid is not None else 0o750)
                 if child=='updates':
                     try:os.mkdir('jobs',0o750,dir_fd=child_fd)
                     except FileExistsError:pass
                     jobs_fd=open_verified_dir('jobs',child_fd,os.path.join(display_path,'jobs'))
                     try:
-                        os.fchown(jobs_fd,uid,state_gid)
-                        os.fchmod(jobs_fd,0o2770 if shared_gid is not None else 0o750)
+                        os.fchown(jobs_fd,1000 if shared_gid is not None else uid,state_gid)
+                        os.fchmod(jobs_fd,0o3770 if shared_gid is not None else 0o750)
                     finally:os.close(jobs_fd)
             finally:
                 os.close(child_fd)
     finally:
         os.close(agent_fd)
     if shared_gid is not None:
-        print('Web updater handoff prepared for the bound Admin writer and checkout group.')
+        try:
+            group_name = json.dumps(grp.getgrgid(shared_gid).gr_name, ensure_ascii=True)
+        except KeyError:
+            group_name = '(unresolved name)'
+        print('Web updater handoff prepared for the bound Admin writer: checkout group '
+              + group_name + ' (GID ' + str(shared_gid) + '), sticky shared update directories.')
     elif uid==0:
         print('WARNING: Web updater handoff NOT PREPARED: no bound normal Admin writer shares the checkout group. No shared permissions were granted. Start the normal Admin UI and rerun this target-versioned recovery script with --plan-only, or resolve the checkout group mismatch first.',file=sys.stderr)
 finally:

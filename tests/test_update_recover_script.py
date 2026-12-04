@@ -1307,3 +1307,41 @@ def test_update_recover_writer_mount_order_is_not_identity(monkeypatch):
     monkeypatch.setattr(namespace['subprocess'], 'run', invoke)
     assert namespace['admin_writer_group']('/fixture',1000) == 1000
     assert len(calls) == 3
+
+
+def test_update_recover_shared_group_output_is_named_numeric_and_escaped(capsys):
+    import ast
+    from types import SimpleNamespace
+    script = _script()
+    begin = script.index("<<'PY'\n", script.index('prepare_updater_state_tree() {')) + len("<<'PY'\n")
+    end = script.index('\nPY\n}', begin)
+    tree = ast.parse(script[begin:end])
+    output = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare) and ast.unparse(node.test) == 'shared_gid is not None')
+    namespace = {'shared_gid':1000, 'json':json,
+        'grp':SimpleNamespace(getgrgid=lambda gid:SimpleNamespace(gr_name='operators\n\x1b[31m'))}
+    exec(compile(ast.Module(body=[output],type_ignores=[]),'<actual-group-output>','exec'),namespace)
+    message = capsys.readouterr().out
+    assert '"operators\\n\\u001b[31m" (GID 1000)' in message
+    assert message.count('\n') == 1 and '\x1b' not in message
+    def missing(gid):
+        raise KeyError(gid)
+    namespace['grp'] = SimpleNamespace(getgrgid=missing)
+    exec(compile(ast.Module(body=[output],type_ignores=[]),'<actual-group-output>','exec'),namespace)
+    assert '(unresolved name) (GID 1000)' in capsys.readouterr().out
+    assert "0o3770 if child=='updates'" in script
+    assert '0o3770 if shared_gid is not None else 0o750' in script
+
+
+def test_update_recover_jobs_owner_is_only_the_verified_shared_admin():
+    import ast
+    script = _script()
+    begin = script.index("<<'PY'\n", script.index('prepare_updater_state_tree() {')) + len("<<'PY'\n")
+    end = script.index('\nPY\n}', begin)
+    tree = ast.parse(script[begin:end])
+    ownership = next(node for node in ast.walk(tree) if isinstance(node,ast.Call)
+        and ast.unparse(node.func)=='os.fchown' and ast.unparse(node.args[0])=='jobs_fd')
+    expression = compile(ast.Expression(ownership.args[1]),'<actual-jobs-owner>','eval')
+    assert eval(expression,{'shared_gid':1000,'uid':0}) == 1000
+    assert eval(expression,{'shared_gid':None,'uid':0}) == 0
+    assert eval(expression,{'shared_gid':None,'uid':1000}) == 1000

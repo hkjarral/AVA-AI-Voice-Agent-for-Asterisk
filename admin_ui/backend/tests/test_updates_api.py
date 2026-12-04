@@ -1089,3 +1089,37 @@ async def test_stable_status_fetches_missing_release_objects_and_reads_matching_
     assert [entry[1]['operation'] for entry in scopes[2:]]==['compare','changelog']
     assert git(root,'rev-parse','HEAD')==old
     assert before==(hashlib.sha256(index.read_bytes()).hexdigest(),index.stat().st_ino,index.stat().st_uid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [HTTPException(409, 'Updater is not ready'),
+                                     HTTPException(503, 'Docker is unavailable'),
+                                     ValueError('Invalid release read contract')])
+async def test_release_comparison_only_degrades_expected_http_failures(monkeypatch, tmp_path, failure):
+    """An unavailable helper is user-facing; an invalid internal request is a bug."""
+    monkeypatch.setattr(system, '_project_host_root_from_admin_ui_container', lambda: str(tmp_path))
+    monkeypatch.setattr(system, '_UPDATES_STATUS_CACHE', {})
+    calls = []
+
+    def helper(host, *, release_tag_read=None, read_only_remote=False, **kwargs):
+        if release_tag_read is not None:
+            calls.append(release_tag_read['operation'])
+            if release_tag_read['operation'] == 'compare':
+                raise failure
+            return 0, ''
+        if read_only_remote:
+            return 0, 'b'*40 + '\trefs/tags/v7.7.6\n'
+        return 0, 'main\n' + 'a'*40 + '\nv7.7.5\n'
+
+    monkeypatch.setattr(system, '_run_updater_ephemeral', helper)
+    if isinstance(failure, ValueError):
+        with pytest.raises(ValueError, match='Invalid release read contract'):
+            await system.updates_status(check_remote=True, force=True)
+        assert calls == ['compare']
+        assert not system._UPDATES_STATUS_CACHE
+    else:
+        response = await system.updates_status(check_remote=True, force=True)
+        assert response.update_available is None
+        assert response.remote == {'latest_tag': 'v7.7.6', 'latest_tag_sha': 'b'*40}
+        assert response.error.startswith('Comparison needs the release tag fetched')
+        assert calls == ['compare', 'changelog']
