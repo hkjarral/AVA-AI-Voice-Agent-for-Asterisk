@@ -13,6 +13,7 @@ structured tool calls. Realtime voice configurations are never text-model candid
 import asyncio
 import hmac
 import json
+import logging
 import re
 import secrets
 from src.core.assistant_providers import _choices, opted_in_provider, qualification_id, select_provider
@@ -20,6 +21,19 @@ from uuid import uuid4
 
 import aiohttp
 from aiohttp import web
+
+
+_FAILURE_CODES=frozenset({'busy','no_capable_provider','client_disconnected','invalid_request','timeout','provider_error',
+    'discovery_timeout','discovery_connection','discovery_http','discovery_not_listed','discovery_invalid_catalog','discovery_response_error'})
+
+
+def _failure_info(phase,code,*,status=None,delivery='none'):
+    # Never format provider errors, URLs, identities, configuration or request data.
+    phase=phase if phase in {'handler','discovery'} else 'unknown'
+    code=code if code in _FAILURE_CODES else 'unknown'
+    status=status if type(status) is int and 100<=status<=599 else None
+    delivery=delivery if delivery in {'none','unknown','confirmed'} else 'unknown'
+    logging.getLogger(__name__).info('operator_model_failure phase=%s code=%s status=%s delivery=%s',phase,code,status,delivery)
 
 
 READ_TOOLS = frozenset({
@@ -258,6 +272,7 @@ class AssistantModel:
 
     async def handle(self, engine, request, raw_body):
         if self.in_flight >= 2:
+            _failure_info('handler','busy',status=429)
             return web.json_response({"error":"busy"}, status=429)
         self.in_flight += 1
         turn = None
@@ -272,6 +287,7 @@ class AssistantModel:
                     raise InvalidRequest() from None
                 result = await self._while_connected(engine, request, turn)
                 if result is None:
+                    _failure_info('handler','no_capable_provider',status=503,delivery=turn.delivery)
                     return web.json_response({"error":"no_capable_provider"}, status=503)
                 choice, reply = result
                 response = {"provider": choice.provider, "model": choice.model,
@@ -283,12 +299,16 @@ class AssistantModel:
                     response["qualification"] = qualification_id(choice.kind, choice.endpoint, choice.provider, choice.model)
                 return web.json_response(response)
         except PeerDisconnected:
+            _failure_info('handler','client_disconnected',status=499,delivery=turn.delivery if turn else 'none')
             return web.json_response({"error": "client_disconnected"}, status=499)
         except InvalidRequest:
+            _failure_info('handler','invalid_request',status=400,delivery=turn.delivery if turn else 'none')
             return web.json_response({"error":"invalid_request"}, status=400)
         except asyncio.TimeoutError:
+            _failure_info('handler','timeout',status=504,delivery=turn.delivery if turn else 'none')
             return web.json_response({"error":"timeout"}, status=504, headers={"X-AVA-Delivery": turn.delivery if turn else "none"})
         except Exception:
+            _failure_info('handler','provider_error',status=502,delivery=turn.delivery if turn else 'none')
             return web.json_response({"error":"provider_error"}, status=502, headers={"X-AVA-Delivery": turn.delivery if turn else "none"})
         finally:
             self.in_flight -= 1
@@ -337,13 +357,28 @@ class AssistantModel:
                     async with component._session.get(base + ("/api/tags" if local else "/models"), headers=headers,
                             timeout=aiohttp.ClientTimeout(total=3), allow_redirects=False) as response:
                         if response.status != 200:
+                            _failure_info('discovery','discovery_http',status=response.status)
                             continue
                         doc = await _read_bounded(response.content, 512 * 1024, ProviderError)
                     rows = doc.get("models" if local else "data", []) if isinstance(doc, dict) else []
-                    if not isinstance(rows, list) or not any(isinstance(row, dict) and row.get("name" if local else "id")
-                            in ({choice.model, choice.model+":latest"} if local else {choice.model}) for row in rows):
+                    if not isinstance(rows, list):
+                        _failure_info('discovery','discovery_invalid_catalog')
                         continue
-                except (aiohttp.ClientError, OSError, ProviderError):
+                    if not any(isinstance(row, dict) and row.get("name" if local else "id")
+                            in ({choice.model, choice.model+":latest"} if local else {choice.model}) for row in rows):
+                        _failure_info('discovery','discovery_not_listed')
+                        continue
+                except TimeoutError:
+                    _failure_info('discovery','discovery_timeout')
+                    continue
+                except (aiohttp.ClientConnectionError,OSError):
+                    _failure_info('discovery','discovery_connection')
+                    continue
+                except aiohttp.ClientError:
+                    _failure_info('discovery','discovery_response_error')
+                    continue
+                except ProviderError:
+                    _failure_info('discovery','discovery_invalid_catalog')
                     continue
                 reply = await component.generate("assistant-" + uuid4().hex, "", turn, options)
                 return choice, reply

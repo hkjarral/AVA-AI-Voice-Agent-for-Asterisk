@@ -103,6 +103,17 @@ class CompletionUnavailable(Exception):
         super().__init__()
 
 
+_MODEL_FAILURE_CODES=frozenset({'unconfigured','pairing_unavailable','connection','connect_timeout','timeout',
+    'http_error','response_too_large','invalid_response'})
+
+
+def _model_failure_info(code,*,status=None,delivery='unknown'):
+    code=code if code in _MODEL_FAILURE_CODES else 'unknown'
+    status=status if type(status) is int and 100<=status<=599 else None
+    delivery=delivery if delivery in {'none','unknown','confirmed'} else 'unknown'
+    logging.getLogger(__name__).info('operator_model_failure phase=core code=%s status=%s delivery=%s',code,status,delivery)
+
+
 async def _complete(body):
     from services.pairing_checks import model_loopback_targets
     from services.engine_pairing import PairingUnavailable, signed_json_request
@@ -113,21 +124,33 @@ async def _complete(body):
             try:
                 raw, headers = await asyncio.to_thread(signed_json_request, "POST", target, body)
             except PairingUnavailable:
+                _model_failure_info('pairing_unavailable',delivery='none')
                 raise CompletionUnavailable("none") from None
             try:
                 async with client.stream("POST", target, content=raw, headers=headers) as response:
                     if response.status_code != 200:
+                        delivery='none' if response.status_code in {400,401,403,413,429,503} else response.headers.get('X-AVA-Delivery','unknown')
+                        _model_failure_info('http_error',status=response.status_code,delivery=delivery)
                         if response.status_code in {400, 401, 403, 413, 429, 503}:
                             raise CompletionUnavailable("none")
                         raise CompletionUnavailable(response.headers.get("X-AVA-Delivery", "unknown"))
                     data = bytearray()
                     async for chunk in response.aiter_bytes():
                         if len(data) + len(chunk) > 128 * 1024:
+                            _model_failure_info('response_too_large',delivery='unknown')
                             raise CompletionUnavailable
                         data.extend(chunk)
-                    return json.loads(data)
-            except (httpx.ConnectError, httpx.ConnectTimeout):
+                    try:return json.loads(data)
+                    except (ValueError,UnicodeDecodeError):
+                        _model_failure_info('invalid_response',delivery='confirmed')
+                        raise
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                _model_failure_info('connect_timeout' if isinstance(exc,httpx.ConnectTimeout) else 'connection',delivery='none')
                 continue
+            except httpx.TimeoutException:
+                _model_failure_info('timeout',delivery='unknown')
+                raise
+    if not targets:_model_failure_info('unconfigured',delivery='none')
     raise CompletionUnavailable("none")
 
 
