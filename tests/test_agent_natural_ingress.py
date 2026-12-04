@@ -20,10 +20,19 @@ def test_ordinary_requests_reach_harness_without_parser_writes(joined, text):
     store.update(person.on_behalf_of.id, extra_capabilities=['outbound.call'])
     person = chat_authority.resolve(person.channel, person.external_id, generation=person.generation,
                                     installation_binding=person.installation_binding)
+    model.classifier_responses.append('{"intent":"read"}')
     scripted.append({'content': 'I received the complete request.'})
     response = _message(signed, person, text)
     assert response['text'] == 'I received the complete request.'
-    assert len(wires) == 1 and model.turns[-1]['text'] == text and not scripted
+    import json
+    from services.agent_request_safety import CLASSIFIER_PROMPT
+    assert len(wires) == 2 and model.turns[-1]['text'] == text and not scripted
+    assert wires[0]['messages'][0]['content'] == CLASSIFIER_PROMPT and wires[0]['tools'] == []
+    projection = json.loads(wires[0]['messages'][1]['content'])
+    assert projection['operator_request'] == text and projection['offer'] is None
+    assert set(projection) == {'operator_request', 'allowed_action_classes', 'offer'}
+    assert wires[1]['messages'][-1] == {'role': 'user', 'content': text}
+    assert not model.classifier_responses
     assert chat_memory.list_notes(person) == []
     assert chat_subscriptions.mine(person.on_behalf_of.id) == []
     assert not restarts and not agent_store.read('SELECT 1 FROM chat_action_intents')

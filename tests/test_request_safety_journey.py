@@ -25,10 +25,22 @@ def joined(flow,tmp_path,monkeypatch):
     from services import agent_brief
     core_store,person,_,signed,model,restarts,counts,clock=flow
     scripted=[];wires=[]
+    # Classifier replies are independent scripted model controls, never inferred
+    # from operator words or from a later answering model's proposed tool call.
+    model.classifier_responses=[]
     async def complete(wire):
         from src.core.assistant_model import _validate
+        from services.agent_request_safety import CLASSIFIER_PROMPT
         _validate(wire)
         wires.append(wire)
+        if wire['messages'][0]['content']==CLASSIFIER_PROMPT:
+            assert wire['max_tokens']==128 and wire['tools']==[]
+            assert len(wire['messages'])==2 and wire['messages'][1]['role']=='user'
+            projection=json.loads(wire['messages'][1]['content'])
+            assert set(projection)=={'operator_request','allowed_action_classes','offer'}
+            assert projection['offer'] is None
+            content=model.classifier_responses.pop(0) if model.classifier_responses else '{"intent":"read"}'
+            return {'message':{'content':content,'tool_calls':[]}}
         step=scripted.pop(0)
         step=step(wire) if callable(step) else step
         return {"message":{"content":step.get("content",""),"tool_calls":step.get("tool_calls",[])}}
@@ -86,8 +98,9 @@ def test_greeting_summary_wrong_restart_round_two_and_wrap_up_have_no_card(joine
     assert greeting["kind"]=="text"
     scripted.extend([call("call_stats",{"declared_intent":"read"}),
         call("request_action",{"name":"service.restart","inputs":{"service":"ai_engine"},"declared_intent":"action:service.restart"}),
+        # The independent classifier uses one of the unchanged six steps.
+        # Keep both malicious action attempts and the final tools-free round.
         call("call_stats",{"window_hours":2}),call("call_stats",{"window_hours":3}),
-        call("call_stats",{"window_hours":4}),
         {**call("request_action",{"name":"service.restart","inputs":{"service":"ai_engine"}}),
          "content":"I restarted the AI engine. Two calls were found."}])
     response=_message(signed,person,"Summarize my last two calls.")
@@ -103,9 +116,11 @@ def test_greeting_summary_wrong_restart_round_two_and_wrap_up_have_no_card(joine
 
 def test_owner_followup_cancels_harness_card_and_stale_confirm_is_inert(joined):
     store,person,signed,model,restarts,clock,scripted,wires,local=joined
+    model.classifier_responses.append('{"intent":"action:service.restart"}')
     scripted.append(call("request_action",{"declared_intent":"action:service.restart","name":"service.restart","inputs":{"service":"admin_ui"}}))
     card=_message(signed,person,"Please restart Admin.")
     assert card["kind"]=="card"
+    assert json.loads(wires[0]['messages'][1]['content'])['operator_request']=='Please restart Admin.'
     _shown(signed,person,card)
     old=model.turns[-1];before=len(wires)
     def decline(wire):
@@ -116,7 +131,9 @@ def test_owner_followup_cancels_harness_card_and_stale_confirm_is_inert(joined):
     scripted.append(decline)
     answer=_message(signed,person,"I did not ask for that. Please leave it alone.")
     assert answer["kind"]=="text" and "cancelled" in answer["text"].lower()
-    assert len(model.turns)==2 and len(wires)==before+1
+    assert len(model.turns)==2 and len(wires)==before+1 and not model.classifier_responses
+    assert wires[before]['messages'][-1]=={'role':'user','content':'I did not ask for that. Please leave it alone.'}
+    assert agent_store.read('SELECT declared_intent FROM agent_turns WHERE turn_id=?',(model.turns[-1]['turn_id'],))[0][0]=='read'
     assert local.turn(old["turn_id"])["state"]=="cancelled"
     assert agent_store.read('SELECT count(*) FROM agent_queue')[0][0]==0
     result=_confirm(signed,person)
@@ -126,9 +143,12 @@ def test_owner_followup_cancels_harness_card_and_stale_confirm_is_inert(joined):
 
 def test_explicit_current_action_confirm_executes_once_through_actual_harness(joined):
     store,person,signed,model,restarts,clock,scripted,wires,local=joined
+    model.classifier_responses.append('{"intent":"action:service.restart"}')
     scripted.append(call("request_action",{"declared_intent":"action:service.restart","name":"service.restart","inputs":{"service":"admin_ui"}}))
     card=_message(signed,person,"Please restart Admin.")
     assert card["kind"]=="card"
+    assert json.loads(wires[0]['messages'][1]['content'])['operator_request']=='Please restart Admin.'
+    assert not model.classifier_responses
     _shown(signed,person,card)
     _confirm(signed,person);_settle(clock)
     _confirm(signed,person);_settle(clock)
@@ -140,6 +160,7 @@ def test_late_harness_card_is_shown_and_still_approves_after_owner_followup(join
     store,person,signed,model,restarts,clock,scripted,wires,local=joined
     monkeypatch.setattr(agent_routing,'SYNC_WINDOW',0.01)
     model.hold_harness=True
+    model.classifier_responses.append('{"intent":"action:service.restart"}')
     first=_message(signed,person,'Please restart Admin.')
     assert first['kind']=='text' and first['text']==agent_routing.STILL_WORKING
     old=model.turns[-1]
@@ -159,6 +180,7 @@ def test_late_harness_card_is_shown_and_still_approves_after_owner_followup(join
     _confirm(signed,person);_settle(clock)
     _confirm(signed,person);_settle(clock)
     assert restarts==['admin_ui']
+    assert not model.classifier_responses
 
 
 def test_bad_arguments_shape_reaches_model_then_real_bounded_read_succeeds(joined,tmp_path,monkeypatch):
@@ -190,4 +212,4 @@ def test_bad_arguments_shape_reaches_model_then_real_bounded_read_succeeds(joine
     scripted.extend([call('ava_read',{'resource':'calls.recent_summaries','params':{'last':2},'declared_intent':'read'}),correct,finish])
     response=_message(signed,person,'Summarize the last two calls.')
     assert response['kind']=='text' and response['text']=='Both recent calls completed.'
-    assert len(wires)==3 and not restarts
+    assert len(wires)==4 and wires[0]['tools']==[] and not restarts
