@@ -1283,3 +1283,27 @@ def test_update_recover_writer_exec_failure_reports_fixed_errno(monkeypatch, cap
     monkeypatch.setattr(namespace['subprocess'], 'run', unavailable)
     assert namespace['admin_writer_group']('/fixture', 1000) is None
     assert capsys.readouterr().err == 'Web writer qualification: inspect_oserror_7\n'
+
+
+def test_update_recover_writer_mount_order_is_not_identity(monkeypatch):
+    from types import SimpleNamespace
+    namespace = _recovery_admin_group_probe()
+    row = {'Id':'a'*64,'Image':'sha256:'+'b'*64,'RestartCount':0,
+        'State':{'Running':True,'Paused':False,'Restarting':False,'Dead':False,'Pid':123,'StartedAt':'fixture'},
+        'Config':{'Labels':{'com.docker.compose.service':'admin_ui','com.docker.compose.project.working_dir':'/fixture'}},
+        'Mounts':[{'Type':'bind','Source':'/fixture','Destination':'/app/project','RW':True},
+                  {'Type':'bind','Source':'/fixture/data','Destination':'/app/data','RW':True}]}
+    process = {'uid':[1000]*4,'gid':[1000]*4,'groups':[1000],
+        'uid_map':'0 0 4294967295','gid_map':'0 0 4294967295'}
+    calls = []
+    def invoke(argv, **kwargs):
+        calls.append(argv)
+        if 'exec' in argv:
+            value = process
+        else:
+            row['Mounts'].reverse()
+            value = [row]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(value))
+    monkeypatch.setattr(namespace['subprocess'], 'run', invoke)
+    assert namespace['admin_writer_group']('/fixture',1000) == 1000
+    assert len(calls) == 3

@@ -240,6 +240,16 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
                 raise AssertionError(('Target fixture login failed',status))
             except (URLError,TimeoutError):time.sleep(.5)
         else:raise RuntimeError('Target Admin did not become ready')
+        facts['handoff_state_permissions']={}
+        for relative in ('.agent','.agent/updates','.agent/updates/jobs',
+                         '.agent/updates/control.lock','.agent/updates/update.lock'):
+            path=install/relative
+            try:
+                info=path.lstat()
+                facts['handoff_state_permissions'][relative]={
+                    'uid':info.st_uid,'gid':info.st_gid,'mode':oct(info.st_mode),'inode':info.st_ino}
+            except FileNotFoundError:
+                facts['handoff_state_permissions'][relative]={'absent':True}
         status,stored=api('/api/upgrade-prep/8/selection',method='PUT',token=login['access_token'],payload=selection)
         assert status==200 and stored==selection,('Normal Admin handoff write failed',status,stored)
         status,_=api('/api/upgrade-prep/8',token=login['access_token'])

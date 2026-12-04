@@ -1845,7 +1845,7 @@ def admin_writer_group(repo, checkout_gid):
                 or any(str(mount.get('Destination', '')).startswith('/app/project/') for mount in mounts)):
             raise ValueError
         return (row['Id'], row.get('Image'), state['Pid'], state.get('StartedAt'),
-                row.get('RestartCount'), mounts, labels)
+                row.get('RestartCount'), sorted(json.dumps(mount, sort_keys=True) for mount in mounts), labels)
 
     source = """import json
 text = open('/proc/1/status').read(16385)
@@ -1881,7 +1881,13 @@ print(json.dumps(value))
                     or checkout_gid not in value['groups'] + value['gid']):
                 return refuse("process_identity")
             stage = "reinspect"
-            return checkout_gid if inspect() == before else refuse("container_changed")
+            after = inspect()
+            if after == before:
+                return checkout_gid
+            names = ('id', 'image', 'pid', 'started_at', 'restart_count', 'mounts', 'labels')
+            changed = '_'.join(name for name, old, new in zip(names, before, after) if old != new)
+            print('Web writer qualification: container_changed_' + changed, file=sys.stderr)
+            return None
         return refuse("startup_deadline")
     except OSError as error:
         return refuse(stage + "_oserror_" + str(error.errno))
