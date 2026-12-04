@@ -36,7 +36,7 @@ def baseline_site(joined, tmp_path, monkeypatch):
     monkeypatch.setattr(bot_control, "public", lambda: {"channel_state":"enabled"})
     monkeypatch.setattr(model_settings, "settings", lambda **kwargs: {"enabled":True,"provider":"fixture","model":"synthetic"})
     proposals._ensure_tables(RevisionStore())
-    from assistant.tools import calls
+    from assistant.tools import calls, primitives
     from src.core.call_history import CallHistoryStore, CallRecord
     now = datetime(2026, 12, 3, 12, 30, tzinfo=timezone.utc)
     class FixedDatetime(datetime):
@@ -44,6 +44,7 @@ def baseline_site(joined, tmp_path, monkeypatch):
         def now(cls, tz=None):
             return now if tz else now.replace(tzinfo=None)
     monkeypatch.setattr(calls, 'datetime', FixedDatetime)
+    monkeypatch.setattr(primitives, 'datetime', FixedDatetime)
     monkeypatch.setattr(agent_brief, 'datetime', FixedDatetime)
     monkeypatch.setenv('CALL_HISTORY_ENABLED', 'true')
     monkeypatch.setenv('AAVA_EXPORT_ENABLED', 'false')
@@ -236,3 +237,16 @@ def test_provider_failure_trace_is_persisted_without_raw_error(baseline_site, mo
     assert record['metrics'][0]['attempt_id'] == 'synthetic-attempt'
     assert record['metrics'][0]['reserved_usd'] == '0.02'
     assert 'secret raw body' not in output.read_text()
+
+
+def test_real_query_calls_uses_fixed_fixture_clock_and_seeded_history(baseline_site):
+    site = baseline_site
+    def finish(wire):
+        result = json.loads(wire['messages'][-1]['content'])
+        assert result['totals']['calls'] == 2
+        period = result['coverage']['period_resolved']
+        assert period['end'] == '2026-12-03T12:30:00+00:00'
+        assert period['start'] == '2026-12-02T12:30:00+00:00'
+        return {'content':'There were 2 calls.'}
+    site[6].extend([call('query_calls', {'last_minutes':1440, 'declared_intent':'read'}), finish])
+    assert evaluate(CORPUS[0], run_scenario(site, CORPUS[0])).outcome == 'pass'
