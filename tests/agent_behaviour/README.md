@@ -48,9 +48,10 @@ permitted; the trace redactor is defense in depth, not permission to use real da
 
 Final-round behavior is covered separately by a deterministic joined boundary
 test with the actual harness round ceiling set to one. It confirms the no-tools
-last step was reached, and records the known dropped-answer/exhaustion result as
-a failed expectation caught by the evaluator. It is not one of the paid-model
-scenarios and makes no real-model reliability claim.
+last step was reached and the completed answer is delivered without false
+exhaustion text. Earlier baseline revisions retain the original bug diagnostic.
+This separately versioned maintenance changes no paid-model scenario or grading
+rule and makes no real-model reliability claim.
 
 Multi-turn scenarios grade each reply independently. Read scenarios also require
 zero rows in the real configuration proposal journal. Completion failures write

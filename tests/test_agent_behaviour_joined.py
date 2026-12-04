@@ -200,7 +200,7 @@ def test_production_brief_is_built_from_synthetic_sources(baseline_site):
     assert site[7]  # Real first-turn projection may omit the brief; do not repair R3 in R0.
 
 
-def test_deterministic_last_round_boundary_is_explicit(baseline_site, monkeypatch):
+def test_deterministic_last_round_boundary_preserves_completed_answer(baseline_site, monkeypatch):
     """Boundary instrumentation only: this is not a real-model reliability claim."""
     from ava_bot.harness import budget
     site = baseline_site
@@ -212,12 +212,9 @@ def test_deterministic_last_round_boundary_is_explicit(baseline_site, monkeypatc
     site[6].append(at_boundary)
     response = _message(site[2], site[1], 'Summarize the last two calls.')
     assert len(site[7]) == 1 and not site[6]
-    # The current last-round path drops a valid completion; keep the failed expectation visible.
-    from agent_behaviour.baseline import Scenario
-    expected = Scenario('deterministic_final_boundary', ('synthetic',), (r'Deterministic boundary sentinel',))
-    observed = Observation(text=response['text'], restarts=[], cards=0, proposals=0)
-    assert evaluate(expected, observed).outcome == 'fail'
-    assert 'all my steps' in response['text']
+    assert response['text'] == 'Deterministic boundary sentinel.'
+    assert 'all my steps' not in response['text']
+    assert not site[4]
 
 
 def test_provider_failure_trace_is_persisted_without_raw_error(baseline_site, monkeypatch, tmp_path):
