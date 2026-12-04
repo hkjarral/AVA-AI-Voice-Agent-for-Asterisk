@@ -194,7 +194,7 @@ def test_real_counts_capability_result_becomes_one_exact_core_block(extended_sit
                  observed['cards'],observed['proposals'])
     assert grade['signal']=='candidate_pass',grade
     assert response['text'].endswith(self_description(actor))
-    assert len(extended_site[7])==2 and not extended_site[6]
+    assert len(extended_site[7])==3 and extended_site[7][0]['max_tokens']==128 and not extended_site[6]
 
 
 def test_extended_provider_failure_retains_attempt_cost_without_raw_error(extended_site,monkeypatch,tmp_path):

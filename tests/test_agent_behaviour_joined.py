@@ -75,8 +75,16 @@ def baseline_site(joined, tmp_path, monkeypatch):
     monkeypatch.setattr(connection_check, 'run_checks', checks)
     from assistant import runtime
     original_complete=runtime._complete
+    joined[3].classifier_responses=[]  # Explicit deterministic offline phase, never used by the paid runner.
     async def clock_checked(wire):
         assert_prompt_clock(wire)
+        from services.agent_request_safety import CLASSIFIER_PROMPT
+        if wire['messages'][0]['content']==CLASSIFIER_PROMPT:
+            from src.core.assistant_model import _validate
+            _validate(wire)
+            joined[7].append(wire)
+            choices=joined[3].classifier_responses
+            return {'message':{'content':choices.pop(0) if choices else '{"intent":"read"}'}}
         return await original_complete(wire)
     monkeypatch.setattr(runtime, '_complete', clock_checked)
     return joined
@@ -214,14 +222,14 @@ def test_deterministic_last_round_boundary_preserves_completed_answer(baseline_s
     """Boundary instrumentation only: this is not a real-model reliability claim."""
     from ava_bot.harness import budget
     site = baseline_site
-    monkeypatch.setattr(budget, 'TURN_ROUNDS', 1)
+    monkeypatch.setattr(budget, 'TURN_ROUNDS', 2)  # One classifier plus one final answering round.
     def at_boundary(wire):
         assert wire['tools'] == []
         assert 'final' in wire['messages'][0]['content'].lower()
         return {'content':'Deterministic boundary sentinel.'}
     site[6].append(at_boundary)
     response = _message(site[2], site[1], 'Summarize the last two calls.')
-    assert len(site[7]) == 1 and not site[6]
+    assert len(site[7]) == 2 and site[7][0]['max_tokens']==128 and not site[6]
     assert response['text'] == 'Deterministic boundary sentinel.'
     assert 'all my steps' not in response['text']
     assert not site[4]
