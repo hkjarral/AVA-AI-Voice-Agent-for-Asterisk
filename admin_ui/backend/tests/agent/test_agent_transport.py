@@ -28,6 +28,7 @@ def site(tmp_path):
 
     @app.post("/internal/agent/context")
     @app.post("/internal/agent/tool")
+    @app.post("/internal/agent/intent")
     @policy(AGENT_SIGNED)
     def handle(request: Request, principal=Depends(get_principal)):
         return {"identity": principal.id, "grants": sorted(principal.capabilities), "payload": verified_agent_body(request)}
@@ -124,7 +125,7 @@ def test_agent_and_chat_scopes_do_not_cross(site):
     assert not permits(CHAT_SIGNED, agent, "/internal/chat/message")
     assert not permits(AGENT_SIGNED, agent, "/internal/chat/message")
     assert PATHS == {f"/internal/agent/{name}" for name in
-                     ("bootstrap", "health", "context", "complete", "tool", "action", "reply", "ack", "investigation", "cancel_pending")}
+                     ("bootstrap", "health", "context", "complete", "intent", "tool", "action", "reply", "ack", "investigation", "cancel_pending")}
 
 
 def test_key_id_and_malformed_key_file(site, tmp_path):
@@ -189,3 +190,16 @@ def test_command_key_requires_admin_state(monkeypatch, tmp_path):
     monkeypatch.setattr(keys, "TRUST_DIR", tmp_path / "trust")
     with pytest.raises(keys.KeyUnavailable):
         keys.sign("POST", "/turn", b"{}")
+
+
+def test_intent_keeps_peer_key_nonce_and_path_binding(site):
+    client, key, _, _ = site
+    path = "/internal/agent/intent"
+    raw = body()
+    headers = key.headers(path, raw)
+    assert client().post(path, content=raw, headers=headers).status_code == 200
+    assert client().post(path, content=raw, headers=headers).status_code == 401
+    assert client("127.0.0.1").post(path, content=raw, headers=key.headers(path, raw)).status_code == 403
+    assert client().post(path, content=raw, headers=key.headers("/internal/agent/tool", raw)).status_code == 401
+    assert client().post(path, content=raw, headers=key.headers(path, raw, kid="0" * 16)).status_code == 401
+    assert client().post(path + "/unknown", content=raw, headers=key.headers(path, raw)).status_code != 200

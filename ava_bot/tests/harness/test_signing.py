@@ -42,7 +42,7 @@ def test_sign_bytes_headers_and_signature_verify():
 
 
 def test_agent_path_set_is_exactly_the_contract():
-    assert AGENT_PATHS == {f"/internal/agent/{n}" for n in ("bootstrap", "health", "context", "complete", "tool", "action", "cancel_pending", "reply", "ack", "investigation")}
+    assert AGENT_PATHS == {f"/internal/agent/{n}" for n in ("bootstrap", "health", "context", "complete", "intent", "tool", "action", "cancel_pending", "reply", "ack", "investigation")}
     assert SERVER_PATHS == {"/turn", "/resume", "/cancel", "/revoke", "/health"}
 
 
@@ -388,3 +388,16 @@ def test_nonce_cache_is_per_key(trust):
     verifier = _verifier(trust)
     _call(verifier, a, nonce="b" * 32)
     _call(verifier, b, nonce="b" * 32)
+
+
+def test_intent_signatures_bind_the_specific_path():
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    path = "/internal/agent/intent"
+    headers = sign_bytes(SEED, "POST", path, b"{}", TS, NONCE)
+    pub = Ed25519PrivateKey.from_private_bytes(SEED).public_key()
+    pub.verify(bytes.fromhex(headers["X-AVA-Signature"]), wire("POST", path, b"{}", TS, NONCE))
+    with pytest.raises(InvalidSignature):
+        pub.verify(bytes.fromhex(headers["X-AVA-Signature"]), wire("POST", "/internal/agent/tool", b"{}", TS, NONCE))
+    with pytest.raises(ValueError):
+        sign_bytes(SEED, "POST", "/internal/agent/intent/unknown", b"{}", TS, NONCE)

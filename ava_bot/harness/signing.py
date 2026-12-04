@@ -29,7 +29,7 @@ PUBLIC = Path("/run/ava-agent-public")
 TRUST = Path("/run/ava-agent-trust")
 AGENT_PATHS = frozenset(
     "/internal/agent/" + name
-    for name in ("bootstrap", "health", "context", "complete", "tool", "action", "cancel_pending", "reply", "ack", "investigation")
+    for name in ("bootstrap", "health", "context", "complete", "intent", "tool", "action", "cancel_pending", "reply", "ack", "investigation")
 )
 SERVER_PATHS = frozenset({"/turn", "/resume", "/cancel", "/revoke", "/health"})
 MAX_BODY = 131072

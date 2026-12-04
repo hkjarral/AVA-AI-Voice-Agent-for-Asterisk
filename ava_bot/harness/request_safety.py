@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Elastic-2.0
-"""First-completion request declaration, before exposing any tool evidence."""
+"""Isolated-intent answering helpers and N-1 first-completion compatibility."""
 from copy import deepcopy
 
 from . import view
@@ -54,3 +54,10 @@ def first_messages(context,events,turn_id):
     while len(messages)>2 and view.needs_compaction(messages,context.get("model")):
         messages.pop(1)  # Keep the current request and fixed context inside existing limits.
     return messages
+
+
+def recoverable_write_refusal(name, response):
+    """Only operation refusals may continue; lifecycle and privacy handoffs stay terminal."""
+    return (isinstance(name, str) and (name == 'request_action' or name.startswith(('propose_', 'prepare_')))
+            and response.get('error') in {'not_requested', 'forbidden', 'denied(forbidden)',
+                'denied(disabled)', 'denied(approver_required)', 'denied(proposals_disabled)'})

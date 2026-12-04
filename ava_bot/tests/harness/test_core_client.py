@@ -140,3 +140,16 @@ async def test_connection_refused_is_core_unavailable(key):
 
 async def test_stale_turn_is_not_a_core_outage():
     assert not issubclass(StaleTurn, CoreUnavailable)
+
+
+async def test_classifier_body_accepts_only_signed_turn_envelope(monkeypatch):
+    client=CoreClient(object())
+    seen=[]
+    async def post(name,body,**kwargs):
+        seen.append((name,body,kwargs))
+        return {'declared_intent':'read','classified':True}
+    monkeypatch.setattr(client,'_post',post)
+    env=Envelope('t1','inv1',3,7)
+    result=await client.classify_intent(env)
+    assert result['declared_intent']=='read'
+    assert seen==[('intent',{'turn_id':'t1','investigation':'inv1','conversation_epoch':3,'seq':8},{'timeout':45})]

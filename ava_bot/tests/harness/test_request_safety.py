@@ -136,3 +136,144 @@ async def test_final_claim_uses_core_pending_card_state(harness,state,pending):
     text=harness.fake.replies()[-1]['text']
     assert ('waiting for approval' in text) is pending
     assert 'The call count is two.' in text
+
+
+async def test_negotiated_intent_precedes_answering_and_preserves_full_view(harness, monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    harness.fake.context['deployment_brief']='USEFUL_EVIDENCE'
+    calls=[]
+    async def classify(env):
+        assert not harness.fake.bodies('complete') and not harness.fake.bodies('tool')
+        calls.append(env.turn_id)
+        return {'declared_intent':'read','classified':True,'usage':{'prompt_tokens_estimate':45}}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.completions=[answer('The system is healthy.')]
+    await harness.turn('How is the system?')
+    assert calls==['t1']
+    complete=harness.fake.bodies('complete')[0]
+    assert 'USEFUL_EVIDENCE' in json.dumps(complete['messages'])
+    assert all('declared_intent' not in t['function']['parameters'].get('properties',{}) for t in complete['tools'])
+    event=next(e for e in harness.events() if e['kind']=='request_intent')
+    assert event['payload']=={'declared_intent':'read','round':True}
+
+
+async def test_classifier_failure_cannot_fall_back_to_legacy_elevation(harness, monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):
+        return {'error':'model_unavailable','declared_intent':'read','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.completions=[answer('',[tool_call('query_calls',{'declared_intent':'action:service.restart'})]),answer('No changes.')]
+    await harness.turn('Summarize calls.')
+    assert harness.fake.bodies('tool')[0]['declared_intent']=='read'
+    assert not harness.fake.bodies('action')
+
+
+async def test_pending_core_classification_retry_does_not_use_read_sentinel_as_completion(harness,monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    harness.fake.context['turn'].update(declared_intent='read',intent_status='pending')
+    calls=[]
+    async def classify(env):
+        calls.append(env.turn_id)
+        return {'declared_intent':'read','classified':False}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.completions=[answer('Please state the requested action.')]
+    await harness.turn('Yes.')
+    assert calls==['t1']
+
+
+async def test_negotiated_mixed_batch_keeps_reads_and_write_refusal_for_answer(harness,monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):return {'declared_intent':'read','classified':True,'usage':{'prompt_tokens_estimate':50}}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.action_handler=lambda *a: {'error':'not_requested'}
+    harness.fake.tool_handler=lambda *a: {'result':{'total':7}}
+    def finish(body):
+        text=json.dumps(body['messages'])
+        assert 'not_requested' in text and '"total": 7' in text.replace('\\"','"')
+        return answer('There were seven calls. No restart was requested.')
+    harness.fake.completions=[answer('',[tool_call('request_action',{'name':'service.restart','inputs':{'service':'admin_ui'}}),tool_call('query_calls',{})]),finish]
+    await harness.turn('How many calls were there?')
+    assert harness.fake.bodies('action')[0]['declared_intent']=='read'
+    assert harness.fake.bodies('tool')[0]['declared_intent']=='read'
+    assert len(harness.fake.replies())==1
+
+
+async def test_confirmation_clarification_reaches_full_answering_view(harness,monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):return {'declared_intent':'read','classified':True,'clarification':'State the action explicitly.'}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.completions=[answer('Please state the action explicitly.')]
+    await harness.turn('Yes, please.')
+    assert 'State the action explicitly.' in json.dumps(harness.fake.bodies('complete')[0]['messages'])
+
+
+@pytest.mark.parametrize('write',['request_action','propose_setting_change'])
+async def test_negotiated_core_write_refusal_is_evidence_and_later_reads_continue(harness,monkeypatch,write):
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):return {'declared_intent':'read','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    refusal={'error':'denied(disabled)','terminal':True,'answer_text':'That action is disabled.'}
+    harness.fake.action_handler=lambda *a:refusal
+    harness.fake.tool_handler=lambda name,args:refusal if name==write else {'result':{'total':7}}
+    def finish(body):
+        text=json.dumps(body['messages'])
+        assert 'That action is disabled.' in text and 'total' in text
+        return answer('Seven calls. The action is disabled.')
+    harness.fake.completions=[answer('',[tool_call(write,{'name':'service.restart','inputs':{'service':'admin_ui'}}),tool_call('query_calls',{})]),finish]
+    await harness.turn('Summarize calls.')
+    assert any(b['name']=='query_calls' for b in harness.fake.bodies('tool'))
+    assert harness.fake.replies()[-1]['text']=='Seven calls. The action is disabled.'
+
+
+@pytest.mark.parametrize('code',['denied(review_required)','stale_turn','denied(budget_rounds)'])
+def test_lifecycle_and_privacy_errors_cannot_become_recoverable_refusals(code):
+    assert not request_safety.recoverable_write_refusal('request_action',{'error':code,'terminal':True})
+    assert not request_safety.recoverable_write_refusal('cancel_pending',{'error':'not_requested'})
+
+
+async def test_negotiated_denied_write_does_not_elevate_a_later_write(harness,monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):return {'declared_intent':'read','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.action_handler=lambda *a:{'error':'not_requested'}
+    harness.fake.completions=[answer('',[tool_call('request_action',{'name':'service.restart','inputs':{'service':'admin_ui'}})]),
+        answer('',[tool_call('request_action',{'declared_intent':'action:service.restart','name':'service.restart','inputs':{'service':'admin_ui'}})]),answer('Nothing was changed.')]
+    await harness.turn('What is the system status?')
+    assert [b['declared_intent'] for b in harness.fake.bodies('action')]==['read','read']
+
+
+async def test_negotiated_stale_actor_stops_mixed_batch(harness,monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):return {'declared_intent':'read','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.stale_paths.add('action')
+    harness.fake.completions=[answer('',[tool_call('request_action',{'name':'service.restart','inputs':{'service':'admin_ui'}}),tool_call('query_calls',{})])]
+    await harness.turn('Summarize calls.')
+    assert harness.fake.bodies('tool')==[]
+    assert not harness.fake.replies()
+
+
+async def test_negotiated_privacy_handoff_still_stops_batch(harness,monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):return {'declared_intent':'read','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.action_handler=lambda *a:{'error':'denied(review_required)','terminal':True,'answer_text':'Acknowledge the privacy notice first.'}
+    harness.fake.completions=[answer('',[tool_call('request_action',{'name':'service.restart','inputs':{'service':'admin_ui'}}),tool_call('query_calls',{})])]
+    await harness.turn('Summarize calls.')
+    assert harness.fake.bodies('tool')==[]
+    assert harness.fake.replies()[-1]['text']=='Acknowledge the privacy notice first.'
+
+
+async def test_recovery_local_intent_event_cannot_substitute_for_core_classification(harness,monkeypatch):
+    harness.fake.context['intent_classifier']=1
+    harness.store.accept_turn('t1','inv1',{'conversation':'conv1','conversation_epoch':1,'reply_language':'en'},{'text':'Summarize calls.'})
+    harness.store.append('inv1','t1','request_intent',{'declared_intent':'action:propose_setting_change'})
+    calls=[]
+    async def classify(env):
+        calls.append(env.turn_id)
+        return {'declared_intent':'read','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.completions=[answer('No change was requested.')]
+    await harness.agent.runner.run_turn('t1')
+    assert calls==['t1']
+    assert not any(t['function']['name'].startswith('propose_') for t in harness.fake.bodies('complete')[0]['tools'])

@@ -132,6 +132,8 @@ def _wrap(handler):
     async def run(request: Request):
         try:
             return await handler(request)
+        except agent_turns.Stale:
+            return _stale()
         except (AdminStateError, sqlite3.Error, OSError):
             return JSONResponse({"error": "unavailable"}, 503)
     run.__name__ = handler.__name__
@@ -241,7 +243,7 @@ async def context(request: Request):
     from assistant.prompts import RULES, SAFETY
     from services import agent_brief, business_profile, chat_conversation, chat_intro, chat_links
     authority, offered = await asyncio.to_thread(_authority, actor, turn.room)
-    from services import agent_cancellation
+    from services import agent_cancellation, agent_request_safety
     pending_cards = await asyncio.to_thread(agent_cancellation.pending,actor,turn.conversation)
     budget = (await asyncio.to_thread(agent_routing.agent_config))["budget"]
     pending = await asyncio.to_thread(agent_store.read, """SELECT ref_id,kind FROM agent_action_refs
@@ -259,6 +261,7 @@ async def context(request: Request):
         WHERE investigation=? AND turn_id!=? LIMIT 1""", (turn.investigation, turn.turn_id))
     # Optional (L4): a new investigation starts with the chat's last exchanges, never stored as events.
     recent = [] if others else await asyncio.to_thread(chat_conversation.recent_exchanges, actor, turn.conversation)
+    intent_state = (await asyncio.to_thread(agent_store.read, "SELECT declared_intent,intent_status FROM agent_turns WHERE turn_id=?", (turn.turn_id,)))[0]
     return {
         **({"carryover": carryover} if carryover else {}),
         **({"recent": recent} if recent else {}),
@@ -278,7 +281,9 @@ async def context(request: Request):
         "commands": await asyncio.to_thread(chat_intro.commands, actor),
         "turn": {"turn_id": turn.turn_id, "investigation": turn.investigation, "conversation_epoch": turn.conversation_epoch,
                  "budgets_remaining": await asyncio.to_thread(agent_turns.remaining, turn, budget),
-                 "declared_intent": (await asyncio.to_thread(agent_store.read,"SELECT declared_intent FROM agent_turns WHERE turn_id=?",(turn.turn_id,)))[0][0],
+                 "declared_intent": intent_state["declared_intent"],
+                 "intent_status": intent_state["intent_status"],
+                 **({"intent_clarification": agent_request_safety.CLARIFICATION} if intent_state["intent_status"] == "clarification" else {}),
                  "pending_cards": pending_cards,
                  "verify_only": turn.verify_only,
                  "pending_card": {"kind": pending[0]["kind"], "ref_id": pending[0]["ref_id"],
@@ -288,6 +293,7 @@ async def context(request: Request):
                  "investigation_ceilings": {"rounds": budget["rounds"], "tool_calls": budget["tool_calls"]}},
         "entitlement": await asyncio.to_thread(agent_brief.entitlement),
         "capability_block": True,
+        "intent_classifier": 1,
         "model": {"context_tokens": CONTEXT_TOKENS, "max_messages": MAX_MESSAGES, "max_bytes": MAX_WIRE},
         "tools": [*await asyncio.to_thread(_tools, actor, offered), *([agent_cancellation.schema()] if pending_cards else [])],
     }
@@ -297,9 +303,6 @@ async def context(request: Request):
 @policy(AGENT_SIGNED)
 @_wrap
 async def complete(request: Request):
-    from assistant.limits import AskLimits, Limited
-    from assistant.runtime import CompletionUnavailable, _complete
-    from assistant.settings import settings
     body = await _body(request, Complete)
     if body is None:
         return _invalid()
@@ -307,18 +310,33 @@ async def complete(request: Request):
     if resolved is None:
         return _stale()
     turn, actor = resolved
+    from services import agent_request_safety
+    await asyncio.to_thread(agent_request_safety.abandon_pending, turn)
+    return await _completion(body, turn, actor)
+
+
+async def _completion(body, turn, actor, *, max_tokens=1200, step="complete"):
+    from assistant.limits import AskLimits, Limited
+    from assistant.runtime import _complete
+    from assistant.settings import settings
     decision = await asyncio.to_thread(agent_admission.admit, actor, "complete", "complete", {}, turn)
     if not decision.allowed:
         return _stale() if decision.reason == "stale_turn" else {"error": f"denied({decision.reason})"}
     current = await asyncio.to_thread(settings)
     if not current["enabled"]:
         return {"error": "model_unavailable"}
-    wire = {"messages": body.messages, "tools": body.tools, "max_tokens": 1200, "model_binding": "auto",
+    wire = {"messages": body.messages, "tools": body.tools, "max_tokens": max_tokens, "model_binding": "auto",
             "provider": current["provider"]}
     size = len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode())
     if size > MAX_WIRE:
         return {"error": "too_large"}
     budget = (await asyncio.to_thread(agent_routing.agent_config))["budget"]
+    completion_seconds = COMPLETION_SECONDS
+    if step == "intent":
+        remaining = await asyncio.to_thread(agent_turns.remaining, turn, budget)
+        if size // 4 > remaining["prompt_tokens"] or size // 4 + max_tokens > CONTEXT_TOKENS:
+            return {"error": "budget(prompt_tokens)"}
+        completion_seconds = min(COMPLETION_SECONDS, remaining["model_wall_s"])
     try:
         await asyncio.to_thread(agent_turns.charge, turn, rounds=1, budget=budget)
     except agent_turns.Exhausted as exc:
@@ -333,8 +351,9 @@ async def complete(request: Request):
     except Limited:
         return {"error": "busy"}
     started = time.monotonic()
+    cancelled = False
     try:
-        async with asyncio.timeout(COMPLETION_SECONDS):
+        async with asyncio.timeout(completion_seconds):
             raw = await _complete(wire)
         message = raw.get("message") or {}
         result = {"content": message.get("content"),
@@ -342,15 +361,63 @@ async def complete(request: Request):
                                  for c in message.get("tool_calls") or []],
                   "usage": {"prompt_bytes": size, "prompt_tokens_estimate": size // 4}}
         outcome = "allow"
-    except (TimeoutError, CompletionUnavailable, ValueError, AttributeError):
+    except asyncio.CancelledError:
+        result, outcome = {"error": "model_unavailable"}, "failed"
+        cancelled = True
+    except Exception:
         result, outcome = {"error": "model_unavailable"}, "failed"
     finally:
         await asyncio.to_thread(limits.release, slot)
+    result.setdefault("usage", {"prompt_bytes": size, "prompt_tokens_estimate": size // 4})
     latency = int((time.monotonic() - started) * 1000)
-    await asyncio.to_thread(agent_audit.record, actor, "complete", "complete", {}, outcome, turn=turn,
+    await asyncio.to_thread(agent_audit.record, actor, "complete", step, {}, outcome, turn=turn,
                             latency_ms=latency, model=current.get("provider"),
                             extra={"messages": len(body.messages), "prompt_tokens": size // 4})
+    if cancelled:
+        raise asyncio.CancelledError()
     return result
+
+
+@router.post("/intent")
+@policy(AGENT_SIGNED)
+@_wrap
+async def classify_intent(request: Request):
+    from services import agent_request_safety as safety
+    body = await _body(request, Envelope)
+    if body is None:
+        return _invalid()
+    resolved = await _resolve(body)
+    if resolved is None:
+        return _stale()
+    turn, actor = resolved
+    claim = await asyncio.to_thread(safety.claim_classification, turn)
+    if claim is None:
+        rows = await asyncio.to_thread(agent_store.read, 'SELECT declared_intent FROM agent_turns WHERE turn_id=?', (turn.turn_id,))
+        return {"declared_intent": rows[0][0] or "read", "classified": False}
+    result = {}
+    intent = 'read'
+    outcome = 'fallback'
+    try:
+        _, offered = await asyncio.to_thread(_authority, actor, turn.room)
+        schemas = await asyncio.to_thread(_tools, actor, offered)
+        allowed = sorted({a.name for a in offered} | {t['function']['name'] for t in schemas if t['function']['name'] in safety.PROPOSALS})
+        rows = await asyncio.to_thread(agent_store.read, 'SELECT question FROM agent_turns WHERE turn_id=?', (turn.turn_id,))
+        messages = safety.classification_messages(rows[0][0], allowed)
+        if messages is None:
+            result = {'error': 'missing_operator_request'}
+        else:
+            step = Complete(**body.model_dump(), messages=messages, tools=[])
+            result = await _completion(step, turn, actor, max_tokens=128, step="intent")
+            if not result.get('error') and not result.get('tool_calls'):
+                intent, outcome = safety.classification_result(result.get('content'), allowed)
+    except Exception:
+        result = {'error': 'model_unavailable'}
+    finally:
+        # No SQLite transaction spans model inference. Cancellation cannot leave a late
+        # action result free to replace the retry's read-safe decision.
+        resolved_intent = await asyncio.shield(asyncio.to_thread(safety.finish_classification, turn, claim, intent, outcome=outcome))
+    return {"declared_intent": resolved_intent, "classified": True, "usage": result.get('usage', {}),
+            **({"clarification": safety.CLARIFICATION} if outcome == "clarification" else {})}
 
 
 def _postcondition_result(turn, name, result, arguments=None):

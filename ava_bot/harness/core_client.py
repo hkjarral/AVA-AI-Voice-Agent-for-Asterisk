@@ -124,6 +124,10 @@ class CoreClient:
     async def context(self, envelope):
         return await self._post("context", await envelope.next())
 
+    async def classify_intent(self, envelope):
+        async with self._completions:
+            return await self._post("intent", await envelope.next(), timeout=45)
+
     async def complete(self, envelope, messages, tools):
         body = {**await envelope.next(), "messages": messages, "tools": tools}
         async with self._completions:

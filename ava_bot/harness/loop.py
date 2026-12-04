@@ -420,6 +420,33 @@ class Runner:
         work.budget.take_round(prompt, time.monotonic() - started)
         return response
 
+    async def _classify_intent(self, work):
+        """Only Core's isolated operation may select intent on negotiated turns."""
+        if work.context.get("intent_classifier") != 1:
+            return  # N-1 Core retains the original declaration protocol.
+        clarification = (work.context.get("turn") or {}).get("intent_clarification")
+        if isinstance(clarification, str) and clarification not in work.notes:
+            work.notes.append(clarification)
+        persisted = work.context.get("turn") or {}
+        if persisted.get("declared_intent") is not None and persisted.get("intent_status") != "pending":
+            work.declared_intent = persisted["declared_intent"]
+            return
+        started = time.monotonic()
+        response = await self.core.classify_intent(work.env)
+        intent = response.get("declared_intent")
+        work.declared_intent = intent if isinstance(intent, str) and intent in request_safety.intents(work.context.get("tools", [])) else "read"
+        work.context.setdefault("turn", {})["declared_intent"] = work.declared_intent
+        work.context["turn"]["intent_status"] = "finished"
+        clarification = response.get("clarification")
+        if isinstance(clarification, str) and clarification not in work.notes:
+            work.notes.append(clarification)
+        usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
+        if response.get("classified"):
+            prompt = usage.get("prompt_tokens", usage.get("prompt_tokens_estimate", 0))
+            work.budget.take_round(prompt if type(prompt) is int and prompt >= 0 else 0, time.monotonic() - started)
+        await self._event(work, "request_intent", {"declared_intent": work.declared_intent,
+                                                  "round": bool(response.get("classified"))})
+
     async def _budget_stop(self, work, reason, summary=None):
         """Stop on a ceiling. With something found, reply with what it was and leave it as a carryover.
 
@@ -461,6 +488,7 @@ class Runner:
                 await self._event(work, "budget", {"limit": "investigation", **work.budget.snapshot()})
                 await self._final(work, limits.EXHAUSTED, rewrite=False, budget_line=False)
                 return
+        await self._classify_intent(work)
         events = await self.store.events(work.investigation)
         summary = await self.store.latest_summary(work.investigation)
         user = next((e for e in events if e["turn_id"] == turn["turn_id"] and e["kind"] == "user"), None)
@@ -531,6 +559,7 @@ class Runner:
         if note:
             work.notes.append(note)
         offered = tools.offered(work.context, verify_only=verify or bool((work.context.get("turn") or {}).get("verify_only")))
+        await self._classify_intent(work)
         rounds = 0
         compactions = 0
         while True:
@@ -721,7 +750,8 @@ class Runner:
                                         declared_intent=work.declared_intent or "read", wrap_up=work.wrap_up, **renderer)
         work.budget.take_tool()
         work.reads.append(call["name"])
-        if response.get("terminal") is True and isinstance(response.get("answer_text"),str):
+        refused = work.context.get("intent_classifier") == 1 and request_safety.recoverable_write_refusal(call["name"], response)
+        if response.get("terminal") is True and isinstance(response.get("answer_text"),str) and not refused:
             await self._event(work,"tool_result",{"tool_call_id":call["id"],"name":call["name"],"content":json.dumps({"text":response["answer_text"]})})
             await self._final(work,response["answer_text"],rewrite=False,budget_line=False)
             return True
@@ -729,6 +759,8 @@ class Runner:
             if response["error"] == "stale_turn":
                 raise StaleTurn()
             error = {"error": response["error"]}
+            if refused and isinstance(response.get("answer_text"), str):
+                error["detail"] = response["answer_text"][:limits.MODEL_CONTENT_CHARS]
             guide=response.get("valid_arguments")
             if response["error"]=="bad_args" and isinstance(guide,dict):
                 try:
@@ -787,7 +819,8 @@ class Runner:
         inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else {}
         response = await self.core.action(work.env, name, inputs,declared_intent=work.declared_intent or "read",wrap_up=work.wrap_up)
         work.budget.take_tool()
-        if response.get("terminal") is True and isinstance(response.get("answer_text"),str):
+        refused = work.context.get("intent_classifier") == 1 and request_safety.recoverable_write_refusal(call["name"], response)
+        if response.get("terminal") is True and isinstance(response.get("answer_text"),str) and not refused:
             await self._event(work,"tool_result",{"tool_call_id":call["id"],"name":call["name"],"content":json.dumps({"text":response["answer_text"]})})
             await self._final(work,response["answer_text"],rewrite=False,budget_line=False)
             return {"cancelled":True}
@@ -796,7 +829,10 @@ class Runner:
             error = response.get("error") or "not_prepared"
             if error == "stale_turn":
                 raise StaleTurn()
-            content = json.dumps({"error": error})
+            detail = {"error": error}
+            if refused and isinstance(response.get("answer_text"), str):
+                detail["detail"] = response["answer_text"][:limits.MODEL_CONTENT_CHARS]
+            content = json.dumps(detail)
             await self._event(work, "tool_result", {"tool_call_id": call["id"], "name": call["name"], "error": error,
                                                     "content": content, "result_sha256": digest(content)})
             return None

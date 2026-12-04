@@ -32,7 +32,7 @@ def migrate(db):
         rounds INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0)""")
     # question: the message text, kept only until its answer is recorded in chat memory (survives an Admin restart).
     # late_card: a confirmation card prepared after the message request stopped waiting; the next message shows it.
-    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT", "late_card": "TEXT", "declared_intent": "TEXT", "wrap_up": "INTEGER NOT NULL DEFAULT 0"})
+    _columns(db, "agent_turns", {"user_command": "TEXT", "question": "TEXT", "late_card": "TEXT", "declared_intent": "TEXT", "intent_status": "TEXT", "intent_claim": "TEXT", "wrap_up": "INTEGER NOT NULL DEFAULT 0"})
     # Verification after an executed resume has its own allowance (contract L1.5).
     db.execute("""CREATE TABLE IF NOT EXISTS agent_verification(
         resume_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, investigation TEXT NOT NULL,
