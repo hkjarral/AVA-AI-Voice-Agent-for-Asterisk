@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - AVA Bot carries proposal review grants and acknowledged privacy notices through chat, reconciles browser-approved changes before timeouts, and reports Core-verified outcomes once across retries and restarts.
 - AVA Bot classifies each new request separately from answer context, freezes one permitted action class in Core, and keeps failed or unverifiable confirmations read-only.
+- AVA Bot can page provider health, voice metadata and cost rosters while preserving complete provider records.
 - AVA Bot can page call-stat breakdowns, agent and provider summaries, and latency stacks without losing rows or their source totals.
 - AVA Bot keeps every item accessible when shortening call, agent and change lists, and can page note metadata and call filters.
 - AVA Bot completes capability and data reads together, then shows Core’s exact permission wording once in a separate final reply block.

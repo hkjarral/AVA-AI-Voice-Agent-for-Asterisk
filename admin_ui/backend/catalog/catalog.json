@@ -2349,6 +2349,13 @@
    ],
    "fields": {
     "currency": "business",
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "providers[].provider": "business",
     "providers[].rate": "business",
     "providers[].rate_source": "business",
@@ -2362,6 +2369,40 @@
    "params": {
     "additionalProperties": false,
     "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; restart without cursor if the source changes.",
+      "title": "Cursor"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "const": "providers",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
      "tab": {
       "default": "full",
       "enum": [
@@ -2386,6 +2427,13 @@
     "direct"
    ],
    "fields": {
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "providers{}.failures": "business",
     "providers{}.status": "business",
     "providers{}.summary": "business",
@@ -2394,8 +2442,43 @@
    "name": "providers.health",
    "params": {
     "additionalProperties": false,
-    "properties": {},
-    "title": "NoParams",
+    "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; restart without cursor if the source changes.",
+      "title": "Cursor"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "const": "providers",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "RosterParams",
     "type": "object"
    },
    "policy": "cap:config.read",
@@ -2409,6 +2492,13 @@
     "direct"
    ],
    "fields": {
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "providers[].agent_language": "business",
     "providers[].default_voice": "business",
     "providers[].enabled": "business",
@@ -2422,8 +2512,43 @@
    "name": "providers.meta",
    "params": {
     "additionalProperties": false,
-    "properties": {},
-    "title": "NoParams",
+    "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; restart without cursor if the source changes.",
+      "title": "Cursor"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "const": "providers",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "RosterParams",
     "type": "object"
    },
    "policy": "cap:config.read",
@@ -2507,5 +2632,5 @@
    "topic": "system"
   }
  ],
- "version": "09b8a08fcd9e3dc990b955bd01033f362b6c6f46bfe09ff63cea7e3bbf382538"
+ "version": "9e241b57f09df51b42a04ed75e67e0c87a8b2ba429f22809aa7d737a7ee9fdc1"
 }

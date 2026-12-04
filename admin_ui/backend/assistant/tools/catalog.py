@@ -132,7 +132,9 @@ def _fit(data, resource, params, cursor, principal):
                        "calls.filters": ('providers', 'pipelines', 'contexts', 'outcomes'),
                        "calls.stats": ('providers', 'contexts', 'outcomes', 'pipelines'),
                        "calls.by_agent": ('agents',), "calls.by_provider": ('full_agents', 'modular'),
-                       "calls.latency": ('stacks',)}
+                       "calls.latency": ('stacks',),
+                       "providers.health": ('providers',), "providers.meta": ('providers',),
+                       "providers.cost_estimate": ('providers',)}
     if resource in field_resources:
         if not data.get('page_info'):
             data = field_page(data, field_resources[resource], actor=principal, resource=resource,
