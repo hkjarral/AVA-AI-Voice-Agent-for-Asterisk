@@ -1604,18 +1604,21 @@ tools:
 A turn qualifies only when all of these hold:
 
 - the reply completed normally (`finish_reason: stop`) with no tool call;
-- a sentence of the reply states a transfer, not a question, offer, refusal or
-  condition, and names exactly one configured destination, by key or
-  description;
-- the caller's own utterance in that turn names the same destination and no
-  other; the agent's promise alone never authorises a transfer;
+- a sentence of the reply commits to a transfer now ("I'll put you through to
+  sales", "Transferring you to sales"), not a question, offer, refusal,
+  condition or report of an earlier attempt, and names exactly one configured
+  destination, by key or description;
+- the caller's own utterance in that turn asks for the same destination and no
+  other, with request wording ("please", "can I talk to", "transfer me") and no
+  negation ("don't", "not", "no"); the agent's promise alone never authorises a
+  transfer;
 - `blind_transfer` is allowed for the call.
 
 The engine then sends one non-streaming request that offers only `blind_transfer`
 and requires it (`tool_choice` naming the function). The result runs through the
 normal pipeline tool path, with its allowlist, deferred transfer and announcement
-handling, only if it is exactly one valid `blind_transfer` call to that same
-destination. The original reply is not repeated and the caller turn is not
+handling, only if it is exactly one valid `blind_transfer` call whose destination is
+that same key or its description (not merely text containing it). The original reply is not repeated and the caller turn is not
 recorded twice.
 
 Anything else fails closed: a refused or failed request, a timeout, no call, more
@@ -1625,7 +1628,10 @@ otherwise), and nothing is retried. Providers that reject a named `tool_choice`
 take this path; the adapter's usual retry without tools is not used. A result
 that arrives after the caller spoke again, hung up, after cleanup began, or
 while another transfer or terminal action is pending is dropped without any
-speech.
+speech; on the serial path the unspoken promise is dropped with it. A
+recovered transfer is also dropped if the caller speaks while the reply is
+still playing, before the transfer starts. On a streamed reply the
+clarification waits for the reply's audio to finish.
 
 Logs: `Reply stated a transfer without a tool call; requesting a structured
 blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer

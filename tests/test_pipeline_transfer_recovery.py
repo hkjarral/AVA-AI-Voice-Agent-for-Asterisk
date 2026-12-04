@@ -48,6 +48,20 @@ def _blind(destination, name="blind_transfer"):
 # ── Eligibility ──
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Sure thing. I'll put you through to the sales team now.",
+        "Okay, transferring you to sales.",
+        "I\u2019m connecting you to sales now.",
+        "Let me put you through to sales.",
+        "I will go ahead and transfer you to sales.",
+    ],
+)
+def test_present_commitments_are_promises(reply):
+    assert Engine._transfer_recovery_destination("Sales please", reply, TRANSFER, TOOLS) == "sales"
+
+
 def test_eligible_when_caller_and_reply_name_the_same_single_destination():
     assert Engine._transfer_recovery_destination("Can I talk to sales please", REPLY, TRANSFER, TOOLS) == "sales"
     assert (
@@ -73,6 +87,10 @@ def test_disabled_by_default_and_needs_transfer_and_blind_transfer():
         "What are your opening hours?",  # caller never asked for sales
         "Sales or support, whichever is free",  # caller named two
         "Can I talk to support",  # caller asked for a different one
+        "Please don't transfer me to sales",  # refusal
+        "No, not sales",
+        "I do not want sales, I'll hold",
+        "Sales called me yesterday",  # mentioned, not asked for
     ],
 )
 def test_caller_must_explicitly_name_that_one_destination(caller):
@@ -90,6 +108,11 @@ def test_caller_must_explicitly_name_that_one_destination(caller):
         "Sales is open until five.",
         "I'll put you through to sales or support.",
         "I'll put you through now.",
+        "I tried to transfer you to sales earlier.",
+        "I'm sorry, I tried to transfer you to sales.",
+        "I already put you through to sales before.",
+        "The line dropped when I was connecting you to sales.",
+        "Sales said to transfer you back to me.",
     ],
 )
 def test_reply_must_state_a_transfer_to_exactly_one_destination(reply):
@@ -127,6 +150,9 @@ def test_accepts_exactly_one_valid_call_to_the_same_destination():
         [{"name": "blind_transfer", "arguments": json.dumps({"destination": 6000})}],
         [{"name": "blind_transfer", "arguments": json.dumps({"target": "sales"})}],
         [_blind("sales and support")],
+        [_blind("not sales")],
+        [_blind("sales please")],
+        [_blind("salesforce")],
     ],
 )
 def test_rejects_anything_else(raw):
@@ -253,17 +279,17 @@ async def test_stale_results_are_discarded_silently(latest):
     session = _session()
     engine = _engine(session)
     engine.session_store = _Store(_session(**{"conversation_id": session.conversation_id, **latest}))
-    assert await _recover(engine, session, _Recovering([_blind("sales")])) is None
-    assert await _recover(engine, session, _Recovering(None)) is None  # no clarification either
+    assert await _recover(engine, session, _Recovering([_blind("sales")])) == {"stale": True}
+    assert await _recover(engine, session, _Recovering(None)) == {"stale": True}  # no clarification either
 
 
 @pytest.mark.asyncio
 async def test_newer_caller_input_or_hangup_discards_the_result():
     session = _session()
-    assert await _recover(_engine(session), session, _Recovering([_blind("sales")]), newer=True) is None
+    assert await _recover(_engine(session), session, _Recovering([_blind("sales")]), newer=True) == {"stale": True}
     engine = _engine(session)
     engine.session_store = _Store(None)
-    assert await _recover(engine, session, _Recovering([_blind("sales")])) is None
+    assert await _recover(engine, session, _Recovering([_blind("sales")])) == {"stale": True}
 
 
 # ── OpenAI-compatible adapter ──
@@ -422,6 +448,7 @@ async def _run_turn(monkeypatch, llm, caller_text):
     await engine._ensure_pipeline_runner(session, forced=True)
     await asyncio.wait_for(stt.started.wait(), timeout=2)
     await stt.results.put(caller_text)
+    _run_turn.stt = stt
     return engine, session, tool
 
 
@@ -499,4 +526,88 @@ async def test_streamed_turn_fails_closed_after_the_spoken_promise(monkeypatch):
     replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
     assert replies == [SHORT_REPLY, Engine.TRANSFER_RECOVERY_CLARIFICATION]
     assert tool.calls == [] and llm.generated == 0
+    await engine._cleanup_call("call-recovery")
+
+
+def test_malformed_tool_call_entry_voids_the_recovery_answer():
+    body = {
+        "choices": [
+            {"message": {"tool_calls": [{"id": "x", "type": "function", "function": _blind("sales")}, None]}}
+        ]
+    }
+    adapter = _adapter(_FakeSession(json.dumps(body).encode()))
+    adapter.bind_tool_registry(_blind_transfer_registry())
+
+    async def run():
+        await adapter.start()
+        return await adapter.recover_tool_call("c1", "sales", {"system_prompt": "x"}, {"tools": TOOLS}, "blind_transfer")
+
+    assert asyncio.run(run()) is None
+
+
+class _CallerSpeaksDuringRecovery(_PromiseOnlyLLM):
+    """The caller speaks again while the recovery request is out; the dialog loop dequeues it meanwhile."""
+
+    async def generate(self, call_id, transcript, context, options):
+        self.generated += 1
+        text = SHORT_REPLY if self.generated == 1 else "Okay."
+        return LLMResponse(text=text, tool_calls=[], metadata={"finish_reason": "stop"})
+
+    async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
+        self.recovery_requests.append((transcript, tool_name))
+        await _run_turn.stt.results.put("Actually don't transfer me")
+        await asyncio.sleep(0.5)
+        self.done.set()
+        return self.recovered
+
+
+@pytest.mark.asyncio
+async def test_caller_speaking_during_recovery_drops_the_transfer_and_the_unspoken_promise(monkeypatch):
+    llm = _CallerSpeaksDuringRecovery([_blind("sales")])
+    # Short enough to wait for the aggregation flush, so the turn runs beside the dialog loop, which then
+    # takes the caller's next words off the queue while recovery is still out.
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Sales please")
+    await asyncio.wait_for(llm.done.wait(), timeout=5)
+    await asyncio.sleep(2.5)
+    assert tool.calls == []
+    assert SHORT_REPLY not in [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+    await engine._cleanup_call("call-recovery")
+
+
+@pytest.mark.asyncio
+async def test_caller_speaking_during_the_playback_wait_drops_the_recovered_transfer(monkeypatch):
+    llm = _PromiseOnlyLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    # The engine waits ~80 ms a character so the promise is heard before the tool runs; speak inside that window.
+    await asyncio.sleep(0.3)
+    await _run_turn.stt.results.put("Wait, don't")
+    await asyncio.sleep(2.5)
+    assert tool.calls == []
+    await engine._cleanup_call("call-recovery")
+
+
+@pytest.mark.asyncio
+async def test_streamed_clarification_waits_for_the_promise_audio(monkeypatch):
+    llm = _StreamingPromiseOnlyLLM(None)
+    polls = []
+    spoken_after = []
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+
+    def still_playing(call_id, stream_id=None):
+        polls.append(stream_id)
+        return len(polls) <= 3
+
+    async def speak(call_id, pipeline, message, action):
+        spoken_after.append(len(polls))
+        return True
+
+    monkeypatch.setattr(engine.streaming_playback_manager, "is_stream_active", still_playing)
+    monkeypatch.setattr(engine, "_speak_pipeline_transfer_announcement", speak)
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    for _ in range(100):
+        if spoken_after:
+            break
+        await asyncio.sleep(0.02)
+    assert spoken_after == [4]  # spoken only once the stream reported it had finished
     await engine._cleanup_call("call-recovery")

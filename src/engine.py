@@ -9447,23 +9447,36 @@ class Engine:
                 )
             raise
 
+    # A commitment to transfer now: "I'll put you through", "I'm connecting you", "Transferring you to ...".
+    # Reports ("I tried to transfer you") have no commitment in front of the verb and don't match.
     _TRANSFER_PROMISE_RE = re.compile(
-        r"\b(?:put(?:ting)?\s+you\s+through|transfer(?:ring)?\s+you|connect(?:ing)?\s+you)\b",
+        r"(?:\b(?:i'll|i will|i'm going to|i am going to|let me|i'm|i am|we'll|we will|we're|we are)\s+"
+        r"(?:now\s+|just\s+|go ahead and\s+)?"
+        r"|^(?:(?:ok(?:ay)?|sure|right|great|no problem|certainly|of course|alright|thanks)[,!.]?\s+)*)"
+        r"(?:put(?:ting)?\s+you\s+through|transfer(?:ring)?\s+you|connect(?:ing)?\s+you)\b",
         re.IGNORECASE,
     )
     # A sentence with one of these is a refusal, an offer or a condition, never a statement that a transfer is
     # happening: "I can't transfer you to Sam", "Would you like me to connect you to Sam?", "If you like, I can ...".
     _TRANSFER_NOT_PROMISE_RE = re.compile(
         r"(?:n't|\b(?:not|cannot|unable|unfortunately|would you|do you|shall i|should i|can i|could i"
-        r"|i can|i could|want me|if you|if they|once|when)\b)",
+        r"|i can|i could|want me|if you|if they|once|when|tried|attempted|earlier|already|previously)\b)",
         re.IGNORECASE,
     )
+    # The caller asked to be put through, not just mentioned the destination ...
+    _CALLER_TRANSFER_REQUEST_RE = re.compile(
+        r"\b(?:transfer|put me through|connect me|speak (?:to|with)|talk (?:to|with)|get me|please|can i|could i"
+        r"|may i|i'd like|i would like|i want|i need|i'm after|looking for)\b",
+        re.IGNORECASE,
+    )
+    # ... and didn't refuse or cancel it.
+    _CALLER_TRANSFER_REFUSAL_RE = re.compile(r"(?:n't|\b(?:not|no|never|stop|cancel|without)\b)", re.IGNORECASE)
     TRANSFER_RECOVERY_CLARIFICATION = "Sorry, who would you like me to put you through to?"
 
     @staticmethod
     def _transfer_promise_sentence(text: str) -> str:
         """The first sentence of ``text`` that states a transfer is happening, or ''."""
-        for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").strip()):
+        for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").replace("\u2019", "'").strip()):
             sentence = sentence.strip()
             if (
                 sentence
@@ -9478,21 +9491,29 @@ class Engine:
     def _named_transfer_destinations(text: str, transfer_cfg: Dict[str, Any]) -> List[str]:
         """Configured destination keys named in ``text`` (by key or description, as whole words)."""
 
-        def _norm(value: Any) -> str:
-            return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).split())
+        said = f" {Engine._norm_destination_text(text)} "
+        return sorted(
+            key
+            for key, names in Engine._transfer_destination_names(transfer_cfg).items()
+            if any(f" {name} " in said for name in names)
+        )
 
-        said = f" {_norm(text)} "
-        hits = []
+    @staticmethod
+    def _norm_destination_text(value: Any) -> str:
+        return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).split())
+
+    @staticmethod
+    def _transfer_destination_names(transfer_cfg: Dict[str, Any]) -> Dict[str, set]:
+        """Each configured destination key -> the normalised names it goes by (key, description, without "the")."""
+        names = {}
         for key, dest in (transfer_cfg.get("destinations") or {}).items():
             if not isinstance(dest, dict):
                 continue
-            names = {_norm(key)}
-            description = _norm(dest.get("description"))
-            if description:
-                names.update({description, description.removeprefix("the ")})
-            if any(name and f" {name} " in said for name in names):
-                hits.append(str(key))
-        return sorted(hits)
+            description = Engine._norm_destination_text(dest.get("description"))
+            names[str(key)] = {
+                n for n in (Engine._norm_destination_text(key), description, description.removeprefix("the ")) if n
+            }
+        return names
 
     @staticmethod
     def _transfer_recovery_destination(
@@ -9521,7 +9542,12 @@ class Engine:
         promised = Engine._named_transfer_destinations(promise, transfer_cfg)
         if len(promised) != 1:
             return None
-        if Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised:
+        caller_text = str(caller_text or "").replace("\u2019", "'")
+        if (
+            Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised
+            or not Engine._CALLER_TRANSFER_REQUEST_RE.search(caller_text)
+            or Engine._CALLER_TRANSFER_REFUSAL_RE.search(caller_text)
+        ):
             return None
         return promised[0]
 
@@ -9543,7 +9569,8 @@ class Engine:
             return None
         if not isinstance(args, dict) or not isinstance(args.get("destination"), str):
             return None
-        if Engine._named_transfer_destinations(args["destination"], transfer_cfg) != [destination]:
+        argument = Engine._norm_destination_text(args["destination"]).removeprefix("the ")
+        if argument not in Engine._transfer_destination_names(transfer_cfg).get(destination, set()):
             return None
         return {
             "id": f"transfer-recovery-{uuid.uuid4().hex[:12]}",
@@ -9568,7 +9595,8 @@ class Engine:
         """Opt-in recovery for a reply that states a transfer but carries no tool call.
 
         Returns ``{"tool_call": ...}`` for the normal tool path to execute, ``{"clarify": text}`` when recovery
-        failed closed and the call is still current, or None (not eligible, or the result went stale).
+        failed closed and the call is still current, ``{"stale": True}`` when the caller spoke again or the call
+        moved on meanwhile (nothing may be said or done for this turn), or None when not eligible.
         """
         recover = getattr(getattr(pipeline, "llm_adapter", None), "recover_tool_call", None)
         if recover is None or finish_reason != "stop":
@@ -9612,7 +9640,7 @@ class Engine:
         )
         if stale:
             logger.info("Transfer recovery result discarded: the call moved on", call_id=call_id)
-            return None
+            return {"stale": True}
         tool_call = self._validated_transfer_recovery_call(raw_calls, destination, transfer_cfg)
         if tool_call:
             logger.info("Transfer recovery produced blind_transfer", call_id=call_id, destination=destination)
@@ -19118,6 +19146,7 @@ class Engine:
 
             async def dialog_worker() -> None:
                 pending_segments: List[str] = []
+                caller_transcripts = 0  # every caller transcript taken from the queue; tells a turn it was superseded
                 flush_task: Optional[asyncio.Task] = None
                 accumulation_timeout = float(
                     (pipeline.llm_options or {}).get("aggregation_timeout_sec", 2.0)
@@ -19136,6 +19165,12 @@ class Engine:
 
                 async def run_turn(transcript_text: str) -> None:
                     nonlocal conversation_history
+                    turn_transcripts = caller_transcripts
+
+                    def newer_input() -> bool:
+                        return caller_transcripts != turn_transcripts or not transcript_queue.empty()
+
+                    recovered = False
                     if not self._pipeline_output_allowed(
                         call_id, session, stage="turn-start"
                     ):
@@ -19484,19 +19519,33 @@ class Engine:
                                     finish_reason=getattr(
                                         pipeline.llm_adapter, "_finish_reason_by_call", {}
                                     ).pop(call_id, None),
-                                    newer_input=lambda: not transcript_queue.empty(),
+                                    newer_input=newer_input,
                                 )
                                 if recovery and recovery.get("tool_call"):
                                     # The reply was already spoken and recorded: execute without replaying it.
                                     tool_calls = [recovery["tool_call"]]
+                                    recovered = True
                                 elif recovery and recovery.get("clarify"):
                                     clarification = recovery["clarify"]
+                                    # Let the streamed promise finish first so the two don't overlap.
+                                    done_by = time.monotonic() + len(response_text) * 0.08 + 3.0
+                                    while (
+                                        self.streaming_playback_manager.is_stream_active(call_id, stream_id)
+                                        and time.monotonic() < done_by
+                                    ):
+                                        await asyncio.sleep(0.05)
+                                    if newer_input() or not self._pipeline_output_allowed(
+                                        call_id, session, stage="transfer-recovery-clarify"
+                                    ):
+                                        return
                                     await self._speak_pipeline_transfer_announcement(
                                         call_id, pipeline, clarification, {}
                                     )
                                     conversation_history.append(_ts_msg("assistant", clarification))
                                     session.conversation_history = list(conversation_history)
                                     await self.session_store.upsert_call(session)
+                                    return
+                                elif recovery and recovery.get("stale"):
                                     return
                                 elif self._is_pipeline_farewell_without_tool(
                                     transcript_text,
@@ -19574,10 +19623,14 @@ class Engine:
                                 llm_options=llm_options,
                                 response_text=response_text,
                                 finish_reason=(llm_result.metadata or {}).get("finish_reason"),
-                                newer_input=lambda: not transcript_queue.empty(),
+                                newer_input=newer_input,
                             )
+                            if recovery and recovery.get("stale"):
+                                # The promise was never spoken and a newer turn owns the call: say and record nothing.
+                                return
                             if recovery and recovery.get("tool_call"):
                                 tool_calls = [recovery["tool_call"]]
+                                recovered = True
                             elif recovery and recovery.get("clarify"):
                                 # Not spoken yet: say the clarification instead of a transfer that won't happen.
                                 response_text = recovery["clarify"]
@@ -19942,6 +19995,13 @@ class Engine:
                                 await asyncio.sleep(len(response_text) * 0.08)
                             except Exception:
                                 pass
+
+                        if recovered and newer_input():
+                            logger.info(
+                                "Recovered transfer dropped: the caller spoke during the playback wait",
+                                call_id=call_id,
+                            )
+                            return
 
                         from src.tools.context import ToolExecutionContext
                         tool_registry = self._tool_registry_for_session(session)
@@ -20544,6 +20604,7 @@ class Engine:
                             if pending_segments and flush_task is None:
                                 await schedule_flush()
                             continue
+                        caller_transcripts += 1
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
                         await self._no_input_note_processing(call_id, True)
                         pending_segments.append(normalized)

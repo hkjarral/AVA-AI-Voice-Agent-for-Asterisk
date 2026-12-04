@@ -840,11 +840,12 @@ class OpenAILLMAdapter(LLMComponent):
         except (asyncio.TimeoutError, aiohttp.ClientError, ValueError, AttributeError) as e:
             logger.warning("Tool recovery request failed", call_id=call_id, error=str(e) or type(e).__name__)
             return None
-        return [
-            {"name": (tc.get("function") or {}).get("name"), "arguments": (tc.get("function") or {}).get("arguments")}
-            for tc in (message.get("tool_calls") or [])
-            if isinstance(tc, dict)
-        ]
+        tool_calls = message.get("tool_calls") or []
+        if not isinstance(tool_calls, list) or not all(
+            isinstance(tc, dict) and isinstance(tc.get("function"), dict) for tc in tool_calls
+        ):
+            return None  # one malformed entry voids the whole answer
+        return [{"name": tc["function"].get("name"), "arguments": tc["function"].get("arguments")} for tc in tool_calls]
 
     async def _ensure_session(self) -> None:
         if self._session and not self._session.closed:
