@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Kokoro model loaded from the local model folder now uses the GPU when CUDA is available, with a logged CPU fallback if GPU placement fails (for example, insufficient VRAM). `KPipeline` only chooses a device when it builds the model itself, so the locally loaded `KModel` stayed on the CPU even on GPU builds, adding seconds of TTS latency per sentence.
 - Local AI TTS output (for example Kokoro at 24 kHz) is low-pass filtered before it is downsampled to telephone audio, including negotiated PCM output. `audioop.ratecv` interpolates without band-limiting, so speech energy above 4 kHz, mainly "s" and "sh" sounds, folded back into the 8 kHz speech band and sounded like a lisp on calls. A 5.5 kHz test tone now leaves under 1% of its level in the 8 kHz output instead of almost all of it. Short clips retain their sample count before resampling; streaming STT packet conversion and upsampling are unchanged.
 - Configuration exports fail without a ZIP when an existing Agents snapshot cannot be verified, and report absent/included Agents consistently in a manifest, download status and UI instead of silently omitting the database (#922).
 - Document owner-only Agents backup access and use verified private SQLite snapshots in host backup examples, with WAL-aware backup/restore regression coverage (#915).
