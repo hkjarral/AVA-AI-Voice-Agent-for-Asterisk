@@ -16,6 +16,7 @@ from test_agent_behaviour_joined import baseline_site,joined,flow,people,signed,
 from test_request_safety_journey import _message
 from agent_behaviour.extended import CASES,signal
 from agent_behaviour.baseline import digest,redact
+from agent_behaviour.clock import assert_prompt_clock
 
 
 @pytest.fixture
@@ -124,7 +125,7 @@ def test_authorized_extended(extended_site,monkeypatch,case,trial):
     canonical=self_description(actor)
     metrics=[];wires=extended_site[7];text=None;error=None;observed={};grade={'signal':'unknown'}
     async def recorded(wire):
-        _validate(wire);wires.append(wire)
+        _validate(wire);assert_prompt_clock(wire);wires.append(wire)
         try: result=await complete(wire,scenario='extended-v1-'+case.id,trial=trial)
         except BaseException as exc:
             metrics.append({'error_type':type(exc).__name__,**(getattr(exc,'metrics',None) or {})});raise

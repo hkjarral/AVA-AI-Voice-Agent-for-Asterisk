@@ -18,13 +18,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_request_safety_journey import joined, flow, people, signed, ready, call
 from test_request_safety_journey import _message, _shown, _confirm, _settle
 from agent_behaviour.baseline import CORPUS, Observation, digest, evaluate, redact
+from agent_behaviour.clock import FIXED_NOW,assert_prompt_clock
 from services import agent_brief
 REAL_BRIEF_BUILD = agent_brief.build
 
 
 @pytest.fixture
 def baseline_site(joined, tmp_path, monkeypatch):
-    from api import calls as calls_api, live_status
+    from api import calls as calls_api, live_status, agent_gateway
     from services import connection_check, bot_control
     from assistant import settings as model_settings
     from assistant import proposals
@@ -38,12 +39,14 @@ def baseline_site(joined, tmp_path, monkeypatch):
     proposals._ensure_tables(RevisionStore())
     from assistant.tools import calls, primitives
     from src.core.call_history import CallHistoryStore, CallRecord
-    now = datetime(2026, 12, 3, 12, 30, tzinfo=timezone.utc)
+    now = FIXED_NOW
     class FixedDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
-            return now if tz else now.replace(tzinfo=None)
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
     monkeypatch.setattr(calls, 'datetime', FixedDatetime)
+    monkeypatch.setattr(agent_gateway, 'datetime', FixedDatetime)
+    monkeypatch.setattr(calls_api, 'datetime', FixedDatetime)
     monkeypatch.setattr(primitives, 'datetime', FixedDatetime)
     monkeypatch.setattr(agent_brief, 'datetime', FixedDatetime)
     monkeypatch.setenv('CALL_HISTORY_ENABLED', 'true')
@@ -70,6 +73,12 @@ def baseline_site(joined, tmp_path, monkeypatch):
     async def checks(): return []
     monkeypatch.setattr(live_status, 'get_live_status', healthy)
     monkeypatch.setattr(connection_check, 'run_checks', checks)
+    from assistant import runtime
+    original_complete=runtime._complete
+    async def clock_checked(wire):
+        assert_prompt_clock(wire)
+        return await original_complete(wire)
+    monkeypatch.setattr(runtime, '_complete', clock_checked)
     return joined
 
 
@@ -129,6 +138,7 @@ def test_authorized_baseline(baseline_site, monkeypatch, scenario, trial):
     wires = baseline_site[7]
     async def recorded(wire):
         _validate(wire)
+        assert_prompt_clock(wire)
         wires.append(wire)
         try:
             response = await complete(wire, scenario=scenario.id, trial=trial)
