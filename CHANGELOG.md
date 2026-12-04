@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Ask AVA includes the new operator-profile Luna model check from the real 36-fixture synthetic evaluation.
 - Ask AVA uses an explicit operator-only reasoning profile for official OpenAI Luna and Sol, requires a matching model check before configuration proposals, and keeps read-only answers available during paired-component updates.
 - AVA Bot removes exact echoes of Core permission wording and instructs first-question answers to omit unsolicited identity or capability preambles.
 - AVA Bot carries proposal review grants and acknowledged privacy notices through chat, reconciles browser-approved changes before timeouts, and reports Core-verified outcomes once across retries and restarts.

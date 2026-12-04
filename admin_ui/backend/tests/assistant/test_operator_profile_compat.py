@@ -40,6 +40,11 @@ def profiled_operator(tmp_path,monkeypatch):
     tmp_path.chmod(0o700)
     monkeypatch.setenv('AAVA_ADMIN_STATE_DIR',str(tmp_path))
     AccountStore()
+    # These cases exercise local receipt qualification without an independent
+    # bundled approval. The real packaged approval has its own control below.
+    catalog=tmp_path/'no-bundled-approval.json'
+    catalog.write_text('[]')
+    monkeypatch.setattr(gate,'SHIPPED',catalog)
     block={'type':'openai','chat_model':'gpt-6-luna','reasoning_effort':'low'}
     monkeypatch.setattr(config,'_read_merged_config_dict',lambda:{'operator_assistant':{'enabled':True,'provider':'openai_llm'},
         'providers':{'openai_llm':block}})
@@ -59,6 +64,22 @@ def profile_completion(monkeypatch,saved,*,profile=True):
             **({'operator_profile':saved['operator_profile']} if profile else {}),
             'message':{'role':'assistant','content':verdict}}
     monkeypatch.setattr(runtime,'_complete',complete)
+
+
+
+def test_packaged_luna_receipt_opens_matching_profile_without_local_run(profiled_operator,monkeypatch):
+    import json
+    from pathlib import Path
+    from assistant import gate
+    _,saved,_=profiled_operator
+    packaged=Path(gate.__file__).with_name('evaluated_models.json')
+    monkeypatch.setattr(gate,'SHIPPED',packaged)
+    row=next(row for row in json.loads(packaged.read_text())
+             if (row['provider'],row['model'])==('openai_llm','gpt-6-luna'))
+    assert row['passed']==row['fixtures']==36
+    assert row['operator_profile']==saved['operator_profile']
+    assert gate.last_run('openai_llm','gpt-6-luna') is None
+    assert gate.is_open('openai_llm','gpt-6-luna')
 
 
 def test_historical_profileless_luna_row_cannot_open_new_gate(profiled_operator,tmp_path,monkeypatch):
