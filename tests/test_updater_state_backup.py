@@ -218,9 +218,27 @@ def test_verification_steps_respect_snapshot_deadline(tmp_path, monkeypatch, exp
     def connect(*args, **kwargs):
         return sqlite3.connect(*args, **kwargs, factory=DeadlineConnection)
 
-    monkeypatch.setattr(helper, "sqlite3", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(helper, "sqlite3", SimpleNamespace(connect=connect, Connection=sqlite3.Connection))
     monkeypatch.setattr(helper, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     expected = sqlite3.OperationalError if expired_step.endswith("integrity_check") else TimeoutError
     with pytest.raises(expected):
         helper.backup(tmp_path, tmp_path / "backup")
     assert not (tmp_path / "backup/data/operator/calendly.db").exists()
+
+
+def test_online_snapshot_capability_only_required_for_existing_journal(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("updater_state_backup", HELPER)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    for name in ("CALENDLY_DB_PATH", "CALENDLY_TOKEN_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(helper, "sqlite3", SimpleNamespace(Connection=type("LegacyConnection", (), {})))
+    helper.backup(tmp_path, tmp_path / "empty-backup")
+    journal = tmp_path / "data/operator/calendly.db"
+    journal.parent.mkdir(parents=True)
+    journal.write_bytes(b"synthetic")
+    before = journal.read_bytes()
+    with pytest.raises(SystemExit, match="online SQLite integration snapshot requires sqlite3.Connection.backup"):
+        helper.backup(tmp_path, tmp_path / "journal-backup")
+    assert journal.read_bytes() == before
+    assert not (tmp_path / "journal-backup/data/operator/calendly.db").exists()
