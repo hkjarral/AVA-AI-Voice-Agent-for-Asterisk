@@ -47,6 +47,24 @@ class MCPToolBehavior:
     timeout_ms: Optional[int] = None
     slow_response_threshold_ms: Optional[int] = None
     slow_response_message: Optional[str] = None
+    share_error_text: bool = False
+
+
+GENERIC_ERROR_MESSAGE = "The tool reported an error."
+_ERROR_TEXT_LIMIT = 300
+
+
+def _content_text(result: Dict[str, Any]) -> str:
+    """The text blocks of an MCP tool result, joined."""
+    try:
+        content = result.get("content", [])
+        if isinstance(content, list):
+            parts = [str(item["text"]) for item in content
+                     if isinstance(item, dict) and item.get("type") == "text" and item.get("text")]
+            return " ".join(parts).strip()
+    except Exception:
+        pass
+    return ""
 
 
 class MCPTool(Tool):
@@ -111,7 +129,14 @@ class MCPTool(Tool):
         )
 
         failed = bool(result.get("isError") or result.get("is_error"))
-        message = "The tool reported an error." if failed else self._build_speech_message(result)
+        if failed:
+            message = GENERIC_ERROR_MESSAGE
+            if self._behavior.share_error_text:
+                detail = " ".join(_content_text(result).split())[:_ERROR_TEXT_LIMIT]
+                if detail:
+                    message = f"{GENERIC_ERROR_MESSAGE} {detail}"
+        else:
+            message = self._build_speech_message(result)
         return {
             "status": "error" if failed else "success",
             "message": message,
@@ -122,17 +147,7 @@ class MCPTool(Tool):
 
     def _build_speech_message(self, result: Dict[str, Any]) -> str:
         # If MCP server returns content blocks with text, prefer that as a fallback.
-        content_text = ""
-        try:
-            content = result.get("content", [])
-            if isinstance(content, list):
-                parts = []
-                for item in content:
-                    if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
-                        parts.append(str(item["text"]))
-                content_text = " ".join(parts).strip()
-        except Exception:
-            content_text = ""
+        content_text = _content_text(result)
 
         # Allow server-side structured payloads. Many servers include a "data" field or similar.
         data_obj: Dict[str, Any] = {}
