@@ -64,7 +64,7 @@ Candidate status: the installed upgrade, complete 36-call run, new-candidate Adm
 ### Security
 
 - Build the updater and released CLI with Go 1.26, force fixed Debian zlib/libzstd/PAM runtime package floors, and use Admin `urllib3>=2.8.0,<3` after compatibility review. The recorded arm64 candidate scan verified the runtime fixes; standalone release artifacts still require tag-build verification.
-- Include the updater and Admin images in CI Trivy build/scan/SARIF coverage and preserve their scan artifacts.
+- Include the updater and Admin images in CI Trivy build/scan/SARIF coverage, trigger scans for Admin frontend dependency changes, and preserve their scan artifacts.
 - The Admin UI keeps `agents.db` and its `-wal` and `-shm` files readable only by their owner where the system allows it, and checks and changes permissions on the same file even if a link is swapped during opening (#918).
 - Backup guidance keeps Agents data owner-only and uses verified private database snapshots in host backup examples (#923).
 - Host recovery refuses shared files and unsafe links before it changes file ownership.
