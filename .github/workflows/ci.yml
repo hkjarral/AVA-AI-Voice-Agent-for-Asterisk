@@ -239,6 +239,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Provision image-job build space
+        run: |
+          # This disposable image job does not use Android, .NET or Haskell.
+          # Keep Docker images/cache and the active runner toolchain intact.
+          df -h "$GITHUB_WORKSPACE"
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          available=$(df -B1 --output=avail "$GITHUB_WORKSPACE" | tail -n 1)
+          df -h "$GITHUB_WORKSPACE"
+          if [ "$available" -lt $((30 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::Image qualification needs at least 30 GiB free before builds."
+            exit 1
+          fi
+
       - name: Qualify selected Local AI capacity profiles
         run: python3 tests/rigs/update_capacity_profile.py
 
