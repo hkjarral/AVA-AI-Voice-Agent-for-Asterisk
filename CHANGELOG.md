@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional structured transfer recovery for modular pipelines using the OpenAI-compatible Chat Completions LLM adapter, off by default (`tools.transfer.structured_recovery.enabled`). When a completed reply states a transfer to exactly one configured destination that the caller also named, without calling `blind_transfer`, the engine makes one non-streaming request that offers and requires only `blind_transfer`, and executes the result through the normal tool path only if it is exactly one call to that destination. Otherwise it says a short clarification and does not retry; late results are dropped. The adapter now reports `finish_reason` for streamed and non-streamed responses (#931).
+
 ### Fixed
 
 - A Kokoro model loaded from the local model folder now uses the GPU when CUDA is available, with a logged CPU fallback if GPU placement fails (for example, insufficient VRAM). `KPipeline` only chooses a device when it builds the model itself, so the locally loaded `KModel` stayed on the CPU even on GPU builds, adding seconds of TTS latency per sentence.

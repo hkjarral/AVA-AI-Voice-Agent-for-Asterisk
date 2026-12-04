@@ -1582,6 +1582,56 @@ The [#743 validation record](baselines/golden/transfer-announcement-743-validati
 separates Google Live call evidence from automated coverage for other providers
 and pipelines. A successful provider readiness check is not a live transfer test.
 
+### Optional structured transfer recovery (#931)
+
+Some models, local ones especially, sometimes say they are transferring the
+caller ("I'll put you through to sales now") without calling `blind_transfer`.
+The call then stays with the agent after a promise it did not keep. Modular
+pipelines whose LLM uses the OpenAI-compatible Chat Completions adapter (a
+provider of type `openai`, including one pointed at a local OpenAI-compatible
+server through `chat_base_url`) can recover once. Other LLM adapters are
+unchanged. This is off unless enabled:
+
+```yaml
+tools:
+  transfer:
+    structured_recovery:
+      enabled: true          # default false
+      timeout_sec: 8         # bound on the one recovery request
+      clarification: "Sorry, who would you like me to put you through to?"
+```
+
+A turn qualifies only when all of these hold:
+
+- the reply completed normally (`finish_reason: stop`) with no tool call;
+- a sentence of the reply states a transfer, not a question, offer, refusal or
+  condition, and names exactly one configured destination, by key or
+  description;
+- the caller's own utterance in that turn names the same destination and no
+  other; the agent's promise alone never authorises a transfer;
+- `blind_transfer` is allowed for the call.
+
+The engine then sends one non-streaming request that offers only `blind_transfer`
+and requires it (`tool_choice` naming the function). The result runs through the
+normal pipeline tool path, with its allowlist, deferred transfer and announcement
+handling, only if it is exactly one valid `blind_transfer` call to that same
+destination. The original reply is not repeated and the caller turn is not
+recorded twice.
+
+Anything else fails closed: a refused or failed request, a timeout, no call, more
+than one call, or a different destination. The agent then says the short
+clarification instead (after the reply when it was streamed, in place of it
+otherwise), and nothing is retried. Providers that reject a named `tool_choice`
+take this path; the adapter's usual retry without tools is not used. A result
+that arrives after the caller spoke again, hung up, after cleanup began, or
+while another transfer or terminal action is pending is dropped without any
+speech.
+
+Logs: `Reply stated a transfer without a tool call; requesting a structured
+blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
+recovery failed closed; asking the caller to confirm`, or `Transfer recovery
+result discarded: the call moved on`.
+
 ### Enable Tools per Context / Pipeline (Allowlisting)
 
 Tools are allowlisted per **context** (and optionally per **pipeline**).

@@ -1,0 +1,502 @@
+"""Opt-in structured transfer recovery (Discussion #931).
+
+A pipeline reply can state a transfer ("I'll put you through to Sales") without the model calling blind_transfer.
+When enabled, the engine makes one non-streaming request that offers only blind_transfer and requires it, and
+executes the result through the normal tool path only if it is exactly one call to the destination both the caller
+and the reply named. Anything else fails closed with a short clarification.
+"""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.config import AppConfig, OpenAIProviderConfig
+from src.core.models import CallSession
+from src.engine import Engine
+from src.pipelines.base import LLMComponent, LLMResponse
+from src.pipelines.openai import OpenAILLMAdapter
+from src.tools.base import Tool, ToolCategory, ToolDefinition, ToolParameter
+from src.tools.registry import ToolRegistry
+
+from tests.test_pipeline_openai_adapters import (
+    _FakeSession,
+    _FakeStreamingSession,
+    _SSEStream,
+    _build_app_config,
+)
+from tests.test_pipeline_runner_lifecycle import _ResultStreamingStubSTT, _SilentTTS, _StubResolution
+
+TRANSFER = {
+    "enabled": True,
+    "structured_recovery": {"enabled": True},
+    "destinations": {
+        "sales": {"type": "extension", "target": "6000", "description": "Sales team"},
+        "support": {"type": "extension", "target": "6001", "description": "the support desk"},
+    },
+}
+TOOLS = ["blind_transfer", "hangup_call"]
+REPLY = "Sure thing. I'll put you through to the sales team now."
+
+
+def _blind(destination, name="blind_transfer"):
+    return {"name": name, "arguments": json.dumps({"destination": destination})}
+
+
+# ── Eligibility ──
+
+
+def test_eligible_when_caller_and_reply_name_the_same_single_destination():
+    assert Engine._transfer_recovery_destination("Can I talk to sales please", REPLY, TRANSFER, TOOLS) == "sales"
+    assert (
+        Engine._transfer_recovery_destination(
+            "I need the support desk", "Transferring you to the support desk.", TRANSFER, TOOLS
+        )
+        == "support"
+    )
+
+
+def test_disabled_by_default_and_needs_transfer_and_blind_transfer():
+    off = {**TRANSFER, "structured_recovery": {}}
+    assert Engine._transfer_recovery_destination("sales please", REPLY, off, TOOLS) is None
+    assert Engine._transfer_recovery_destination("sales please", REPLY, {k: v for k, v in TRANSFER.items() if k != "structured_recovery"}, TOOLS) is None
+    assert Engine._transfer_recovery_destination("sales please", REPLY, {**TRANSFER, "enabled": False}, TOOLS) is None
+    assert Engine._transfer_recovery_destination("sales please", REPLY, TRANSFER, ["hangup_call"]) is None
+    assert Engine._transfer_recovery_destination("sales please", REPLY, None, TOOLS) is None
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "What are your opening hours?",  # caller never asked for sales
+        "Sales or support, whichever is free",  # caller named two
+        "Can I talk to support",  # caller asked for a different one
+    ],
+)
+def test_caller_must_explicitly_name_that_one_destination(caller):
+    assert Engine._transfer_recovery_destination(caller, REPLY, TRANSFER, TOOLS) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Would you like me to put you through to sales?",
+        "I can't transfer you to sales right now.",
+        "Unfortunately I'm unable to connect you to sales.",
+        "If you like, I can put you through to sales.",
+        "Once they're free I'll connect you to sales.",
+        "Sales is open until five.",
+        "I'll put you through to sales or support.",
+        "I'll put you through now.",
+    ],
+)
+def test_reply_must_state_a_transfer_to_exactly_one_destination(reply):
+    assert Engine._transfer_recovery_destination("sales please", reply, TRANSFER, TOOLS) is None
+
+
+def test_destination_match_is_whole_words():
+    assert Engine._named_transfer_destinations("the salesforce login", TRANSFER) == []
+    assert Engine._named_transfer_destinations("SALES-team", TRANSFER) == ["sales"]
+
+
+# ── Validation of the recovery result ──
+
+
+def test_accepts_exactly_one_valid_call_to_the_same_destination():
+    call = Engine._validated_transfer_recovery_call([_blind("sales")], "sales", TRANSFER)
+    assert call["name"] == "blind_transfer"
+    assert call["parameters"] == {"destination": "sales"}
+    assert call["id"].startswith("transfer-recovery-")
+    # A description naming the same key is the same destination; the key is what executes.
+    assert Engine._validated_transfer_recovery_call([_blind("Sales team")], "sales", TRANSFER)["parameters"] == {
+        "destination": "sales"
+    }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        [],
+        [_blind("sales"), _blind("sales")],
+        [_blind("support")],
+        [_blind("sales", name="hangup_call")],
+        [{"name": "blind_transfer", "arguments": "not json"}],
+        [{"name": "blind_transfer", "arguments": json.dumps({"destination": 6000})}],
+        [{"name": "blind_transfer", "arguments": json.dumps({"target": "sales"})}],
+        [_blind("sales and support")],
+    ],
+)
+def test_rejects_anything_else(raw):
+    assert Engine._validated_transfer_recovery_call(raw, "sales", TRANSFER) is None
+
+
+# ── The recovery step: finish status, fail closed, stale results ──
+
+
+class _Store:
+    def __init__(self, session):
+        self.session = session
+
+    async def get_by_call_id(self, call_id):
+        return self.session
+
+
+class _Recovering:
+    def __init__(self, result=None, delay=0.0, error=None):
+        self.result, self.delay, self.error = result, delay, error
+        self.requests = []
+
+    async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
+        self.requests.append((transcript, tool_name))
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return self.result
+
+
+def _engine(session, transfer=TRANSFER):
+    engine = Engine.__new__(Engine)
+    engine.session_store = _Store(session)
+    engine._tool_config_for_session = lambda s: {"tools": {"transfer": transfer}}
+    return engine
+
+
+def _session(**fields):
+    session = CallSession(call_id="c1", caller_channel_id="c1")
+    for key, value in fields.items():
+        setattr(session, key, value)
+    return session
+
+
+async def _recover(engine, session, llm, *, finish="stop", newer=False, reply=REPLY):
+    return await engine._pipeline_transfer_recovery(
+        call_id="c1",
+        session=session,
+        pipeline=SimpleNamespace(llm_adapter=llm),
+        transcript_text="Sales please",
+        context_for_llm={"prior_messages": []},
+        llm_options={"tools": TOOLS},
+        response_text=reply,
+        finish_reason=finish,
+        newer_input=lambda: newer,
+    )
+
+
+@pytest.mark.asyncio
+async def test_recovered_call_goes_to_the_normal_tool_path():
+    session = _session()
+    llm = _Recovering([_blind("sales")])
+    result = await _recover(_engine(session), session, llm)
+    assert result["tool_call"]["parameters"] == {"destination": "sales"}
+    assert llm.requests == [("Sales please", "blind_transfer")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["length", "content_filter", "tool_calls", None])
+async def test_only_a_completed_reply_is_eligible(finish):
+    session = _session()
+    llm = _Recovering([_blind("sales")])
+    assert await _recover(_engine(session), session, llm, finish=finish) is None
+    assert llm.requests == []
+
+
+@pytest.mark.asyncio
+async def test_adapters_without_recovery_are_left_alone():
+    session = _session()
+    assert await _recover(_engine(session), session, SimpleNamespace()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "llm",
+    [_Recovering(None), _Recovering([_blind("support")]), _Recovering(error=RuntimeError("boom"))],
+)
+async def test_failure_is_closed_with_one_clarification_and_no_retry(llm):
+    session = _session()
+    result = await _recover(_engine(session), session, llm)
+    assert result == {"clarify": Engine.TRANSFER_RECOVERY_CLARIFICATION}
+    assert len(llm.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_timeout_fails_closed():
+    session = _session()
+    transfer = {**TRANSFER, "structured_recovery": {"enabled": True, "timeout_sec": 0.5}}
+    result = await _recover(_engine(session, transfer), session, _Recovering([_blind("sales")], delay=2))
+    assert "clarify" in result
+
+
+@pytest.mark.asyncio
+async def test_clarification_is_configurable():
+    session = _session()
+    transfer = {**TRANSFER, "structured_recovery": {"enabled": True, "clarification": "Who did you want?"}}
+    assert await _recover(_engine(session, transfer), session, _Recovering(None)) == {"clarify": "Who did you want?"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "latest",
+    [
+        {"cleanup_in_progress": True},
+        {"caller_stasis_ended": True},
+        {"pending_deferred_transfer": {"id": "t1"}},
+        {"current_action": {"type": "transfer"}},
+        {"completion_action": {"type": "hangup"}},
+        {"conversation_id": "someone-else"},
+    ],
+)
+async def test_stale_results_are_discarded_silently(latest):
+    session = _session()
+    engine = _engine(session)
+    engine.session_store = _Store(_session(**{"conversation_id": session.conversation_id, **latest}))
+    assert await _recover(engine, session, _Recovering([_blind("sales")])) is None
+    assert await _recover(engine, session, _Recovering(None)) is None  # no clarification either
+
+
+@pytest.mark.asyncio
+async def test_newer_caller_input_or_hangup_discards_the_result():
+    session = _session()
+    assert await _recover(_engine(session), session, _Recovering([_blind("sales")]), newer=True) is None
+    engine = _engine(session)
+    engine.session_store = _Store(None)
+    assert await _recover(engine, session, _Recovering([_blind("sales")])) is None
+
+
+# ── OpenAI-compatible adapter ──
+
+
+def _adapter(session):
+    app_config = _build_app_config()
+    return OpenAILLMAdapter(
+        "openai_llm",
+        app_config,
+        OpenAIProviderConfig(**app_config.providers["openai"]),
+        {"use_realtime": False},
+        session_factory=lambda: session,
+    )
+
+
+def _blind_transfer_registry():
+    registry = ToolRegistry.isolated()
+    registry.register_instance(_BlindTransfer())
+    registry.register_instance(_Other())
+    return registry
+
+
+@pytest.mark.asyncio
+async def test_generate_reports_finish_reason():
+    body = json.dumps({"choices": [{"message": {"content": "hi"}, "finish_reason": "length"}], "usage": {"total_tokens": 3}})
+    adapter = _adapter(_FakeSession(body.encode()))
+    await adapter.start()
+    response = await adapter.generate("c1", "hello", {"system_prompt": "x"}, {})
+    assert response.metadata == {"total_tokens": 3, "finish_reason": "length"}
+
+
+@pytest.mark.asyncio
+async def test_generate_stream_records_finish_reason():
+    events = [{"choices": [{"delta": {"content": "hi"}}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    adapter = _adapter(_FakeStreamingSession(_SSEStream(events)))
+    await adapter.start()
+    _ = [chunk async for chunk in adapter.generate_stream("c1", "hello", {"system_prompt": "x"}, {})]
+    assert adapter._finish_reason_by_call["c1"] == "stop"
+
+
+@pytest.mark.asyncio
+async def test_recovery_request_offers_only_blind_transfer_and_requires_it():
+    body = {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": _blind("sales")}]}}]}
+    session = _FakeSession(json.dumps(body).encode())
+    adapter = _adapter(session)
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    calls = await adapter.recover_tool_call("c1", "sales please", {"system_prompt": "x"}, {"tools": TOOLS}, "blind_transfer")
+    assert calls == [_blind("sales")]
+    payload = session.requests[0]["json"]
+    assert [t["function"]["name"] for t in payload["tools"]] == ["blind_transfer"]
+    assert payload["tool_choice"] == {"type": "function", "function": {"name": "blind_transfer"}}
+    assert "stream" not in payload
+
+
+@pytest.mark.asyncio
+async def test_recovery_request_is_not_retried_without_tools():
+    session = _FakeSession(b'{"error": {"message": "Failed to call a function"}}', status=400)
+    adapter = _adapter(session)
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    assert await adapter.recover_tool_call("c1", "sales", {"system_prompt": "x"}, {"tools": TOOLS}, "blind_transfer") is None
+    assert len(session.requests) == 1
+
+
+class _BlindTransfer(Tool):
+    def __init__(self):
+        self.calls = []
+
+    @property
+    def definition(self):
+        return ToolDefinition(
+            name="blind_transfer",
+            description="Transfer",
+            category=ToolCategory.TELEPHONY,
+            parameters=[ToolParameter(name="destination", type="string", description="key", required=True)],
+        )
+
+    async def execute(self, parameters, context):
+        self.calls.append(dict(parameters))
+        return {"status": "success", "message": "Transferring"}
+
+
+class _Other(Tool):
+    @property
+    def definition(self):
+        return ToolDefinition(name="hangup_call", description="Hang up", category=ToolCategory.TELEPHONY)
+
+    async def execute(self, parameters, context):
+        return {"status": "success"}
+
+
+# ── Through the pipeline turn ──
+
+
+SHORT_REPLY = "Connecting you to sales."  # the engine waits ~80 ms a character before executing tools
+
+
+class _PromiseOnlyLLM(LLMComponent):
+    """States the transfer without calling the tool; the recovery request then calls it."""
+
+    def __init__(self, recovered):
+        self.recovered = recovered
+        self.generated = 0
+        self.recovery_requests = []
+        self.done = asyncio.Event()
+
+    async def generate(self, call_id, transcript, context, options):
+        self.generated += 1
+        return LLMResponse(text=SHORT_REPLY, tool_calls=[], metadata={"finish_reason": "stop"})
+
+    async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
+        self.recovery_requests.append((transcript, tool_name))
+        self.done.set()
+        return self.recovered
+
+
+async def _run_turn(monkeypatch, llm, caller_text):
+    engine = Engine(
+        AppConfig(
+            default_provider="local",
+            providers={"local": {"enabled": True}},
+            asterisk={"host": "127.0.0.1", "port": 8088, "username": "u", "password": "p", "app_name": "a"},
+            llm={"initial_greeting": "", "prompt": "You are helpful", "model": "gpt-4o"},
+            pipelines={"p": {}},
+            active_pipeline="p",
+            audio_transport="audiosocket",
+        )
+    )
+    engine.pipeline_orchestrator._started = True
+    stt = _ResultStreamingStubSTT()
+    resolution = _StubResolution(
+        stt_adapter=stt, stt_options={"streaming": True, "chunk_ms": 80}, llm_adapter=llm, tts_adapter=_SilentTTS()
+    )
+    monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *a, **k: resolution)
+    monkeypatch.setattr(
+        engine.transport_orchestrator,
+        "get_context_config",
+        lambda *a, **k: SimpleNamespace(
+            prompt=None, greeting=None, tools=TOOLS, in_call_http_tools={}, disable_global_in_call_tools=[]
+        ),
+    )
+    engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+    session = CallSession(call_id="call-recovery", caller_channel_id="call-recovery")
+    session.pipeline_name = "p"
+    session.context_name = "ctx"
+    session.allowed_tools = TOOLS
+    session.tool_runtime_config = {"tools": {"transfer": TRANSFER}}
+    tool = _BlindTransfer()
+    registry = ToolRegistry.isolated()
+    registry.register_instance(tool)
+    registry.register_instance(_Other())
+    session.tool_runtime_registry = registry
+    await engine.session_store.upsert_call(session)
+    await engine._ensure_pipeline_runner(session, forced=True)
+    await asyncio.wait_for(stt.started.wait(), timeout=2)
+    await stt.results.put(caller_text)
+    return engine, session, tool
+
+
+@pytest.mark.asyncio
+async def test_turn_executes_the_recovered_transfer_once_without_replaying_the_reply(monkeypatch):
+    llm = _PromiseOnlyLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    for _ in range(250):
+        if tool.calls:
+            break
+        await asyncio.sleep(0.02)
+    assert tool.calls == [{"destination": "sales"}]
+    assert llm.recovery_requests == [("Can I talk to sales please", "blind_transfer")]
+    users = [m for m in session.conversation_history if m["role"] == "user"]
+    replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+    assert len(users) == 1 and replies == [SHORT_REPLY]
+    await engine._cleanup_call("call-recovery")
+
+
+@pytest.mark.asyncio
+async def test_turn_fails_closed_with_the_clarification_instead_of_the_promise(monkeypatch):
+    llm = _PromiseOnlyLLM([])
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    for _ in range(100):
+        if any(m["role"] == "assistant" for m in session.conversation_history):
+            break
+        await asyncio.sleep(0.02)
+    replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+    assert replies == [Engine.TRANSFER_RECOVERY_CLARIFICATION]
+    assert tool.calls == [] and len(llm.recovery_requests) == 1
+    await engine._cleanup_call("call-recovery")
+
+
+class _StreamingPromiseOnlyLLM(_PromiseOnlyLLM):
+    supports_streaming = True
+
+    def __init__(self, recovered):
+        super().__init__(recovered)
+        self._finish_reason_by_call = {}
+        self._pending_tool_calls_by_call = {}
+
+    async def generate_stream(self, call_id, transcript, context, options):
+        self._pending_tool_calls_by_call[call_id] = []
+        self._finish_reason_by_call[call_id] = "stop"
+        yield SHORT_REPLY
+
+
+@pytest.mark.asyncio
+async def test_streamed_turn_executes_the_recovered_transfer_without_replaying_the_reply(monkeypatch):
+    llm = _StreamingPromiseOnlyLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    for _ in range(250):
+        if tool.calls:
+            break
+        await asyncio.sleep(0.02)
+    assert tool.calls == [{"destination": "sales"}]
+    assert llm.generated == 0 and len(llm.recovery_requests) == 1
+    replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+    assert [m["role"] for m in session.conversation_history].count("user") == 1 and replies == [SHORT_REPLY]
+    await engine._cleanup_call("call-recovery")
+
+
+@pytest.mark.asyncio
+async def test_streamed_turn_fails_closed_after_the_spoken_promise(monkeypatch):
+    llm = _StreamingPromiseOnlyLLM(None)
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    for _ in range(100):
+        if len([m for m in session.conversation_history if m["role"] == "assistant"]) == 2:
+            break
+        await asyncio.sleep(0.02)
+    replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+    assert replies == [SHORT_REPLY, Engine.TRANSFER_RECOVERY_CLARIFICATION]
+    assert tool.calls == [] and llm.generated == 0
+    await engine._cleanup_call("call-recovery")

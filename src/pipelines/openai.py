@@ -440,6 +440,8 @@ class OpenAILLMAdapter(LLMComponent):
         self._session: Optional[aiohttp.ClientSession] = None
         self._default_timeout = float(self._pipeline_defaults.get("response_timeout_sec", provider_config.response_timeout_sec))
         self._pending_tool_calls_by_call: dict = {}
+        # call_id -> finish_reason of the last streamed response (None if the stream never said)
+        self._finish_reason_by_call: dict = {}
 
     async def start(self) -> None:
         logger.debug(
@@ -561,6 +563,7 @@ class OpenAILLMAdapter(LLMComponent):
                     message = choices[0].get("message") or {}
                     content = message.get("content", "")
                     tool_calls = message.get("tool_calls") or []
+                    metadata = {**(data.get("usage") or {}), "finish_reason": choices[0].get("finish_reason")}
                     
                     # Log response
                     log_ctx = {
@@ -590,11 +593,11 @@ class OpenAILLMAdapter(LLMComponent):
                         return LLMResponse(
                             text=content or "",
                             tool_calls=parsed_tool_calls,
-                            metadata=data.get("usage", {})
+                            metadata=metadata,
                         )
                     
                     logger.info("OpenAI chat completion received", **log_ctx)
-                    return LLMResponse(text=content or "", tool_calls=[], metadata=data.get("usage", {}))
+                    return LLMResponse(text=content or "", tool_calls=[], metadata=metadata)
             except aiohttp.ClientError as e:
                 if self._session is None or self._session.closed:
                     logger.info("OpenAI LLM generation cancelled (session closed)", call_id=call_id)
@@ -682,6 +685,7 @@ class OpenAILLMAdapter(LLMComponent):
         Falls back to non-streaming generate() for realtime transport mode.
         """
         self._pending_tool_calls_by_call[call_id] = []
+        self._finish_reason_by_call[call_id] = None
         merged = self._compose_options(options)
         if not merged["api_key"]:
             raise RuntimeError("OpenAI LLM requires an API key")
@@ -729,6 +733,8 @@ class OpenAILLMAdapter(LLMComponent):
                         chunk = json.loads(data_str)
                         choices = chunk.get("choices", [])
                         if choices:
+                            if choices[0].get("finish_reason"):
+                                self._finish_reason_by_call[call_id] = choices[0]["finish_reason"]
                             delta = choices[0].get("delta", {})
                             content = delta.get("content")
                             if content:
@@ -791,6 +797,54 @@ class OpenAILLMAdapter(LLMComponent):
             )
         except aiohttp.ClientError as e:
             logger.error("OpenAI streaming connection error", call_id=call_id, error=str(e))
+
+    async def recover_tool_call(
+        self,
+        call_id: str,
+        transcript: str,
+        context: Dict[str, Any],
+        options: Dict[str, Any],
+        tool_name: str,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """One non-streaming request that offers only ``tool_name`` and requires the model to call it.
+
+        Used by the engine's opt-in transfer recovery. It has its own policy: no retry, no fallback without
+        tools, no prose. Returns the raw tool calls (``name`` and ``arguments`` as sent), or None when the
+        request fails, is refused (for example a provider without named ``tool_choice``) or times out.
+        """
+        merged = self._compose_options(options)
+        if not merged["api_key"] or merged.get("use_realtime"):
+            return None
+        merged = dict(merged, tools=[tool_name])
+        schemas = self._in_call_tool_schemas(merged, tool_registry)
+        if len(schemas) != 1:
+            return None
+        await self._ensure_session()
+        assert self._session
+        payload = self._build_chat_payload(transcript, context, merged)
+        payload["tools"] = schemas
+        payload["tool_choice"] = {"type": "function", "function": {"name": schemas[0]["function"]["name"]}}
+        url = merged["chat_base_url"].rstrip("/") + "/chat/completions"
+        try:
+            async with self._session.post(
+                url, json=payload, headers=_make_http_headers(merged), timeout=merged["timeout_sec"]
+            ) as response:
+                body = await response.text()
+                if response.status >= 400:
+                    logger.warning(
+                        "Tool recovery request refused", call_id=call_id, status=response.status, body_preview=body[:128]
+                    )
+                    return None
+            choices = json.loads(body).get("choices") or [{}]
+            message = choices[0].get("message") or {}
+        except (asyncio.TimeoutError, aiohttp.ClientError, ValueError, AttributeError) as e:
+            logger.warning("Tool recovery request failed", call_id=call_id, error=str(e) or type(e).__name__)
+            return None
+        return [
+            {"name": (tc.get("function") or {}).get("name"), "arguments": (tc.get("function") or {}).get("arguments")}
+            for tc in (message.get("tool_calls") or [])
+            if isinstance(tc, dict)
+        ]
 
     async def _ensure_session(self) -> None:
         if self._session and not self._session.closed:
