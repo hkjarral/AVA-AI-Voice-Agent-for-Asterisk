@@ -990,3 +990,21 @@ it.each([true, false])('retains the verified unfinished-update result and quoted
   expect(within(warning).getByText(finish)).toHaveProperty('tagName','PRE');
   expect(within(warning).getByText('ai_engine')).toBeInTheDocument();
 });
+
+
+it('offers the selected target bootstrap on a refused first hop, never the old bare CLI', async () => {
+  loadStatus = async () => ({data: {local: {branch: 'main', head_sha: 'a'.repeat(40), describe: 'v7.7.5'}, remote: {latest_tag: 'v7.7.6-rc.1'}}});
+  loadPlan = async () => {throw {isAxiosError: true, response: {status: 409, data: {detail: 'Resource proof unavailable'}}};};
+  render(<UpdatesPage />);
+  fireEvent.click(screen.getByRole('button', {name: 'Check updates'}));
+  const link = await screen.findByRole('link', {name: 'Source 7.7.5 CLI fallback prerequisites and exact steps'});
+  const aside = link.closest('aside')!;
+  expect(aside).toHaveTextContent('target-versioned recovery script');
+  expect(aside).toHaveTextContent('unreadable saved job');
+  const command = aside.querySelector('pre')!.textContent!;
+  expect(command).toContain("AAVA_RECOVERY_REF='v7.7.6-rc.1'");
+  expect(command).toContain('/$AAVA_RECOVERY_REF/scripts/update-recover.sh');
+  expect(command).toContain('sudo bash "$AAVA_RECOVERY_SCRIPT"');
+  expect(command).not.toContain('agent update');
+  expect(command).not.toContain("AAVA_RECOVERY_REF='main'");
+});

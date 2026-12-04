@@ -441,13 +441,8 @@ func runUpdate() (retErr error) {
 	if err := validateBuildRetryPlan(ctx, retry); err != nil {
 		return err
 	}
-	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild), ctx.oldSHA, ctx.newSHA, false, nil); err != nil {
+	if err := checkPlannedUpdateResources(ctx, nil); err != nil {
 		return fmt.Errorf("Update resource check refused before checkout: %w", err)
-	}
-	if updateHasDockerChanges(ctx) {
-		if err := ctx.bindCompose(); err != nil {
-			return err
-		}
 	}
 	if retry == nil {
 		printUpdateStep("Creating backups")
@@ -576,6 +571,11 @@ func runUpdate() (retErr error) {
 	printUpdateStep("Applying Docker changes")
 	printDockerActionsPlanned(ctx)
 	if ctx.compose != nil {
+		// Checkout may replace tracked Compose files. It must not silently
+		// replace the environment behind the measured capacity profile.
+		if err := ctx.compose.verifyCapacityEnvironment(); err != nil {
+			return err
+		}
 		if err := ctx.compose.bindFiles(); err != nil {
 			return err
 		}
@@ -636,6 +636,25 @@ func acquireUpdateLock(repoRoot string) (func(), error) {
 		unlockUpdateFile(f)
 		_ = f.Close()
 	}, nil
+}
+
+// Bind the same installed selection before measuring its profile, then verify
+// that no selected input changed while the read-only measurement was running.
+func checkPlannedUpdateResources(ctx *updateContext, report *resourcePreflightReport) error {
+	if updateHasDockerChanges(ctx) {
+		if err := ctx.bindCompose(); err != nil {
+			return err
+		}
+	}
+	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild), ctx.oldSHA, ctx.newSHA, false, report); err != nil {
+		return err
+	}
+	if ctx.compose != nil {
+		if _, err := composeArgsForUpdate(ctx.compose); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runUpdatePlan(ctx *updateContext) error {
@@ -719,7 +738,7 @@ func runUpdatePlan(ctx *updateContext) error {
 	}
 
 	resources := &resourcePreflightReport{}
-	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild), ctx.oldSHA, ctx.newSHA, false, resources); err != nil {
+	if err := checkPlannedUpdateResources(ctx, resources); err != nil {
 		return fmt.Errorf("Update resource preview refused before checkout: %w", err)
 	}
 

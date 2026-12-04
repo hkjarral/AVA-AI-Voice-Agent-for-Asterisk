@@ -1181,3 +1181,19 @@ def test_recovery_help_requires_the_corrected_release_stage() -> None:
     assert "AAVA_RECOVERY_REF=v7.7.6" in usage
     assert "Do not use the v7.7.5 script or substitute main" in usage
     assert "AAVA_RECOVERY_REF=v7.7.5" not in usage
+
+
+def test_source_fallback_requires_target_bootstrap_and_preserves_uncertain_job_guard():
+    guide = (ROOT / 'docs/UPGRADE_7_7_6.md').read_text()
+    fallback = guide.split('## Source 7.7.5 CLI fallback', 1)[1].split('### Before the 7.7.6 tag', 1)[0]
+    assert 'target-versioned' in fallback
+    assert 'on-disk 7.7.5' in fallback
+    assert 'agent update --ref release/7.7' not in fallback
+    assert 'first-hop-776' in fallback
+    assert 'unreadable-update-record' in fallback
+    assert 'qualified Admin preparation identity' in fallback
+    ui = (ROOT / 'admin_ui/frontend/src/pages/System/UpdatesPage.tsx').read_text()
+    section = ui.split('const Source775Fallback', 1)[1].split('const ROLLBACK_ELIGIBLE', 1)[0]
+    assert 'ownershipRecoveryTemplate' in section
+    assert 'agent update --ref release/7.7' not in section
+    assert 'target-versioned' in section

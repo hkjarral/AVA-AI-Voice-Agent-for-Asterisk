@@ -45,10 +45,10 @@ Candidate status: the installed upgrade, complete 36-call run, new-candidate Adm
 
 ### Fixed
 
-- Update previews show component and mount-specific storage capacity before confirmation; first-hop guidance names the installed 7.7.5 CLI fallback and preserves existing fetch mappings.
+- Update previews show component and mount-specific storage capacity before confirmation; first-hop guidance fetches the target-versioned recovery script to install the selected CLI and qualify rebuilt Admin’s preparation identity.
 - Ownership recovery leads with a guarded repair for an isolated `.git/index` mismatch. Preparation commands and recovery literals have visible code styling, and Advanced separates maintenance branches from development/automation refs without hiding either.
 - Read-only remote discovery uses the native Linux host network without changing networking for unrelated updater operations; target fixes do not retroactively repair an older installed Updates page.
-- Unavailable external-containerd proof warns for a verified 7.x → 7.7.6 hop; 8.0 still requires proof, and verified insufficient capacity still blocks either hop. The all-service build allowance is 25 GiB plus backup space, informed by native cold/warm measurements with explicit Local AI profile limits.
+- Unavailable external-containerd proof warns for a verified 7.x → 7.7.6 hop; 8.0 still requires proof, and verified insufficient capacity still blocks either hop. The all-service build allowance is 17 GiB for the qualified default CPU Local AI profile, or 25 GiB for GPU/custom/unknown profiles, plus backup space. Both Updates and Prepare show component and mount-specific figures.
 - Updates preserve existing branch fetch mappings, treat upstream tracking as best-effort and retain source identity, pending Docker work and a guarded finish command after failure. Saved failed-job results remain accessible from Recent Runs.
 - Prepare for 8.0 observes ownership, accounts, settings and calls independently, so one missing engine observation does not erase other readable evidence. Mutation admission and source/receipt binding remain fail closed.
 

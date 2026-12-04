@@ -16,6 +16,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import uuid
 
 G = 1024**3
@@ -30,6 +31,7 @@ class ExternalEvidenceUnavailable(Refusal):
 
 
 _allow_unverified_external = ContextVar("allow_unverified_external", default=False)
+_profile_target = ContextVar("profile_target", default=None)
 
 
 class LocalExternalEvidenceUnavailable(ExternalEvidenceUnavailable):
@@ -70,19 +72,157 @@ def stepping_stone_hop(project, source_commit=None, target_commit=None):
         return False
 
 
-def requirements(services):
+# These are the actual build inputs measured on native Linux amd64. They bind
+# the smaller allowance to that CPU build, not to a caller's profile name.
+MEASURED_CPU_INPUTS = {
+    "docker-compose.yml": "922e2bb3d337d3d536e4ef6331f7f499d31d23d9640e78cf147dccb45f1868c0",
+    "local_ai_server/Dockerfile": "73b22c911ffead90dda7d27116cc26efd57a6b17d577ad9c275bd496f0a46cda",
+    "local_ai_server/requirements.txt": "f055d454d6241fc45b2ddb612934f335412a611e490097b39b53c422365b856c",
+    "local_ai_server/requirements-base.txt": "b5ddf4361434cc1b32a39201123a6faa1d28ac44b903bb1aad8f44ba5f5aa4f6",
+}
+DEFAULT_CPU_ARGS = {"INCLUDE_VOSK": "true", "INCLUDE_SHERPA": "true",
+    "INCLUDE_FASTER_WHISPER": "false", "INCLUDE_WHISPER_CPP": "false", "INCLUDE_TONE": "false",
+    "INCLUDE_PIPER": "true", "INCLUDE_KOKORO": "true", "INCLUDE_MELOTTS": "false",
+    "INCLUDE_SILERO": "false", "INCLUDE_LLAMA": "true", "INCLUDE_KROKO_EMBEDDED": "false"}
+ALLOWANCE_SCOPES = {
+    "default_cpu": "Conservative allowance for the measured default CPU profile. Existing images and cache are retained; backups and downloaded models need separate space.",
+    "unmeasured": "Conservative allowance; GPU, optional and custom Local AI profiles were not measured. Existing images and cache are retained; custom layouts may need additional space.",
+    "not_selected": "Conservative allowance for selected Engine/Admin builds. Existing images and cache are retained; backups need separate space.",
+}
+
+
+def installed_build_selection(project):
+    """Observe installed siblings; never guess a custom/unknown file selection."""
+    result = dict(default=False, services=["ai_engine", "admin_ui"], observed=False)
+    try:
+        ids = command(["docker", "ps", "-a", "--filter", "label=com.docker.compose.project.working_dir=" + project,
+                       "--format", "{{.ID}}"], timeout=3).split()
+        if not ids or len(ids) > 128 or any(re.fullmatch(r"[a-f0-9]{12,64}", ident) is None for ident in ids):
+            return result
+        # Only public Compose labels are requested, never container environment.
+        raw = command(["docker", "inspect", "--format", "{{json .Config.Labels}}", *ids], timeout=3)
+        if len(raw) > 1024 * 1024:
+            return result
+        try:
+            rows = json.loads(raw)
+        except ValueError:
+            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    except (Refusal, OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return result
+    # `docker inspect --format` prints one JSON object per container. Tests may
+    # supply the same list shape directly without involving a daemon.
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        return result
+    projects = set()
+    default = True
+    for row in rows:
+        if not isinstance(row, dict):
+            return result
+        configuration = row.get("Config")
+        labels = configuration.get("Labels") if isinstance(configuration, dict) else row
+        if not isinstance(labels, dict):
+            return result
+        service = labels.get("com.docker.compose.service")
+        if service not in ("ai_engine", "admin_ui", "local_ai_server"):
+            continue
+        if service == "local_ai_server" and service not in result["services"]:
+            result["services"].append(service)
+        projects.add(labels.get("com.docker.compose.project"))
+        if (labels.get("com.docker.compose.project.working_dir") != project
+                or labels.get("com.docker.compose.project.config_files") != project + "/docker-compose.yml"
+                or labels.get("com.docker.compose.project.environment_file", project + "/.env") != project + "/.env"):
+            default = False
+    result["default"] = default and len(projects) == 1 and None not in projects
+    result["observed"] = bool(projects)
+    return result
+
+
+def profile_target_files(project, target_commit):
+    if not isinstance(target_commit, str) or re.fullmatch(r"[a-f0-9]{40}", target_commit) is None:
+        return {}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    files = {}
+    for path in MEASURED_CPU_INPUTS:
+        result = subprocess.run(["git", "-c", "safe.directory=" + project, "-C", project,
+                                 "show", target_commit + ":" + path], capture_output=True, timeout=3, env=env)
+        if result.returncode or len(result.stdout) > 512 * 1024:
+            return {}
+        files[path] = result.stdout
+    return files
+
+
+def local_ai_build_profile(project, info, target_commit, selection):
+    """Render the immutable target's default build with the installed .env.
+
+    The actual installed selectors must be conventional. GPU/custom/unknown
+    selections retain the larger allowance; no caller-supplied profile is used.
+    """
+    if not selection.get("default") or info.get("OSType") != "linux" or info.get("Architecture") not in ("x86_64", "amd64"):
+        return "unmeasured"
+    try:
+        for name in ("docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"):
+            if os.path.lexists(os.path.join(project, name)):
+                return "unmeasured"
+        env_path = os.path.join(project, ".env")
+        environment_before = os.lstat(env_path)
+        if not stat.S_ISREG(environment_before.st_mode):
+            return "unmeasured"
+        files = profile_target_files(project, target_commit)
+        if set(files) != set(MEASURED_CPU_INPUTS) or any(hashlib.sha256(files[path]).hexdigest() != digest for path, digest in MEASURED_CPU_INPUTS.items()):
+            return "unmeasured"
+        with tempfile.NamedTemporaryFile(mode="wb", suffix=".yml") as source:
+            source.write(files["docker-compose.yml"]); source.flush()
+            base = ["docker", "compose", "--project-directory", project, "--env-file", env_path, "-f", source.name]
+            # Compose resolves dotenv quoting/interpolation itself. Its output
+            # stays private in this process and is never copied to the report.
+            environment = command(base + ["config", "--environment"], timeout=8)
+            if len(environment) > 4 * 1024 * 1024:
+                return "unmeasured"
+            values = dict(line.split("=", 1) for line in environment.splitlines() if "=" in line)
+            if values.get("GPU_AVAILABLE", "false").lower() not in ("false", "0", "no", "", "off"):
+                return "unmeasured"
+            if any(values.get(name) or os.environ.get(name) for name in ("COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_PROFILES", "DOCKER_DEFAULT_PLATFORM")):
+                return "unmeasured"
+            raw = command(base + ["config", "--format", "json"], timeout=8)
+            if len(raw) > 4 * 1024 * 1024:
+                return "unmeasured"
+            service = json.loads(raw)["services"]["local_ai_server"]
+        environment_after = os.lstat(env_path)
+        if (environment_before.st_dev, environment_before.st_ino, environment_before.st_size,
+            environment_before.st_mtime_ns, environment_before.st_ctime_ns) != (
+            environment_after.st_dev, environment_after.st_ino, environment_after.st_size,
+            environment_after.st_mtime_ns, environment_after.st_ctime_ns):
+            return "unmeasured"
+        build = service["build"]
+        if (not isinstance(build, dict) or build.get("dockerfile", "Dockerfile") != "Dockerfile"
+                or os.path.normpath(build.get("context", "")) != os.path.join(project, "local_ai_server")
+                or build.get("args") != DEFAULT_CPU_ARGS
+                or service.get("platform", "linux/amd64") != "linux/amd64"
+                or build.get("platforms", ["linux/amd64"]) != ["linux/amd64"]):
+            return "unmeasured"
+        return "default_cpu"
+    except (Refusal, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return "unmeasured"
+
+
+def requirements(services, local_ai_profile="unmeasured"):
     # Native amd64 cold builds retained their prior images/cache and peaked at
     # 1.614 GiB for engine, 3.013 GiB for Admin, 6.350 GiB for default CPU Local
-    # AI. Use measured engine/Admin headroom, but retain the larger Local AI
-    # allowance: selected GPU/optional/custom profiles were not measured. This
+    # AI. Default CPU gets 8 GiB (26% above its measured peak); unmeasured
+    # GPU/optional/custom profiles retain 16 GiB. This
     # is free-space planning headroom, never a universal build-space guarantee.
-    costs = {"ai_engine": 3, "admin_ui": 4, "local_ai_server": 16}
+    costs = {"ai_engine": 3, "admin_ui": 4, "local_ai_server": 8 if local_ai_profile == "default_cpu" else 16}
     if set(services) - costs.keys():
         raise ValueError("Unknown update image set")
     components = [{"name": "build_headroom", "bytes": 2 * G}]
     components += [{"name": name, "bytes": costs[name] * G} for name in sorted(set(services))]
     return {"disk": sum(x["bytes"] for x in components),
-            "components": components, "local_ai": "local_ai_server" in services}
+            "components": components, "local_ai": "local_ai_server" in services,
+            "local_ai_profile": local_ai_profile if "local_ai_server" in services else "not_selected",
+            "selected_services": sorted(set(services))}
 
 
 def capacity_report(required, measured):
@@ -105,7 +245,9 @@ def capacity_report(required, measured):
     return dict(components=required.get("components", []), build_required_bytes=build,
                 backup_required_bytes=backup, filesystems=rows,
                 external_verified=bool(measured.get("external_stores")),
-                allowance_scope="Conservative planning allowance. Engine/Admin cold-build measurements inform their headroom; Local AI retains its larger allowance because GPU, optional and custom profiles were not measured. Existing images and cache are retained. Custom layouts may need additional space.")
+                local_ai_profile=required.get("local_ai_profile", "not_selected"),
+                selected_services=required.get("selected_services", []),
+                allowance_scope=ALLOWANCE_SCOPES[required.get("local_ai_profile", "not_selected")])
 
 
 def mount_point(path, raw=None):
@@ -1128,6 +1270,7 @@ def check_storage_shape(info):
 
 def run(project, services, source_commit=None, target_commit=None, preliminary=False):
     local_project = os.environ.get("PROJECT_ROOT", project) if os.environ.get("AAVA_PREFLIGHT_WEB") == "1" else project
+    profile_token = _profile_target.set(target_commit)
     token = _allow_unverified_external.set(preliminary or stepping_stone_hop(local_project, source_commit, target_commit))
     try:
         measured = _run(project, services, preliminary)
@@ -1136,6 +1279,7 @@ def run(project, services, source_commit=None, target_commit=None, preliminary=F
         return measured
     finally:
         _allow_unverified_external.reset(token)
+        _profile_target.reset(profile_token)
 
 
 def _run(project, services, preliminary=False):
@@ -1172,7 +1316,14 @@ def _run(project, services, preliminary=False):
             "External containerd capacity is not verified. Capacity is unknown, not sufficient. " +
             ("This preliminary check does not authorize an update; the resolved target must pass final preflight before backup or checkout."
              if preliminary else "This verified 7.x to 7.7.6 hop may proceed. Before the 8.0 hop, from the AVA installation directory run `sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage` as root; repeat after Docker/containerd restart or mount changes.")]
-    required = requirements(services)
+    local_project = os.environ.get("PROJECT_ROOT", project) if web else project
+    selection = installed_build_selection(project) if services == ["installed"] or "local_ai_server" in services else None
+    if services == ["installed"]:
+        if not selection.get("observed"):
+            raise Refusal("The installed service selection could not be observed. Capacity for optional Local AI is unknown; refresh the checks before planning a build.")
+        services = selection["services"]
+    profile = local_ai_build_profile(local_project, info, _profile_target.get(), selection) if "local_ai_server" in services else "not_selected"
+    required = requirements(services, profile)
     measured["capacity"] = capacity_report(required, measured)
     if measured.get("same_filesystem"):
         required["disk"] += measured.get("snapshot_required", 2 * G)
@@ -1180,9 +1331,11 @@ def _run(project, services, preliminary=False):
         assess(required, measured)
     except Refusal as error:
         components = ", ".join(x["name"] + " " + str(x["bytes"] // G) + " GiB" for x in required["components"])
-        raise Refusal(str(error) + " Conservative build allowance: " + components +
+        refusal = Refusal(str(error) + " Conservative build allowance: " + components +
                       "; backup allowance " + str((measured.get("snapshot_required", 2 * G) + G - 1) // G) +
-                      " GiB (added on a shared filesystem). See docs/BUILD_TROUBLESHOOTING.md before starting.") from None
+                      " GiB (added on a shared filesystem). See docs/BUILD_TROUBLESHOOTING.md before starting.")
+        refusal.measured = {"capacity": measured["capacity"], "warnings": measured.get("warnings", [])}
+        raise refusal from None
     if os.environ.get("AAVA_PREFLIGHT_WEB") != "1":
         check_spool(project)
     return measured
@@ -1223,7 +1376,7 @@ def main():
             )
         )
     except Refusal as e:
-        print(json.dumps({"ok": False, "detail": str(e)}))
+        print(json.dumps({"ok": False, "detail": str(e), **({"measured": e.measured} if hasattr(e, "measured") else {})}))
         return 2
     except (OSError, ValueError, subprocess.TimeoutExpired):
         print(json.dumps({"ok": False, "detail": "Docker host capacity or job-directory access could not be verified. Check the installation host and retry."}))

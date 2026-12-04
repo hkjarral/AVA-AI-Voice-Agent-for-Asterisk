@@ -77,7 +77,13 @@ def _probe(host_root, services=(), *, source_commit=None, target_commit=None, pr
         if not isinstance(value, dict):
             raise ValueError()
         if result.returncode or value.get("ok") is not True:
-            raise HTTPException(409, _lead() + (value.get("detail") or "Check host resources using the installation's CLI."))
+            error = HTTPException(409, _lead() + (value.get("detail") or "Check host resources using the installation's CLI."))
+            # Display-only measurements may accompany a refusal. The caller must
+            # still handle the refusal; no raw helper fields enter the API.
+            from services.upgrade_prep_capacity import project as project_capacity
+            display = project_capacity(value.get("measured"))
+            if display is not None:error.resource_preflight = display
+            raise error
         if not isinstance(value.get("measured"), dict):
             raise ValueError()
         return value["measured"]

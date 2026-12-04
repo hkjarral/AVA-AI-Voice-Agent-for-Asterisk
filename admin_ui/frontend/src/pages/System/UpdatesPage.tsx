@@ -1,3 +1,4 @@
+import {StorageCapacity, type ResourcePreflight} from '../../components/upgradePrep/StorageCapacity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, RefreshCw, Play, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import axios from 'axios';
@@ -9,7 +10,7 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { copyTextToClipboard, extractUpdateRecoveryCommands } from '../../utils/clipboard';
-import {ownershipRefusal} from '../../utils/updateOwnershipRecovery';
+import {ownershipRefusal, ownershipRecoveryTemplate} from '../../utils/updateOwnershipRecovery';
 import {UpdateOwnershipNotice} from '../../components/ui/UpdateOwnershipNotice';
 
 type UpdateAvailable = boolean | null;
@@ -31,17 +32,7 @@ interface UpdatesStatus {
 }
 
 interface UpdatePlan {
-  resource_preflight?: {
-    capacity?: {
-      components: {name: string; bytes: number}[];
-      build_required_bytes: number;
-      backup_required_bytes: number;
-      filesystems: {kind: 'docker' | 'project' | 'containerd'; mount_point: string; available_bytes: number; required_bytes: number; backup_bytes: number}[];
-      external_verified: boolean;
-      allowance_scope?: string;
-    };
-    warnings: string[];
-  };
+  resource_preflight?: ResourcePreflight;
   planning_status?: string;
   preparation_required?: boolean;
   preparation_message?: string;
@@ -107,7 +98,6 @@ interface UpdaterImageStatus {
   finished_at?: string;
 }
 
-const capacityBytes = (bytes: number) => `${(bytes / (1024 ** 3)).toFixed(1)} GiB`;
 const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'stale', 'cancelled']);
 const isTerminalUpdateStatus = (st?: string) => TERMINAL_UPDATE_STATUSES.has((st || '').toLowerCase());
 // Matches the backend's reservation/runner states; unknown history is not proof of a running job.
@@ -137,8 +127,9 @@ const InterruptedUpdateGuidance = ({unreadable=false}:{unreadable?:boolean}) => 
     target="_blank" rel="noreferrer" className="text-primary underline">Follow interrupted update recovery</a>.
 </p>;
 const Source775Fallback = ({targetRef}: {targetRef?: string}) => targetRef === 'release/7.7' || /^v7\.7\.6(?:-rc[.-]?[0-9]+)?$/.test(targetRef || '') ? <aside className="mt-3 space-y-2 text-sm">
-  <p>Source 7.7.5 CLI fallback: if the installed 7.7.5 Web page cannot discover the target, use the installed 7.7.5 <code className="rounded bg-muted px-1 font-mono">agent</code> CLI as the confirmed checkout owner. First follow the guide to verify ownership, preserve local changes and add the exact maintenance fetch mapping.</p>
-  <pre className="overflow-auto whitespace-pre-wrap rounded bg-muted p-3 font-mono text-xs">agent update --ref release/7.7 --checkout --include-ui=true --rebuild=auto --self-update=false</pre>
+  <p>Source 7.7.5 CLI fallback: fetch the target-versioned recovery script below. It installs the selected target CLI before updating with <code className="rounded bg-muted px-1 font-mono">--self-update=false</code>, so rebuilt Admin has its preparation identity. Do not use the on-disk 7.7.5 script or the old CLI alone.</p>
+  <p>Pause new calls, confirm the checkout path and owner, preserve local changes, and establish that no update is running or unconfirmed. Do not use this fallback to bypass an unreadable saved job; follow that job’s recovery guidance.</p>
+  <pre className="overflow-auto whitespace-pre-wrap rounded bg-muted p-3 font-mono text-xs">{ownershipRecoveryTemplate('7.7.6', targetRef)}</pre>
   <a className="text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#source-775-cli-fallback">Source 7.7.5 CLI fallback prerequisites and exact steps</a>
 </aside> : null;
 const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale', 'cancelled']);
@@ -1046,20 +1037,7 @@ const UpdatesPage = () => {
                 {plan.compose_changed ? 'yes' : 'no'}
               </div>
 
-              {plan.resource_preflight && <section aria-label="Update storage capacity" className="rounded-md border border-border p-3 space-y-2 text-sm">
-                <h3 className="font-medium">Storage before confirmation</h3>
-                {plan.resource_preflight.capacity && <>
-                  {plan.resource_preflight.capacity.allowance_scope && <p>{plan.resource_preflight.capacity.allowance_scope}</p>}
-                  <p>Selected build allowance: {capacityBytes(plan.resource_preflight.capacity.build_required_bytes)}; backup: {capacityBytes(plan.resource_preflight.capacity.backup_required_bytes)}.</p>
-                  <ul className="list-disc pl-5">{plan.resource_preflight.capacity.components.map(component => <li key={component.name}><code className="font-mono bg-muted px-1">{component.name}</code>: {capacityBytes(component.bytes)}</li>)}</ul>
-                  <div className="overflow-auto"><table className="w-full text-left"><thead><tr><th>Store</th><th>Mount</th><th>Available</th><th>Required</th><th>Backup included</th></tr></thead><tbody>
-                    {plan.resource_preflight.capacity.filesystems.map((filesystem, index) => <tr key={`${filesystem.kind}-${index}`}><td>{filesystem.kind}</td><td><code className="font-mono bg-muted px-1">{filesystem.mount_point}</code></td><td>{capacityBytes(filesystem.available_bytes)}</td><td>{capacityBytes(filesystem.required_bytes)}</td><td>{capacityBytes(filesystem.backup_bytes)}</td></tr>)}
-                  </tbody></table></div>
-                  <p>External containerd capacity: {plan.resource_preflight.capacity.external_verified ? 'verified' : 'not verified'}.</p>
-                  <p>Docker’s data-root and containerd’s image store can use different filesystems. Expand the limiting filesystem or plan a supported containerd-store relocation; moving Docker’s data-root alone does not move that store. <a className="text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/BUILD_TROUBLESHOOTING.md#update-storage-capacity">Storage guidance</a></p>
-                </>}
-                {plan.resource_preflight.warnings.map((warning, index) => <pre key={index} className="whitespace-pre-wrap break-words font-mono text-xs">{warning}</pre>)}
-              </section>}
+              {plan.resource_preflight && <StorageCapacity value={plan.resource_preflight} label="Update storage capacity" />}
               {plan.warnings?.length ? (
                 <div className="text-xs text-yellow-500">
                   {plan.warnings.map((w, i) => (

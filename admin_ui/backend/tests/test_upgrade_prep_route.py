@@ -70,7 +70,7 @@ def test_enabled_legacy_user_gets_only_canonical_report_from_server_inputs(site)
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'no-store'
     value = response.json()
-    assert set(value) == {'schema_version','checked_at','generation','target','items','backup','can_record','can_upgrade','record'}
+    assert set(value) == {'schema_version','checked_at','generation','target','items','backup','can_record','can_upgrade','record','resource_preflight'}
     assert value['schema_version'] == 2
     assert value['can_record'] is False and value['can_upgrade'] is False
     assert len(value['items']) == 7
@@ -678,3 +678,54 @@ def test_missing_source_helper_keeps_exact_major_target_visible_without_fabricat
     assert response.json()['plan']==dict(target_version='8.0.0',target_commit='b'*40,planning_status='unavailable',preparation_required=True,preparation_message='AVA 8.0 is not available yet.')
     system._run_updater_ephemeral.assert_not_called()
     system._ensure_updater_image_for_ref.assert_not_called()
+
+@pytest.mark.parametrize('refused',[False,True])
+def test_prepare_shows_installed_capacity_without_changing_refusal_authority(ready_installation,monkeypatch,refused):
+    from services import update_preflight
+    from test_upgrade_prep_capacity import measured
+    ready=ready_installation
+    seen=[]
+    def capacity(*args,**kwargs):
+        seen.append((args, kwargs))
+        if refused:
+            error=HTTPException(409,'Measured capacity insufficient')
+            error.resource_preflight=measured()
+            raise error
+        return measured()
+    monkeypatch.setattr(update_preflight,'preview',capacity)
+    monkeypatch.setattr(update_preflight,'check',capacity)
+    response=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers'])
+    assert response.status_code==200,response.text
+    report=response.json()
+    assert seen and seen[-1][0][1]==('installed',)
+    assert seen[-1][1]==dict(source_commit=ready['source'], target_commit=ready['target'])
+    assert report['resource_preflight']['capacity']['filesystems'][0]['mount_point']=='/srv/containerd'
+    assert report['resource_preflight']['capacity']['filesystems'][0]['available_bytes']==1
+    assert 'must-not-escape' not in json.dumps(report)
+    server=next(row for row in report['items'] if row['id']=='server')
+    assert server['state']==('not_observed' if refused else 'pass')
+    if refused:
+        assert not report['can_record'] and not report['can_upgrade']
+        result=ready['client'].post('/api/upgrade-prep/8/record',headers=ready['headers'],json=dict(
+            schema_version=1,generation=report['generation'],request_id='f'*32,own_backup_acknowledged=False))
+        assert result.status_code==409
+        assert not (ready['root']/'data/upgrade-prep/8.0.json').exists()
+
+
+def test_real_engine_change_keeps_readable_items_but_refuses_record(ready_installation):
+    ready = ready_installation
+    engine = ready['engine']
+    engine['mutate'] = lambda: engine['engine'].__setitem__('RestartCount', engine['engine']['RestartCount'] + 1)
+    response = ready['client'].get('/api/upgrade-prep/8', headers=ready['headers'])
+    assert response.status_code == 200, response.text
+    report = response.json()
+    items = {row['id']: row for row in report['items']}
+    assert items['accounts']['state'] == 'pass'
+    assert items['config_agents']['state'] == 'pass'
+    assert items['active_calls']['reason'] == 'input_changed'
+    assert not report['can_record'] and not report['can_upgrade']
+    result = ready['client'].post('/api/upgrade-prep/8/record', headers=ready['headers'], json=dict(
+        schema_version=1, generation=report['generation'], request_id='e'*32, own_backup_acknowledged=False))
+    assert result.status_code == 409
+    assert not (ready['root']/'data/upgrade-prep/8.0.json').exists()
+    ready['docker'].containers.create.assert_not_called()

@@ -4,28 +4,13 @@
 
 ## Source 7.7.5 CLI fallback
 
-An untouched 7.7.5 Updates page may be unable to discover remote releases or branches on a host whose Docker bridge cannot reach DNS. Target-version networking fixes cannot repair that already-running page. Use this named **source 7.7.5 CLI fallback** when Web discovery is blocked; a fully Web first hop is not claimed. This requires the installed `agent` 7.7.5 CLI, Docker access and a confirmed checkout-owner account. If the CLI is absent, stop and get installation help rather than downloading an unverified binary or running the candidate preflight script from an older checkout.
+An untouched 7.7.5 Updates page may be unable to discover releases or branches when the Docker bridge cannot reach DNS. Target-version fixes cannot repair that already-running page. Use this named **source 7.7.5 CLI fallback** for a blocked first hop; this is not a successful all-Web first hop.
 
-Pause new calls and confirm that no updater is still running. Open a persistent SSH session as the installation owner, change to the confirmed installation directory, and verify `agent version`, `git status` and the owner of the checkout and `.git/index` with `stat -c '%U:%G %n' . .git/index`. Resolve ownership damage using [the guarded repair](#update-file-ownership) before proceeding. Retain local changes you need. Verify the reviewed maintenance branch before running:
+Use the **target-versioned** recovery script fetched from the verified 7.7.6 ref, following the complete [first-hop block below](#first-hop-776). Do not run the on-disk 7.7.5 script or a bare `agent update` from the installed 7.7.5 CLI: that CLI cannot supply the build identity needed by Prepare for 8.0. The downloaded script installs the selected target CLI before planning and updating, with `--self-update=false`. It produces a qualified Admin preparation identity tied to the source commit and tool modules. The target CLI also supports `agent prepare-8`.
 
-```bash
-# Run as the confirmed installation owner, inside the installation checkout.
-(
-set -e
-[ "$(stat -c '%u' .)" = "$(id -u)" ] &&
-  [ "$(stat -c '%u' .git/index)" = "$(id -u)" ] || {
-  echo 'Stop: verify checkout/index ownership with the guarded repair.' >&2
-  exit 2
-}
-# Add only the exact maintenance mapping; preserve all existing/custom mappings.
-AAVA_FETCH='+refs/heads/release/7.7:refs/remotes/origin/release/7.7'
-git config --get-all remote.origin.fetch | grep -Fx -- "$AAVA_FETCH" >/dev/null ||
-  git config --add remote.origin.fetch "$AAVA_FETCH"
-agent update --ref release/7.7 --checkout --include-ui=true --rebuild=auto --self-update=false
-)
-```
+First pause new calls, confirm the installation path and checkout owner, preserve local changes, and establish that no updater is running or unconfirmed. **This fallback must not bypass an [unreadable update record](#unreadable-update-record)** or a pending operation. Follow that record's recovery procedure instead. Resolve isolated ownership damage using the [smallest repair](#smallest-repair-only-gitindex); the broader script can repair bounded metadata, build and restart services, so review its prompts before proceeding. An installed old CLI is not required; the target-versioned script bootstraps it using Docker or verified release artifacts.
 
-The additive mapping is necessary for the source 7.7.5 CLI in a single-branch clone. Its checkout logic is older than the target updater. `--self-update=false` keeps this recovery on the installed source CLI throughout. This fallback does not alter firewall rules or patch the old Admin page. For a published tag, use its verified release instructions; do not substitute `main`.
+After completion, verify the exact source SHA and service images, run `agent version`, then use **Updates → Prepare for 8.0 → Check this server** (or `agent prepare-8`). A zero exit code alone is not evidence that preparation identity is qualified. Preserve any tool-identity refusal and get upgrade help. This route does not change firewall rules or patch the old Admin page. Do not substitute `main` for the reviewed maintenance branch or a verified 7.7.6 release tag.
 
 ### Before the 7.7.6 tag
 

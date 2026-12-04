@@ -870,7 +870,8 @@ def test_recovery_preserves_original_checkout_authorization_before_and_after_swi
     assert 'test "$(git --git-dir=.git --work-tree=. rev-parse HEAD)" = '+actual in value['finish_command']
 
 
-def test_remote_timeout_stops_before_nonfollowing_bounded_log_read_and_cleanup(monkeypatch,tmp_path):
+@pytest.mark.parametrize('remote_scope',['discovery','compare','changelog'])
+def test_remote_timeout_stops_before_nonfollowing_bounded_log_read_and_cleanup(monkeypatch,tmp_path,remote_scope):
     from unittest.mock import Mock
     client=Mock()
     client.info.return_value={'OSType':'linux','OperatingSystem':'Debian'}
@@ -888,8 +889,9 @@ def test_remote_timeout_stops_before_nonfollowing_bounded_log_read_and_cleanup(m
     monkeypatch.setattr(system,'_ensure_updater_image_for_ref',lambda *a,**kwargs:'updater:test')
     monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/var/run/docker.sock')
     query=system._checkout_owner_command('set -euo pipefail; cd "$PROJECT_ROOT"; git -c safe.directory="$PROJECT_ROOT" ls-remote --heads origin')
-    code,_=system._run_updater_ephemeral(str(tmp_path),env={'PROJECT_ROOT':str(tmp_path)},command=query,
-        read_only_remote=True,timeout_sec=1)
+    scope = dict(command=query,read_only_remote=True) if remote_scope=='discovery' else dict(
+        release_tag_read=dict(operation=remote_scope,tag='v7.7.6',head_sha='a'*40,target_sha='b'*40))
+    code,_=system._run_updater_ephemeral(str(tmp_path),env={'PROJECT_ROOT':str(tmp_path)},timeout_sec=1,**scope)
     assert code==124
     assert observed==[(True,False)]
     container.kill.assert_called_once_with()
@@ -1013,3 +1015,77 @@ def test_project_head_reader_cannot_be_redirected_by_ambient_git_directory(tmp_p
     monkeypatch.setenv('GIT_DIR',str(other/'.git'))
     monkeypatch.setenv('GIT_WORK_TREE',str(other))
     assert system._current_project_head_sha()==expected
+
+
+@pytest.mark.parametrize('operation',['compare','changelog'])
+def test_release_fetch_has_narrow_host_network_writable_checkout_without_socket(monkeypatch,tmp_path,operation):
+    from unittest.mock import Mock
+    client=Mock();client.info.return_value={'OSType':'linux','OperatingSystem':'Debian'}
+    container=client.containers.run.return_value;container.wait.return_value={'StatusCode':0}
+    container.logs.return_value=iter([b'fixture'])
+    monkeypatch.setattr(system.docker,'from_env',lambda **kwargs:client)
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'a'*40)
+    monkeypatch.setattr(system,'_ensure_updater_image_for_ref',lambda *a,**k:'updater:test')
+    monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/unused/socket')
+    operation_data=dict(operation=operation,tag='v7.7.6',head_sha='a'*40,target_sha='b'*40)
+    code,out=system._run_updater_ephemeral(str(tmp_path),env={'PROJECT_ROOT':str(tmp_path)},release_tag_read=operation_data)
+    assert code==0 and out=='fixture'
+    options=client.containers.run.call_args.kwargs
+    assert options['network_mode']=='host'
+    assert options['volumes']=={str(tmp_path):{'bind':str(tmp_path),'mode':'rw'}}
+    assert 'fetch -q origin refs/tags/v7.7.6:refs/tags/v7.7.6' in options['command'][0]
+    assert options['environment']['PROJECT_ROOT']==str(tmp_path)
+    assert 'AAVA_UPDATE_MODE' not in options['environment']
+    client.containers.get.return_value.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.parametrize('change',[
+    {'operation':'run'}, {'tag':'main'}, {'tag':'v7.7.6;echo unsafe'},
+    {'target_sha':'b'*40+';echo unsafe'}, {'head_sha':'HEAD'}, {'extra':True},
+])
+def test_release_fetch_refuses_nonfixed_operation_before_any_container(monkeypatch,tmp_path,change):
+    from unittest.mock import Mock
+    client=Mock();monkeypatch.setattr(system.docker,'from_env',client)
+    value=dict(operation='compare',tag='v7.7.6',head_sha='a'*40,target_sha='b'*40)
+    with pytest.raises(ValueError):
+        system._run_updater_ephemeral(str(tmp_path),env={'PROJECT_ROOT':str(tmp_path)},release_tag_read={**value,**change})
+    client.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('ambient_git',[False,True])
+async def test_stable_status_fetches_missing_release_objects_and_reads_matching_changelog(tmp_path,monkeypatch,ambient_git):
+    import subprocess
+    import hashlib
+    remote=tmp_path/'remote';remote.mkdir()
+    def git(path,*args):
+        return subprocess.check_output(['git','-C',str(path),*args],text=True).strip()
+    git(remote,'init','-q');git(remote,'config','user.name','Fixture');git(remote,'config','user.email','fixture@example.invalid')
+    (remote/'CHANGELOG.md').write_text('## [0.0.1] - 2000-01-01\n\nBefore.\n')
+    git(remote,'add','CHANGELOG.md');git(remote,'commit','-qm','Before');git(remote,'tag','v0.0.1')
+    root=tmp_path/'installation'
+    subprocess.run(['git','clone','-q',str(remote),str(root)],check=True)
+    old=git(root,'rev-parse','HEAD')
+    index=root/'.git/index';before=(hashlib.sha256(index.read_bytes()).hexdigest(),index.stat().st_ino,index.stat().st_uid)
+    (remote/'CHANGELOG.md').write_text('## [0.0.2] - 2000-01-02\n\nFetched release notes.\n\n## [0.0.1] - 2000-01-01\n\nBefore.\n')
+    git(remote,'commit','-qam','After');git(remote,'tag','v0.0.2');target=git(remote,'rev-parse','HEAD')
+    assert subprocess.run(['git','-C',str(root),'cat-file','-e',target],capture_output=True).returncode!=0
+    scopes=[]
+    def helper(host,*,env,command=None,release_tag_read=None,**kwargs):
+        scopes.append((kwargs.get('read_only_remote',False),release_tag_read))
+        if release_tag_read is not None:command=system._release_tag_command(release_tag_read)
+        injected=dict(GIT_DIR=str(remote/'.git'),GIT_WORK_TREE=str(remote),GIT_INDEX_FILE=str(tmp_path/'unrelated-index')) if ambient_git and release_tag_read is not None else {}
+        result=subprocess.run(['bash','-c',command],env={**os.environ,**env,**injected},capture_output=True,text=True,timeout=10)
+        return result.returncode,result.stdout+result.stderr
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:str(root))
+    monkeypatch.setattr(system,'_run_updater_ephemeral',helper)
+    monkeypatch.setattr(system,'_UPDATES_STATUS_CACHE',{})
+    response=await system.updates_status(check_remote=True,force=True)
+    assert response.error is None
+    assert response.update_available is True
+    assert response.remote=={'latest_tag':'v0.0.2','latest_tag_sha':target}
+    assert 'Fetched release notes.' in response.changelog_latest
+    assert scopes[1][0] is True and scopes[1][1] is None
+    assert [entry[1]['operation'] for entry in scopes[2:]]==['compare','changelog']
+    assert git(root,'rev-parse','HEAD')==old
+    assert before==(hashlib.sha256(index.read_bytes()).hexdigest(),index.stat().st_ino,index.stat().st_uid)

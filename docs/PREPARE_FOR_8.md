@@ -275,4 +275,6 @@ Review the actual Docker and containerd filesystems, not just the Dashboard's di
 
 A healthy ordinary installation should observe **Pass** for server/storage, installation access, people/sign-in, Agents/settings and active calls. An absent backup and unavailable 8.0 release remain **Not observed**; **Finish preparation** remains disabled until an eligible 8.0 release exists. A missing engine observation must not erase readable accounts or configuration results. Checks are observations, not a live-call acceptance test.
 
-If the older 7.7.5 Updates page cannot discover the maintenance branch, use the named [source 7.7.5 CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback). The old page cannot be fixed retroactively by target-version code.
+Prepare displays the selected build allowance and each observed filesystem’s mount point, available space and required space before an update. Unavailable measurements are not proof of sufficient capacity.
+
+If the older 7.7.5 Updates page cannot discover the maintenance branch, fetch the target-versioned recovery script through the named [source 7.7.5 CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback). The old page cannot be fixed retroactively by target-version code.

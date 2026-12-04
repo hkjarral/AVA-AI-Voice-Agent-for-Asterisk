@@ -9,6 +9,22 @@ afterEach(cleanup);
 import { report } from './fixtures/report';
 
 describe('Prepare for 8.0', () => {
+    it('shows current capacity before preparation and hides stale measurements', () => {
+        const measured = {...report, resource_preflight: {warnings: ['External capacity is unknown, not sufficient.'], capacity: {
+            components: [{name: 'local_ai_server', bytes: 8 * 1024 ** 3}],
+            build_required_bytes: 17 * 1024 ** 3, backup_required_bytes: 1024 ** 3,
+            external_verified: false, allowance_scope: 'Measured default CPU profile.',
+            filesystems: [{kind: 'containerd' as const, mount_point: '/var/lib', available_bytes: 12 * 1024 ** 3, required_bytes: 17 * 1024 ** 3, backup_bytes: 0}],
+        }}};
+        const view = render(<PrepareFor8View report={measured} status="available" />);
+        expect(screen.getByRole('region', {name: 'Preparation storage capacity'})).toBeInTheDocument();
+        expect(screen.getByText('/var/lib').tagName).toBe('CODE');
+        expect(screen.getByText('12.0 GiB')).toBeInTheDocument();
+        expect(screen.getByText('Measured default CPU profile.')).toBeInTheDocument();
+        expect(screen.getByText('External capacity is unknown, not sufficient.')).toBeInTheDocument();
+        view.rerender(<PrepareFor8View report={measured} status="stale" />);
+        expect(screen.queryByRole('region', {name: 'Preparation storage capacity'})).not.toBeInTheDocument();
+    });
     it('mounts seven checks, advisory backup and working checks without a web backup launcher', () => {
         const check = vi.fn();
         render(

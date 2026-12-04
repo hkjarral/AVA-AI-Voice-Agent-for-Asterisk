@@ -239,6 +239,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Qualify selected Local AI capacity profiles
+        run: python3 tests/rigs/update_capacity_profile.py
+
       - name: Build ai-engine image
         run: docker build -t ai-engine:test .
 
@@ -272,6 +275,21 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,size=32m \
             -v "$GITHUB_WORKSPACE:/fixture:ro" --entrypoint python3 updater:prepare-test \
             /fixture/admin_ui/backend/tests/rigs/update_interruption_result.py
+
+      - name: Qualify target recovery bootstrap and Admin build identity
+        run: |
+          sudo python3 tests/rigs/update_recover_identity.py \
+            --source-repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/update-recover-identity.json"
+
+      - name: Retain recovery build identity evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: update-recover-identity
+          path: |
+            ${{ runner.temp }}/update-recover-identity.json
+            ${{ runner.temp }}/update-recover-identity.log
+          if-no-files-found: warn
 
       - name: Retain packaged preparation observation evidence
         if: always()

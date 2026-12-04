@@ -75,3 +75,55 @@ func TestPlanResourceCheckUsesResolvedIdentityAndEmitsReport(t *testing.T) {
 		t.Fatal("plan bypassed resource check")
 	}
 }
+
+func TestResourceProfileChangeDuringMeasurementRefusesBoundCompose(t *testing.T) {
+	root, row := topologyFixture(t)
+	topologyRows(t, row)
+	oldResolve, oldArgs, oldCheck := resolveComposeForUpdate, composeArgsForUpdate, checkUpdateResources
+	t.Cleanup(func() {
+		resolveComposeForUpdate, composeArgsForUpdate, checkUpdateResources = oldResolve, oldArgs, oldCheck
+	})
+	resolveComposeForUpdate = resolveComposeTopology
+	composeArgsForUpdate = (*composeTopology).args
+	ctx := recoveryContext(root, strings.Repeat("a", 40), strings.Repeat("b", 40))
+	ctx.servicesToRebuild["local_ai_server"] = true
+	checkUpdateResources = func(_ string, _ []string, _, _ string, _ bool, _ *resourcePreflightReport) error {
+		if ctx.compose == nil {
+			t.Fatal("measurement preceded bound Compose inputs")
+		}
+		return os.WriteFile(filepath.Join(root, "operator.env"), []byte("INCLUDE_MELOTTS=true\n"), 0600)
+	}
+	if err := checkPlannedUpdateResources(ctx, nil); err == nil || !strings.Contains(err.Error(), "changed after inspection") {
+		t.Fatalf("changed profile adopted old budget: %v", err)
+	}
+}
+
+func TestCapacityEnvContentSurvivesOnlyIdenticalAtomicRestore(t *testing.T) {
+	root, row := topologyFixture(t)
+	topologyRows(t, row)
+	bound, err := resolveComposeTopology(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := filepath.Join(root, "operator.env")
+	original, err := os.ReadFile(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := env + ".new"
+	if err := os.WriteFile(replacement, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := bound.verifyCapacityEnvironment(); err != nil {
+		t.Fatalf("identical restored environment rejected: %v", err)
+	}
+	if err := os.WriteFile(env, []byte("INCLUDE_MELOTTS=true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := bound.verifyCapacityEnvironment(); err == nil || !strings.Contains(err.Error(), "capacity profile") {
+		t.Fatalf("changed environment accepted: %v", err)
+	}
+}

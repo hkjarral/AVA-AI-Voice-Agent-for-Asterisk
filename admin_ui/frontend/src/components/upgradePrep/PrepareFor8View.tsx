@@ -1,3 +1,4 @@
+import {StorageCapacity} from './StorageCapacity';
 import { ConfigCard } from '../ui/ConfigCard';
 import {
     actionCopy,
@@ -118,6 +119,7 @@ export function PrepareFor8View({
                     Prepare for 8.0 guide
                 </a>
             </header>
+            {current && report?.resource_preflight && <StorageCapacity value={report.resource_preflight} label="Preparation storage capacity" />}
             <div
                 aria-label="Preparation summary"
                 aria-live="polite"

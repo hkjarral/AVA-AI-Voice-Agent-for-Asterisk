@@ -409,14 +409,20 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
     observations = dict(value['observations'])
     from services import update_preflight
     server_ok = False
+    resource_preflight = None
     host_root = None
     try:
         host_root = await system._update_docker_io(system._project_host_root_from_admin_ui_container)
         policy = update_preflight.check if fresh else update_preflight.preview
-        await system._update_docker_io(policy, host_root)
+        profile_context = ({'source_commit': source, 'target_commit': target['commit']}
+                           if target['commit'] is not None else {})
+        measured = await system._update_docker_io(policy, host_root, ('installed',), **profile_context)
+        from services.upgrade_prep_capacity import project as project_capacity
+        resource_preflight = project_capacity(measured)
         server_ok = True
-    except HTTPException:
-        pass
+    except HTTPException as error:
+        from services.upgrade_prep_capacity import project as project_capacity
+        resource_preflight = project_capacity(getattr(error, 'resource_preflight', None))
     # A record is created after collection: its observations must not be newer
     # than the report timestamp when awaited work crosses a second boundary.
     server_stamp = now()
@@ -453,6 +459,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
         public_backup.update(state='own_backup', reason='own_backup_acknowledged')
     notes = ('account_migration_not_included',) if readiness.get('account_migration') == 'not_included' else ()
     report = upgrade_prep._canonical().build_report_v2(observations, checked_at=stamp, generation=generation, target=target, backup=public_backup, record=public_record, can_record=valid, target_note_ids=notes)
+    report['resource_preflight'] = resource_preflight
     return dict(report=report, binding=binding, observations=observations, backup=backup, existing=existing, selection=initial, target=target, source_helper=helper)
 
 def refusal_for(context):

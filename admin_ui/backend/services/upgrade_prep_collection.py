@@ -332,9 +332,15 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
                     calls = engine_module.unavailable(checked_at)
         try:
             phase("final_bracket")
-            if engine_changed:raise _Changed
             if sources is not None:sources.check()
             if family is not None:canonical._check_family(database,family,handles)
+            if engine_changed:
+                # Docker identity is authority for calls and receipt binding,
+                # not for the independently bracketed account/configuration
+                # reads above. A real engine change still disables recording.
+                calls = canonical._unchecked('input_changed')
+                identity = {'schema_version':1,'source_state':'changed'}
+                receipt_result = {'receipt_binding':None,'backup':{'state':'not_verified','reason':'stale_or_changed','receipt':None}}
         except (_Changed,canonical._ChangedInput,OSError):
             result = canonical._unchecked('input_changed')
             accounts = canonical._unchecked('input_changed')

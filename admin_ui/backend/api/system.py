@@ -4858,6 +4858,39 @@ def _run_updater_container(client, image: str, *, pinned=False, **kwargs):
     return client.containers.run(image, **kwargs)
 
 
+def _release_tag_command(value):
+    """Fixed release-object fetch/read; never a build, checkout or arbitrary ref."""
+    keys = {'operation', 'tag', 'head_sha', 'target_sha'}
+    if (not isinstance(value, dict) or set(value) != keys
+            or value['operation'] not in ('compare', 'changelog')
+            or not isinstance(value['tag'], str) or _parse_semver_tag(value['tag']) is None
+            or any(not isinstance(value[key], str) or re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', value[key]) is None
+                   for key in ('head_sha', 'target_sha'))):
+        raise ValueError('Release comparison requires an exact stable tag and commit identities')
+    tag = value['tag']
+    body = (
+        'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS; '
+        'cd "$PROJECT_ROOT"; '
+        'git -c safe.directory="$PROJECT_ROOT" fetch -q origin '
+        + shlex.quote('refs/tags/'+tag+':refs/tags/'+tag) + '; '
+        + 'target='+shlex.quote(value['target_sha'])+'; '
+        + 'fetched=$(git -c safe.directory="$PROJECT_ROOT" rev-parse --verify '
+        + shlex.quote('refs/tags/'+tag+'^{commit}')+'); '
+        + '[ "$fetched" = "$target" ] || { echo "Release tag changed while checking; refresh Updates" >&2; exit 2; }; '
+    )
+    if value['operation'] == 'compare':
+        body += ('head='+shlex.quote(value['head_sha'])+'; '
+            'git -c safe.directory="$PROJECT_ROOT" cat-file -e "$head^{commit}" >/dev/null 2>&1 || { echo unknown; exit 0; }; '
+            'if [ "$head" = "$target" ]; then echo equal; exit 0; fi; '
+            'git -c safe.directory="$PROJECT_ROOT" merge-base --is-ancestor "$head" "$target" >/dev/null 2>&1 && { echo behind; exit 0; }; '
+            'git -c safe.directory="$PROJECT_ROOT" merge-base --is-ancestor "$target" "$head" >/dev/null 2>&1 && { echo ahead; exit 0; }; '
+            'echo diverged; exit 0')
+    else:
+        body += ('git -c safe.directory="$PROJECT_ROOT" cat-file -e "$target:CHANGELOG.md" >/dev/null 2>&1 || exit 0; '
+                 'git -c safe.directory="$PROJECT_ROOT" show "$target:CHANGELOG.md"')
+    return _checkout_owner_command(body)
+
+
 def _run_updater_ephemeral(
     host_project_root: str,
     *,
@@ -4870,6 +4903,7 @@ def _run_updater_ephemeral(
     prepared_image: Optional[str] = None,
     resolved_source_sha: Optional[str] = None,
     read_only_remote: bool = False,
+    release_tag_read: Optional[dict] = None,
 ) -> tuple[int, str]:
     """
     Run the updater image as a short-lived container and return (exit_code, stdout/stderr).
@@ -4878,6 +4912,11 @@ def _run_updater_ephemeral(
     """
     import uuid
 
+    if release_tag_read is not None:
+        if command is not None or read_only_remote or (env or {}).get("AAVA_UPDATE_MODE"):
+            raise ValueError("Release fetch cannot be combined with another operation")
+        command = _release_tag_command(release_tag_read)
+    remote_git = read_only_remote or release_tag_read is not None
     if prepared_image:
         tag = _validate_docker_image_ref(prepared_image)
     else:
@@ -4895,7 +4934,7 @@ def _run_updater_ephemeral(
 
     env = dict(env or {})
     env.setdefault("BUILDX_BUILDER", os.environ.get("BUILDX_BUILDER") or "default")
-    client = docker.from_env(timeout=min(5, timeout_sec)) if read_only_remote else docker.from_env()
+    client = docker.from_env(timeout=min(5, timeout_sec)) if remote_git else docker.from_env()
     name = f"aava-update-ephemeral-{uuid.uuid4().hex[:10]}"
 
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -4909,18 +4948,19 @@ def _run_updater_ephemeral(
     }
 
     remote_options = {}
-    if read_only_remote:
+    if remote_git:
         # Discovery runs in the native Linux host network, where Admin already
-        # runs. It needs no Docker socket or writable checkout. Other ephemeral
-        # operations retain their existing networking and mounts.
+        # runs. Neither scope needs a Docker socket. Only exact release-object
+        # fetch/read operations can write Git metadata; discovery stays read-only.
+        # Other ephemeral operations retain their existing networking and mounts.
         queries = {_checkout_owner_command('set -euo pipefail; cd "$PROJECT_ROOT"; git -c safe.directory="$PROJECT_ROOT" ls-remote ' + suffix)
                    for suffix in ('--heads origin', "--tags origin 'refs/tags/v*'")}
-        if command not in queries or env.get("AAVA_UPDATE_MODE"):
+        if read_only_remote and (command not in queries or env.get("AAVA_UPDATE_MODE")):
             raise ValueError("Read-only discovery requires a fixed Git query")
         daemon = client.info()
         if daemon.get("OSType") != "linux" or any(name in str(daemon.get("OperatingSystem", "")).lower() for name in ("desktop", "orbstack")):
             raise ValueError("Native Linux discovery is unavailable")
-        volumes = {host_project_root: {"bind": host_project_root, "mode": "ro"}}
+        volumes = {host_project_root: {"bind": host_project_root, "mode": "ro" if read_only_remote else "rw"}}
         remote_options = {"network_mode": "host"}
 
     # Inherit the daemon's configured resolvers/proxy environment. Public DNS
@@ -4962,7 +5002,7 @@ def _run_updater_ephemeral(
             # Treat wait timeout/transport issues as a controlled non-zero exit so callers can degrade gracefully.
             wait_error = e
             status = 124
-            if read_only_remote:
+            if remote_git:
                 # Streaming logs otherwise follow a still-running ls-remote
                 # forever after its wait deadline. Stop the owned query first.
                 try:
@@ -4973,7 +5013,7 @@ def _run_updater_ephemeral(
         try:
             # Successful plan responses must remain stdout-only because stdout is JSON.
             # On failure, stderr is the actionable diagnostic and must not be discarded.
-            if read_only_remote:
+            if remote_git:
                 raw_logs = bytearray()
                 for chunk in container.logs(stdout=True, stderr=True, stream=True, follow=False):
                     raw_logs.extend(chunk[:1024*1024+1-len(raw_logs)])
@@ -4984,14 +5024,14 @@ def _run_updater_ephemeral(
                 logs = raw_logs.decode("utf-8", errors="replace")
             else:
                 logs = (container.logs(stdout=True, stderr=capture_stderr) or b"").decode("utf-8", errors="replace")
-            if status != 0 and not capture_stderr:
+            if status != 0 and not capture_stderr and not remote_git:
                 stderr_logs = (container.logs(stdout=False, stderr=True) or b"").decode(
                     "utf-8", errors="replace"
                 )
                 if stderr_logs:
                     logs = f"{logs.rstrip()}\n{stderr_logs}" if logs.strip() else stderr_logs
         except Exception as log_err:
-            if read_only_remote and status == 0:
+            if remote_git and status == 0:
                 status = 125
             logs = f"[updater] Failed to read logs: {_sanitize_for_log(str(log_err))}"
 
@@ -5599,30 +5639,19 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
     tag = latest["tag"]
     tag_sha = latest["sha"]
 
-    # Values are data, even after strict tag selection.
-    tag_refspec = shlex.quote(f"refs/tags/{tag}:refs/tags/{tag}")
-    rel_cmd = (
-        "cd \"$PROJECT_ROOT\"; "
-        f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
-        f"head={shlex.quote(head_sha.strip())}; target={shlex.quote(str(tag_sha or '').strip())}; "
-        "git -c safe.directory=\"$PROJECT_ROOT\" cat-file -e \"$target^{commit}\" >/dev/null 2>&1 || { echo unknown; exit 0; }; "
-        "if [ \"$head\" = \"$target\" ]; then echo equal; exit 0; fi; "
-        "git -c safe.directory=\"$PROJECT_ROOT\" merge-base --is-ancestor \"$head\" \"$target\" >/dev/null 2>&1 && { echo behind; exit 0; }; "
-        "git -c safe.directory=\"$PROJECT_ROOT\" merge-base --is-ancestor \"$target\" \"$head\" >/dev/null 2>&1 && { echo ahead; exit 0; }; "
-        "echo diverged; exit 0"
-    )
+    release_objects = dict(tag=tag, head_sha=head_sha, target_sha=tag_sha)
 
     try:
         code3, out3 = await asyncio.to_thread(
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=_checkout_owner_command(rel_cmd),
+            release_tag_read=dict(release_objects, operation="compare"),
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
         )
-    except HTTPException:
+    except Exception:
         code3, out3 = 1, ""
     relation = (out3 or "").strip().splitlines()[-1].strip() if code3 == 0 and (out3 or "").strip() else "unknown"
 
@@ -5640,7 +5669,8 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
         error = "Local branch diverged from latest release (run plan for details)"
     else:
         update_available = None
-        error = "Unable to compare local version to remote (offline or missing objects)"
+        error = ("Comparison needs the release tag fetched to this installation. " + _remote_query_failure(code3, out3)[1]
+                 if code3 != 0 else "The fetched release could not be compared with this checkout. Refresh Updates and check the installation owner's Git checkout.")
 
     changelog_latest = None
     try:
@@ -5648,12 +5678,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=_checkout_owner_command(
-                "set -euo pipefail; "
-                "cd \"$PROJECT_ROOT\"; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" show {shlex.quote(tag + ':CHANGELOG.md')} 2>/dev/null || true"
-            ),
+            release_tag_read=dict(release_objects, operation="changelog"),
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),

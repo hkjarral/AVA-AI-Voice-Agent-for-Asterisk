@@ -1,3 +1,4 @@
+import type {ResourcePreflight} from './StorageCapacity';
 export type PreparationItemId =
     'server' | 'ownership' | 'accounts' | 'config_agents' | 'active_calls' | 'backup' | 'target';
 export interface PreparationItem {
@@ -22,6 +23,7 @@ export interface PreparationRecord {
     state: 'absent' | 'valid' | 'expired' | 'changed' | 'unknown' | 'used';
 }
 export interface PreparationReport {
+    resource_preflight?: ResourcePreflight | null;
     schema_version: 1 | 2;
     checked_at?: string;
     generation?: string | null;

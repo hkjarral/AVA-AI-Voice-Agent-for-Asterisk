@@ -187,7 +187,12 @@ async def test_real_request_generation_change_invalidates_common_observations(in
         else:monkeypatch.setenv('HEALTH_API_TOKEN','example-changed-token')
     installed['mutate']=mutate
     result=await installed_read(installed)
-    assert all(row['reason']=='input_changed' for row in result['observations'].values())
+    if kind=='container':
+        assert result['observations']['accounts']['reason']=='accounts_readable'
+        assert result['observations']['config_agents']['reason']=='config_agents_compatible'
+        assert result['observations']['active_calls']['reason']=='input_changed'
+    else:
+        assert all(row['reason']=='input_changed' for row in result['observations'].values())
     assert result['engine_identity']['source_state']=='changed'
 
 
@@ -564,3 +569,23 @@ async def test_real_inspected_engine_changes_remain_guarded(installed,field):
     result=await installed_read(installed)
     assert result['observations']['active_calls']['reason']=='input_changed'
     assert result['engine_identity']['source_state']=='changed'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('field',['Labels','ImageID','State'])
+async def test_engine_only_change_preserves_independent_sources_and_clears_binding(installed,field):
+    def drift(rows,count):
+        if count%2==0:
+            if field=='Labels':rows[1]['Labels']['com.docker.compose.service']='foreign'
+            else:rows[1][field]='foreign'
+    installed['list_hook']=drift
+    from services import upgrade_prep
+    result=await upgrade_prep.read_installed_preparation_observations(
+        installed['root'],installed['database'],installed['source'],engine_profile=installed['profile'],
+        checked_at=STAMP,source_commit='a'*40,tool_identity={})
+    assert result['observations']['accounts']['reason']=='accounts_readable'
+    assert result['observations']['config_agents']['reason']=='config_agents_compatible'
+    assert result['observations']['active_calls']['reason']=='input_changed'
+    assert result['engine_identity']['source_state']=='changed'
+    assert result['receipt_binding'] is None
+    assert result['backup']['state']=='not_verified'
