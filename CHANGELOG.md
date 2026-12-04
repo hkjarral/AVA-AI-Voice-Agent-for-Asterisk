@@ -45,6 +45,7 @@ Candidate status: the installed upgrade, complete 36-call run, final security di
 
 ### Fixed
 
+- Unverified-backup guidance offers recovery help or an operator-managed backup without treating backup verification as an upgrade requirement.
 - Google Live calls with a greeting no longer go silent when the caller speaks before the greeting starts: AVA holds caller audio until playback begins, for up to `barge_in.pre_greeting_input_suppress_ms` (default 8000 ms, 0 turns it off, **Advanced → Barge-in**) (#919).
 - The Barge-in page no longer offers an out-of-date restart after a status refresh confirms that no restart is needed (#919).
 - Local AI Kokoro voices loaded from the local model folder use the GPU when CUDA is available, with a logged CPU fallback, removing seconds of delay per sentence (#929).

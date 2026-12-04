@@ -32,6 +32,25 @@ describe('Prepare for 8.0', () => {
             expect.stringContaining('/blob/release/7.7/')
         );
     });
+    it.each(['invalid', 'unavailable'])('keeps an unverified %s backup advisory', reason => {
+        render(
+            <PrepareFor8View
+                report={{ ...report, backup: { ...report.backup!, reason } }}
+                status="available"
+                onFinish={vi.fn()}
+            />
+        );
+        expect(
+            screen.getByText(
+                'AVA could not verify this backup. Review the recovery guide or choose your own backup.'
+            )
+        ).toBeInTheDocument();
+        expect(screen.getAllByText(backupWarning)).toHaveLength(2);
+        expect(screen.getByRole('button', { name: 'Finish preparation' })).toBeEnabled();
+        expect(
+            screen.queryByText(/Do not upgrade|verified backup.*required/i)
+        ).not.toBeInTheDocument();
+    });
     it('records own backup as explicitly not verified and describes its restore', () => {
         const change = vi.fn();
         render(

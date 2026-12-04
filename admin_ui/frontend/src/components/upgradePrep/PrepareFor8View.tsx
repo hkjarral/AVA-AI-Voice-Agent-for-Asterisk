@@ -225,7 +225,7 @@ export function PrepareFor8View({
                                                   ? 'Too many backup records were found. Move older records out of data/upgrade-prep/backup-receipts in the AVA installation on the server, then check again.'
                                                   : report?.backup?.reason === 'not_found'
                                                     ? 'No completed backup has been found yet. Run the commands on this server, then check again.'
-                                                    : 'AVA could not verify this backup. Do not upgrade; follow the recovery guide.'}
+                                                    : 'AVA could not verify this backup. Review the recovery guide or choose your own backup.'}
                                         </p>
                                     )}
                                     <p>
