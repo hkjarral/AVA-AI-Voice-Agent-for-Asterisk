@@ -4,6 +4,7 @@ import datetime
 from functools import lru_cache
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -16,6 +17,8 @@ import time
 READ_BUDGET_SECONDS = 2.0
 MAX_METADATA_BYTES = 256 * 1024
 _READ_SLOT = threading.BoundedSemaphore(1)
+_LOG = logging.getLogger(__name__)
+_DIAGNOSTIC_CODES = frozenset(("sources", "accounts", "configuration", "agents_database", "environment", "engine_selection", "engine_daemon", "engine_admin", "engine_siblings", "engine_mounts", "engine_listener", "engine_health", "receipt_binding", "final_bracket", "complete"))
 _PARSER_BOOTSTRAP = """import sys
 sys.path.insert(0,sys.argv[1])
 from services.upgrade_prep_inputs import _parser_main
@@ -132,7 +135,8 @@ async def read_config_inputs(project_root):
         if work is not None:
             work.cancel();await _finish(work)
         raise
-    except Exception:
+    except Exception as error:
+        _LOG.info("prepare8_result=%s", "deadline" if isinstance(error, asyncio.TimeoutError) else "protocol_unavailable")
         if work is not None and not work.done():
             work.cancel();await _finish(work)
         return _unavailable()
@@ -203,7 +207,7 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
             sys.executable,'-I','-B','-c',_COLLECTION_BOOTSTRAP,backend,
             *arguments,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,close_fds=True,start_new_session=True,
+            stderr=asyncio.subprocess.PIPE,close_fds=True,start_new_session=True,
             env={'PATH':os.defpath,'LC_ALL':'C'},limit=128*1024)
         if installed:
             profile = {**engine_profile,'deadline_monotonic_ns':deadline_ns}
@@ -264,6 +268,14 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
                 except ProcessLookupError:pass
             if process.stdin is not None:process.stdin.close()
             await _finish(asyncio.create_task(process.wait()))
+            if process.stderr is not None:
+                diagnostic = await process.stderr.read(2049)
+                if len(diagnostic) <= 2048:
+                    for line in diagnostic.decode('ascii',errors='ignore').splitlines():
+                        if line in _DIAGNOSTIC_CODES:
+                            _LOG.info('prepare8_phase=%s', line)
+                if not complete:
+                    _LOG.info('prepare8_result=child_incomplete')
 
 
 async def _read_admitted_observations(project_root,database,checked_at,configured_source=None,aggregate=False,engine_profile=None,installed=False,receipt_context=None):
@@ -319,6 +331,9 @@ async def read_preparation_observations(project_root,database,configured_source,
 
 async def read_installed_preparation_observations(project_root,database,configured_source,*,engine_profile,checked_at=None,source_commit=None,tool_identity=None):
     """Trusted internal profile only; not a public fact/URL/credential endpoint."""
+    # Engine eligibility belongs to the calls observation. A missing profile
+    # must not prevent the same child reading accounts and configuration.
+    engine_profile = {} if engine_profile is None else engine_profile
     context=None if source_commit is None else {'source_commit':source_commit,'tool_identity':tool_identity}
     return await _read_admitted_observations(project_root,database,checked_at,configured_source,True,engine_profile,True,context)
 
@@ -326,16 +341,30 @@ async def read_installed_preparation_observations(project_root,database,configur
 
 def installed_engine_profile():
     """Pure default Admin caller derivation; never accept endpoint facts from HTTP."""
-    if not sys.platform.startswith('linux') or any(os.environ.get(name) for name in
-            ('DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')):
+    if not sys.platform.startswith('linux'):
+        _LOG.info('prepare8_profile=platform_unavailable')
+        return None
+    if any(os.environ.get(name) for name in ('DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')):
+        _LOG.info('prepare8_profile=docker_context_unavailable')
         return None
     endpoint=(os.environ.get('DOCKER_HOST') or 'unix:///var/run/docker.sock').strip()
     hint=socket.gethostname()
     if (not endpoint.startswith('unix:///') or '?' in endpoint or '#' in endpoint
             or '\x00' in endpoint or '\n' in endpoint or '\r' in endpoint
-            or os.path.normpath(endpoint[7:])!=endpoint[7:]
-            or re.fullmatch(r'(?:[a-f0-9]{12}|[a-f0-9]{64})',hint) is None):
+            or os.path.normpath(endpoint[7:])!=endpoint[7:]):
+        _LOG.info('prepare8_profile=socket_unavailable')
         return None
-    return {'schema_version':1,'kind':'engine_profile','profile':'admin_container_hostnet_v1',
+    witness = None
+    if re.fullmatch(r'(?:[a-f0-9]{12}|[a-f0-9]{64})',hint) is None:
+        from services.upgrade_prep_engine import hostname_mount_witness, Unavailable
+        try:
+            witness = hostname_mount_witness()
+            hint = witness['container_id']
+        except (OSError,ValueError,Unavailable):
+            _LOG.info('prepare8_profile=hostname_unavailable')
+            return None
+    _LOG.info('prepare8_profile=qualified')
+    return {**({'self_mount_witness':witness} if witness is not None else {}),
+            'schema_version':1,'kind':'engine_profile','profile':'admin_container_hostnet_v1',
             'docker_endpoint':endpoint,'self_container_hint':hint,
             'custom_health_url_configured':bool((os.environ.get('AI_ENGINE_HEALTH_URL') or '').strip())}

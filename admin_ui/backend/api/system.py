@@ -4388,6 +4388,10 @@ def _current_project_head_sha() -> Optional[str]:
                 capture_output=True,
                 text=True,
                 timeout=1.5,
+                # The current checkout identity cannot come from an unrelated
+                # Git directory/index/config supplied by the process environment.
+                env={**{k:v for k,v in os.environ.items() if not k.startswith("GIT_")},
+                     "GIT_OPTIONAL_LOCKS":"0", "GIT_CONFIG_NOSYSTEM":"1", "GIT_CONFIG_GLOBAL":os.devnull},
             )
             if proc.returncode == 0:
                 sha = (proc.stdout or "").strip()
@@ -4865,6 +4869,7 @@ def _run_updater_ephemeral(
     allow_build: bool = True,
     prepared_image: Optional[str] = None,
     resolved_source_sha: Optional[str] = None,
+    read_only_remote: bool = False,
 ) -> tuple[int, str]:
     """
     Run the updater image as a short-lived container and return (exit_code, stdout/stderr).
@@ -4890,7 +4895,7 @@ def _run_updater_ephemeral(
 
     env = dict(env or {})
     env.setdefault("BUILDX_BUILDER", os.environ.get("BUILDX_BUILDER") or "default")
-    client = docker.from_env()
+    client = docker.from_env(timeout=min(5, timeout_sec)) if read_only_remote else docker.from_env()
     name = f"aava-update-ephemeral-{uuid.uuid4().hex[:10]}"
 
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -4902,6 +4907,21 @@ def _run_updater_ephemeral(
         host_project_root: {"bind": host_project_root, "mode": "rw"},
         host_docker_sock: {"bind": "/var/run/docker.sock", "mode": "rw"},
     }
+
+    remote_options = {}
+    if read_only_remote:
+        # Discovery runs in the native Linux host network, where Admin already
+        # runs. It needs no Docker socket or writable checkout. Other ephemeral
+        # operations retain their existing networking and mounts.
+        queries = {_checkout_owner_command('set -euo pipefail; cd "$PROJECT_ROOT"; git -c safe.directory="$PROJECT_ROOT" ls-remote ' + suffix)
+                   for suffix in ('--heads origin', "--tags origin 'refs/tags/v*'")}
+        if command not in queries or env.get("AAVA_UPDATE_MODE"):
+            raise ValueError("Read-only discovery requires a fixed Git query")
+        daemon = client.info()
+        if daemon.get("OSType") != "linux" or any(name in str(daemon.get("OperatingSystem", "")).lower() for name in ("desktop", "orbstack")):
+            raise ValueError("Native Linux discovery is unavailable")
+        volumes = {host_project_root: {"bind": host_project_root, "mode": "ro"}}
+        remote_options = {"network_mode": "host"}
 
     # Inherit the daemon's configured resolvers/proxy environment. Public DNS
     # overrides can break private or restricted networks and cannot repair the
@@ -4915,6 +4935,7 @@ def _run_updater_ephemeral(
             container = _run_updater_container(
                 client, tag,
                 pinned=bool(prepared_image and re.fullmatch(r"sha256:[0-9a-f]{64}", prepared_image)),
+                **remote_options,
                 command=[command],
                 entrypoint=["bash", "-lc"],
                 environment=env,
@@ -4941,11 +4962,28 @@ def _run_updater_ephemeral(
             # Treat wait timeout/transport issues as a controlled non-zero exit so callers can degrade gracefully.
             wait_error = e
             status = 124
+            if read_only_remote:
+                # Streaming logs otherwise follow a still-running ls-remote
+                # forever after its wait deadline. Stop the owned query first.
+                try:
+                    container.kill()
+                except Exception:
+                    pass
 
         try:
             # Successful plan responses must remain stdout-only because stdout is JSON.
             # On failure, stderr is the actionable diagnostic and must not be discarded.
-            logs = (container.logs(stdout=True, stderr=capture_stderr) or b"").decode("utf-8", errors="replace")
+            if read_only_remote:
+                raw_logs = bytearray()
+                for chunk in container.logs(stdout=True, stderr=True, stream=True, follow=False):
+                    raw_logs.extend(chunk[:1024*1024+1-len(raw_logs)])
+                    if len(raw_logs)>1024*1024:
+                        status = 125
+                        raw_logs = bytearray(b"Remote query output exceeded its limit")
+                        break
+                logs = raw_logs.decode("utf-8", errors="replace")
+            else:
+                logs = (container.logs(stdout=True, stderr=capture_stderr) or b"").decode("utf-8", errors="replace")
             if status != 0 and not capture_stderr:
                 stderr_logs = (container.logs(stdout=False, stderr=True) or b"").decode(
                     "utf-8", errors="replace"
@@ -4953,6 +4991,8 @@ def _run_updater_ephemeral(
                 if stderr_logs:
                     logs = f"{logs.rstrip()}\n{stderr_logs}" if logs.strip() else stderr_logs
         except Exception as log_err:
+            if read_only_remote and status == 0:
+                status = 125
             logs = f"[updater] Failed to read logs: {_sanitize_for_log(str(log_err))}"
 
         if wait_error is not None:
@@ -5278,12 +5318,27 @@ else
     )
 
 
+def _remote_query_failure(code, output):
+    """Classify fixed evidence; never return remote URLs, credentials or stderr."""
+    text = (output or "")[:65536].lower()
+    if code == 124:
+        return "timeout", "The update-source check timed out on the host network. Check the server's connection, then retry."
+    if "could not resolve" in text or "temporary failure in name resolution" in text:
+        return "resolver_unavailable", "The server could not resolve the update source on the host network. Check the server's DNS configuration, then retry."
+    if any(value in text for value in ("authentication failed", "permission denied (publickey)", "could not read username", "repository not found")):
+        return "authentication_failed", "The update source refused access. Check this installation's origin and Git credentials on the server."
+    if any(value in text for value in ("failed to connect", "network is unreachable", "connection timed out", "connection refused")):
+        return "connection_unavailable", "The server could not connect to the update source on the host network. Check routing and the server firewall, then retry."
+    return "remote_unavailable", "The update source could not be checked. Check origin access from the installation owner's host shell, then retry."
+
+
 class UpdateStatusResponse(BaseModel):
     local: dict
     remote: Optional[dict] = None
     update_available: Optional[bool] = None
     changelog_latest: Optional[str] = None
     error: Optional[str] = None
+    remote_diagnostic: Optional[str] = None
 
 
 def _extract_changelog_section(changelog_md: str, version: str) -> Optional[str]:
@@ -5492,6 +5547,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --tags origin 'refs/tags/v*'"
             ),
+            read_only_remote=True,
             timeout_sec=15,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -5506,7 +5562,8 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             "remote": None,
             "update_available": None,
             "changelog_latest": None,
-            "error": "Remote unavailable (offline or blocked)",
+            "error": _remote_query_failure(code2, out2)[1],
+            "remote_diagnostic": _remote_query_failure(code2, out2)[0],
         }
         try:
             import time
@@ -5632,6 +5689,7 @@ class UpdatePlanResponse(BaseModel):
 class UpdateBranchesResponse(BaseModel):
     branches: list[str]
     error: Optional[str] = None
+    remote_diagnostic: Optional[str] = None
 
 
 @router.get("/updates/branches", response_model=UpdateBranchesResponse)
@@ -5651,6 +5709,7 @@ async def updates_branches(build_updater: bool = False):
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --heads origin"
             ),
+            read_only_remote=True,
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -5658,7 +5717,7 @@ async def updates_branches(build_updater: bool = False):
     except HTTPException:
         code, out = 1, ""
     if code != 0:
-        return UpdateBranchesResponse(branches=[], error="Remote branches unavailable (offline or blocked)")
+        return UpdateBranchesResponse(branches=[], error=_remote_query_failure(code, out)[1], remote_diagnostic=_remote_query_failure(code, out)[0])
 
     branches: list[str] = []
     for line in (out or "").splitlines():
@@ -5701,11 +5760,13 @@ async def updates_plan(
     ref = _validate_git_ref(ref)
     local_changes = _validate_update_local_changes(local_changes)
     from services.update_preflight import preview as preview_update_preflight
-    await asyncio.to_thread(preview_update_preflight, host_root, context=(ref, include_ui, checkout, local_changes))
     from services import upgrade_prep_gate
     target = _resolved_update_target.get()
     if target is None or target['ref'] != ref:
         target = await upgrade_prep_gate.update_target(os.getenv("PROJECT_ROOT", "/app/project"), ref)
+    resources = await asyncio.to_thread(preview_update_preflight, host_root,
+        context=(ref, include_ui, checkout, local_changes),
+        source_commit=_current_project_head_sha(), target_commit=target["commit"])
     prepared_image = None
     if target["version"] and int(target["version"].split(".")[0]) >= 8:
         prepared_image = target.get("source_helper_image_id")
@@ -5761,6 +5822,7 @@ async def updates_plan(
         plan = json.loads(out)
         plan["target_version"] = target["version"]
         plan["target_commit"] = target["commit"]
+        plan.setdefault("resource_preflight", {"capacity": resources.get("capacity"), "warnings": resources.get("warnings", [])})
     except Exception:
         raise HTTPException(status_code=500, detail="Updater returned invalid JSON")
     try:
@@ -5771,6 +5833,12 @@ async def updates_plan(
         plan["active_calls"] = None
         plan["active_calls_reachable"] = False
     return UpdatePlanResponse(plan=plan)
+
+
+async def _update_submission_preliminary():
+    """Only defer unavailable external proof until the exact target is resolved."""
+    from services.update_preflight import check as check_update_preflight
+    await asyncio.to_thread(check_update_preflight, _project_host_root_from_admin_ui_container(), preliminary=True)
 
 
 async def _update_submission_preflight():
@@ -5920,7 +5988,7 @@ def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed",
 
 
 @router.post("/updates/run", response_model=UpdateRunResponse)
-@update_job_control.serialized_submission(before_lease=_update_submission_preflight)
+@update_job_control.serialized_submission(before_lease=_update_submission_preliminary)
 async def updates_run(body: UpdateRunRequest):
     host_root = _project_host_root_from_admin_ui_container()
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -5949,7 +6017,7 @@ async def updates_run(body: UpdateRunRequest):
     finally:
         _resolved_update_target.reset(target_token)
     from services.update_preflight import check as check_update_preflight
-    await asyncio.to_thread(check_update_preflight, host_root, preview.plan.get("services_rebuild", []))
+    await asyncio.to_thread(check_update_preflight, host_root, preview.plan.get("services_rebuild", []), source_commit=sha, target_commit=target["commit"])
     job_id = uuid.uuid4().hex
 
     try:
@@ -6404,6 +6472,143 @@ async def updates_history(limit: int = 10):
     return UpdateHistoryResponse(jobs=[j for _, j in items[:limit]])
 
 
+def _interruption_journal_matches(root, expected):
+    """Observe root-private journal metadata only; never open its contents."""
+    import stat
+    from pathlib import Path
+    from services.upgrade_prep_gate import file_identity
+    if (not isinstance(expected,list) or len(expected)!=9
+            or any(not isinstance(v,str) or re.fullmatch(r'0|[1-9][0-9]{0,19}',v) is None for v in expected)):
+        return False
+    descriptors=[]
+    try:
+        root=Path(root)
+        fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);descriptors.append(fd)
+        edges=[]
+        for name in ('.agent','updates'):
+            before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+            if not stat.S_ISDIR(before.st_mode) or before.st_mode&2:return False
+            child=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd);descriptors.append(child)
+            if file_identity(before)!=file_identity(os.fstat(child)):return False
+            edges.append((fd,name,child,before));fd=child
+        metadata=os.stat('pending-docker.json',dir_fd=fd,follow_symlinks=False)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink!=1 or metadata.st_mode&0o077 or metadata.st_size>16384:
+            return False
+        if [str(v) for v in file_identity(metadata)]!=expected:return False
+        for parent,name,child,before in edges:
+            if file_identity(before)!=file_identity(os.fstat(child)) or file_identity(before)!=file_identity(os.stat(name,dir_fd=parent,follow_symlinks=False)):return False
+        return file_identity(os.fstat(descriptors[0]))==file_identity(root.lstat())
+    except (OSError,ValueError,TypeError):
+        return False
+    finally:
+        for fd in reversed(descriptors):os.close(fd)
+
+
+def _validated_interruption_projection(value, host, target, ref, checkout):
+    if (not isinstance(value,dict) or type(value.get('version')) is not int or value['version'] != 1
+            or value.get('target_sha') != target):
+        return None
+    for key in ('base_sha','actual_sha'):
+        if not isinstance(value.get(key),str) or re.fullmatch(r'[a-f0-9]{40}',value[key]) is None:
+            return None
+    if value['actual_sha'] != _current_project_head_sha():
+        return None
+    pending = {}
+    for key in ('rebuild','restart'):
+        services = value.get(key)
+        if (not isinstance(services,list) or len(services)>3 or len(set(services))!=len(services)
+                or any(service not in ('ai_engine','admin_ui','local_ai_server') for service in services)):
+            return None
+        pending[key] = services
+    actual = value['actual_sha']
+    command = ('cd '+shlex.quote(host)+' && test "$(git --git-dir=.git --work-tree=. rev-parse HEAD)" = '+shlex.quote(actual)
+        +' && AAVA_UPDATE_RESOLVED_SHA='+shlex.quote(target)
+        +' agent update --remote origin --ref '+shlex.quote(ref)
+        +' --checkout='+('true' if checkout else 'false')
+        +' --local-changes=abort --rebuild=auto --include-ui=true --self-update=false')
+    return dict(source_before=value['base_sha'],source_after=actual,pending_docker=pending,finish_command=command)
+
+
+def _interrupted_update_observation(root, job):
+    """Project bound pending work for a failed job, without granting retry authority.
+
+    The journal's command is deliberately ignored. The displayed command is
+    reconstructed from validated identities and retains the CLI's own guards.
+    """
+    import json
+    import stat
+    from pathlib import Path
+    from services.upgrade_prep_gate import file_identity
+    if job.get("status") not in ("failed", "validation_failed"):
+        return None
+    descriptors = []
+    try:
+        host = _project_host_root_from_admin_ui_container()
+        if job.get("repo_root") != host or not isinstance(host, str) or not os.path.isabs(host):
+            return None
+        target = job.get("resolved_target_commit")
+        if not isinstance(target, str) or re.fullmatch(r"[a-f0-9]{40}", target) is None:
+            return None
+        ref = _validate_git_ref(job.get("ref"))
+        checkout = job.get("checkout")
+        if type(checkout) is not bool:
+            return None
+        facts = job.get("interrupted_update_facts")
+        if facts is not None:
+            if (not isinstance(facts,dict) or set(facts)!={'schema_version','target_commit','source_before','source_after','pending_docker','journal_identity'}
+                    or not isinstance(facts.get('pending_docker'),dict) or set(facts['pending_docker'])!={'rebuild','restart'}):
+                return None
+            # Facts were published by the existing checkout-owner runner into
+            # its readable result. Admin never opens a root-private journal.
+            value = dict(version=facts['schema_version'],target_sha=facts['target_commit'],
+                base_sha=facts['source_before'],actual_sha=facts['source_after'],**facts['pending_docker'])
+            if not _interruption_journal_matches(root,facts['journal_identity']):
+                return None
+            result = _validated_interruption_projection(value, host, target, ref, checkout)
+            return result if _interruption_journal_matches(root,facts['journal_identity']) else None
+        root = Path(root)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        descriptors.append(fd)
+        edges = []
+        for name in (".agent", "updates"):
+            before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(before.st_mode) or before.st_mode & 2:
+                return None
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            descriptors.append(child)
+            if file_identity(before) != file_identity(os.fstat(child)):
+                return None
+            edges.append((fd, name, child, before))
+            fd = child
+        name = "pending-docker.json"
+        before = os.stat(name,dir_fd=fd,follow_symlinks=False)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 16384
+                or before.st_uid != os.geteuid() or before.st_mode & 0o077):
+            return None
+        journal = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        descriptors.append(journal)
+        if file_identity(before) != file_identity(os.fstat(journal)):
+            return None
+        raw = os.read(journal,16385)
+        from services.upgrade_prep_gate import canonical
+        value = canonical('record')._decode(raw)
+        if file_identity(before) != file_identity(os.fstat(journal)) or file_identity(before) != file_identity(os.stat(name,dir_fd=fd,follow_symlinks=False)):
+            return None
+        for parent, name, child, metadata in edges:
+            if file_identity(metadata) != file_identity(os.fstat(child)) or file_identity(metadata) != file_identity(os.stat(name,dir_fd=parent,follow_symlinks=False)):
+                return None
+        if file_identity(os.fstat(descriptors[0])) != file_identity(root.lstat()):
+            return None
+        return _validated_interruption_projection(value, host, target, ref, checkout)
+    except Exception:
+        # Optional observation must not hide the durable failed-job result
+        # when Docker, Git or a concurrently replaced source is unavailable.
+        logger.info("update_recovery_observation=unavailable")
+        return None
+    finally:
+        for descriptor in reversed(descriptors):os.close(descriptor)
+
+
 @router.get("/updates/jobs/{job_id}", response_model=UpdateJobResponse)
 async def updates_job(job_id: str, reconcile: bool = False):
     job_id_raw = (job_id or "").strip()
@@ -6440,6 +6645,12 @@ async def updates_job(job_id: str, reconcile: bool = False):
     if os.path.exists(log_path):
         tail = _tail_text_file(log_path, max_lines=250)
 
+    # Never reuse a saved/provided projection; this is a current, bounded read.
+    job.pop("interrupted_update", None)
+    interruption = await _update_docker_io(_interrupted_update_observation, os.getenv("PROJECT_ROOT", "/app/project"), job)
+    job.pop("interrupted_update_facts", None)
+    if interruption is not None:
+        job["interrupted_update"] = interruption
     return UpdateJobResponse(job=job, log_tail=tail)
 
 

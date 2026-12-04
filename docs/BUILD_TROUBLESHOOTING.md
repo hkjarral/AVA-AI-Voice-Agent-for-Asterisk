@@ -103,3 +103,26 @@ generic DNS snippet or restart the host's running containers as an installation 
 Docker contracts: [builder/context selection](https://docs.docker.com/build/builders/),
 [Compose build/export](https://docs.docker.com/reference/cli/docker/compose/build/),
 [Bake entitlements and image loading](https://docs.docker.com/reference/cli/docker/buildx/bake/).
+
+## Update storage capacity
+
+The update preview lists the selected build components, their allowance, backup contribution and each limiting filesystem by mount point. Available space on the Dashboard or Docker's data-root alone does not establish containerd capacity. Docker's data-root and an external containerd image store may reside on different filesystems; relocating one does not relocate the other. See [Docker daemon data directory](https://docs.docker.com/engine/daemon/#daemon-data-directory).
+
+Review the mount with insufficient space before confirmation. Expand that filesystem with the host administrator, or plan a supported containerd-store relocation with service downtime, a verified backup and rollback. Follow the installed containerd version's documented root configuration and host service management; do not move a live store, edit an unverified path or delete rollback images to bypass the guard. Verify the actual mounted store and rerun preflight afterward.
+
+For a verified 7.x → 7.7.6 hop, unavailable external-store proof is a warning; independently measured insufficient capacity remains blocking. For the later 8.0 hop, that proof is mandatory. From the **7.7.6 installation directory**, the administrator reviews and runs `sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage` on the native Linux Docker host. Reprepare after Docker/containerd restarts or storage mount changes. This script is absent in 7.7.5: use the [source 7.7.5 CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback) for blocked first-hop discovery.
+
+The generic build allowance is **25 GiB** when all three services are selected: 2 GiB base headroom + 3 GiB engine + 4 GiB Admin + 16 GiB Local AI. Only selected service components are charged. This is a planning allowance, not a universal minimum or a promise that every GPU/custom build will fit.
+
+Cold and cached-warm builds were measured on native Ubuntu 26.04, AMD64, Docker 29.4.2 using filesystem free-space (`statvfs`) samples every 0.5 seconds. Existing images and build cache were retained; no pruning was used. Peak additional filesystem usage for the cold selected-service builds was:
+
+| Component | Sampled cold peak increase | Build allowance |
+| --- | ---: | ---: |
+| Engine | 1.614 GiB | 3 GiB |
+| Admin | 3.013 GiB | 4 GiB |
+| Local AI, default CPU profile | 6.350 GiB | 16 GiB |
+| Sum of service peaks | 10.977 GiB | 23 GiB, plus 2 GiB base headroom |
+
+Cached-warm repeats added at most 4 MiB in the sampled free-space measurements. The engine and Admin coefficients leave margins over their observed cold peaks. Local AI keeps its larger allowance because GPU, optional and custom profiles were not measured. Subsecond peaks, other architectures, downloaded models and custom layouts are not established by these measurements; allow additional space where needed.
+
+Backup space is charged additionally on the filesystem that holds it, with shared-filesystem accounting avoiding duplicate charges. Existing rollback images and cache already occupy the measured filesystem: their size is reflected in available free space and is not charged a second time. Retain rollback images; the allowance is not an instruction to prune them.

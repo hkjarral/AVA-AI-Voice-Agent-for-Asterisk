@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { FormSelect } from './FormComponents';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import {
+    isolatedIndexRepairTemplate,
     ownershipRecoveryStage,
     ownershipRecoveryTemplate,
     type RecoveryStage,
@@ -12,7 +13,7 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
         ownershipRecoveryStage(targetRef)
     );
     const [copied, setCopied] = useState(false);
-    const template = stage ? ownershipRecoveryTemplate(stage) : '';
+    const template = stage ? ownershipRecoveryTemplate(stage, targetRef) : '';
     const copy = async () => {
         if (!template) return;
         if (!(await copyTextToClipboard(template))) {
@@ -29,6 +30,13 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
         >
             <h3 className="font-medium">Update file permissions need attention</h3>
             <p>Some update files belong to a different Linux account than this installation.</p>
+            <p>First check whether only <code className="rounded bg-muted px-1 font-mono text-foreground">.git/index</code> has the wrong owner. This guarded command inventories Git metadata, updater state and tracked paths before repairing that one file. It refuses broader damage, links and an unverified installation account.</p>
+            <details>
+                <summary className="cursor-pointer">Smallest repair: isolated index ownership</summary>
+                <p>Confirm the installation account and canonical path, pause new calls and verify no update or Git operation is running before using this command. It does not run an update.</p>
+                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 font-mono text-xs">{isolatedIndexRepairTemplate}</pre>
+            </details>
+            <p>For broader ownership damage, use the reviewed recovery below.</p>
             <ol className="list-decimal space-y-1 pl-5">
                 <li>Keep new calls paused and confirm that the previous update has stopped.</li>
                 <li>
@@ -40,7 +48,7 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
                 </li>
             </ol>
             <p>
-                Use the corrected published release or RC tag for the release you were updating to.
+                Use the corrected published release or RC tag for the release you were updating to, or the reviewed <code className="rounded bg-muted px-1 font-mono">release/7.7</code> maintenance branch for the first hop.
                 Use 7.7.6 for the first hop, or 8.x for the major upgrade. If none is available,
                 stop and get upgrade help; do not use the v7.7.5 script or substitute main.
             </p>
@@ -61,7 +69,7 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
             {template && (
                 <>
                     <p>
-                        Replace both placeholders with the verified tag and your confirmed absolute
+                        For the first hop, verify <code className="rounded bg-muted px-1 font-mono">release/7.7</code>; for a published release replace the ref with its verified tag. Replace the path placeholder with your confirmed absolute
                         installation path. The template stops until you replace them.
                     </p>
                     <details>

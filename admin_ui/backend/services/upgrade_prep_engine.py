@@ -170,12 +170,40 @@ def _token(sources, raw_process):
     return value.strip()
 
 
+def hostname_mount_witness(raw=None):
+    """Fixed kernel self witness for host-network containers with host hostnames.
+
+    Mount roots are relative to the underlying filesystem, so their prefix may
+    differ from Docker's HostnamePath. Only the full container-ID suffix binds
+    the two; a name, hostname environment variable or HTTP input never does.
+    """
+    limit = 2 * 1024 * 1024
+    if raw is None:
+        fd = os.open('/proc/self/mountinfo', os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                raw = stream.read(limit+1)
+        finally:os.close(fd)
+    if not isinstance(raw, bytes) or len(raw)>limit:raise Unavailable
+    # Paths in unrelated mounts (and the storage prefix itself) may contain
+    # non-ASCII bytes. Select and hash the exact kernel row without decoding it.
+    lines = [line for line in raw.splitlines()
+             if len(line.split())>4 and line.split()[4]==b'/etc/hostname']
+    if len(lines)!=1:raise Unavailable
+    fields = lines[0].split()
+    if len(fields)<10:raise Unavailable
+    match = re.search(rb'/containers/([a-f0-9]{64})/hostname$', fields[3])
+    if not match or b' - ' not in lines[0]:raise Unavailable
+    return {'container_id':match.group(1).decode('ascii'),
+            'sha256':hashlib.sha256(lines[0]).hexdigest()}
+
+
 class Observer:
     """One fixed local profile; all GETs and raw data remain in this child."""
-    def __init__(self, sources, profile):
+    def __init__(self, sources, profile, *, phase=None):
         keys = {'schema_version','kind','profile','docker_endpoint','self_container_hint',
                 'custom_health_url_configured','deadline_monotonic_ns'}
-        if (not isinstance(profile,dict) or set(profile)!=keys
+        if (not isinstance(profile,dict) or set(profile) not in (keys, keys | {'self_mount_witness'})
                 or type(profile['schema_version']) is not int or profile['schema_version']!=1
                 or profile['kind']!='engine_profile' or profile['profile']!='admin_container_hostnet_v1'
                 or profile['custom_health_url_configured'] is not False
@@ -186,6 +214,14 @@ class Observer:
         if (not isinstance(endpoint,str) or not endpoint.startswith('unix:///')
                 or '?' in endpoint or '#' in endpoint or not _clean(endpoint[7:])
                 or not isinstance(hint,str) or re.fullmatch(r'(?:[a-f0-9]{12}|[a-f0-9]{64})',hint) is None):raise Unavailable
+        self.self_mount = profile.get('self_mount_witness')
+        if 'self_mount_witness' in profile:
+            if (not isinstance(self.self_mount,dict) or set(self.self_mount)!={'container_id','sha256'}
+                    or self.self_mount.get('container_id')!=hint or len(hint)!=64
+                    or not isinstance(self.self_mount.get('sha256'),str)
+                    or re.fullmatch(r'[a-f0-9]{64}',self.self_mount['sha256']) is None
+                    or hostname_mount_witness()!=self.self_mount):raise Unavailable
+        self.phase = phase or (lambda code: None)
         self.sources,self.path,self.hint,self.deadline = sources,endpoint[7:],hint,profile['deadline_monotonic_ns']
         if os.fstat(sources.directories[()][0]).st_mode&0o002:raise Unavailable
         self.gets,self.bytes=0,0
@@ -196,6 +232,8 @@ class Observer:
         if _file_env(sources).get('AI_ENGINE_HEALTH_URL'):
             raise Unavailable
         self.initial=self._snapshot()
+        if self.self_mount is not None and hostname_mount_witness()!=self.self_mount:raise Changed
+        self.phase('engine_listener')
         self.port=listener(sources,self.initial.pop('_environment'))
         self.identity={'schema_version':1,'source_state':'observed','profile':profile['profile'],
                      'daemon_id':self.initial['daemon'],'admin_id':self.initial['admin'][0],
@@ -261,17 +299,27 @@ class Observer:
         return [row['Id'],row['Image'],state['Pid'],state['StartedAt'],row['RestartCount'],'host']
 
     def _snapshot(self):
+        if self.self_mount is not None and hostname_mount_witness()!=self.self_mount:raise Changed
+        self.phase('engine_daemon')
         info=self._get('/info')
         if (not isinstance(info,dict) or info.get('OSType')!='linux'
                 or not isinstance(info.get('ID'),str) or not 1<=len(info['ID'])<=256
                 or 'docker desktop' in str(info.get('OperatingSystem','')).lower()):raise Unavailable
+        self.phase('engine_admin')
         admin=self._get('/containers/'+self.hint+'/json');admin_core=self._core(admin)
-        if admin.get('Config',{}).get('Hostname')!=admin_core[0][:12] or self.hint not in (admin_core[0],admin_core[0][:12]):raise Unavailable
+        if self.hint not in (admin_core[0],admin_core[0][:12]):raise Unavailable
+        if self.self_mount is None:
+            if admin.get('Config',{}).get('Hostname')!=admin_core[0][:12]:raise Unavailable
+        else:
+            path = admin.get('HostnamePath')
+            if (not isinstance(path,str) or not _clean(path)
+                    or not path.endswith('/containers/'+admin_core[0]+'/hostname')):raise Unavailable
         labels=admin.get('Config',{}).get('Labels',{});host=labels.get(_PREFIX+'project.working_dir');project=labels.get(_PREFIX+'project')
         if not _clean(host) or not isinstance(project,str) or not _PROJECT.fullmatch(project):raise Unavailable
         if labels.get(_PREFIX+'service')!='admin_ui':raise Unavailable
         mounts=[m for m in admin.get('Mounts',[]) if m.get('Destination')==str(self.sources.root)]
         if len(mounts)!=1 or mounts[0].get('Type')!='bind' or mounts[0].get('Source')!=host or mounts[0].get('RW') is not True:raise Unavailable
+        self.phase('engine_siblings')
         rows={}
         for label in (_PREFIX+'project='+project,_PREFIX+'project.working_dir='+host):
             query=urlencode({'all':'1','filters':json.dumps({'label':[label]},separators=(',',':'))})
@@ -279,8 +327,14 @@ class Observer:
             if not isinstance(found,list) or len(found)>128:raise Unavailable
             for row in found:
                 if not isinstance(row,dict) or not _HEX.fullmatch(row.get('Id','')):raise Unavailable
-                if row['Id'] in rows and rows[row['Id']]!=row:raise Changed
-                rows[row['Id']]=row
+                # Docker's display Status contains an elapsed age and can change
+                # between the two filtered reads. Retain exactly the fields used
+                # for sibling selection and the receipt runtime fingerprint.
+                # Running/PID/start/restart/image authority for Admin and engine
+                # remains independently bracketed by their inspect snapshots.
+                selected={key:row.get(key) for key in ('Id','Labels','ImageID','State')}
+                if row['Id'] in rows and rows[row['Id']]!=selected:raise Changed
+                rows[row['Id']]=selected
                 if len(rows)>128:raise TooLarge
         if admin_core[0] not in rows:raise Unavailable
         if admin['Config']['Labels']!=rows[admin_core[0]].get('Labels'):raise Changed
@@ -304,6 +358,7 @@ class Observer:
         if core[0]!=engines[0]['Id']:raise Unavailable
         engine_labels=engine.get('Config',{}).get('Labels',{})
         if engine_labels!=engines[0]['Labels']:raise Changed
+        self.phase('engine_mounts')
         config_mounts=[m for m in engine.get('Mounts',[]) if m.get('Destination')=='/app/config']
         if len(config_mounts)!=1 or config_mounts[0].get('Type')!='bind' or config_mounts[0].get('Source')!=host+'/config':raise Unavailable
         if any(m.get('Destination','').startswith('/app/config/') for m in engine.get('Mounts',[])):raise Unavailable
@@ -320,6 +375,7 @@ class Observer:
         metadata=os.stat(self.path)
         if self.socket_identity!=(metadata.st_dev,metadata.st_ino,metadata.st_uid,metadata.st_mode):raise Changed
         now=self._snapshot()
+        if self.self_mount is not None and hostname_mount_witness()!=self.self_mount:raise Changed
         now.pop('_environment')
         if now!=self.initial:raise Changed
 

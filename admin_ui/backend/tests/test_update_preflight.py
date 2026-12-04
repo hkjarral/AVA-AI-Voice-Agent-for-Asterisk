@@ -57,7 +57,7 @@ async def test_run_exact_refusal_before_reservation_or_image_build(monkeypatch):
 
     monkeypatch.setattr(system, "updates_plan", plan)
 
-    def refuse(*args):
+    def refuse(*args, **kwargs):
         raise HTTPException(409, "available 1 GiB; required 8 GiB")
 
     monkeypatch.setattr(update_preflight, "check", refuse)
@@ -287,3 +287,19 @@ def _legacy_update_target_transport(monkeypatch):
     from services import upgrade_prep_gate
     monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'e' * 40)
     monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="7.7.6")')
+
+
+def test_adapter_passes_only_exact_commits_and_internal_phase(monkeypatch):
+    calls=[]
+    def fake(args,**kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=0,stdout='{"ok":true,"measured":{"warnings":[]}}')
+    monkeypatch.setattr(update_preflight.subprocess,'run',fake)
+    update_preflight.check('/host/install',source_commit='a'*40,target_commit='b'*40)
+    assert calls[0][-4:]==['--source-commit','a'*40,'--target-commit','b'*40]
+    assert '--phase' not in calls[0]
+    update_preflight.check('/host/install',preliminary=True)
+    assert calls[1][-2:]==['--phase','preliminary']
+    with pytest.raises(HTTPException):
+        update_preflight.check('/host/install',target_commit='release/7.7')
+    assert len(calls)==2

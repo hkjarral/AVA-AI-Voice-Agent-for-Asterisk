@@ -38,12 +38,19 @@ Candidate status: the installed upgrade, complete 36-call run, new-candidate Adm
 - Web updates and the host `agent` CLI now use the same updater helper and CLI that AVA 8.0 uses, packaged with its runtime evidence and recovery modules, while keeping the 7.x Compose layout.
 - Update and rollback admission check Docker, storage layout, available resources and installation ownership before mutation. Ordinary service restarts and Local AI rebuilds do not inherit these update-only requirements.
 - Normal Web updates check the update plan before reserving a job, so a permission failure, timeout or cancelled preview cannot leave a starting job behind or launch a runner.
-- Recovery help and the ownership recovery templates point to a corrected 7.7.6 tag for the first hop and a corrected 8.x tag for the major hop.
+- Recovery help and the ownership recovery templates point to the reviewed `release/7.7` branch or selected corrected 7.7.6 tag for the first hop and a corrected 8.x tag for the major hop.
 - `PATCH /api/agents/{slug}` rejects fields the Agent schema does not define with HTTP 422 and saves nothing; the Admin UI is unaffected, but API clients that echo a whole Agent record must drop read-only fields (#916).
 - OpenAI Realtime no longer offers the unsupported Push to Talk option (#927).
 - CI prepares Go modules on cold runners, resolves the complete cross-stack test dependencies, and uses portable test fixtures.
 
 ### Fixed
+
+- Update previews show component and mount-specific storage capacity before confirmation; first-hop guidance names the installed 7.7.5 CLI fallback and preserves existing fetch mappings.
+- Ownership recovery leads with a guarded repair for an isolated `.git/index` mismatch. Preparation commands and recovery literals have visible code styling, and Advanced separates maintenance branches from development/automation refs without hiding either.
+- Read-only remote discovery uses the native Linux host network without changing networking for unrelated updater operations; target fixes do not retroactively repair an older installed Updates page.
+- Unavailable external-containerd proof warns for a verified 7.x → 7.7.6 hop; 8.0 still requires proof, and verified insufficient capacity still blocks either hop. The all-service build allowance is 25 GiB plus backup space, informed by native cold/warm measurements with explicit Local AI profile limits.
+- Updates preserve existing branch fetch mappings, treat upstream tracking as best-effort and retain source identity, pending Docker work and a guarded finish command after failure. Saved failed-job results remain accessible from Recent Runs.
+- Prepare for 8.0 observes ownership, accounts, settings and calls independently, so one missing engine observation does not erase other readable evidence. Mutation admission and source/receipt binding remain fail closed.
 
 - Prepare for 8.0 records the time after its checks finish, preventing an intermittent save refusal when a check crosses a second boundary.
 - Unverified-backup guidance offers recovery help or an operator-managed backup without treating backup verification as an upgrade requirement.

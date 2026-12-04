@@ -14,7 +14,7 @@ address local problems. No 8.0 tag or download is implied by this guide.
 
 1. Install 7.7.6 using the [upgrade guide](INSTALLATION.md#upgrade-to-v776-existing-checkout).
    If you run 7.7.5 or older after Stable starts offering 8.0, choose
-   **Updates → Advanced → release/7.7** first. A direct jump is unsupported.
+   **Updates → Advanced → `release/7.7`** first. A direct jump is unsupported.
 2. Sign in to the Admin UI with an enabled administrator account.
 3. For a full backup, arrange a quiet period, a persistent SSH terminal and the
    account/Docker context that run AVA. On a standard rootful installation that
@@ -268,3 +268,11 @@ Share the AVA version, what you were doing and a redacted screenshot/report thro
 [Community and support](../README.md#community-and-support). Never post passwords,
 keys, `.env`, private backup files, phone numbers or server addresses. Preserve the
 original update job and recovery copy while investigating an uncertain operation.
+
+### Server storage and first-hop recovery
+
+Review the actual Docker and containerd filesystems, not just the Dashboard's disk figure. Moving Docker's data-root does not relocate a separate containerd image store. See [storage capacity](BUILD_TROUBLESHOOTING.md#update-storage-capacity) for the preview and recovery procedure.
+
+A healthy ordinary installation should observe **Pass** for server/storage, installation access, people/sign-in, Agents/settings and active calls. An absent backup and unavailable 8.0 release remain **Not observed**; **Finish preparation** remains disabled until an eligible 8.0 release exists. A missing engine observation must not erase readable accounts or configuration results. Checks are observations, not a live-call acceptance test.
+
+If the older 7.7.5 Updates page cannot discover the maintenance branch, use the named [source 7.7.5 CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback). The old page cannot be fixed retroactively by target-version code.

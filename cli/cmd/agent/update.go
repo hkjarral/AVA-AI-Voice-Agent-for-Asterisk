@@ -157,37 +157,38 @@ type updateContext struct {
 }
 
 type updatePlanReport struct {
-	RepoRoot         string            `json:"repo_root"`
-	Remote           string            `json:"remote"`
-	Ref              string            `json:"ref"`
-	CurrentBranch    string            `json:"current_branch"`
-	TargetBranch     string            `json:"target_branch"`
-	Checkout         bool              `json:"checkout"`
-	WouldCheckout    bool              `json:"would_checkout"`
-	OldSHA           string            `json:"old_sha"`
-	NewSHA           string            `json:"new_sha"`
-	Relation         string            `json:"relation"` // equal|behind|ahead|diverged
-	CodeChanged      bool              `json:"code_changed"`
-	UpdateAvailable  bool              `json:"update_available"`
-	Dirty            bool              `json:"dirty"`
-	NoStash          bool              `json:"no_stash"`
-	StashUntracked   bool              `json:"stash_untracked"`
-	LocalChanges     string            `json:"local_changes"`
-	WouldStash       bool              `json:"would_stash"`
-	WouldOverwrite   bool              `json:"would_overwrite"`
-	WouldAbort       bool              `json:"would_abort"`
-	RebuildMode      string            `json:"rebuild_mode"`
-	ComposeChanged   bool              `json:"compose_changed"`
-	ServicesRebuild  []string          `json:"services_rebuild"`
-	ServicesRestart  []string          `json:"services_restart"`
-	SkippedServices  map[string]string `json:"skipped_services,omitempty"`
-	ChangedFileCount int               `json:"changed_file_count"`
-	ChangedFiles     []string          `json:"changed_files,omitempty"`
-	FilesTruncated   bool              `json:"changed_files_truncated,omitempty"`
-	LocalFileCount   int               `json:"local_file_count"`
-	LocalFiles       []string          `json:"local_files,omitempty"`
-	LocalFilesTrunc  bool              `json:"local_files_truncated,omitempty"`
-	Warnings         []string          `json:"warnings,omitempty"`
+	RepoRoot          string                   `json:"repo_root"`
+	Remote            string                   `json:"remote"`
+	Ref               string                   `json:"ref"`
+	CurrentBranch     string                   `json:"current_branch"`
+	TargetBranch      string                   `json:"target_branch"`
+	Checkout          bool                     `json:"checkout"`
+	WouldCheckout     bool                     `json:"would_checkout"`
+	OldSHA            string                   `json:"old_sha"`
+	NewSHA            string                   `json:"new_sha"`
+	Relation          string                   `json:"relation"` // equal|behind|ahead|diverged
+	CodeChanged       bool                     `json:"code_changed"`
+	UpdateAvailable   bool                     `json:"update_available"`
+	Dirty             bool                     `json:"dirty"`
+	NoStash           bool                     `json:"no_stash"`
+	StashUntracked    bool                     `json:"stash_untracked"`
+	LocalChanges      string                   `json:"local_changes"`
+	WouldStash        bool                     `json:"would_stash"`
+	WouldOverwrite    bool                     `json:"would_overwrite"`
+	WouldAbort        bool                     `json:"would_abort"`
+	RebuildMode       string                   `json:"rebuild_mode"`
+	ComposeChanged    bool                     `json:"compose_changed"`
+	ServicesRebuild   []string                 `json:"services_rebuild"`
+	ServicesRestart   []string                 `json:"services_restart"`
+	SkippedServices   map[string]string        `json:"skipped_services,omitempty"`
+	ChangedFileCount  int                      `json:"changed_file_count"`
+	ChangedFiles      []string                 `json:"changed_files,omitempty"`
+	FilesTruncated    bool                     `json:"changed_files_truncated,omitempty"`
+	LocalFileCount    int                      `json:"local_file_count"`
+	LocalFiles        []string                 `json:"local_files,omitempty"`
+	LocalFilesTrunc   bool                     `json:"local_files_truncated,omitempty"`
+	ResourcePreflight *resourcePreflightReport `json:"resource_preflight,omitempty"`
+	Warnings          []string                 `json:"warnings,omitempty"`
 }
 
 func runUpdate() (retErr error) {
@@ -211,7 +212,7 @@ func runUpdate() (retErr error) {
 	}
 
 	if !updatePlan {
-		if err := checkUpdateResources(repoRoot, nil); err != nil {
+		if err := checkUpdateResources(repoRoot, nil, "", "", true, nil); err != nil {
 			return fmt.Errorf("Update resource check refused before checkout: %w", err)
 		}
 		if updateSelfUpdate && retry == nil {
@@ -336,6 +337,11 @@ func runUpdate() (retErr error) {
 		}
 	}
 	defer releaseLock()
+	defer func() {
+		if retErr != nil {
+			retErr = describeInterruptedUpdate(ctx, retErr)
+		}
+	}()
 	controlJobID := strings.TrimSpace(os.Getenv("AAVA_UPDATE_JOB_ID"))
 	if admission != nil {
 		controlJobID = admission.JobID
@@ -435,7 +441,7 @@ func runUpdate() (retErr error) {
 	if err := validateBuildRetryPlan(ctx, retry); err != nil {
 		return err
 	}
-	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild)); err != nil {
+	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild), ctx.oldSHA, ctx.newSHA, false, nil); err != nil {
 		return fmt.Errorf("Update resource check refused before checkout: %w", err)
 	}
 	if updateHasDockerChanges(ctx) {
@@ -515,6 +521,11 @@ func runUpdate() (retErr error) {
 		return err
 	}
 
+	if !isTag {
+		if err := ensureTargetBranchMapping(updateRemote, updateRef); err != nil {
+			return err
+		}
+	}
 	if branchMismatch {
 		printUpdateStep(fmt.Sprintf("Checking out %s", updateRef))
 		if checkoutExistingBranch {
@@ -532,6 +543,10 @@ func runUpdate() (retErr error) {
 		if err := gitMergeFastForward(targetSHA); err != nil {
 			return err
 		}
+	}
+
+	if err := recordActualUpdateSource(ctx); err != nil {
+		return err
 	}
 
 	if restoreOperatorConfigAfterMerge {
@@ -703,6 +718,11 @@ func runUpdatePlan(ctx *updateContext) error {
 		return retryErr
 	}
 
+	resources := &resourcePreflightReport{}
+	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild), ctx.oldSHA, ctx.newSHA, false, resources); err != nil {
+		return fmt.Errorf("Update resource preview refused before checkout: %w", err)
+	}
+
 	wouldStash := dirty && localPolicy == localChangesRetain
 	wouldOverwrite := dirty && localPolicy == localChangesOverwrite
 	wouldAbort := dirty && localPolicy == localChangesAbort
@@ -734,36 +754,37 @@ func runUpdatePlan(ctx *updateContext) error {
 	}
 
 	rep := &updatePlanReport{
-		RepoRoot:         ctx.repoRoot,
-		Remote:           updateRemote,
-		Ref:              updateRef,
-		CurrentBranch:    strings.TrimSpace(currentBranch),
-		TargetBranch:     strings.TrimSpace(updateRef),
-		Checkout:         updateCheckout,
-		WouldCheckout:    wouldCheckout,
-		OldSHA:           ctx.oldSHA,
-		NewSHA:           ctx.newSHA,
-		Relation:         relation,
-		CodeChanged:      codeChanged,
-		UpdateAvailable:  updateAvailable,
-		Dirty:            dirty,
-		NoStash:          updateNoStash,
-		StashUntracked:   updateStashUntracked,
-		LocalChanges:     string(localPolicy),
-		WouldStash:       wouldStash,
-		WouldOverwrite:   wouldOverwrite,
-		WouldAbort:       wouldAbort,
-		RebuildMode:      strings.ToLower(strings.TrimSpace(updateRebuild)),
-		ComposeChanged:   ctx.composeChanged,
-		ServicesRebuild:  sortedKeys(ctx.servicesToRebuild),
-		ServicesRestart:  sortedKeys(ctx.servicesToRestart),
-		SkippedServices:  nil,
-		ChangedFileCount: len(ctx.changedFiles),
-		ChangedFiles:     files,
-		FilesTruncated:   truncated,
-		LocalFileCount:   len(localFiles),
-		LocalFiles:       localPreview,
-		LocalFilesTrunc:  localTruncated,
+		RepoRoot:          ctx.repoRoot,
+		ResourcePreflight: resources,
+		Remote:            updateRemote,
+		Ref:               updateRef,
+		CurrentBranch:     strings.TrimSpace(currentBranch),
+		TargetBranch:      strings.TrimSpace(updateRef),
+		Checkout:          updateCheckout,
+		WouldCheckout:     wouldCheckout,
+		OldSHA:            ctx.oldSHA,
+		NewSHA:            ctx.newSHA,
+		Relation:          relation,
+		CodeChanged:       codeChanged,
+		UpdateAvailable:   updateAvailable,
+		Dirty:             dirty,
+		NoStash:           updateNoStash,
+		StashUntracked:    updateStashUntracked,
+		LocalChanges:      string(localPolicy),
+		WouldStash:        wouldStash,
+		WouldOverwrite:    wouldOverwrite,
+		WouldAbort:        wouldAbort,
+		RebuildMode:       strings.ToLower(strings.TrimSpace(updateRebuild)),
+		ComposeChanged:    ctx.composeChanged,
+		ServicesRebuild:   sortedKeys(ctx.servicesToRebuild),
+		ServicesRestart:   sortedKeys(ctx.servicesToRestart),
+		SkippedServices:   nil,
+		ChangedFileCount:  len(ctx.changedFiles),
+		ChangedFiles:      files,
+		FilesTruncated:    truncated,
+		LocalFileCount:    len(localFiles),
+		LocalFiles:        localPreview,
+		LocalFilesTrunc:   localTruncated,
 	}
 	if len(ctx.skippedServices) > 0 {
 		rep.SkippedServices = ctx.skippedServices
@@ -2157,8 +2178,10 @@ func gitCheckoutPinned(branch, remoteRef, commit string) error {
 		return err
 	}
 	// Tracking metadata never selects the commit applied by this invocation.
-	_, err := runGitCmd("branch", "--set-upstream-to="+remoteRef, branch)
-	return err
+	if _, err := runGitCmd("branch", "--set-upstream-to="+remoteRef, branch); err != nil {
+		printUpdateInfo("WARN: source checkout succeeded, but upstream tracking could not be set: %v", err)
+	}
+	return nil
 }
 
 func gitCheckoutTrack(branch string, remoteRef string) error {

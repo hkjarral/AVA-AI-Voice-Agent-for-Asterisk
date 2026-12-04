@@ -9,10 +9,16 @@ import (
 )
 
 func TestResourceRefusalPrecedesBackupsAndCheckout(t *testing.T) {
-	root, base, _ := initRecoveryUpdateRepo(t)
+	root, base, target := initRecoveryUpdateRepo(t)
 	seen := 0
-	checkUpdateResources = func(_ string, services []string) error {
+	checkUpdateResources = func(_ string, services []string, sourceCommit, targetCommit string, preliminary bool, _ *resourcePreflightReport) error {
 		seen++
+		if seen == 1 && (!preliminary || sourceCommit != "" || targetCommit != "") {
+			t.Fatal("first check must be preliminary, without a hop claim")
+		}
+		if seen == 2 && (preliminary || sourceCommit != base || targetCommit != target) {
+			t.Fatalf("final check lost verified source/target: %q %q preliminary=%v", sourceCommit, targetCommit, preliminary)
+		}
 		if len(services) > 0 {
 			return errors.New("available 1 GiB; required 8 GiB")
 		}
@@ -34,7 +40,9 @@ func TestResourceRefusalPrecedesBackupsAndCheckout(t *testing.T) {
 }
 func TestCheapResourceRefusalPrecedesUpdateState(t *testing.T) {
 	root, base, _ := initRecoveryUpdateRepo(t)
-	checkUpdateResources = func(string, []string) error { return errors.New("unknown Docker host resources") }
+	checkUpdateResources = func(string, []string, string, string, bool, *resourcePreflightReport) error {
+		return errors.New("unknown Docker host resources")
+	}
 	if err := runUpdate(); err == nil {
 		t.Fatal("expected refusal")
 	}
@@ -43,5 +51,27 @@ func TestCheapResourceRefusalPrecedesUpdateState(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".agent")); !os.IsNotExist(err) {
 		t.Fatal("preflight created updater state")
+	}
+}
+
+func TestPlanResourceCheckUsesResolvedIdentityAndEmitsReport(t *testing.T) {
+	_, base, target := initRecoveryUpdateRepo(t)
+	updatePlan = true
+	updatePlanJSON = true
+	called := false
+	checkUpdateResources = func(_ string, services []string, source, destination string, preliminary bool, report *resourcePreflightReport) error {
+		called = true
+		if preliminary || source != base || destination != target || report == nil {
+			t.Fatalf("plan needs final verified check: %s %s %v", source, destination, preliminary)
+		}
+		report.Warnings = []string{"capacity unknown"}
+		report.Capacity = map[string]interface{}{"external_verified": false}
+		return nil
+	}
+	if err := runUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("plan bypassed resource check")
 	}
 }

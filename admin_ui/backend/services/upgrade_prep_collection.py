@@ -244,6 +244,10 @@ def _account_observation(sources, configured_source, canonical, checked_at):
 def _collect_observations(root, database, request_facts, *, checked_at, configured_source=None, engine_profile=None, request_health=None, receipt_context=None):
     """Child-only: one transaction and one bracket for all selected sources."""
     canonical = _canonical()
+    def phase(code):
+        if engine_profile is not None:
+            import sys
+            print(code, file=sys.stderr, flush=True)
     result = canonical._observation('config_inputs_unavailable',checked_at)
     accounts = canonical._observation('accounts_unavailable',checked_at,item='accounts')
     sources = connection = family = None
@@ -254,10 +258,14 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
     engine_changed = False
     receipt_result = {'receipt_binding':None,'backup':{'state':'not_verified','reason':'unavailable','receipt':None}}
     try:
+        phase('sources')
         sources = _Sources(root)
+        phase('accounts')
         accounts = _account_observation(sources,configured_source,canonical,checked_at)
+        phase("configuration")
         inputs,references = _documents(sources)
         deadline = time.monotonic()+canonical.COLLECTION_SECONDS
+        phase("agents_database")
         family = canonical._family_witness(database,handles)
         connection = sqlite3.connect(Path(database).absolute().as_uri()+'?mode=ro',uri=True,timeout=.25,isolation_level=None)
         reason,counts = canonical._agent_rows(connection,deadline)
@@ -278,6 +286,7 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
             file = parse_env_presence_metadata('' if env is None else env.decode('utf-8'),names)
             if file['source_state']!='observed':
                 raise _Unavailable
+            phase("environment")
             process = request_facts(names)
             if (not isinstance(process,dict) or set(process)!=set(names)
                     or any(not valid_fact(value) for value in process.values())):
@@ -295,13 +304,16 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
         if engine_profile is not None and sources is not None:
             from services import upgrade_prep_engine as engine_module
             try:
-                engine = engine_module.Observer(sources,engine_profile)
+                phase("engine_selection")
+                engine = engine_module.Observer(sources,engine_profile,phase=phase)
                 identity = engine.identity
+                phase("engine_health")
                 calls = engine.calls(request_health(),checked_at)
                 if receipt_context is not None:
                     from datetime import datetime, timezone
                     from services.upgrade_prep_receipt import collect_current
                     try:
+                        phase("receipt_binding")
                         receipt_result = collect_current(sources,engine,receipt_context['source_commit'],
                             receipt_context['tool_identity'],now=datetime.now(timezone.utc))
                     except (OSError,ValueError,TypeError,KeyError,RecursionError,UnicodeError,_Unavailable,_Changed,_TooLarge):
@@ -319,6 +331,7 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
                     identity = {'schema_version':1,'source_state':'unavailable'}
                     calls = engine_module.unavailable(checked_at)
         try:
+            phase("final_bracket")
             if engine_changed:raise _Changed
             if sources is not None:sources.check()
             if family is not None:canonical._check_family(database,family,handles)
@@ -344,6 +357,7 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
             if connection is not None:connection.close()
             for fd in handles:os.close(fd)
             if sources is not None:sources.close()
+    phase('complete')
     observations = {'accounts':accounts,'config_agents':result}
     if engine_profile is not None:
         observations['active_calls'] = calls

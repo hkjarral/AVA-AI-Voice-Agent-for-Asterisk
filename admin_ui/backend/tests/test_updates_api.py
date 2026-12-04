@@ -751,7 +751,7 @@ async def test_updater_image_status_reads_persisted_progress(monkeypatch, tmp_pa
 def isolated_resource_policy(monkeypatch):
     """Isolate synthetic lifecycle tests from resource probes tested separately."""
     from services import update_preflight
-    monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
+    monkeypatch.setattr(update_preflight, "_probe", lambda *args, **kwargs: {})
     monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)
 
 
@@ -762,3 +762,254 @@ def _legacy_update_target_transport(monkeypatch):
     from services import upgrade_prep_gate
     monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'e' * 40)
     monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="7.7.6")')
+
+
+@pytest.mark.parametrize('remote',[True,False])
+def test_remote_discovery_alone_uses_host_network_and_read_only_checkout(monkeypatch,tmp_path,remote):
+    from unittest.mock import Mock
+    client = Mock()
+    client.info.return_value = {'OSType':'linux','OperatingSystem':'Debian'}
+    container = client.containers.run.return_value
+    container.wait.return_value = {'StatusCode':0}
+    container.logs.side_effect = lambda **kwargs: iter([b'fixture']) if kwargs.get('stream') else b'fixture'
+    monkeypatch.setattr(system.docker,'from_env',lambda **kwargs:client)
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'a'*40)
+    monkeypatch.setattr(system,'_ensure_updater_image_for_ref',lambda *a,**k:'updater:test')
+    monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/var/run/docker.sock')
+    query = system._checkout_owner_command('set -euo pipefail; cd "$PROJECT_ROOT"; git -c safe.directory="$PROJECT_ROOT" ls-remote --heads origin')
+    code,out = system._run_updater_ephemeral(str(tmp_path),env={'PROJECT_ROOT':str(tmp_path)},
+        command=query,read_only_remote=remote)
+    assert code==0 and out=='fixture'
+    kwargs = client.containers.run.call_args.kwargs
+    assert kwargs['volumes'][str(tmp_path)]['mode']==('ro' if remote else 'rw')
+    assert kwargs.get('network_mode')==('host' if remote else None)
+    assert ('/var/run/docker.sock' in kwargs['volumes']) is (not remote)
+    client.containers.get.return_value.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.parametrize('code,output,reason',[
+    (124,'secret://operator:password@private.invalid','timeout'),
+    (128,'fatal: unable to access secret://operator:password@private.invalid: Could not resolve host','resolver_unavailable'),
+    (128,'Authentication failed for secret://operator:password@private.invalid','authentication_failed'),
+    (128,'Failed to connect to private.invalid','connection_unavailable'),
+    (1,'private error body','remote_unavailable'),
+])
+def test_remote_failure_diagnostic_is_fixed_and_never_exposes_source_or_credentials(code,output,reason):
+    actual,detail = system._remote_query_failure(code,output)
+    assert actual==reason
+    assert all(value not in detail for value in ('private.invalid','operator','password','secret://','private error body'))
+
+
+def test_maintenance_plan_recovery_bootstraps_the_selected_ref_and_current_toolchain():
+    detail = system._update_plan_failure_detail(host_root='/synthetic/install',ref='release/7.7',
+        include_ui=True,checkout=True,updater_output='synthetic failure')
+    assert 'AAVA_CLI_REF=release/7.7' in detail
+    assert 'golang:1.26-bookworm' in detail
+    assert '--ref release/7.7' in detail and '--self-update=false' in detail
+    assert 'AAVA_CLI_REF=main' not in detail
+
+
+def test_failed_job_interruption_projection_is_bound_and_reconstructs_command(monkeypatch,tmp_path):
+    import json
+    pending = tmp_path/'.agent/updates/pending-docker.json'
+    pending.parent.mkdir(parents=True)
+    state = dict(version=1,base_sha='a'*40,target_sha='b'*40,actual_sha='b'*40,
+        rebuild=['admin_ui','ai_engine'],restart=[],finish_command='DO NOT TRUST THIS')
+    pending.write_text(json.dumps(state));pending.chmod(0o600)
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'b'*40)
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/synthetic/install')
+    job = dict(status='failed',checkout=True,ref='release/7.7',resolved_target_commit='b'*40,repo_root='/synthetic/install')
+    value = system._interrupted_update_observation(tmp_path,job)
+    assert value['source_before']=='a'*40 and value['source_after']=='b'*40
+    assert value['pending_docker']==dict(rebuild=['admin_ui','ai_engine'],restart=[])
+    assert 'DO NOT TRUST' not in value['finish_command']
+    assert '--self-update=false' in value['finish_command']
+    assert '--ref release/7.7' in value['finish_command'] and '--checkout=true' in value['finish_command']
+    assert 'AAVA_UPDATE_RESOLVED_SHA='+'b'*40 in value['finish_command']
+    assert 'test "$(git --git-dir=.git --work-tree=. rev-parse HEAD)" = '+'b'*40 in value['finish_command']
+    for field,bad in [('status','success'),('resolved_target_commit','c'*40),('repo_root','/elsewhere')]:
+        assert system._interrupted_update_observation(tmp_path,{**job,field:bad}) is None
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'c'*40)
+    assert system._interrupted_update_observation(tmp_path,job) is None
+
+
+@pytest.mark.parametrize('kind',['symlink','oversized','unknown_service','source_mismatch','malformed'])
+def test_interruption_projection_refuses_unverified_journal(monkeypatch,tmp_path,kind):
+    import json
+    pending = tmp_path/'.agent/updates/pending-docker.json'
+    pending.parent.mkdir(parents=True)
+    value = dict(version=1,base_sha='a'*40,target_sha='b'*40,actual_sha='b'*40,rebuild=['ai_engine'],restart=[])
+    if kind=='unknown_service':value['rebuild']=['synthetic;unsafe']
+    elif kind=='source_mismatch':value['actual_sha']='c'*40
+    pending.write_text('{' if kind=='malformed' else 'x'*16385 if kind=='oversized' else json.dumps(value))
+    pending.chmod(0o600)
+    if kind=='symlink':
+        pending.rename(pending.with_name('elsewhere'))
+        pending.symlink_to(pending.with_name('elsewhere'))
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'b'*40)
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/synthetic/install')
+    job=dict(status='failed',checkout=True,ref='release/7.7',resolved_target_commit='b'*40,repo_root='/synthetic/install')
+    assert system._interrupted_update_observation(tmp_path,job) is None
+
+
+@pytest.mark.parametrize('actual', ['a'*40,'b'*40])
+@pytest.mark.parametrize('checkout', [True,False])
+def test_recovery_preserves_original_checkout_authorization_before_and_after_switch(monkeypatch,tmp_path,actual,checkout):
+    import json
+    pending=tmp_path/'.agent/updates/pending-docker.json'
+    pending.parent.mkdir(parents=True)
+    pending.write_text(json.dumps(dict(version=1,base_sha='a'*40,target_sha='b'*40,actual_sha=actual,rebuild=['ai_engine'],restart=[])))
+    pending.chmod(0o600)
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:actual)
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/synthetic/install')
+    job=dict(status='failed',checkout=checkout,ref='release/7.7',resolved_target_commit='b'*40,repo_root='/synthetic/install')
+    value=system._interrupted_update_observation(tmp_path,job)
+    assert value['source_after']==actual
+    assert '--checkout='+str(checkout).lower() in value['finish_command']
+    assert 'AAVA_UPDATE_RESOLVED_SHA='+'b'*40 in value['finish_command']
+    assert 'test "$(git --git-dir=.git --work-tree=. rev-parse HEAD)" = '+actual in value['finish_command']
+
+
+def test_remote_timeout_stops_before_nonfollowing_bounded_log_read_and_cleanup(monkeypatch,tmp_path):
+    from unittest.mock import Mock
+    client=Mock()
+    client.info.return_value={'OSType':'linux','OperatingSystem':'Debian'}
+    container=client.containers.run.return_value
+    container.wait.side_effect=TimeoutError('synthetic timeout')
+    observed=[]
+    def logs(**kwargs):
+        # Docker's stream=True default follows a live process indefinitely.
+        # A timed out query must be stopped before reading non-following logs.
+        observed.append((container.kill.called,kwargs.get('follow')))
+        return iter([b'query timed out'])
+    container.logs.side_effect=logs
+    monkeypatch.setattr(system.docker,'from_env',lambda **kwargs:client)
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'a'*40)
+    monkeypatch.setattr(system,'_ensure_updater_image_for_ref',lambda *a,**kwargs:'updater:test')
+    monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/var/run/docker.sock')
+    query=system._checkout_owner_command('set -euo pipefail; cd "$PROJECT_ROOT"; git -c safe.directory="$PROJECT_ROOT" ls-remote --heads origin')
+    code,_=system._run_updater_ephemeral(str(tmp_path),env={'PROJECT_ROOT':str(tmp_path)},command=query,
+        read_only_remote=True,timeout_sec=1)
+    assert code==124
+    assert observed==[(True,False)]
+    container.kill.assert_called_once_with()
+    client.containers.get.return_value.remove.assert_called_once_with(force=True)
+
+
+def test_unavailable_interruption_observer_never_hides_the_failed_job(monkeypatch,tmp_path):
+    def unavailable():raise RuntimeError('synthetic Docker transport unavailable')
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',unavailable)
+    assert system._interrupted_update_observation(tmp_path,{'status':'failed'}) is None
+
+
+def test_remote_log_transport_failure_is_not_reported_as_an_empty_success(monkeypatch,tmp_path):
+    from unittest.mock import Mock
+    client=Mock();client.info.return_value={'OSType':'linux','OperatingSystem':'Debian'}
+    container=client.containers.run.return_value
+    container.wait.return_value={'StatusCode':0}
+    container.logs.side_effect=TimeoutError('synthetic log transport failure')
+    monkeypatch.setattr(system.docker,'from_env',lambda **kwargs:client)
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'a'*40)
+    monkeypatch.setattr(system,'_ensure_updater_image_for_ref',lambda *a,**kwargs:'updater:test')
+    monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/var/run/docker.sock')
+    query=system._checkout_owner_command('set -euo pipefail; cd "$PROJECT_ROOT"; git -c safe.directory="$PROJECT_ROOT" ls-remote --heads origin')
+    code,_=system._run_updater_ephemeral(str(tmp_path),env={'PROJECT_ROOT':str(tmp_path)},command=query,read_only_remote=True)
+    assert code!=0
+    client.containers.get.return_value.remove.assert_called_once_with(force=True)
+
+
+def test_readable_runner_facts_project_without_opening_private_journal(monkeypatch,tmp_path):
+    from services.upgrade_prep_gate import file_identity
+    pending=tmp_path/'.agent/updates/pending-docker.json';pending.parent.mkdir(parents=True)
+    pending.write_text('private content');pending.chmod(0o600)
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:'b'*40)
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/synthetic/install')
+    original=system.os.open
+    def forbid_private(path,*args,**kwargs):
+        if str(path).endswith('pending-docker.json'):
+            raise AssertionError('Admin must not open the root-private journal')
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(system.os,'open',forbid_private)
+    job=dict(status='failed',checkout=True,ref='release/7.7',resolved_target_commit='b'*40,repo_root='/synthetic/install',
+        interrupted_update_facts=dict(schema_version=1,target_commit='b'*40,source_before='a'*40,source_after='b'*40,
+            pending_docker=dict(rebuild=['ai_engine'],restart=[]),journal_identity=[str(v) for v in file_identity(pending.stat())]))
+    result=system._interrupted_update_observation(tmp_path,job)
+    assert result['source_before']=='a'*40 and result['source_after']=='b'*40
+    assert result['pending_docker']==dict(rebuild=['ai_engine'],restart=[])
+    assert '--checkout=true' in result['finish_command']
+    # Successful CLI completion removes the private journal at the same HEAD.
+    pending.unlink()
+    assert system._interrupted_update_observation(tmp_path,job) is None
+    # Replacement or changed journals cannot revive old pending-work claims.
+    pending.write_text('private content');pending.chmod(0o600)
+    assert system._interrupted_update_observation(tmp_path,job) is None
+    job['interrupted_update_facts']['journal_identity']=[str(v) for v in file_identity(pending.stat())]
+    assert system._interrupted_update_observation(tmp_path,job) is not None
+    pending.write_text('changed private content')
+    assert system._interrupted_update_observation(tmp_path,job) is None
+    job['interrupted_update_facts']['target_commit']='c'*40
+    assert system._interrupted_update_observation(tmp_path,job) is None
+
+
+def test_existing_runner_publishes_current_facts_without_deferred_actual_sha(tmp_path):
+    import json
+    import subprocess
+    import os
+    root=tmp_path
+    subprocess.run(['git','init','-q',str(root)],check=True)
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
+    git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid')
+    (root/'tracked').write_text('before');git('add','tracked');git('commit','-qm','Before')
+    before=git('rev-parse','HEAD')
+    (root/'tracked').write_text('after');git('commit','-qam','After');after=git('rev-parse','HEAD')
+    jobs=root/'.agent/updates/jobs';jobs.mkdir(parents=True)
+    journal=root/'.agent/updates/pending-docker.json'
+    journal.write_text(json.dumps(dict(version=1,base_sha=before,target_sha=after,rebuild=['ai_engine'],restart=[],finish_command='must stay private')))
+    journal.chmod(0o600)
+    runner=(Path(__file__).resolve().parents[3]/'updater/run.sh').read_text()
+    start=runner.index('read_update_interruption_facts() {\n');end=runner.index('\nrun_plan() {',start)
+    script=runner[start:end]+'\nwrite_job_state failed 2\n'
+    env={**os.environ,'PROJECT_ROOT':str(root),'JOBS_DIR':str(jobs),'JOB_ID':'f'*32,
+        'AAVA_UPDATE_RESOLVED_SHA':after,'INCLUDE_UI':'true'}
+    def publish():
+        subprocess.run(['bash','-c',script],check=True,env=env,capture_output=True,text=True,timeout=10)
+        return json.loads((jobs/('f'*32+'.json')).read_text())['interrupted_update_facts']
+    facts=publish()
+    assert facts['source_before']==before and facts['source_after']==after
+    assert 'must stay private' not in json.dumps(facts)
+    assert len(facts['journal_identity'])==9
+    (root/'tracked').write_text('unrelated');git('commit','-qam','Unrelated')
+    assert publish() is None
+
+
+def test_journal_identity_survives_double_precision_json_transport(monkeypatch,tmp_path):
+    import json
+    from services.upgrade_prep_gate import file_identity
+    pending=tmp_path/'.agent/updates/pending-docker.json';pending.parent.mkdir(parents=True)
+    pending.write_text('fixture');pending.chmod(0o600)
+    witness=[str(v) for v in file_identity(pending.stat())]
+    # jq 1.6 represents JSON numbers as IEEE doubles; opaque strings must stay
+    # byte-exact even for nanoseconds beyond 2**53. No decimal coercion allowed.
+    transported=json.loads(json.dumps(witness),parse_int=float)
+    assert transported==witness
+    assert system._interruption_journal_matches(tmp_path,transported)
+    assert not system._interruption_journal_matches(tmp_path,[int(v) for v in witness])
+    rounded=[str(int(float(v))) for v in witness]
+    assert rounded!=witness and not system._interruption_journal_matches(tmp_path,rounded)
+
+
+def test_project_head_reader_cannot_be_redirected_by_ambient_git_directory(tmp_path,monkeypatch):
+    import subprocess
+    def repository(path,value):
+        path.mkdir();subprocess.run(['git','init','-q',str(path)],check=True)
+        (path/'tracked').write_text(value)
+        subprocess.run(['git','-C',str(path),'add','tracked'],check=True)
+        subprocess.run(['git','-C',str(path),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm',value],check=True)
+        return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
+    root=tmp_path/'installation';expected=repository(root,'installation')
+    other=tmp_path/'other';repository(other,'unrelated')
+    monkeypatch.setenv('PROJECT_ROOT',str(root))
+    monkeypatch.setenv('GIT_DIR',str(other/'.git'))
+    monkeypatch.setenv('GIT_WORK_TREE',str(other))
+    assert system._current_project_head_sha()==expected

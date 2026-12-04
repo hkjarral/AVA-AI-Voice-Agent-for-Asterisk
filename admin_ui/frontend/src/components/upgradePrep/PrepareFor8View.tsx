@@ -193,7 +193,7 @@ export function PrepareFor8View({
                             {check.id === 'accounts' && (
                                 <p>
                                     The command-line tool on the server is checked when you run{' '}
-                                    <code>agent prepare-8</code>.
+                                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-foreground border border-border">agent prepare-8</code>.
                                 </p>
                             )}
                             {check.id === 'backup' && (
@@ -207,7 +207,7 @@ export function PrepareFor8View({
                                                 report.backup.completed_at || '',
                                                 now
                                             ).toLowerCase()}
-                                            ). Path: {report.backup.path}.
+                                            ). Path: <code className="rounded bg-muted px-1 font-mono text-foreground">{report.backup.path}</code>.
                                         </p>
                                     )}
                                     {verified &&
@@ -222,12 +222,13 @@ export function PrepareFor8View({
                                             {report?.backup?.reason === 'stale_or_changed'
                                                 ? 'This backup is older than 24 hours or the installation changed since it was taken. Take a new backup or confirm you have your own.'
                                                 : report?.backup?.reason === 'too_many_records'
-                                                  ? 'Too many backup records were found. Move older records out of data/upgrade-prep/backup-receipts in the AVA installation on the server, then check again.'
+                                                  ? 'Too many backup records were found. Move older records out of the backup-receipts folder in the AVA installation on the server, then check again.'
                                                   : report?.backup?.reason === 'not_found'
                                                     ? 'No completed backup has been found yet. Run the commands on this server, then check again.'
                                                     : 'AVA could not verify this backup. Review the recovery guide or choose your own backup.'}
                                         </p>
                                     )}
+                                    {current && report?.backup?.reason === 'too_many_records' && <p>Backup receipt folder: <code className="rounded bg-muted px-1 font-mono text-foreground">data/upgrade-prep/backup-receipts</code>.</p>}
                                     <p>
                                         A verified backup counts for 24 hours. Making the backup
                                         stops AVA temporarily. Use your PBX’s maintenance

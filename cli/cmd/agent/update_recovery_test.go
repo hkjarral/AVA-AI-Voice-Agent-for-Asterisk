@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -24,7 +25,7 @@ func initRecoveryUpdateRepo(t *testing.T) (string, string, string) {
 	t.Helper()
 	withInjectedComposePolicy(t)
 	oldPreflight := checkUpdateResources
-	checkUpdateResources = func(string, []string) error { return nil }
+	checkUpdateResources = func(string, []string, string, string, bool, *resourcePreflightReport) error { return nil }
 	t.Cleanup(func() { checkUpdateResources = oldPreflight })
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX Docker CLI shim")
@@ -549,5 +550,127 @@ func TestInferenceOnlyHostRequiresRemoteDrainForRuntimeChanges(t *testing.T) {
 	t.Setenv("AAVA_UPDATE_FORCE_ACTIVE_CALLS", "true")
 	if err := guardUpdateActiveCalls("recreate after verified drain", false, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTargetBranchMappingRetainsMainAndCustom(t *testing.T) {
+	_, _, target := initRecoveryUpdateRepo(t)
+	origin, _ := runGitCmd("remote", "get-url", "origin")
+	runLocalGit(t, "--git-dir="+strings.TrimSpace(origin), "branch", "release/7.7", target)
+	clone := filepath.Join(t.TempDir(), "single-branch")
+	runLocalGit(t, "clone", "--single-branch", "--branch", "main", strings.TrimSpace(origin), clone)
+	if err := os.Chdir(clone); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	runLocalGit(t, "config", "--add", "remote.origin.fetch", "+refs/heads/custom:refs/remotes/origin/custom")
+	runLocalGit(t, "fetch", "origin", "refs/heads/release/7.7:refs/remotes/origin/release/7.7")
+	if err := ensureTargetBranchMapping("origin", "release/7.7"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureTargetBranchMapping("origin", "release/7.7"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runGitCmd("config", "--get-all", "remote.origin.fetch")
+	if len(strings.Fields(out)) != 3 || !strings.Contains(out, "refs/heads/main:") || !strings.Contains(out, "refs/heads/custom:") {
+		t.Fatalf("lost mappings: %s", out)
+	}
+	if err := gitCheckoutPinned("release/7.7", "origin/release/7.7", target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPinnedCheckoutTrackingFailureIsWarning(t *testing.T) {
+	_, _, target := initRecoveryUpdateRepo(t)
+	if err := gitCheckoutPinned("release/7.7", "origin/nonexistent", target); err != nil {
+		t.Fatalf("tracking failure aborted checkout: %v", err)
+	}
+	head, _ := gitRevParse("HEAD")
+	if head != target {
+		t.Fatal(head)
+	}
+}
+
+func TestPostCheckoutFailurePersistsTruthfulRecovery(t *testing.T) {
+	root, base, target := initRecoveryUpdateRepo(t)
+	withDockerActionState(t, "ai_engine\n", map[string]bool{})
+	normal := runDockerCommandForUpdate
+	runDockerCommandForUpdate = func(name string, args ...string) (string, error) {
+		if strings.Join(args, " ") == "compose build ai_engine" {
+			return "", errors.New("injected build failure")
+		}
+		return normal(name, args...)
+	}
+	err := runUpdate()
+	if err == nil || !strings.Contains(err.Error(), "Docker application may be incomplete") || !strings.Contains(err.Error(), base) || !strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), "--self-update=false") {
+		t.Fatalf("untruthful error: %v", err)
+	}
+	pending, e := readPendingDockerActions(root)
+	if e != nil || pending == nil || pending.ActualSHA != target || pending.FinishCommand == "" {
+		t.Fatalf("missing durable recovery: %#v %v", pending, e)
+	}
+}
+
+func TestPreSwitchFailureFinishCommandRetainsAuthorizedCheckout(t *testing.T) {
+	root, base, target := initRecoveryUpdateRepo(t)
+	withDockerActionState(t, "ai_engine\n", map[string]bool{})
+	origin, _ := runGitCmd("remote", "get-url", "origin")
+	runLocalGit(t, "--git-dir="+strings.TrimSpace(origin), "branch", "release/7.7", target)
+	oldCheckout, oldIncludeUI := updateCheckout, updateIncludeUI
+	t.Cleanup(func() { updateCheckout, updateIncludeUI = oldCheckout, oldIncludeUI })
+	updateRef, updateCheckout = "release/7.7", true
+	fault := filepath.Join(root, ".git", "config.lock")
+	if err := os.WriteFile(fault, []byte("injected lock"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runUpdate(); err == nil {
+		t.Fatal("expected pre-switch mapping failure")
+	}
+	pending, err := readPendingDockerActions(root)
+	if err != nil || pending == nil || pending.ActualSHA != base {
+		t.Fatalf("missing pre-switch state: %#v %v", pending, err)
+	}
+	if !strings.Contains(pending.FinishCommand, "--checkout=true") {
+		t.Fatalf("finish cannot switch to reviewed branch: %s", pending.FinishCommand)
+	}
+	if err := os.Remove(fault); err != nil {
+		t.Fatal(err)
+	}
+	// Execute the emitted shell guard and capture its exact immutable target and
+	// argv, then dispatch to the same updater with the fixture Docker controls.
+	capture := filepath.Join(t.TempDir(), "args")
+	bin := t.TempDir()
+	shim := "#!/bin/sh\nprintf '%s\\n' \"$AAVA_UPDATE_RESOLVED_SHA\" \"$@\" > " + quoteRecoveryShell(capture) + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "agent"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("bash", "-c", pending.FinishCommand)
+	command.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("emitted command failed: %v %s", err, out)
+	}
+	raw, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(args) < 3 || args[0] != target || args[1] != "update" {
+		t.Fatalf("lost pinned identity/command: %q", args)
+	}
+	t.Setenv("AAVA_UPDATE_RESOLVED_SHA", args[0])
+	if err := updateCmd.ParseFlags(args[2:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := runUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	if head, _ := gitRevParse("HEAD"); head != target {
+		t.Fatal("finish failed to reach pinned target")
+	}
+	if branch, _ := gitCurrentBranch(); strings.TrimSpace(branch) != "release/7.7" {
+		t.Fatal("finish left original branch")
+	}
+	if pending, err := readPendingDockerActions(root); err != nil || pending != nil {
+		t.Fatalf("finish left pending work: %#v %v", pending, err)
 	}
 }

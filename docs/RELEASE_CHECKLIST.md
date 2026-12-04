@@ -26,7 +26,8 @@ no carried-over live-call/testing waiver. Publication requires the gates below:
 - Exact candidate CI: six required workflows, relevant Engine/Admin/frontend/Go
   suites, image checks, public hygiene and `python3 scripts/check_release_docs.py`.
 - The owner restores the designated FreePBX 17 test box’s 7.7.5 snapshot, then
-  personally updates through **Updates → Advanced → release/7.7**. Confirm old-helper
+  uses the coordinated first-hop flow through **Updates → Advanced → `release/7.7`**,
+  with the named source 7.7.5 CLI fallback if old Web discovery is blocked. Confirm old-helper
   compatibility, preserved settings/data and post-update service health. Do not
   initiate a restore or deploy before the coordinated handoff.
 - Prepare for 8.0: current pass/failure/unknown fixtures for all seven items;
@@ -286,3 +287,9 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 - [ ] Merged human contributors have matching README avatars/badges and `CONTRIBUTORS.md` credit; renamed profiles and historical omissions are reconciled without inventing identities
 - [ ] Release notes credit the shipped PR authors and preserve co-authors; historical credit corrections are not presented as new runtime features
 - [ ] GitHub-rendered README is visually checked for readable contributor badges and a Core-first Quick Start; homepage/demo and Operator preview boundaries are unchanged
+
+### 7.7.6 first-hop qualification
+
+The candidate must cover source 7.7.5 CLI flags and additive `release/7.7` refspec recovery, native-host remote discovery, mount-specific capacity preview, verified insufficient capacity refusal, and truthful post-checkout source/image recovery. An untouched 7.7.5 Web page can need the [named CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback); target fixes do not establish an entirely Web first hop. In a healthy packaged installation, Prepare items 1–5 must pass while unavailable backup/8.0 remain not observed and Finish stays disabled. An untagged candidate can retain the Dashboard's nearest `v7.7.5` label.
+
+These remain qualification requirements until their candidate evidence is accepted. Automated tests do not establish box validation or the complete 36-call run. The generic all-service build allowance is 25 GiB (2 base + 3 engine + 4 Admin + 16 Local AI), plus backup space. Native AMD64 cold/cached-warm measurements inform this allowance; GPU, optional and custom Local AI profiles remain unmeasured. See the [measurement method and limits](BUILD_TROUBLESHOOTING.md#update-storage-capacity).

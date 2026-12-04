@@ -948,3 +948,45 @@ it('drops the 7.x active-call override when selecting a major update and never o
   fireEvent.click(proceed());
   await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ ref: 'v8.0.0', force_active_calls: false })));
 });
+
+describe('storage preview and branch discoverability', () => {
+  it('shows mount-specific capacity and selected component allowances before confirmation', async () => {
+    loadPlan = async config => {
+      const reply: any = plan(config?.params.ref || 'v-fixture');
+      reply.data.plan.resource_preflight = {warnings:['Proof unavailable for this hop'],capacity:{components:[{name:'ai_engine',bytes:6*1024**3}],build_required_bytes:8*1024**3,backup_required_bytes:1024**3,external_verified:false,allowance_scope:'GPU and custom Local AI profiles were not measured.',filesystems:[{kind:'containerd',mount_point:'/var',available_bytes:5*1024**3,required_bytes:8*1024**3,backup_bytes:0}]}};
+      return reply;
+    };
+    render(<UpdatesPage />);
+    await check();
+    const capacity = screen.getByRole('region', {name:'Update storage capacity'});
+    expect(within(capacity).getByText('/var')).toHaveProperty('tagName','CODE');
+    expect(within(capacity).getByText('5.0 GiB')).toBeInTheDocument();
+    expect(within(capacity).getByText('GPU and custom Local AI profiles were not measured.')).toBeInTheDocument();
+    expect(within(capacity).getByText('Proof unavailable for this hop')).toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+  it('separates maintenance branches while keeping development and automation refs selectable', async () => {
+    loadBranches = async () => ({data:{branches:['main','release/7.7','dependabot/synthetic']}});
+    render(<UpdatesPage />);
+    await check();
+    fireEvent.click(screen.getByRole('radio',{name:/Advanced/}));
+    const selector = await screen.findByRole('combobox',{name:'Target branch'});
+    await waitFor(() => expect(within(selector).getByRole('option',{name:'release/7.7'})).toBeInTheDocument());
+    expect(within(selector).getByRole('option',{name:'release/7.7'}).parentElement).toHaveAttribute('label','Recommended release branches');
+    expect(within(selector).getByRole('option',{name:'dependabot/synthetic'}).parentElement).toHaveAttribute('label','Development and automation branches');
+    fireEvent.change(selector,{target:{value:'dependabot/synthetic'}});
+    expect(selector).toHaveValue('dependabot/synthetic');
+  });
+});
+
+it.each([true, false])('retains the verified unfinished-update result and quoted finish command (source changed: %s)', async changed => {
+  const finish = "cd -- '/synthetic/install with spaces' && agent update --ref 'release/7.7' --checkout --include-ui=true --rebuild=auto --self-update=false";
+  loadJob = async id => ({data:{job:{...failedJob,job_id:id,interrupted_update:{source_before:'1'.repeat(40),source_after:(changed ? '2' : '1').repeat(40),pending_docker:{rebuild:['ai_engine'],restart:['admin_ui']},finish_command:finish}},log_tail:'saved failure'}});
+  render(<UpdatesPage />);
+  await check();
+  fireEvent.click(await screen.findByRole('button',{name:'View result'}));
+  const warning = await screen.findByRole('alert',{name:changed ? 'Source changed before update completion' : 'Update unfinished; source unchanged'});
+  expect(within(warning).getAllByText('1'.repeat(40))[0]).toHaveProperty('tagName','CODE');
+  expect(within(warning).getByText(finish)).toHaveProperty('tagName','PRE');
+  expect(within(warning).getByText('ai_engine')).toBeInTheDocument();
+});

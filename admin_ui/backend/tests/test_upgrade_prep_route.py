@@ -336,6 +336,9 @@ def ready_installation(site, installed_engine, monkeypatch):
     import settings
     client, source, _, headers, _ = site
     root = installed_engine['root']
+    import subprocess
+    subprocess.run(['git','init','-q',str(root)],check=True)
+    subprocess.run(['git','-C',str(root),'add','config/ai-agent.yaml','docker-compose.yml','.env'],check=True)
     (root/'data').mkdir(exist_ok=True)
     installed_engine['source'].write_bytes(source.read_bytes())
     monkeypatch.setattr(auth,'USERS_PATH',str(installed_engine['source']))

@@ -419,10 +419,12 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
         pass
     # A record is created after collection: its observations must not be newer
     # than the report timestamp when awaited work crosses a second boundary.
+    server_stamp = now()
+    observations['server'] = dict(state='pass' if server_ok else 'not_observed', reason='server_available' if server_ok else 'server_unavailable', checked_at=server_stamp)
+    from services.upgrade_prep_ownership import observe as observe_ownership
+    ownership = await system._update_docker_io(observe_ownership, root)
+    observations['ownership'] = dict(ownership, checked_at=now())
     stamp = now()
-    observations['server'] = dict(state='pass' if server_ok else 'not_observed', reason='server_available' if server_ok else 'server_unavailable', checked_at=stamp)
-    ownership_ok = bool(value.get('receipt_binding') and value['receipt_binding'].get('source_commit') == source and (value['receipt_binding'].get('install_path') == host_root))
-    observations['ownership'] = dict(state='pass' if ownership_ok else 'not_observed', reason='ownership_matches' if ownership_ok else 'ownership_unavailable', checked_at=stamp)
     observations['target'] = dict(state='pass' if readiness['state'] == 'pass' else 'not_observed' if readiness['state'] == 'unknown' else 'fail', reason=readiness['reason'], checked_at=stamp)
     backup = value.get('backup') or dict(state='not_verified', reason='backup_unavailable', receipt=None, path=None, completed_at=None, age_seconds=None, provenance='none')
     observations['backup'] = dict(state='pass' if backup['state'] == 'verified' else 'not_observed', reason='backup_verified' if backup['state'] == 'verified' else 'backup_unavailable', checked_at=stamp)

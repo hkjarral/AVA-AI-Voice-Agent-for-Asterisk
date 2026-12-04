@@ -1,12 +1,43 @@
 # Updating through 7.7.6
 
-7.7.6 is the stepping stone for an installation upgrading from 7.x to 8.x. Use the [release guide](INSTALLATION.md#upgrade-to-v776-existing-checkout) and a verified published release or RC tag for each hop. Before the 8.0 hop, run [Prepare for 8.0](PREPARE_FOR_8.md). Tag names shown by the templates below are placeholders, not assertions that a release has been published. Do not replace a missing corrected tag with v7.7.5 or main.
+7.7.6 is the stepping stone for an installation upgrading from 7.x to 8.x. Use the [release guide](INSTALLATION.md#upgrade-to-v776-existing-checkout) and a verified published release or RC tag for each hop, or the reviewed `release/7.7` maintenance branch before the first-hop tag exists. Before the 8.0 hop, run [Prepare for 8.0](PREPARE_FOR_8.md). Tag names shown by the templates below are placeholders, not assertions that a release has been published. Do not replace a missing corrected tag with v7.7.5 or main.
+
+## Source 7.7.5 CLI fallback
+
+An untouched 7.7.5 Updates page may be unable to discover remote releases or branches on a host whose Docker bridge cannot reach DNS. Target-version networking fixes cannot repair that already-running page. Use this named **source 7.7.5 CLI fallback** when Web discovery is blocked; a fully Web first hop is not claimed. This requires the installed `agent` 7.7.5 CLI, Docker access and a confirmed checkout-owner account. If the CLI is absent, stop and get installation help rather than downloading an unverified binary or running the candidate preflight script from an older checkout.
+
+Pause new calls and confirm that no updater is still running. Open a persistent SSH session as the installation owner, change to the confirmed installation directory, and verify `agent version`, `git status` and the owner of the checkout and `.git/index` with `stat -c '%U:%G %n' . .git/index`. Resolve ownership damage using [the guarded repair](#update-file-ownership) before proceeding. Retain local changes you need. Verify the reviewed maintenance branch before running:
+
+```bash
+# Run as the confirmed installation owner, inside the installation checkout.
+(
+set -e
+[ "$(stat -c '%u' .)" = "$(id -u)" ] &&
+  [ "$(stat -c '%u' .git/index)" = "$(id -u)" ] || {
+  echo 'Stop: verify checkout/index ownership with the guarded repair.' >&2
+  exit 2
+}
+# Add only the exact maintenance mapping; preserve all existing/custom mappings.
+AAVA_FETCH='+refs/heads/release/7.7:refs/remotes/origin/release/7.7'
+git config --get-all remote.origin.fetch | grep -Fx -- "$AAVA_FETCH" >/dev/null ||
+  git config --add remote.origin.fetch "$AAVA_FETCH"
+agent update --ref release/7.7 --checkout --include-ui=true --rebuild=auto --self-update=false
+)
+```
+
+The additive mapping is necessary for the source 7.7.5 CLI in a single-branch clone. Its checkout logic is older than the target updater. `--self-update=false` keeps this recovery on the installed source CLI throughout. This fallback does not alter firewall rules or patch the old Admin page. For a published tag, use its verified release instructions; do not substitute `main`.
+
+### Before the 7.7.6 tag
+
+The Dashboard reports the nearest Git tag. On an untagged `release/7.7` candidate it may still show `v7.7.5` after a successful update. Check the exact source SHA, successful update job and rebuilt/recreated services; the nearest-tag label alone does not establish what is running. It will report 7.7.6 after the tag is available locally.
 
 ## Follow an interrupted update
 
 If the browser loses its connection after submitting an update, open Recent Runs and follow that same job. Do not submit another update to discover whether the first one started. AVA keeps an unconfirmed reservation until it can establish what happened.
 
 An update can be running, stopped with a saved result, or unconfirmed. Check again refreshes the observation; it does not launch an updater. If AVA can verify that an unfinished updater has stopped, it offers **Mark this update as stopped** with a confirmation. That action records the job as cancelled and releases its reservation. It does not stop containers, restore files, or delete the job or its backup. AVA checks again before accepting the action. If Docker is unavailable or an updater might still be running, restore the connection and check again; do not delete lock files or edit job records.
+
+If source checkout succeeded but later Docker work failed or was interrupted, source and running images may differ. Keep the existing job and pending-Docker journal. Review its before/current SHA, remaining builds/restarts and exact quoted finish command; run that command as the checkout owner in the same Docker context only after resolving the reported cause and draining calls. Same-ref recovery must preserve `--self-update=false`. Do not assume “Update failed” means nothing changed, manually erase the journal, or automatically reset source after partially applied work. Use the existing eligible rollback flow only after reviewing what it restores.
 
 An update failure does not automatically restore a preparation backup. Restore is a separate, explicit operation using the supported restore procedure and its verified recovery data. Keep that data until the installation and calls have been checked.
 
@@ -64,19 +95,92 @@ In the original Docker user/context and a persistent SSH terminal, run the saved
 These steps apply when Updates reports one of the specific checkout-owner refusals for **Git metadata** or **updater state**. They are not a general fix for unrelated update failures. Older installed Admin/helper versions may still need this first recovery step; refreshing update information or allowing an image build does not by itself replace a cached helper.
 
 1. Keep new calls paused. Confirm that the earlier updater has stopped and record the installation path and target release. If its state is unconfirmed, resolve that uncertainty before running recovery.
-2. Verify the corrected published tag in the [release guide](INSTALLATION.md#upgrade-to-v776-existing-checkout). Use the 7.7.6 block for the first hop to 7.7.6, or the 8.x block for the major hop. If a suitable corrected tag is unavailable, stop and get upgrade help.
-3. Copy the appropriate complete block into an SSH terminal on the AVA server, preferably inside a persistent terminal session. Replace both placeholders with the verified tag and confirmed absolute installation path. The unchanged template refuses to download or run anything. Read the script's local-change choices before proceeding; do not discard changes you need.
+2. Verify the corrected published tag in the [release guide](INSTALLATION.md#upgrade-to-v776-existing-checkout). Use the 7.7.6 block for the first hop to 7.7.6, or the 8.x block for the major hop. Before tagging, the reviewed `release/7.7` maintenance branch is the first-hop target. If neither a suitable corrected tag nor the reviewed branch is available, stop and get upgrade help.
+3. Copy the appropriate complete block into an SSH terminal on the AVA server, preferably inside a persistent terminal session. Verify the selected ref and replace the installation-path placeholder (and the major-hop tag placeholder) with confirmed values. The unchanged installation-path placeholder refuses to download or run anything. Read the script's local-change choices before proceeding; do not discard changes you need.
 4. Keep the recovery directory and examine the result. Recovery can build and restart services as part of the requested update; this is not a read-only permission check. Check the installation and calls before resuming normal use.
+
+### Smallest repair: only `.git/index`
+
+If the mismatch is isolated, use this static guard first. It independently verifies the canonical installation path and confirmed non-root checkout account, checks Git metadata, updater state, tracked files and their parents, and refuses symlinks or broader ownership damage. The index must be a regular file with exactly one hard link. Only its already-open file descriptor is repaired; no path copied from an error message is used for a privileged change. Confirm that all Git/update operations are stopped first. This does not build, update, or start services.
+
+```bash
+AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
+AAVA_OWNER='REPLACE_WITH_CONFIRMED_INSTALLATION_ACCOUNT'
+sudo python3 - "$AAVA_REPO" "$AAVA_OWNER" <<'PY'
+import os, pwd, stat, subprocess, sys
+
+def refuse(message):
+    raise SystemExit('No repair made: ' + message)
+
+repo, account = sys.argv[1:]
+if 'REPLACE_WITH' in repo or 'REPLACE_WITH' in account or not os.path.isabs(repo) or repo == '/':
+    refuse('replace the installation path and account placeholders')
+if os.path.realpath(repo) != repo:
+    refuse('installation path must be canonical and have no symlink components')
+owner = pwd.getpwnam(account)
+root = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+root_stat = os.fstat(root)
+if owner.pw_uid == 0 or (root_stat.st_uid, root_stat.st_gid) != (owner.pw_uid, owner.pw_gid):
+    refuse('confirmed non-root account must own the installation directory and group')
+os.fchdir(root)
+gitdir = os.open('.git', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+index = os.open('index', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=gitdir)
+original = os.fstat(index)
+if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1 or original.st_uid == owner.pw_uid:
+    refuse('index must be a single-link regular file with a mismatched owner')
+
+def as_owner():
+    os.initgroups(account, owner.pw_gid)
+    os.setgid(owner.pw_gid)
+    os.setuid(owner.pw_uid)
+
+# Git runs without root privileges; checkout-controlled configuration never runs as root.
+git_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+tracked = subprocess.run(['git', '--git-dir=.git', '--work-tree=.', 'ls-files', '-z'],
+                         check=True, stdout=subprocess.PIPE, env=git_env,
+                         preexec_fn=as_owner).stdout.split(b'\0')
+paths = {'.git', '.agent'}
+for raw in tracked:
+    if not raw:
+        continue
+    path = os.fsdecode(raw)
+    if path.startswith('/') or '..' in path.split('/'):
+        refuse('unsafe tracked path')
+    while path:
+        paths.add(path)
+        path = os.path.dirname(path)
+for base in ('.git', '.agent'):
+    if os.path.lexists(base):
+        for directory, dirs, files in os.walk(base, followlinks=False, onerror=lambda error: refuse('cannot inventory ownership scope')):
+            paths.update(os.path.join(directory, name) for name in dirs + files)
+for path in sorted(paths):
+    try:
+        value = os.lstat(path)
+    except FileNotFoundError:
+        continue
+    if stat.S_ISLNK(value.st_mode):
+        refuse('symlink in the ownership scope; use reviewed broader recovery')
+    if path != '.git/index' and value.st_uid != owner.pw_uid:
+        refuse('ownership damage extends beyond .git/index; use reviewed broader recovery')
+current = os.stat('index', dir_fd=gitdir, follow_symlinks=False)
+if (current.st_dev, current.st_ino, current.st_nlink) != (original.st_dev, original.st_ino, 1):
+    refuse('index changed during inspection')
+os.fchown(index, owner.pw_uid, owner.pw_gid)
+print('Repaired only .git/index owner/group. Retry the preview; no update was started.')
+PY
+```
+
+If it refuses, preserve the message and use the broader reviewed recovery below. Do not expand this into a recursive `chown` of the installation.
 
 ### First hop: 7.7.6
 
 ```bash
-AAVA_RECOVERY_REF='REPLACE_WITH_VERIFIED_7_7_6_RELEASE_OR_RC_TAG'
+AAVA_RECOVERY_REF='release/7.7'
 AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
 (
   set -e
-  if ! [[ "$AAVA_RECOVERY_REF" =~ ^v7\.7\.6(-rc[.-]?[0-9]+)?$ ]]; then
-    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified corrected 7.7.6 release or RC tag. Do not use v7.7.5 or main.' >&2
+  if ! [[ "$AAVA_RECOVERY_REF" =~ ^(release/7\.7|v7\.7\.6(-rc[.-]?[0-9]+)?)$ ]]; then
+    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified corrected 7.7.6 release or RC tag or release/7.7. Do not use v7.7.5 or main.' >&2
     exit 2
   fi
   case "$AAVA_REPO" in

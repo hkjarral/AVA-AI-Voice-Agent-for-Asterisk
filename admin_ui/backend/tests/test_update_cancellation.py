@@ -1097,7 +1097,7 @@ def test_starting_job_keeps_reservation_with_unresolved_local_evidence(setup, ki
 def isolated_resource_policy(monkeypatch):
     """Isolate synthetic lifecycle tests from resource probes tested separately."""
     from services import update_preflight
-    monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
+    monkeypatch.setattr(update_preflight, "_probe", lambda *args, **kwargs: {})
     monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)
 
 

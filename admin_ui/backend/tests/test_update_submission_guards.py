@@ -234,7 +234,7 @@ def test_two_api_processes_cannot_duplicate_a_submission_or_lost_launch_intent(m
 def isolated_resource_policy(monkeypatch):
     """Isolate synthetic lifecycle tests from resource probes tested separately."""
     from services import update_preflight
-    monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
+    monkeypatch.setattr(update_preflight, "_probe", lambda *args, **kwargs: {})
     monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)
 
 

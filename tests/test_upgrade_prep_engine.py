@@ -87,8 +87,12 @@ def installed(tmp_path):
             if state['metadata_hook'] is not None:state['metadata_hook'](self.path)
             path=urlsplit(self.path).path
             if path=='/info':value={'ID':'example-daemon','OSType':'linux','OperatingSystem':'Debian'}
-            elif path=='/containers/json':value=[{'Id':state[x]['Id'],'Labels':state[x]['Config']['Labels']} for x in ('admin','engine')]
-            elif path=='/containers/'+admin[:12]+'/json':value=state['admin']
+            elif path=='/containers/json':
+                value=[{'Id':state[x]['Id'],'Labels':dict(state[x]['Config']['Labels']),
+                        'ImageID':state[x]['Image'],'State':'running' if state[x]['State']['Running'] else 'exited'} for x in ('admin','engine')]
+                state['list_count']=state.get('list_count',0)+1
+                if state.get('list_hook'):state['list_hook'](value,state['list_count'])
+            elif path in ('/containers/'+admin[:12]+'/json','/containers/'+admin+'/json'):value=state['admin']
             elif path=='/containers/'+engine+'/json':value=state['engine']
             else:self.send_error(404);return
             self.send_response(200);self.end_headers();self.wfile.write(json.dumps(value).encode())
@@ -446,3 +450,117 @@ async def test_final_previously_witnessed_database_unavailable_discards_call_cou
     assert result['observations']['accounts']['reason'] == 'accounts_unavailable'
     assert result['observations']['config_agents']['reason'] == 'config_inputs_unavailable'
     assert len(installed['requests']) == 1
+
+
+def _host_mount(container='a'*64, mount_id=35):
+    return f'{mount_id} 20 8:1 /docker/containers/{container}/hostname /etc/hostname rw,relatime - ext4 /dev/sda rw\n'.encode()
+
+
+@pytest.mark.parametrize('raw',[b'', _host_mount()+_host_mount(), _host_mount().replace(b'/hostname ',b'/other '),
+                                _host_mount().replace(b'a'*64,b'a'*12), b'x'*(2*1024*1024+1)])
+def test_host_identity_witness_refuses_missing_ambiguous_wrong_or_oversized(raw):
+    from services.upgrade_prep_engine import hostname_mount_witness, Unavailable
+    with pytest.raises(Unavailable):hostname_mount_witness(raw)
+
+
+def test_host_hostname_profile_uses_full_kernel_mount_identity(monkeypatch):
+    from services import upgrade_prep, upgrade_prep_engine as engine
+    monkeypatch.setattr(upgrade_prep.sys,'platform','linux')
+    monkeypatch.setattr(upgrade_prep.socket,'gethostname',lambda:'native-pbx-host')
+    for name in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','AI_ENGINE_HEALTH_URL'):
+        monkeypatch.delenv(name,raising=False)
+    expected=engine.hostname_mount_witness(_host_mount())
+    monkeypatch.setattr(engine,'hostname_mount_witness',lambda:expected)
+    profile=upgrade_prep.installed_engine_profile()
+    assert profile['self_container_hint']=='a'*64
+    assert profile['self_mount_witness']==expected
+    def missing():raise engine.Unavailable
+    monkeypatch.setattr(engine,'hostname_mount_witness',missing)
+    assert upgrade_prep.installed_engine_profile() is None
+
+
+@pytest.mark.parametrize('fault',[None,'wrong_hostname_path','wrong_container','replaced_mount','missing_mount'])
+def test_host_self_witness_keeps_docker_and_final_bracket(installed,monkeypatch,fault):
+    import time
+    from services import upgrade_prep_engine as engine
+    from services.upgrade_prep_collection import _Sources
+    witness=engine.hostname_mount_witness(_host_mount())
+    replaced=engine.hostname_mount_witness(_host_mount(mount_id=36))
+    live=[witness]
+    def sample():
+        if live[0] is None:raise engine.Unavailable
+        return live[0]
+    monkeypatch.setattr(engine,'hostname_mount_witness',sample)
+    installed['admin']['Config']['Hostname']='native-pbx-host'
+    # Filesystem prefix differs legitimately from the mountinfo root.
+    installed['admin']['HostnamePath']='/var/lib/docker/containers/'+'a'*64+'/hostname'
+    if fault=='wrong_hostname_path':installed['admin']['HostnamePath']='/var/lib/docker/containers/'+'c'*64+'/hostname'
+    if fault=='wrong_container':installed['admin']['Id']='c'*64
+    profile={**installed['profile'],'self_container_hint':'a'*64,'self_mount_witness':witness,
+             'deadline_monotonic_ns':time.monotonic_ns()+2_000_000_000}
+    sources=_Sources(installed['root'])
+    try:
+        if fault in ('wrong_hostname_path','wrong_container'):
+            with pytest.raises(engine.Unavailable):engine.Observer(sources,profile)
+            assert not installed['requests']
+        else:
+            observer=engine.Observer(sources,profile)
+            assert observer.calls(None,STAMP)['reason']=='calls_idle'
+            if fault=='replaced_mount':live[0]=replaced
+            if fault=='missing_mount':live[0]=None
+            if fault:
+                with pytest.raises((engine.Changed,engine.Unavailable)):observer.check()
+            else:observer.check()
+    finally:sources.close()
+
+
+def test_host_mount_witness_ignores_unrelated_unicode_mount_and_accepts_unicode_storage_prefix():
+    import hashlib
+    from services.upgrade_prep_engine import hostname_mount_witness
+    unrelated='40 20 8:1 /home/José/app /app/project rw - ext4 /dev/sda rw\n'.encode()
+    expected=hostname_mount_witness(_host_mount())
+    assert hostname_mount_witness(_host_mount()+unrelated)==expected
+    unicode_root=_host_mount().replace(b'/docker/', '/données/'.encode())
+    observed=hostname_mount_witness(unicode_root+unrelated)
+    assert observed['container_id']=='a'*64
+    assert observed['sha256']==hashlib.sha256(unicode_root.rstrip(b'\n')).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_list_status_age_drift_does_not_change_authoritative_selection(installed):
+    def drift(rows,count):
+        for row in rows:
+            row['Status']='Up '+str(count)+' seconds'
+            row['Names']=['/display-name-'+str(count)]
+    installed['list_hook']=drift
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='calls_idle'
+    assert result['engine_identity']['source_state']=='observed'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('field',['Id','Labels','ImageID','State'])
+async def test_list_authoritative_changes_across_queries_still_refuse(installed,field):
+    def drift(rows,count):
+        if count%2==0:
+            if field=='Labels':rows[0]['Labels']['com.docker.compose.service']='foreign'
+            elif field=='Id':rows[1]['Id']='d'*64
+            else:rows[0][field]='foreign'
+    installed['list_hook']=drift
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']!='calls_idle'
+    assert not installed['requests']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('field',['Pid','StartedAt','Image','RestartCount'])
+async def test_real_inspected_engine_changes_remain_guarded(installed,field):
+    def mutate():
+        if field=='Pid':installed['engine']['State']['Pid']+=1
+        elif field=='StartedAt':installed['engine']['State']['StartedAt']='2026-12-04T00:00:00Z'
+        elif field=='Image':installed['engine']['Image']='sha256:'+'d'*64
+        else:installed['engine']['RestartCount']+=1
+    installed['mutate']=mutate
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='input_changed'
+    assert result['engine_identity']['source_state']=='changed'

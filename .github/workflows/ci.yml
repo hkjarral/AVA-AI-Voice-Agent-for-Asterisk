@@ -242,6 +242,45 @@ jobs:
       - name: Build ai-engine image
         run: docker build -t ai-engine:test .
 
+      - name: Build packaged Admin for preparation qualification
+        run: |
+          docker build -t admin-ui:prepare-test -f admin_ui/Dockerfile \
+            --build-arg AAVA_BUILD_COMMIT="${{ github.sha }}" \
+            --build-arg AAVA_BUILD_VERSION=7.7.6 .
+
+      - name: Qualify installed preparation observations on native Docker
+        run: |
+          if docker info --format '{{json .}}' | python3 -c 'import json,sys; a=(json.load(sys.stdin).get("Containerd") or {}).get("Address", ""); sys.exit(0 if a and not a.endswith("/docker/containerd/containerd.sock") else 1)'; then
+            sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage
+          fi
+          sudo python3 admin_ui/backend/tests/rigs/prepare8_packaged.py \
+            --admin-image admin-ui:prepare-test --engine-image ai-engine:test \
+            --output "$RUNNER_TEMP/prepare8-packaged.json"
+
+      - name: Qualify guarded ownership repair on disposable native Linux
+        run: sudo python3 tests/rigs/update_index_repair.py
+
+      - name: Build packaged updater for its job-result boundary
+        run: |
+          docker build -t updater:prepare-test -f updater/Dockerfile \
+            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION=7.7.6 .
+          docker image inspect updater:prepare-test --format '{{.Id}}'
+
+      - name: Qualify root-private result using the actual updater runtime
+        run: |
+          docker run --rm --pull=never --network=none --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+            -v "$GITHUB_WORKSPACE:/fixture:ro" --entrypoint python3 updater:prepare-test \
+            /fixture/admin_ui/backend/tests/rigs/update_interruption_result.py
+
+      - name: Retain packaged preparation observation evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: prepare8-packaged
+          path: ${{ runner.temp }}/prepare8-packaged.json
+          if-no-files-found: warn
+
       # CI builds a minimal local-ai-server profile to keep PR checks fast and avoid
       # exceeding GitHub runner disk limits. Full local backends are built/released
       # via tagged releases and/or scheduled workflows.

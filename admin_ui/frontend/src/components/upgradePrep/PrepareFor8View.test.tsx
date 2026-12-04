@@ -112,3 +112,10 @@ describe('Prepare for 8.0', () => {
         expect(screen.queryByText(/Before upgrading to 8.0, install/)).not.toBeInTheDocument();
     });
 });
+
+it('visibly distinguishes the literal preparation command from prose', () => {
+    render(<PrepareFor8View />);
+    const command = screen.getByText('agent prepare-8');
+    expect(command.tagName).toBe('CODE');
+    expect(command).toHaveClass('font-mono', 'bg-muted', 'border');
+});

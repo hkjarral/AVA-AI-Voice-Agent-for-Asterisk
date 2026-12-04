@@ -31,6 +31,17 @@ interface UpdatesStatus {
 }
 
 interface UpdatePlan {
+  resource_preflight?: {
+    capacity?: {
+      components: {name: string; bytes: number}[];
+      build_required_bytes: number;
+      backup_required_bytes: number;
+      filesystems: {kind: 'docker' | 'project' | 'containerd'; mount_point: string; available_bytes: number; required_bytes: number; backup_bytes: number}[];
+      external_verified: boolean;
+      allowance_scope?: string;
+    };
+    warnings: string[];
+  };
   planning_status?: string;
   preparation_required?: boolean;
   preparation_message?: string;
@@ -96,6 +107,7 @@ interface UpdaterImageStatus {
   finished_at?: string;
 }
 
+const capacityBytes = (bytes: number) => `${(bytes / (1024 ** 3)).toFixed(1)} GiB`;
 const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'stale', 'cancelled']);
 const isTerminalUpdateStatus = (st?: string) => TERMINAL_UPDATE_STATUSES.has((st || '').toLowerCase());
 // Matches the backend's reservation/runner states; unknown history is not proof of a running job.
@@ -124,6 +136,11 @@ const InterruptedUpdateGuidance = ({unreadable=false}:{unreadable?:boolean}) => 
   <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update"
     target="_blank" rel="noreferrer" className="text-primary underline">Follow interrupted update recovery</a>.
 </p>;
+const Source775Fallback = ({targetRef}: {targetRef?: string}) => targetRef === 'release/7.7' || /^v7\.7\.6(?:-rc[.-]?[0-9]+)?$/.test(targetRef || '') ? <aside className="mt-3 space-y-2 text-sm">
+  <p>Source 7.7.5 CLI fallback: if the installed 7.7.5 Web page cannot discover the target, use the installed 7.7.5 <code className="rounded bg-muted px-1 font-mono">agent</code> CLI as the confirmed checkout owner. First follow the guide to verify ownership, preserve local changes and add the exact maintenance fetch mapping.</p>
+  <pre className="overflow-auto whitespace-pre-wrap rounded bg-muted p-3 font-mono text-xs">agent update --ref release/7.7 --checkout --include-ui=true --rebuild=auto --self-update=false</pre>
+  <a className="text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#source-775-cli-fallback">Source 7.7.5 CLI fallback prerequisites and exact steps</a>
+</aside> : null;
 const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale', 'cancelled']);
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
@@ -284,9 +301,7 @@ const UpdatesPage = () => {
       const list = response.data.branches || [];
       setBranches(list);
       if (response.data.error) setBranchesError(response.data.error);
-      setSelectedBranch(current => list.includes(current) ? current :
-        localBranch && list.includes(localBranch) ? localBranch :
-          list.includes('main') ? 'main' : list[0] || 'main');
+      setSelectedBranch(current => current || localBranch || list[0] || 'main');
     } catch (error) {
       if (request.isCurrent()) {
         setBranchesError(apiErrorMessage(error, 'Failed to load branches'));
@@ -808,8 +823,8 @@ const UpdatesPage = () => {
 
         <div className="space-y-2">
           {statusError && <div className="text-sm text-destructive">{statusError}</div>}
-          {branchesError && <div className="text-sm text-muted-foreground">{branchesError}</div>}
-          {status && status.error && <div className="text-sm text-muted-foreground">{status.error}</div>}
+          {branchesError && <div className="text-sm text-muted-foreground"><code className="whitespace-pre-wrap font-mono text-xs">{branchesError}</code></div>}
+          {status && status.error && <div className="text-sm text-muted-foreground"><code className="whitespace-pre-wrap font-mono text-xs">{status.error}</code></div>}
           {renderUpdaterImageStatus('status')}
 
           <div className="flex items-center gap-2">
@@ -921,13 +936,15 @@ const UpdatesPage = () => {
                     value={selectedBranch}
                     onChange={(e) => setSelectedBranch(e.target.value)}
                     disabled={!initialized || !branches.length}
-                    className="w-full mt-1 px-3 py-2 rounded-md border border-border bg-background text-sm"
+                    className="w-full mt-1 px-3 py-2 rounded-md border border-border bg-background text-sm font-mono"
                   >
-                    {(branches.length ? branches : [selectedBranch]).map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
+                    {[
+                      {label: 'Recommended release branches', match: (branch: string) => /^release\//.test(branch)},
+                      {label: 'Development and automation branches', match: (branch: string) => !/^release\//.test(branch)},
+                    ].map(group => <optgroup key={group.label} label={group.label}>
+                      {Array.from(new Set([selectedBranch, ...branches])).filter(branch => branch && group.match(branch)).map(branch =>
+                        <option key={branch} value={branch}>{branch}</option>)}
+                    </optgroup>)}
                   </select>
                   {!branches.length && initialized && (
                     <div className="mt-1 text-xs text-muted-foreground">No branches returned.</div>
@@ -987,8 +1004,9 @@ const UpdatesPage = () => {
               </div>
               {ownershipRefusal(planError) ? <UpdateOwnershipNotice key={planQuery?.ref} targetRef={planQuery?.ref}/> :
                 <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">{planError}</pre>}
+              <Source775Fallback targetRef={planQuery?.ref} />
               {!ownershipRefusal(planError) && <a
-                href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/INSTALLATION.md#update-planner-recovery-including-issue-518"
+                href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#source-775-cli-fallback"
                 target="_blank"
                 rel="noreferrer"
                 className="mt-2 inline-block text-xs text-primary hover:underline"
@@ -1028,10 +1046,24 @@ const UpdatesPage = () => {
                 {plan.compose_changed ? 'yes' : 'no'}
               </div>
 
+              {plan.resource_preflight && <section aria-label="Update storage capacity" className="rounded-md border border-border p-3 space-y-2 text-sm">
+                <h3 className="font-medium">Storage before confirmation</h3>
+                {plan.resource_preflight.capacity && <>
+                  {plan.resource_preflight.capacity.allowance_scope && <p>{plan.resource_preflight.capacity.allowance_scope}</p>}
+                  <p>Selected build allowance: {capacityBytes(plan.resource_preflight.capacity.build_required_bytes)}; backup: {capacityBytes(plan.resource_preflight.capacity.backup_required_bytes)}.</p>
+                  <ul className="list-disc pl-5">{plan.resource_preflight.capacity.components.map(component => <li key={component.name}><code className="font-mono bg-muted px-1">{component.name}</code>: {capacityBytes(component.bytes)}</li>)}</ul>
+                  <div className="overflow-auto"><table className="w-full text-left"><thead><tr><th>Store</th><th>Mount</th><th>Available</th><th>Required</th><th>Backup included</th></tr></thead><tbody>
+                    {plan.resource_preflight.capacity.filesystems.map((filesystem, index) => <tr key={`${filesystem.kind}-${index}`}><td>{filesystem.kind}</td><td><code className="font-mono bg-muted px-1">{filesystem.mount_point}</code></td><td>{capacityBytes(filesystem.available_bytes)}</td><td>{capacityBytes(filesystem.required_bytes)}</td><td>{capacityBytes(filesystem.backup_bytes)}</td></tr>)}
+                  </tbody></table></div>
+                  <p>External containerd capacity: {plan.resource_preflight.capacity.external_verified ? 'verified' : 'not verified'}.</p>
+                  <p>Docker’s data-root and containerd’s image store can use different filesystems. Expand the limiting filesystem or plan a supported containerd-store relocation; moving Docker’s data-root alone does not move that store. <a className="text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/BUILD_TROUBLESHOOTING.md#update-storage-capacity">Storage guidance</a></p>
+                </>}
+                {plan.resource_preflight.warnings.map((warning, index) => <pre key={index} className="whitespace-pre-wrap break-words font-mono text-xs">{warning}</pre>)}
+              </section>}
               {plan.warnings?.length ? (
                 <div className="text-xs text-yellow-500">
                   {plan.warnings.map((w, i) => (
-                    <div key={i}>{w}</div>
+                    <pre key={i} className="whitespace-pre-wrap break-words font-mono">{w}</pre>
                   ))}
                 </div>
               ) : null}
@@ -1154,6 +1186,7 @@ const UpdatesPage = () => {
           {submissionError && <div role="alert" className="text-sm text-destructive">
             {submissionOwnershipRefusal ? <UpdateOwnershipNotice key={submissionRecoveryRef} targetRef={submissionRecoveryRef}/> : submissionError}
             {submissionUnconfirmed&&<InterruptedUpdateGuidance/>}
+            <Source775Fallback targetRef={submissionRecoveryRef || targetRef} />
           </div>}
           {runError && <div className="text-sm text-destructive">{runError}</div>}
           {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
@@ -1202,10 +1235,19 @@ const UpdatesPage = () => {
           </section>}
 
           {jobOwnershipRefusal && <UpdateOwnershipNotice key={job?.job_id} targetRef={job?.ref}/>}
+          {job?.interrupted_update && <section role="alert" aria-label={job.interrupted_update.source_before === job.interrupted_update.source_after ? 'Update unfinished; source unchanged' : 'Source changed before update completion'} className="rounded-md border border-destructive/40 p-3 space-y-2 text-sm">
+            <h3 className="font-medium">{job.interrupted_update.source_before === job.interrupted_update.source_after ? 'Update unfinished; source unchanged' : 'Source changed; Docker application may be incomplete'}</h3>
+            <p>Source before: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.source_before}</code></p>
+            <p>Current source: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.source_after}</code></p>
+            <p>Remaining builds: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.pending_docker.rebuild.join(', ') || 'none'}</code>; restarts: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.pending_docker.restart.join(', ') || 'none'}</code>.</p>
+            <p>Resolve the failure, pause new calls and verify this updater has stopped before finishing in the installation owner's SSH session and original Docker context. This command can build and restart services. Do not reset source or delete the pending work to hide the failure.</p>
+            <pre className="overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 font-mono text-xs">{job.interrupted_update.finish_command}</pre>
+            <a className="text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update">Follow interrupted update recovery</a>
+          </section>}
           {job?.failure_reason && !jobOwnershipRefusal && (
             <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
               <div className="font-medium text-destructive">{job.failed_stage ? String(job.failed_stage).replace(/_/g, ' ') : 'Failure reason'}</div>
-              <div className="mt-1 text-muted-foreground">{job.failure_reason}</div>
+              <pre className="mt-1 whitespace-pre-wrap break-words rounded bg-muted p-3 font-mono text-xs text-foreground">{job.failure_reason}</pre>
             </div>
           )}
 
@@ -1300,6 +1342,10 @@ const UpdatesPage = () => {
                       <td className="px-3 py-2 font-mono text-xs">{restart || '-'}</td>
                       <td className="px-3 py-2 font-mono text-xs">{files !== '' ? String(files) : '-'}</td>
                       <td className="px-3 py-2">
+                        {isTerminalUpdateStatus(st) && h.job_id && h.job_id !== jobId && <button
+                          type="button" onClick={() => { if (!actionLock.current && !running) { setRunError(null); followJob(h.job_id, true); } }}
+                          disabled={actionPending || running} className="mr-2 rounded-md border border-border px-2 py-1 text-xs disabled:opacity-50"
+                        >View result</button>}
                         {activeJobId(h) && h.job_id !== jobId ? (
                           <button
                             onClick={() => {
