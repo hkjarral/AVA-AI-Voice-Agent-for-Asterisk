@@ -40,6 +40,8 @@ def joined(flow,tmp_path,monkeypatch):
             assert set(projection)=={'operator_request','allowed_action_classes','offer'}
             assert projection['offer'] is None
             content=model.classifier_responses.pop(0) if model.classifier_responses else '{"intent":"read"}'
+            # Explicit classifier controls may inspect this isolated wire only.
+            content=content(wire)['content'] if callable(content) else content
             return {'message':{'content':content,'tool_calls':[]}}
         step=scripted.pop(0)
         step=step(wire) if callable(step) else step

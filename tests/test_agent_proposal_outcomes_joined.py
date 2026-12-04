@@ -46,9 +46,10 @@ def intent_step(site,intent):
         assert wire['messages'][0]['content']==CLASSIFIER_PROMPT
         data=json.loads(wire['messages'][1]['content'])
         assert set(data)=={'operator_request','allowed_action_classes','offer'} and data['offer'] is None
+        assert intent.removeprefix('action:') in data['allowed_action_classes'] if intent.startswith('action:') else intent=='read'
         assert wire['tools']==[] and wire['max_tokens']==128
         return {'content':json.dumps({'intent':intent})}
-    site[6].append(classify)
+    site[3].classifier_responses.append(classify)
     if site[3].turns:
         from services import agent_store
         previous=agent_store.read("SELECT t.state,i.state FROM agent_turns t JOIN agent_investigations i ON i.id=t.investigation WHERE t.turn_id=?",(site[3].turns[-1]['turn_id'],))
