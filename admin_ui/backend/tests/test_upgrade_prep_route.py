@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 
 @pytest.fixture
@@ -26,6 +27,12 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setenv('AAVA_MODELS_DIR', str(tmp_path/'models'))
     main = importlib.import_module('main')
     calls = []
+    from services import upgrade_prep_gate as gate, update_preflight
+    from api import system
+    monkeypatch.setattr(system, '_current_project_head_sha', lambda: 'a' * 40)
+    monkeypatch.setattr(system, '_project_host_root_from_admin_ui_container', lambda: str(tmp_path))
+    monkeypatch.setattr(gate, 'prerequisite_versions', lambda *a: dict(source_version='7.7.6',cli_version=None,docker_version=None,compose_version=None))
+    monkeypatch.setattr(update_preflight, 'preview', lambda *a, **kw: (_ for _ in ()).throw(HTTPException(409,'synthetic unobserved server')))
     async def collect(*args, **kwargs):
         calls.append((args, kwargs))
         return {'observations': {
@@ -59,18 +66,17 @@ def test_enabled_legacy_user_gets_only_canonical_report_from_server_inputs(site)
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'no-store'
     value = response.json()
-    fixture = Path(__file__).resolve().parents[2]/'frontend/src/components/upgradePrep/fixtures/partial-report.json'
-    assert value == json.loads(fixture.read_text())
-    assert set(value) == {'schema_version','items','can_record','can_upgrade'}
+    assert set(value) == {'schema_version','checked_at','generation','target','items','backup','can_record','can_upgrade','record'}
+    assert value['schema_version'] == 2
     assert value['can_record'] is False and value['can_upgrade'] is False
     assert len(value['items']) == 7
-    assert all(item['state']=='not_checked' and item['checked_at'] is None
-               for item in value['items'] if item['id'] in {'server','ownership','backup','target'})
+    assert value['target'] == {'state':'unknown','ref':None,'commit':None,'reason':'target_unavailable'}
+    assert value['record'] == {'id':None,'expires_at':None,'state':'absent'}
     assert 'must-never-escape' not in response.text and 'engine_identity' not in response.text
     assert len(calls) == 1
     args, kwargs = calls[0]
     assert tuple(map(Path,args)) == (root,root/'data/agents.db',source)
-    assert kwargs == {'engine_profile':{'example':'server-derived'}}
+    assert kwargs == {'engine_profile':{'example':'server-derived'},'source_commit':'a'*40,'tool_identity':None}
 
 
 @pytest.mark.parametrize('url,body', [('/api/upgrade-prep/8?root=/example',None),('/api/upgrade-prep/8?checked_at=2020',None),('/api/upgrade-prep/8',b'{}'),('/api/upgrade-prep/8',b'x'*70000)])
@@ -81,6 +87,12 @@ def test_request_cannot_supply_preparation_inputs(site,url,body):
 
 
 from services.upgrade_prep import read_installed_preparation_observations as REAL_COLLECT
+# Root preparation fixtures are shared with CLI qualification. Append their
+# package root without changing backend-first application imports in Admin CI.
+import sys
+_repository_root = str(Path(__file__).resolve().parents[3])
+if _repository_root not in sys.path:
+    sys.path.append(_repository_root)
 from tests import test_upgrade_prep_engine as engine_fixtures
 
 # Reuse the existing real synthetic Unix/HTTP fixture, not another transport.
@@ -184,9 +196,9 @@ def test_changed_server_selection_does_not_release_previous_observations(site, m
                 'engine_identity':{'example-private':'not-public'}}
     monkeypatch.setattr(upgrade_prep,'read_installed_preparation_observations',collect)
     response = client.get('/api/upgrade-prep/8',headers=headers)
-    assert response.status_code == 200
-    current = [item for item in response.json()['items'] if item['id'] in {'accounts','config_agents','active_calls'}]
-    assert all(item['reason']=='input_changed' and 'counts' not in item for item in current)
+    assert response.status_code == 409
+    assert response.json()['detail'] == 'Something changed since this check. Check again.'
+    assert 'counts' not in response.text
 
 
 def test_expired_session_is_denied_before_collection(site):
@@ -228,7 +240,7 @@ async def test_slow_body_is_bounded_before_any_collection(site):
     assert 'example-private-request' not in response.text
 
 
-@pytest.mark.parametrize('path', ['/api/upgrade-prep/8/record','/api/upgrade-prep/8/backups','/api/upgrade-prep/8/backup-preview'])
+@pytest.mark.parametrize('path', ['/api/upgrade-prep/8/backups','/api/upgrade-prep/8/backup-preview'])
 def test_no_action_route_is_exposed(site,path):
     client, _, calls, headers, _ = site
     assert client.post(path,headers=headers,json={}).status_code == 404
@@ -264,9 +276,292 @@ async def test_actual_route_and_owned_child_project_only_partial_public_facts(si
     stamp = datetime.strptime(observed['active_calls']['checked_at'],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
     assert started <= stamp <= datetime.now(timezone.utc)
     assert value['can_record'] is False and value['can_upgrade'] is False
-    assert all(observed[name]['state']=='not_checked' for name in ('server','ownership','backup','target'))
+    assert all(observed[name]['state']=='not_observed' for name in ('server','ownership','backup','target'))
     assert len(installed_engine['requests']) == 1
     assert 'example-health-token' not in response.text
     assert 'example-private-call' not in response.text and 'engine_identity' not in response.text
     assert str(installed_engine['root']) not in response.text
     assert before == {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+
+
+def test_authenticated_selection_is_server_owned_and_mode_bound(site):
+    from services import upgrade_prep_gate as gate
+    client, _, calls, headers, root = site
+    body={'schema_version':1,'mode':'main','ref':'main'}
+    response=client.put('/api/upgrade-prep/8/selection',headers=headers,json=body)
+    assert response.status_code==200
+    assert response.headers['cache-control']=='no-store'
+    assert gate.load_selection(root)==body
+    old=gate.selection_digest(body)
+    body['mode']='advanced'
+    assert client.put('/api/upgrade-prep/8/selection',headers=headers,json=body).status_code==200
+    assert gate.selection_digest(gate.load_selection(root))!=old
+    assert calls==[]
+
+
+@pytest.mark.parametrize('path', ['/api/upgrade-prep/8/selection','/api/upgrade-prep/8/record'])
+def test_new_write_routes_require_real_legacy_session_before_lock_or_write(site,path):
+    client, _, calls, _, root=site
+    response=client.request('PUT' if path.endswith('selection') else 'POST',path,json={})
+    assert response.status_code==401
+    assert not (root/'.agent').exists()
+    assert not (root/'data').exists()
+    assert calls==[]
+
+
+def test_record_request_refuses_oversize_duplicate_unknown_keys_without_record(site):
+    client, _, _, headers, root=site
+    base='{"schema_version":1,"generation":"'+'a'*64+'","own_backup_acknowledged":false,"request_id":"'+'b'*32+'"}'
+    for body in (base[:-1]+',"generation":"'+'c'*64+'"}',base[:-1]+',"target":"main"}', 'x'*16385):
+        response=client.post('/api/upgrade-prep/8/record',headers=headers,content=body)
+        assert response.status_code==422
+    assert not (root/'data/upgrade-prep').exists()
+
+
+@pytest.fixture
+def ready_installation(site, installed_engine, monkeypatch):
+    """Real sources/collector/report/record/job code; synthetic Docker/OS/Git observations."""
+    import asyncio
+    import time
+    from unittest.mock import Mock, AsyncMock
+    from services import upgrade_prep, upgrade_prep_gate as gate, upgrade_prep_collection as collection
+    from services import upgrade_prep_receipt as receipt, upgrade_prep_engine as engine, update_preflight
+    from services.upgrade_prep_presence import binding_fact
+    from api import system
+    import auth
+    import settings
+    client, source, _, headers, _ = site
+    root = installed_engine['root']
+    (root/'data').mkdir(exist_ok=True)
+    installed_engine['source'].write_bytes(source.read_bytes())
+    monkeypatch.setattr(auth,'USERS_PATH',str(installed_engine['source']))
+    monkeypatch.setattr(settings,'PROJECT_ROOT',str(root))
+    monkeypatch.setenv('PROJECT_ROOT',str(root))
+    monkeypatch.setenv('AGENTS_DB_PATH',str(installed_engine['database']))
+    monkeypatch.setattr(upgrade_prep,'installed_engine_profile',lambda:installed_engine['profile'])
+    state={'source':'a'*40,'target':'b'*40,'checks':[]}
+    monkeypatch.setattr(system,'_current_project_head_sha',lambda:state['source'])
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/installed/project')
+    monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/synthetic.sock')
+    monkeypatch.setattr(system,'_resolve_update_ref_sha',lambda ref:state['target'])
+    evidence=json.dumps(dict(schema_version=1,target_version='8.0.0',min_source_version='7.7.6',
+        account_migration=dict(state='not_included',note_id='account_migration_not_included'),
+        cli_min_version='7.7.6',docker_min='23.0.0',compose_min='2.20.0',notes=['account_migration_not_included'])).encode()
+    monkeypatch.setattr(gate,'read_tree_file',lambda root,commit,path,maximum:b'app=FastAPI(version="8.0.0")' if path=='admin_ui/backend/main.py' else evidence)
+    monkeypatch.setattr(gate,'has_8_tag',lambda root:True)
+    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.6',cli_version='7.7.6',docker_version='24.0.0',compose_version='2.20.0'))
+    closure=gate.canonical('receipt_binding')
+    tool=dict(release='v7.7.6',commit='a'*40,modules_sha256={name:'c'*64 for name in closure.TOOL_FILES})
+    monkeypatch.setattr(gate,'tool_identity',lambda:tool)
+    original_get=engine.Observer._get
+    def docker_get(observer,path):
+        rows=original_get(observer,path)
+        if path.startswith('/containers/json'):
+            for row in rows:
+                row.update(ImageID='sha256:'+'c'*64,State='running')
+                row['Labels']['com.docker.compose.oneoff']='False'
+        elif path.endswith('/json'):
+            rows['Config']['Labels']['com.docker.compose.oneoff']='False'
+        return rows
+    monkeypatch.setattr(engine.Observer,'_get',docker_get)
+    async def collect(root,database,users,*,engine_profile,source_commit=None,tool_identity=None,**kw):
+        profile=dict(engine_profile,deadline_monotonic_ns=time.monotonic_ns()+1_900_000_000)
+        with monkeypatch.context() as platform:
+            platform.setattr(receipt.os if hasattr(receipt,'os') else __import__('os'),'geteuid',lambda:1000)
+            platform.setattr(__import__('os'),'getegid',lambda:1000)
+            platform.setattr(receipt,'_proc_map',lambda name:'0 0 4294967295\n')
+            return collection._collect_observations(root,database,lambda names:{name:binding_fact(None,defined=False) for name in names},
+                checked_at=gate.now(),configured_source=users,engine_profile=profile,request_health=lambda:None,
+                receipt_context=dict(source_commit=source_commit,tool_identity=tool_identity))
+    monkeypatch.setattr(upgrade_prep,'read_installed_preparation_observations',collect)
+    def capacity(*args,**kw):state['checks'].append(args);return {}
+    monkeypatch.setattr(update_preflight,'check',capacity)
+    monkeypatch.setattr(update_preflight,'preview',capacity)
+    monkeypatch.setattr(system,'_run_updater_ephemeral',Mock(return_value=(0,json.dumps(dict(services_rebuild=['ai_engine'])))))
+    monkeypatch.setattr(system,'_ensure_updater_image_for_ref',Mock(return_value='updater:synthetic'))
+    monkeypatch.setattr(system,'_check_active_calls',AsyncMock(return_value={'active_calls':0,'reachable':True}))
+    docker=Mock()
+    docker.info.return_value={'ID':'example-daemon'}
+    docker.containers.run.return_value=Mock()
+    monkeypatch.setattr(system.docker,'from_env',lambda **kw:docker)
+    state.update(client=client,headers=headers,root=root,docker=docker,engine=installed_engine)
+    response=client.put('/api/upgrade-prep/8/selection',headers=headers,json={'schema_version':1,'mode':'main','ref':'main'})
+    assert response.status_code==200,response.text
+    return state
+
+
+def _prepare(ready, *, own=False, request_id='1'*32):
+    client,headers=ready['client'],ready['headers']
+    response=client.get('/api/upgrade-prep/8',headers=headers)
+    assert response.status_code==200,response.text
+    report=response.json()
+    assert report['can_record'],report
+    body=dict(schema_version=1,generation=report['generation'],own_backup_acknowledged=own,request_id=request_id)
+    response=client.post('/api/upgrade-prep/8/record',headers=headers,json=body)
+    assert response.status_code==200,response.text
+    return body,response.json()
+
+
+def test_real_collection_record_and_exact_sha_launch_without_verified_backup(ready_installation):
+    ready=ready_installation
+    from api import system
+    body,record=_prepare(ready)
+    report=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers']).json()
+    assert report['can_upgrade'] and report['backup']['state']=='not_verified'
+    assert report['record']==record
+    assert 'account_migration_not_included' in next(i for i in report['items'] if i['id']=='target')['actions']
+    before=len(ready['checks'])
+    response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert response.status_code==200,response.text
+    job_id=response.json()['job_id']
+    assert len(ready['checks'])>before
+    env=ready['docker'].containers.run.call_args.kwargs['environment']
+    assert env['AAVA_UPDATE_RESOLVED_SHA']=='b'*40
+    assert env['AAVA_UPDATE_PREP_RECORD_ID']==record['id']
+    job=json.loads((ready['root']/'.agent/updates/jobs'/f'{job_id}.json').read_text())
+    assert job['prep_record_id']==record['id'] and job['backup_state']=='none'
+    assert job['source_commit']=='a'*40 and job['target_commit']=='b'*40
+    assert system._ensure_updater_image_for_ref.call_args.kwargs['resolved_source_sha']=='b'*40
+    reply=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert reply.status_code==200 and reply.json()['job_id']==job_id
+    ready['docker'].containers.run.assert_called_once()
+
+
+@pytest.mark.parametrize('change',['config','source','target','selection','calls','expired'])
+def test_changes_after_preparation_refuse_before_image_or_job(ready_installation,monkeypatch,change):
+    from services import upgrade_prep_gate as gate
+    from api import system
+    from datetime import datetime,timedelta,timezone
+    ready=ready_installation
+    _prepare(ready)
+    if change=='config':
+        path=ready['root']/'config/ai-agent.yaml';path.write_text(path.read_text()+'\n# changed since check\n')
+    elif change=='source':ready['source']='d'*40
+    elif change=='target':ready['target']='d'*40
+    elif change=='selection':
+        assert ready['client'].put('/api/upgrade-prep/8/selection',headers=ready['headers'],json={'schema_version':1,'mode':'advanced','ref':'main'}).status_code==200
+    elif change=='calls':ready['engine']['count']=1
+    else:
+        future=(datetime.now(timezone.utc)+timedelta(seconds=901)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        monkeypatch.setattr(gate,'now',lambda:future)
+    response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert response.status_code==409,response.text
+    if change=='calls':assert 'Wait for active calls' in response.text
+    if change=='expired':assert 'This check has expired' in response.text
+    system._ensure_updater_image_for_ref.assert_not_called()
+    assert not (ready['root']/'.agent/updates/jobs').exists()
+    ready['docker'].containers.run.assert_not_called()
+
+
+def test_record_ack_replay_and_changed_body_are_durable(ready_installation):
+    ready=ready_installation
+    body,record=_prepare(ready,own=True)
+    path=ready['root']/'data/upgrade-prep/8.0.json'
+    before=path.read_bytes()
+    reply=ready['client'].post('/api/upgrade-prep/8/record',headers=ready['headers'],json=body)
+    assert reply.status_code==200 and reply.json()==record
+    assert path.read_bytes()==before
+    changed={**body,'own_backup_acknowledged':False}
+    reply=ready['client'].post('/api/upgrade-prep/8/record',headers=ready['headers'],json=changed)
+    assert reply.status_code==409
+    assert path.read_bytes()==before
+    current=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers']).json()
+    assert current['backup']['state']=='own_backup'
+
+
+def test_lost_start_reply_reconciles_same_job_after_restart_expiry_and_migration(ready_installation,monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    from services import upgrade_prep_gate as gate
+    from api import system
+    ready=ready_installation
+    _prepare(ready)
+    ready['docker'].containers.run.side_effect=RuntimeError('synthetic lost Docker create receipt')
+    first=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert first.status_code==503,first.text
+    files=list((ready['root']/'.agent/updates/jobs').glob('*.json'))
+    assert len(files)==1
+    job_id=files[0].stem
+    # A fresh process can recover from disk, without the old request's memory.
+    gate.canonical.cache_clear()
+    ready['source']='b'*40
+    ready['target']='d'*40
+    future=(datetime.now(timezone.utc)+timedelta(seconds=901)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    monkeypatch.setattr(gate,'now',lambda:future)
+    system._ensure_updater_image_for_ref.reset_mock()
+    reply=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert reply.status_code==200 and reply.json()['job_id']==job_id
+    ready['docker'].containers.run.assert_called_once()
+    system._ensure_updater_image_for_ref.assert_not_called()
+    changed=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main','include_ui':True})
+    assert changed.status_code==409
+    assert len(list(files[0].parent.glob('*.json')))==1
+
+
+def test_record_and_selection_share_existing_control_lock_with_rollback(ready_installation):
+    import fcntl
+    ready=ready_installation
+    body,_=_prepare(ready)
+    path=ready['root']/'.agent/updates/control.lock'
+    with path.open('rb') as owner:
+        fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        record=ready['client'].post('/api/upgrade-prep/8/record',headers=ready['headers'],json={**body,'request_id':'2'*32})
+        selection=ready['client'].put('/api/upgrade-prep/8/selection',headers=ready['headers'],json={'schema_version':1,'mode':'advanced','ref':'main'})
+        update=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert record.status_code==selection.status_code==update.status_code==409
+    assert not (ready['root']/'.agent/updates/jobs').exists()
+
+
+def test_terminal_failure_requires_new_preparation_for_another_job(ready_installation):
+    ready=ready_installation
+    _prepare(ready)
+    first=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert first.status_code==200,first.text
+    path=ready['root']/'.agent/updates/jobs'/(first.json()['job_id']+'.json')
+    job=json.loads(path.read_text());job.update(status='failed',finished_at='2026-12-03T00:00:00Z',exit_code=1)
+    path.write_text(json.dumps(job))
+    same=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert same.status_code==200 and same.json()==first.json()
+    _prepare(ready,request_id='2'*32)
+    new=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert new.status_code==200 and new.json()!=first.json(),new.text
+    assert ready['docker'].containers.run.call_count==2
+
+
+def test_verified_backup_acknowledgment_refusal_and_false_replay_write_once(ready_installation,monkeypatch):
+    import os
+    from services import upgrade_prep_receipt as receipt, upgrade_prep_gate as gate
+    ready=ready_installation
+    stamp=gate.now()
+    proof=dict(receipt_id='9'*32,file_sha256='8'*64,file_identity=[1,2,1000,1000,0o100644,1024,10,10],
+               completed_at=stamp,path='/operator-backups/verified',age_seconds=0,provenance='operator_trusted')
+    monkeypatch.setattr(receipt.canonical(),'read_receipts',lambda *a,**kw:dict(state='verified',reason='verified',receipt=proof))
+    report=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers']).json()
+    assert report['can_record'] and report['backup']['state']=='verified',report
+    body=dict(schema_version=1,generation=report['generation'],own_backup_acknowledged=True,request_id='3'*32)
+    refused=ready['client'].post('/api/upgrade-prep/8/record',headers=ready['headers'],json=body)
+    assert refused.status_code==409 and refused.json()['detail']=='A verified backup is already recorded. Check again.'
+    path=ready['root']/'data/upgrade-prep/8.0.json'
+    assert not path.exists()
+    body['own_backup_acknowledged']=False
+    response=ready['client'].post('/api/upgrade-prep/8/record',headers=ready['headers'],json=body)
+    assert response.status_code==200,response.text
+    before=path.read_bytes()
+    replay=ready['client'].post('/api/upgrade-prep/8/record',headers=ready['headers'],json=body)
+    assert replay.status_code==200 and replay.json()==response.json()
+    assert path.read_bytes()==before and path.stat().st_mode&0o777==0o600
+    private=json.loads(before)
+    assert private['backup']['receipt_id']==proof['receipt_id']
+    assert proof['receipt_id'] not in json.dumps(report)
+
+
+def test_changed_verified_backup_identity_requires_recheck_before_apply(ready_installation,monkeypatch):
+    from services import upgrade_prep_receipt as receipt, upgrade_prep_gate as gate
+    ready=ready_installation
+    proof=dict(receipt_id='9'*32,file_sha256='8'*64,file_identity=[1,2,1000,1000,0o100644,1024,10,10],
+               completed_at=gate.now(),path='/operator-backups/verified',age_seconds=0,provenance='operator_trusted')
+    monkeypatch.setattr(receipt.canonical(),'read_receipts',lambda *a,**kw:dict(state='verified',reason='verified',receipt=proof))
+    _prepare(ready)
+    proof['file_sha256']='7'*64
+    response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert response.status_code==409,response.text
+    ready['docker'].containers.run.assert_not_called()

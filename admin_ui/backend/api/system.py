@@ -4650,8 +4650,22 @@ def _ensure_updater_image_for_sha(
                 "--label",
                 f"aava.updater.source={source_label}",
             ]
-            cli_version = source_ref.strip() if source_ref else ((source_sha or "local-dev")[:12])
-            args.extend(["--build-arg", f"AAVA_CLI_VERSION={cli_version}"])
+            # Version metadata and the built-in binary share the identical build ARG.
+            # Resolve it from the actual build context, never the selected ref name.
+            cli_version = "dev"
+            try:
+                with open(os.path.join(build_context, "admin_ui/backend/main.py"), "r", encoding="utf-8") as stream:
+                    version_source = stream.read(256 * 1024 + 1)
+                from services.upgrade_prep_gate import extract_source_version
+                if len(version_source) <= 256 * 1024:
+                    cli_version = extract_source_version(version_source) or "dev"
+            except OSError:
+                pass
+            actual_source_sha = source_sha or _current_project_head_sha()
+            args.extend(["--build-arg", f"AAVA_CLI_VERSION={cli_version}",
+                         "--build-arg", f"AAVA_SOURCE_SHA={actual_source_sha or 'unknown'}"])
+            if actual_source_sha:
+                args.extend(["--label", f"aava.updater.sha={actual_source_sha}"])
             if source_ref:
                 args.extend(["--label", f"aava.updater.ref={source_ref}", "--label", f"aava.updater.sha={source_sha}"])
             args.extend(["-f", "updater/Dockerfile", "-t", safe_tag, "."])
@@ -4695,6 +4709,7 @@ def _ensure_updater_image_for_ref(
     prefer_pull_ref: Optional[str],
     allow_build: bool,
     source_ref: Optional[str] = None,
+    resolved_source_sha: Optional[str] = None,
 ) -> str:
     """
     Ensure the updater image exists locally under `local_tag`.
@@ -4705,7 +4720,7 @@ def _ensure_updater_image_for_ref(
     client = docker.from_env()
     if not prefer_pull_ref:
         if allow_build:
-            source_sha = _resolve_update_ref_sha(source_ref or "") if source_ref else None
+            source_sha = resolved_source_sha or (_resolve_update_ref_sha(source_ref or "") if source_ref else None)
             tag = _updater_image_tag_for_sha(source_sha) if source_sha else local_tag
             return _ensure_updater_image_for_sha(
                 host_project_root,
@@ -4838,6 +4853,7 @@ def _run_updater_ephemeral(
     prefer_pull_ref: Optional[str] = None,
     allow_build: bool = True,
     prepared_image: Optional[str] = None,
+    resolved_source_sha: Optional[str] = None,
 ) -> tuple[int, str]:
     """
     Run the updater image as a short-lived container and return (exit_code, stdout/stderr).
@@ -4858,6 +4874,7 @@ def _run_updater_ephemeral(
             prefer_pull_ref=prefer_pull_ref,
             allow_build=allow_build,
             source_ref=source_ref,
+            resolved_source_sha=resolved_source_sha,
         )
 
     env = dict(env or {})
@@ -5635,6 +5652,8 @@ async def updates_branches(build_updater: bool = False):
 
 
 from services.update_preflight import forecast as capacity_forecast
+from contextvars import ContextVar
+_resolved_update_target = ContextVar('resolved_update_target', default=None)
 
 
 @router.get("/updates/plan", response_model=UpdatePlanResponse)
@@ -5654,6 +5673,10 @@ async def updates_plan(
     local_changes = _validate_update_local_changes(local_changes)
     from services.update_preflight import preview as preview_update_preflight
     await asyncio.to_thread(preview_update_preflight, host_root, context=(ref, include_ui, checkout, local_changes))
+    from services import upgrade_prep_gate
+    target = _resolved_update_target.get()
+    if target is None or target['ref'] != ref:
+        target = await upgrade_prep_gate.update_target(os.getenv("PROJECT_ROOT", "/app/project"), ref)
     env = {
         "PROJECT_ROOT": host_root,
         "BUILDX_BUILDER": os.environ.get("BUILDX_BUILDER") or "default",
@@ -5661,6 +5684,7 @@ async def updates_plan(
         "AAVA_UPDATE_INCLUDE_UI": "true" if include_ui else "false",
         "AAVA_UPDATE_REMOTE": "origin",
         "AAVA_UPDATE_REF": ref,
+        "AAVA_UPDATE_RESOLVED_SHA": target["commit"] or "",
         "AAVA_UPDATE_CHECKOUT": "true" if checkout else "false",
         "AAVA_UPDATE_LOCAL_CHANGES": local_changes,
     }
@@ -5673,6 +5697,7 @@ async def updates_plan(
         capture_stderr=False,
         prefer_pull_ref=_updater_prefer_pull_ref_for_update_target(ref),
         allow_build=True,
+        resolved_source_sha=target["commit"],
     )
     if code != 0:
         raise HTTPException(
@@ -5689,6 +5714,8 @@ async def updates_plan(
     import json
     try:
         plan = json.loads(out)
+        plan["target_version"] = target["version"]
+        plan["target_commit"] = target["commit"]
     except Exception:
         raise HTTPException(status_code=500, detail="Updater returned invalid JSON")
     try:
@@ -5857,11 +5884,23 @@ async def updates_run(body: UpdateRunRequest):
     ref = _validate_git_ref(body.ref or "main")
     local_changes = _validate_update_local_changes(body.local_changes)
     cli_path = _validate_cli_install_path(body.cli_install_path)
+    from services import upgrade_prep_gate
+    replay_job_id = await upgrade_prep_gate.replay_update(os.getenv("PROJECT_ROOT", "/app/project"), body.model_dump())
+    if replay_job_id:
+        return UpdateRunResponse(job_id=replay_job_id)
+    target = await upgrade_prep_gate.update_target(os.getenv("PROJECT_ROOT", "/app/project"), ref)
+    preparation = await upgrade_prep_gate.admit_update(os.getenv("PROJECT_ROOT", "/app/project"), target, body.model_dump())
+    if preparation and preparation.get("replay_job_id"):
+        return UpdateRunResponse(job_id=preparation["replay_job_id"])
     await _update_docker_io(_reserve_update_job)
-    preview = await updates_plan(
-        ref=ref, include_ui=body.include_ui, checkout=body.checkout,
-        local_changes=local_changes,
-    )
+    target_token = _resolved_update_target.set(target)
+    try:
+        preview = await updates_plan(
+            ref=ref, include_ui=body.include_ui, checkout=body.checkout,
+            local_changes=local_changes,
+        )
+    finally:
+        _resolved_update_target.reset(target_token)
     from services.update_preflight import check as check_update_preflight
     await asyncio.to_thread(check_update_preflight, host_root, preview.plan.get("services_rebuild", []))
     job_id = uuid.uuid4().hex
@@ -5886,6 +5925,9 @@ async def updates_run(body: UpdateRunRequest):
             "repo_root": host_root,
             "force_active_calls": bool(body.force_active_calls),
         }
+        if preparation:
+            payload.update(preparation)
+        payload["resolved_target_commit"] = target["commit"]
         await _update_docker_io(_reserve_update_job, job_id, payload)
     except HTTPException:
         raise
@@ -5903,6 +5945,7 @@ async def updates_run(body: UpdateRunRequest):
             prefer_pull_ref=prefer_pull,
             allow_build=True,
             source_ref=None if prefer_pull else ref,
+            resolved_source_sha=target["commit"],
         )
     except HTTPException as e:
         await _update_docker_io(_mark_update_job_failed, job_id, str(e.detail))
@@ -5927,12 +5970,15 @@ async def updates_run(body: UpdateRunRequest):
         "AAVA_UPDATE_INCLUDE_UI": "true" if body.include_ui else "false",
         "AAVA_UPDATE_REMOTE": "origin",
         "AAVA_UPDATE_REF": ref,
+        "AAVA_UPDATE_RESOLVED_SHA": target["commit"],
         "AAVA_UPDATE_CHECKOUT": "true" if body.checkout else "false",
         "AAVA_UPDATE_LOCAL_CHANGES": local_changes,
         "AAVA_UPDATE_UPDATE_CLI_HOST": "true" if body.update_cli_host else "false",
         "AAVA_UPDATE_BUILD_CLI_FROM_SOURCE": "true",
         "AAVA_UPDATE_FORCE_ACTIVE_CALLS": "true" if body.force_active_calls else "false",
     }
+    if preparation:
+        env["AAVA_UPDATE_PREP_RECORD_ID"] = preparation["prep_record_id"]
     if cli_path:
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_path
 

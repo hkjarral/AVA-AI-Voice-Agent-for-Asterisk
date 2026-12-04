@@ -36,39 +36,67 @@ def state_hash(job: dict) -> str:
 
 @contextmanager
 def file_lock(path: Path, reason: str, *, create: bool = False):
+    """Open lock authority through nofollow dirfds; never follow or repair links."""
+    path = Path(os.path.abspath(path))
+    parent_fd = fd = None
+    witnesses = []
     try:
+        parent_fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        for component in path.parent.parts[1:]:
+            if create:
+                try:
+                    os.mkdir(component, mode=0o750, dir_fd=parent_fd)
+                except FileExistsError:
+                    pass
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            witnesses.append((os.dup(parent_fd), component, os.fstat(next_fd)))
+            os.close(parent_fd)
+            parent_fd = next_fd
         if create:
-            path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o660)
+                fd = os.open(path.name, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660, dir_fd=parent_fd)
             except FileExistsError:
-                fd = os.open(path, os.O_RDONLY)
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
         else:
-            fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        raise Blocked('AVA could not check who is using the updater. 1. Check the installation folder permissions on the server. 2. Refresh Recent Runs.') from None
-    try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+        identity = os.fstat(fd)
+        if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
+            raise OSError()
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, OSError):
             raise Busy(reason) from None
+        current = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
+            raise OSError()
+        for parent, component, observed in witnesses:
+            current = os.stat(component, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (observed.st_dev, observed.st_ino):
+                raise OSError()
         yield
+    except OSError:
+        raise Blocked('AVA could not check who is using the updater. 1. Check the installation folder permissions on the server. 2. Refresh Recent Runs.') from None
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
+        for parent, _, _ in witnesses:
+            os.close(parent)
 
 
-def serialized_submission(function=None, *, before_lease=None):
+def serialized_submission(function=None, *, before_lease=None, root_from=None):
     """Hold a cross-process lease through preparation and runner creation.
 
     The API may supply its shared async preflight before even creating the lease
     file. Its exact service check still belongs before durable job reservation.
     """
     if function is None:
-        return lambda endpoint: serialized_submission(endpoint, before_lease=before_lease)
+        return lambda endpoint: serialized_submission(endpoint, before_lease=before_lease, root_from=root_from)
     @wraps(function)
     async def wrapped(*args, **kwargs):
         from fastapi import HTTPException
-        root = Path(os.getenv('PROJECT_ROOT', '/app/project'))
+        root = Path(root_from() if root_from is not None else os.getenv('PROJECT_ROOT', '/app/project'))
         if before_lease is not None:
             await before_lease()
         try:

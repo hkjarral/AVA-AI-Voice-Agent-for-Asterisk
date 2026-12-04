@@ -256,3 +256,12 @@ def test_managed_containerd_retains_successful_forecast_reuse(external_cache):
     p.preview('/host/install')
     p.preview('/host/install')
     assert probe.call_count == 1
+
+
+@pytest.fixture(autouse=True)
+def _legacy_update_target_transport(monkeypatch):
+    """These lifecycle tests target 7.x; major preparation has separate end-to-end coverage."""
+    from api import system
+    from services import upgrade_prep_gate
+    monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'e' * 40)
+    monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="7.7.6")')

@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Web preparation binds the selected update mode and exact target commit to a short-lived record. Major updates consume that record into their durable job, retain the original job after a lost reply, and refresh safety checks before launch.
+
 - Release builds package the complete backup and restore tool bundle with a source-bound identity descriptor and checksum. Supported source builds provide matching preparation metadata through the Compose build wrapper.
 
 - Preparation checks read bounded backup completion records through the qualified installation mount, preserving unavailable results for stale records or unsupported ownership. The backup contents remain private.

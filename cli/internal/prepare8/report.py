@@ -44,7 +44,10 @@ REASONS = {
     'backup': {'backup_verified': ('pass', ()),
                'backup_unavailable': ('not_observed', ('review_backup',))},
     'target': {'target_resolved': ('pass', ()),
-               'target_unavailable': ('not_observed', ('check_release',))},
+               'target_unavailable': ('not_observed', ('check_release',)),
+               'target_readiness_available': ('pass', ()),
+               'target_readiness_unavailable': ('not_observed', ('check_release',)),
+               'target_prerequisites_not_met': ('fail', ('check_release',))},
 }
 COUNT_FIELDS = {
     'accounts': ('accounts', 'disabled_accounts', 'password_change_required'),
@@ -1467,3 +1470,79 @@ def _main():
 
 if __name__ == '__main__':
     raise SystemExit(_main())
+
+
+def build_report_v2(observations, *, checked_at, generation, target, backup, record, can_record, target_note_ids=()):
+    """Closed public preparation DTO; no receipt identities or binding inputs escape."""
+    report=build_report(observations)
+    if tuple(target_note_ids) == ('account_migration_not_included',):
+        next(item for item in report['items'] if item['id'] == 'target')['actions'].append('account_migration_not_included')
+    public_target={name:target.get(name) for name in ('state','ref','commit','reason')}
+    public_backup={name:backup.get(name) for name in ('state','reason','path','completed_at','age_seconds','provenance')}
+    public_record={name:record.get(name) for name in ('id','expires_at','state')}
+    result=dict(schema_version=2,checked_at=checked_at,generation=generation,
+                target=public_target,items=report['items'],backup=public_backup,
+                can_record=bool(can_record),can_upgrade=bool(can_record and public_record['state']=='valid'),record=public_record)
+    encoded=json.dumps(result,allow_nan=False,separators=(',',':')).encode()
+    if len(encoded)>32768:raise ValueError('Preparation report is unavailable.')
+    return result
+
+
+def expand_listener_yaml(text, environment):
+    """Match engine loader expansion using the inspected engine environment.
+
+    Expansion precedes YAML in the engine, including outside health. Applying
+    the actual finite environment here preserves that behavior without treating
+    ordinary credential references as unknown or exposing their values.
+    """
+    if not isinstance(environment, list) or len(environment) > 4096:
+        raise ValueError('Listener configuration is unavailable.')
+    values = {}
+    for row in environment:
+        if not isinstance(row, str) or '=' not in row:
+            raise ValueError('Listener configuration is unavailable.')
+        key, value = row.split('=', 1)
+        if key in values:
+            raise ValueError('Listener configuration is unavailable.')
+        values[key] = value
+    parts = []
+    copied = 0
+    opening = None
+    size = 0
+    for token in re.finditer(r'\$\{|\}', text):
+        if token.group() == '${':
+            opening = token.start()
+            continue
+        if opening is None:
+            continue
+        body = text[opening + 2:token.start()]
+        name, separator, suffix = body.partition(':')
+        if name.isascii() and name.isidentifier() and (not separator or suffix and suffix[0] in '-='):
+            value = values.get(name)
+            replacement = (value or suffix[1:]) if separator else (value if value is not None else text[opening:token.end()])
+            fragment = text[copied:opening] + replacement
+            size += len(fragment)
+            if size > 1024 * 1024:
+                raise ValueError('Listener configuration is too large.')
+            parts.append(fragment)
+            copied = token.end()
+        opening = None
+    parts.append(text[copied:])
+    expanded = ''.join(parts)
+    if len(expanded) > 1024 * 1024:
+        raise ValueError('Listener configuration is too large.')
+    expanded_size = len(expanded)
+    def simple(match):
+        nonlocal expanded_size
+        name = match.group(1)
+        if name.startswith('{') and name.endswith('}'):
+            name = name[1:-1]
+        replacement = values.get(name, match.group(0))
+        expanded_size += len(replacement) - len(match.group(0))
+        if expanded_size > 1024 * 1024:
+            raise ValueError('Listener configuration is too large.')
+        return replacement
+    expanded = re.sub(r'\$(\w+|\{[^}]*\})', simple, expanded, flags=re.ASCII)
+    if len(expanded.encode('utf-8')) > 1024 * 1024:
+        raise ValueError('Listener configuration is too large.')
+    return expanded

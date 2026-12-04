@@ -49,6 +49,7 @@ async def test_normal_run_checks_real_plan_before_uuid_or_job(monkeypatch, tmp_p
         assert root == str(tmp_path)
         assert kwargs["env"]["AAVA_UPDATE_MODE"] == "plan"
         assert kwargs["env"]["AAVA_UPDATE_REF"] == "v7.7.6"
+        assert kwargs["env"]["AAVA_UPDATE_RESOLVED_SHA"] == "e" * 40
         assert kwargs["timeout_sec"] == 120
         assert kwargs["capture_stderr"] is False
         assert not allocated.called
@@ -235,3 +236,12 @@ def isolated_resource_policy(monkeypatch):
     from services import update_preflight
     monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
     monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)
+
+
+@pytest.fixture(autouse=True)
+def _legacy_update_target_transport(monkeypatch):
+    """These lifecycle tests target 7.x; major preparation has separate end-to-end coverage."""
+    from api import system
+    from services import upgrade_prep_gate
+    monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'e' * 40)
+    monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="7.7.6")')

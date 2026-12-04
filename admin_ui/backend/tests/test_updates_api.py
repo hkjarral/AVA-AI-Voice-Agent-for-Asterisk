@@ -631,6 +631,8 @@ def test_updater_build_embeds_source_version_in_cli(monkeypatch, tmp_path) -> No
     monkeypatch.setattr(system.docker, "from_env", lambda: FakeDockerClient())
     monkeypatch.setattr(system, "_run_docker_with_updater_status", fake_run)
     monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    (tmp_path / "admin_ui/backend").mkdir(parents=True)
+    (tmp_path / "admin_ui/backend/main.py").write_text('app=FastAPI(version="7.7.6")')
 
     tag = system._ensure_updater_image_for_sha(
         str(tmp_path),
@@ -642,9 +644,10 @@ def test_updater_build_embeds_source_version_in_cli(monkeypatch, tmp_path) -> No
     assert tag == "aava-updater:test"
     args = captured["args"]
     assert isinstance(args, list)
-    assert ["--build-arg", "AAVA_CLI_VERSION=abcdef123456"] == args[
+    assert ["--build-arg", "AAVA_CLI_VERSION=7.7.6"] == args[
         args.index("--build-arg") : args.index("--build-arg") + 2
     ]
+    assert "AAVA_SOURCE_SHA=abcdef1234567890" in args
 
 
 @pytest.mark.parametrize(
@@ -750,3 +753,12 @@ def isolated_resource_policy(monkeypatch):
     from services import update_preflight
     monkeypatch.setattr(update_preflight, "_probe", lambda *args: {})
     monkeypatch.setattr(update_preflight, "_measurement_key", lambda *args: None)
+
+
+@pytest.fixture(autouse=True)
+def _legacy_update_target_transport(monkeypatch):
+    """These lifecycle tests target 7.x; major preparation has separate end-to-end coverage."""
+    from api import system
+    from services import upgrade_prep_gate
+    monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'e' * 40)
+    monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="7.7.6")')

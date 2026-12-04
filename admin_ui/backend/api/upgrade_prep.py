@@ -8,7 +8,8 @@ from fastapi.responses import JSONResponse
 import auth
 import settings
 from agents_store import DB_DEFAULT
-from services import upgrade_prep
+from services import upgrade_prep, upgrade_prep_gate as gate
+from services import update_job_control
 
 router = APIRouter()
 
@@ -48,20 +49,16 @@ def _selection():
 async def preparation_report(request: Request, _user=Depends(_enabled_legacy_user)):
     await _empty_request(request)
     selected = _selection()
-    work = asyncio.create_task(upgrade_prep.read_installed_preparation_observations(
-        *selected[:3], engine_profile=selected[3]))
+    work = asyncio.create_task(gate.collect(*selected))
     disconnected = asyncio.create_task(_disconnect(request))
     try:
         done, _ = await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
         if disconnected in done:
             raise HTTPException(status_code=499, detail='Check cancelled')
         value = await work
-        canonical = upgrade_prep._canonical()
-        observations = value['observations']
         if selected != _selection():
-            observations = {name:canonical._unchecked('input_changed')
-                            for name in ('accounts','config_agents','active_calls')}
-        report = canonical.build_report(observations)
+            raise HTTPException(409, gate.CHANGED)
+        report = value['report']
         return JSONResponse(report, headers={'Cache-Control':'no-store'})
     finally:
         for task in (work, disconnected):
@@ -69,3 +66,45 @@ async def preparation_report(request: Request, _user=Depends(_enabled_legacy_use
                 task.cancel()
         await upgrade_prep._finish(work)
         await upgrade_prep._finish(disconnected)
+
+
+async def _body(request, maximum=16384):
+    if request.query_params:
+        raise HTTPException(422, 'This check does not accept query inputs')
+    raw = bytearray()
+    try:
+        async with asyncio.timeout(.5):
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw) > maximum:
+                    raise HTTPException(422, 'Check request is too large')
+    except TimeoutError:
+        raise HTTPException(422, 'Check request is unavailable') from None
+    return bytes(raw)
+
+
+@router.put('/8/selection')
+@update_job_control.serialized_submission(root_from=lambda: settings.PROJECT_ROOT)
+async def preparation_selection(request: Request, _user=Depends(_enabled_legacy_user)):
+    try:
+        value = gate.canonical('record')._decode(await _body(request))
+    except ValueError:
+        raise HTTPException(422, 'Choose an update source again.') from None
+    selected = gate.validate_selection(value)
+    from api import system
+    await system._update_docker_io(gate.save_selection, settings.PROJECT_ROOT, selected)
+    return JSONResponse(selected, headers={'Cache-Control':'no-store'})
+
+
+@router.post('/8/record')
+@update_job_control.serialized_submission(root_from=lambda: settings.PROJECT_ROOT)
+async def preparation_record(request: Request, _user=Depends(_enabled_legacy_user)):
+    try:
+        value = gate.canonical('record').validate_request(await _body(request))
+    except ValueError:
+        raise HTTPException(422, 'Check again before saving this preparation.') from None
+    selected = _selection()
+    result = await gate.create_record(*selected, value)
+    if selected != _selection():
+        raise HTTPException(409, gate.CHANGED)
+    return JSONResponse(result, headers={'Cache-Control':'no-store'})
