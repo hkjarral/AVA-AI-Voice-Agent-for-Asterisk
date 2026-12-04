@@ -61,8 +61,17 @@ def profile_completion(monkeypatch,saved,*,profile=True):
     monkeypatch.setattr(runtime,'_complete',complete)
 
 
-def test_real_bundled_profileless_luna_row_cannot_open_new_gate(profiled_operator):
+def test_historical_profileless_luna_row_cannot_open_new_gate(profiled_operator,tmp_path,monkeypatch):
+    import json
     from assistant import gate
+    # Pin the exact historical public row independently of future paid artifacts.
+    historical = tmp_path / 'historical-profileless.json'
+    historical.write_text(json.dumps([{
+        'provider':'openai_llm', 'model':'gpt-6-luna', 'fixtures':36, 'passed':36,
+        'date':'2026-11-24', 'ava_version':'8.0', 'kind':'openai',
+        'endpoint':'https://api.openai.com/v1',
+    }]))
+    monkeypatch.setattr(gate, 'SHIPPED', historical)
     _,saved,_=profiled_operator
     assert saved['operator_profile']['reasoning_effort']=='none'
     assert not gate.is_open('openai_llm','gpt-6-luna')

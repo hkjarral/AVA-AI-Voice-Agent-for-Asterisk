@@ -204,8 +204,16 @@ async def test_changed_setting_mid_response_leaves_no_record(operator, monkeypat
     assert len(original) == 1 and gate.last_run(PROVIDER, MODEL) is None
 
 
-def test_bundled_profileless_qualification_requires_a_fresh_profile_check(tmp_path, monkeypatch):
+def test_historical_profileless_qualification_requires_a_fresh_profile_check(tmp_path, monkeypatch):
     from api import config
+    # Exact public receipt shipped before operator profile v1; never requalify it.
+    historical = tmp_path / 'historical-profileless.json'
+    historical.write_text(json.dumps([{
+        'provider':'openai_llm', 'model':'gpt-6-luna', 'fixtures':36, 'passed':36,
+        'date':'2026-11-24', 'ava_version':'8.0', 'kind':'openai',
+        'endpoint':'https://api.openai.com/v1',
+    }]))
+    monkeypatch.setattr(gate, 'SHIPPED', historical)
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
         "operator_assistant":{"enabled":True,"provider":"openai_llm"},
