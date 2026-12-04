@@ -532,6 +532,49 @@ def test_record_and_selection_share_existing_control_lock_with_rollback(ready_in
     assert not (ready['root']/'.agent/updates/jobs').exists()
 
 
+@pytest.mark.parametrize('future_observation', [False, True])
+def test_record_collection_crosses_clock_boundary_without_accepting_future_observations(ready_installation, monkeypatch, future_observation):
+    from datetime import datetime, timedelta, timezone
+    from services import upgrade_prep, upgrade_prep_gate as gate
+    ready = ready_installation
+    current = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    def clock():
+        nonlocal current
+        current += timedelta(seconds=1)
+        return current.strftime('%Y-%m-%dT%H:%M:%SZ')
+    monkeypatch.setattr(gate, 'now', clock)
+    original = upgrade_prep.read_installed_preparation_observations
+    async def collect(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if future_observation:
+            result['observations']['accounts']['checked_at'] = '2026-12-04T00:00:00Z'
+        return result
+    monkeypatch.setattr(upgrade_prep, 'read_installed_preparation_observations', collect)
+    report = ready['client'].get('/api/upgrade-prep/8', headers=ready['headers']).json()
+    body = dict(schema_version=1, generation=report['generation'], own_backup_acknowledged=False, request_id='1'*32)
+    response = ready['client'].post('/api/upgrade-prep/8/record', headers=ready['headers'], json=body)
+    path = ready['root']/'data/upgrade-prep/8.0.json'
+    if future_observation:
+        assert response.status_code == 409, response.text
+        assert not path.exists()
+    else:
+        assert response.status_code == 200, response.text
+        value = json.loads(path.read_text())
+        assert set(value['readiness']) == gate.canonical('record').ITEM_IDS
+        assert all(observation['checked_at'] <= value['created_at']
+                   for observation in value['readiness'].values())
+        assert all(value['readiness'][name]['checked_at'] < value['created_at']
+                   for name in ('accounts', 'config_agents', 'active_calls'))
+        gate.canonical('record').validate_record(value, now=value['created_at'])
+        created = datetime.strptime(value['created_at'], '%Y-%m-%dT%H:%M:%SZ')
+        expires = datetime.strptime(value['expires_at'], '%Y-%m-%dT%H:%M:%SZ')
+        assert (expires-created).total_seconds() == 900
+        before = path.read_bytes()
+        replay = ready['client'].post('/api/upgrade-prep/8/record', headers=ready['headers'], json=body)
+        assert replay.status_code == 200 and replay.json() == response.json(), replay.text
+        assert path.read_bytes() == before
+
+
 def test_terminal_failure_requires_new_preparation_for_another_job(ready_installation):
     ready=ready_installation
     _prepare(ready)

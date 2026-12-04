@@ -398,7 +398,6 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
     import asyncio
     from api import system
     from services import upgrade_prep
-    stamp = now()
     initial = load_selection(root) if selection is None else selection
     target = target or await system._update_docker_io(resolve_target, root, initial, system._resolve_update_ref_sha)
     source = await system._update_docker_io(system._current_project_head_sha)
@@ -418,6 +417,9 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
         server_ok = True
     except HTTPException:
         pass
+    # A record is created after collection: its observations must not be newer
+    # than the report timestamp when awaited work crosses a second boundary.
+    stamp = now()
     observations['server'] = dict(state='pass' if server_ok else 'not_observed', reason='server_available' if server_ok else 'server_unavailable', checked_at=stamp)
     ownership_ok = bool(value.get('receipt_binding') and value['receipt_binding'].get('source_commit') == source and (value['receipt_binding'].get('install_path') == host_root))
     observations['ownership'] = dict(state='pass' if ownership_ok else 'not_observed', reason='ownership_matches' if ownership_ok else 'ownership_unavailable', checked_at=stamp)
