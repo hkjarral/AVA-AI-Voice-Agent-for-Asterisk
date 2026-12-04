@@ -640,15 +640,63 @@
    ],
    "fields": {
     "contexts[]": "business",
+    "next_cursor": "business",
     "outcomes[]": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "pipelines[]": "business",
     "providers[]": "business"
    },
    "name": "calls.filters",
    "params": {
     "additionalProperties": false,
-    "properties": {},
-    "title": "NoParams",
+    "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; if the source changes, restart without cursor.",
+      "title": "Cursor"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "enum": [
+         "providers",
+         "pipelines",
+         "contexts",
+         "outcomes"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Read one collection, or omit to page all collections.",
+      "title": "Field"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "FilterParams",
     "type": "object"
    },
    "policy": "cap:calls.read",
@@ -728,6 +776,7 @@
     "calls[].total_turns": "business",
     "calls[].turns": "business",
     "next_cursor": "business",
+    "offset": "business",
     "page": "business",
     "page_size": "business",
     "total": "business",
@@ -784,7 +833,7 @@
      "cursor": {
       "anyOf": [
        {
-        "pattern": "^[1-9][0-9]{0,6}$",
+        "pattern": "^(?:[1-9][0-9]{0,6}|offset:[a-z]{1,7})$",
         "type": "string"
        },
        {
@@ -792,7 +841,7 @@
        }
       ],
       "default": null,
-      "description": "Page number from next_cursor.",
+      "description": "Copy next_cursor unchanged.",
       "title": "Cursor"
      },
      "end_date": {
@@ -1944,13 +1993,59 @@
     "entries[].path": "business",
     "entries[].size": "business",
     "entries[].title": "business",
-    "folders[]": "business"
+    "folders[]": "business",
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business"
    },
    "name": "knowledge.tree",
    "params": {
     "additionalProperties": false,
-    "properties": {},
-    "title": "NoParams",
+    "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; if the source changes, restart without cursor.",
+      "title": "Cursor"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "enum": [
+         "folders",
+         "entries"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Read one collection, or omit to page all collections.",
+      "title": "Field"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "TreeParams",
     "type": "object"
    },
    "policy": "cap:config.read",
@@ -2240,5 +2335,5 @@
    "topic": "system"
   }
  ],
- "version": "69aa135255e944ff59532629073ee87d78f9fdd8735fdb48f9de0944e4fd81fe"
+ "version": "e7c4b79d7d873bb4cb82d20e2243e010d01b58ec4f7303743e4564ab4562b39a"
 }

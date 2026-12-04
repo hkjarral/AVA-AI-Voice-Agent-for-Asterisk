@@ -116,9 +116,68 @@ class ReadResult(BaseModel):
     next_cursor: str | None
 
 
-def _fit(data):
-    if _size(data) <= _DATA_BYTES:
-        return data, False
+def _fit(data, resource, params, cursor, principal):
+    """Shorten reviewed row pages without consuming a row the model did not see."""
+    from assistant.redaction import redact_for
+    from catalog.paging import cursor_for, decode_offset, field_page
+
+    def fits(value, following, *, truncated=True):
+        envelope = {"data": value, "truncated": truncated, "next_cursor": following}
+        # Size the actual policy projection, including markers and the outer DTO.
+        return _size(redact_for(principal, envelope, source=envelope)) <= _DATA_BYTES
+
+    if fits(data, cursor, truncated=False):
+        return data, False, cursor
+    field_resources = {"knowledge.tree": ('folders', 'entries'),
+                       "calls.filters": ('providers', 'pipelines', 'contexts', 'outcomes')}
+    if resource in field_resources:
+        if not data.get('page_info'):
+            data = field_page(data, field_resources[resource], actor=principal, resource=resource,
+                              query=params.model_dump(mode='json', exclude={'cursor'}), field=params.field,
+                              cursor=params.cursor, limit=params.limit, force=True)
+            cursor = data.pop('next_cursor', None)
+        field = data['page_info']['field']
+    else:
+        field = {"calls.list": "calls", "agents.list": "agents", "changes.list": "revisions"}.get(resource)
+    if field is not None:
+        rows = data[field]
+
+        def candidate(count):
+            selected = rows[:count]
+            value = {**data, field: selected}
+            following = cursor
+            if 'page_info' in data:
+                info = data['page_info']
+                value['page_info'] = {**info, 'returned': count}
+                if count < len(rows):
+                    following = cursor_for(field, info['start'] + count, info['source_version'])
+            elif count < len(rows) and count:
+                if resource == 'calls.list':
+                    offset = (decode_offset(params.cursor.removeprefix('offset:'))
+                              if params.cursor and params.cursor.startswith('offset:')
+                              else (int(params.cursor or 1) - 1) * params.page_size)
+                    following = cursor_for('offset', offset + count)
+                elif resource == 'agents.list':
+                    following = selected[-1]['slug']
+                else:
+                    following = str(selected[-1]['rev'])
+            return value, following
+
+        low, high, best = 1, len(rows), None
+        while low <= high:
+            count = (low + high) // 2
+            value, following = candidate(count)
+            if fits(value, following):
+                best, low = (value, following), count + 1
+            else:
+                high = count - 1
+        if best is None:
+            # A single value/record is intrinsically too large. Never acknowledge
+            # it as consumed. Typed scalar recovery remains a separate follow-up.
+            raise ToolError('too_large')
+        return best[0], True, best[1]
+
+    # Unchanged legacy projections outside this increment's reviewed collections.
     low, high, best = 0, max(1, _size(data)), None
     while low <= high:
         limit = (low + high) // 2
@@ -129,11 +188,12 @@ def _fit(data):
             high = limit - 1
     if best is None:
         raise ToolError("too_large")
-    return best, True
+    return best, True, cursor
 
 
 @tool("ava_read", capability="calls.read", args=ReadArgs, returns=ReadResult,
-      summary="Read one resource named by discover with its params. Data is projected, redacted and capped; truncated means narrow the request.")
+      summary="Read one resource named by discover with its params. Copy next_cursor unchanged as params.cursor; "
+              "page_info identifies the selected field and complete source counts. Data is projected and redacted.")
 async def ava_read(principal, args: ReadArgs):
     resource = catalog.resources().get(args.resource)
     if resource is None or args.resource not in catalog.index():
@@ -147,8 +207,13 @@ async def ava_read(principal, args: ReadArgs):
         params = resource.adapter.params.model_validate(args.params)
     except ValidationError:
         raise ToolError("bad_args", valid_arguments={"resource": args.resource, "params_schema": _params(resource.adapter.params.model_json_schema())}) from None
+    from catalog.paging import SourceChanged
     try:
         result = await resource.adapter.run(principal, params)
+    except SourceChanged:
+        raise ToolError('bad_args', valid_arguments={
+            'resource': args.resource, 'params': params.model_dump(mode='json', exclude={'cursor'}),
+            'hint': 'Source, selection or cursor changed. Restart this read without cursor.'}) from None
     except catalog.Refused:
         raise ToolError("forbidden") from None
     except HTTPException as exc:
@@ -158,5 +223,5 @@ async def ava_read(principal, args: ReadArgs):
     if "caller_pii" in seen and principal.has("calls.content"):
         note_taint()  # Without calls.content these values arrive masked.
     cursor = data.pop("next_cursor", None) if isinstance(data, dict) else None
-    data, truncated = _fit(data)
+    data, truncated, cursor = _fit(data, args.resource, params, cursor, principal)
     return {"data": data, "truncated": truncated, "next_cursor": cursor}

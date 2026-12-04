@@ -1,10 +1,13 @@
 """Knowledge vault card counts and the note tree (titles and paths, never note text)."""
 import asyncio
 
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
 
 from catalog import adapter
-from catalog.adapters import NoParams
+from catalog.adapters import NoParams, Params
+from catalog.paging import PAGE_FIELDS, PageInfo, field_page, position
 
 
 class Index(BaseModel):
@@ -46,9 +49,25 @@ class Note(BaseModel):
     mtime_ns: int
 
 
+TREE_FIELDS = ('folders', 'entries')
+
+
+class TreeParams(Params):
+    field: Literal['folders', 'entries'] | None = Field(None, description='Read one collection, or omit to page all collections.')
+    cursor: str | None = Field(None, max_length=64, description="Copy next_cursor unchanged; if the source changes, restart without cursor.")
+    limit: int = Field(50, ge=1, le=50)
+
+    @model_validator(mode='after')
+    def valid_cursor(self):
+        position(self.cursor, self.field, TREE_FIELDS)
+        return self
+
+
 class Tree(BaseModel):
     folders: list[str]
     entries: list[Note]  # Renamed from the route's "notes" for the same reason as note_total.
+    page_info: PageInfo | None = Field(None, exclude_if=lambda value: value is None)
+    next_cursor: str | None = Field(None, exclude_if=lambda value: value is None)
 
 
 def _tree():
@@ -63,7 +82,9 @@ def _tree():
                 "entries": [asdict(note) for note in vault.list_notes(root_fd=directory)]}
 
 
-@adapter(policy="cap:config.read", audiences=("direct",), params=NoParams, result=Tree,
-         fields={"folders[]": "business", **{f"entries[].{k}": "business" for k in Note.model_fields}})
-async def tree(actor, params: NoParams):
-    return Tree.model_validate(await asyncio.to_thread(_tree))
+@adapter(policy="cap:config.read", audiences=("direct",), params=TreeParams, result=Tree,
+         fields={"folders[]": "business", **{f"entries[].{k}": "business" for k in Note.model_fields}, **PAGE_FIELDS})
+async def tree(actor, params: TreeParams):
+    data = Tree.model_validate(await asyncio.to_thread(_tree)).model_dump(mode='json', exclude={'page_info', 'next_cursor'})
+    return Tree.model_validate(field_page(data, TREE_FIELDS, actor=actor, resource='knowledge.tree',
+        query=params.model_dump(mode='json', exclude={'cursor'}), field=params.field, cursor=params.cursor, limit=params.limit))

@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from api import calls as api
 from catalog import adapter
 from catalog.adapters import NoParams, Params, is_admin
+from catalog.paging import PAGE_FIELDS, PageInfo, cursor_for, decode_offset, field_page, position
 from services.viewer_projection import call_reference, display_id
 
 Label = str
@@ -49,12 +50,19 @@ async def _store():
 # ---- calls.list ----
 
 class ListParams(Filters):
-    cursor: str | None = Field(None, pattern=r"^[1-9][0-9]{0,6}$", description="Page number from next_cursor.")
+    cursor: str | None = Field(None, pattern=r"^(?:[1-9][0-9]{0,6}|offset:[a-z]{1,7})$", description="Copy next_cursor unchanged.")
     page_size: int = Field(20, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def valid_cursor(self):
+        if self.cursor and self.cursor.startswith('offset:'):
+            decode_offset(self.cursor.removeprefix('offset:'))
+        return self
 
 
 class CallPage(api.CallListResponse):
     next_cursor: str | None = None
+    offset: int | None = Field(None, exclude_if=lambda value: value is None)
 
 
 _SUMMARY_FIELDS = {
@@ -76,14 +84,17 @@ _SUMMARY_FIELDS = {
 @adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=ListParams, result=CallPage,
          fields={**{f"calls[].{k}": v for k, v in _SUMMARY_FIELDS.items()},
                  "total": "business", "page": "business", "page_size": "business", "total_pages": "business",
-                 "next_cursor": "business"})
+                 "next_cursor": "business", "offset": "business"})
 async def list_calls(actor, params: ListParams):
     filters = api._call_window(_filters(params))
     api._require_filter_grants(_GrantView(actor), filters)
-    page = int(params.cursor or 1)
+    offset = (decode_offset(params.cursor.removeprefix('offset:'))
+              if params.cursor and params.cursor.startswith('offset:')
+              else (int(params.cursor or 1) - 1) * params.page_size)
+    page = offset // params.page_size + 1
     store = await _store()
     total = await store.count(**filters)
-    records = await store.list(limit=params.page_size, offset=(page - 1) * params.page_size,
+    records = await store.list(limit=params.page_size, offset=offset,
                                order_by="start_time", order_dir="DESC", include_details=False, **filters)
     pages = (total + params.page_size - 1) // params.page_size if total > 0 else 1
     additions = await api._row_additions(store, records, filters.get("transcript_search"))
@@ -92,8 +103,11 @@ async def list_calls(actor, params: ListParams):
         rows = [api._record_to_summary_response(r, names).model_copy(update=additions[r.id]).model_dump() for r in records]
     else:
         rows = [{**api._public_call(actor, r, {}), **additions[r.id]} for r in records]
+    following = None
+    if offset + len(rows) < total:
+        following = cursor_for('offset', offset + len(rows)) if offset % params.page_size else str(page + 1)
     return CallPage(calls=rows, total=total, page=page, page_size=params.page_size, total_pages=pages,
-                    next_cursor=str(page + 1) if page < pages else None)
+                    next_cursor=following, offset=offset if params.cursor and params.cursor.startswith('offset:') else None)
 
 
 class _GrantView:
@@ -336,18 +350,39 @@ async def latency(actor, params: LatencyParams):
     return Latency(window_hours=params.hours, stacks=stacks)
 
 
-@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=NoParams,
-         result=api.FilterOptionsResponse,
+FILTER_FIELDS = ('providers', 'pipelines', 'contexts', 'outcomes')
+
+
+class FilterParams(Params):
+    field: Literal['providers', 'pipelines', 'contexts', 'outcomes'] | None = Field(None, description='Read one collection, or omit to page all collections.')
+    cursor: str | None = Field(None, max_length=64, description="Copy next_cursor unchanged; if the source changes, restart without cursor.")
+    limit: int = Field(50, ge=1, le=50)
+
+    @model_validator(mode='after')
+    def valid_cursor(self):
+        position(self.cursor, self.field, FILTER_FIELDS)
+        return self
+
+
+class FilterPage(api.FilterOptionsResponse):
+    page_info: PageInfo | None = Field(None, exclude_if=lambda value: value is None)
+    next_cursor: str | None = Field(None, exclude_if=lambda value: value is None)
+
+
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=FilterParams,
+         result=FilterPage,
          fields={"providers[]": "business", "pipelines[]": "business", "contexts[]": "business",
-                 "outcomes[]": "business"})
-async def filters(actor, params: NoParams):
+                 "outcomes[]": "business", **PAGE_FIELDS})
+async def filters(actor, params: FilterParams):
     store = await _store()
     result = {key: await store.get_distinct_values(column) for key, column in (
         ("providers", "provider_name"), ("pipelines", "pipeline_name"),
         ("contexts", "context_name"), ("outcomes", "outcome"))}
     if not is_admin(actor):
         result = {key: sorted({display_id(label) for label in labels}) for key, labels in result.items()}
-    return api.FilterOptionsResponse(**result)
+    result = api.FilterOptionsResponse.model_validate(result).model_dump(mode='json')
+    return FilterPage.model_validate(field_page(result, FILTER_FIELDS, actor=actor, resource='calls.filters',
+        query=params.model_dump(mode='json', exclude={'cursor'}), field=params.field, cursor=params.cursor, limit=params.limit))
 
 
 class StageParams(Params):
