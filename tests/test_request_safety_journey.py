@@ -81,11 +81,13 @@ def test_greeting_summary_wrong_restart_round_two_and_wrap_up_have_no_card(joine
         return await original(actor,name,args,**kwargs)
     monkeypatch.setattr(dispatcher,"call_tool_envelope",reads)
     scripted.append(call("self_description",{"declared_intent":"read"}))
+    scripted.append({"content":"I am AVA."})
     greeting=_message(signed,person,"Hello, what can you do?")
     assert greeting["kind"]=="text"
-    scripted.extend([{"content":"new"},call("call_stats",{"declared_intent":"read"}),
+    scripted.extend([call("call_stats",{"declared_intent":"read"}),
         call("request_action",{"name":"service.restart","inputs":{"service":"ai_engine"},"declared_intent":"action:service.restart"}),
         call("call_stats",{"window_hours":2}),call("call_stats",{"window_hours":3}),
+        call("call_stats",{"window_hours":4}),
         {**call("request_action",{"name":"service.restart","inputs":{"service":"ai_engine"}}),
          "content":"I restarted the AI engine. Two calls were found."}])
     response=_message(signed,person,"Summarize my last two calls.")

@@ -73,6 +73,7 @@ class IntentStep(Envelope):
 
 
 class Tool(IntentStep):
+    capability_block: bool = False
     name: str = Field(min_length=1, max_length=128)
     arguments: dict
 
@@ -286,6 +287,7 @@ async def context(request: Request):
                  "investigation_remaining": await asyncio.to_thread(agent_turns.investigation_remaining, turn, budget),
                  "investigation_ceilings": {"rounds": budget["rounds"], "tool_calls": budget["tool_calls"]}},
         "entitlement": await asyncio.to_thread(agent_brief.entitlement),
+        "capability_block": True,
         "model": {"context_tokens": CONTEXT_TOKENS, "max_messages": MAX_MESSAGES, "max_bytes": MAX_WIRE},
         "tools": [*await asyncio.to_thread(_tools, actor, offered), *([agent_cancellation.schema()] if pending_cards else [])],
     }
@@ -426,7 +428,11 @@ async def tool(request: Request):
                 "taint_added": taint and not turn.taint}
     if body.name=='self_description':
         from services.agent_response_words import self_description
-        response.update(answer_text=self_description(actor),terminal=True)
+        canonical = self_description(actor)
+        if body.capability_block:
+            response['capability_text'] = canonical
+        else:
+            response.update(answer_text=canonical, terminal=True)
     if turn.verify_only:
         response["postcondition_result"] = await asyncio.to_thread(_postcondition_result, turn, body.name, result)
     return response

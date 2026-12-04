@@ -15,6 +15,7 @@ from .store import digest
 
 log = logging.getLogger("ava_bot.harness.loop")
 EVICT_BYTES = 8 * 1024
+CORE_REPLY_CHARS = 4000
 DISCOVER_PER_TURN = 2
 SUMMARY_WINDOW = 64 * 1024
 SENSITIVE_RECEIPT = "showed call content"
@@ -280,7 +281,8 @@ class Runner:
             raise
         except CoreUnavailable:
             await self.store.append(turn["investigation"], turn_id, "error", {"code": "core_unavailable"})
-            await self.outbox.send(turn, "final", NO_CORE, [], state="finished")
+            text = await self._capability_reply(turn, NO_CORE)
+            await self.outbox.send(turn, "final", text, [], state="finished")
 
     async def _cancelled(self, turn):
         current = await self.store.turn(turn["turn_id"])
@@ -320,6 +322,25 @@ class Runner:
     async def _event(self, work, kind, payload, **kw):
         return await self.store.append(work.investigation, work.turn_id, kind, payload, **kw)
 
+    async def _capability_reply(self, turn, text):
+        """Append trusted current-turn Core wording after all model transformations.
+
+        The complete reply must fit Core's existing 4000-character display cap.
+        Persisted result metadata survives restart; a later turn cannot reuse it.
+        """
+        current = await self.store.turn(turn["turn_id"])
+        source = (current["meta"].get("capability_source") if current else None) or turn["investigation"]
+        events = await self.store.events(source)
+        canonical = next((event["payload"]["capability_text"] for event in reversed(events)
+                          if event["turn_id"] == turn["turn_id"] and event["kind"] == "tool_result"
+                          and event["payload"].get("name") == "self_description"
+                          and not event["payload"].get("error") and not event["payload"].get("not_run")
+                          and isinstance(event["payload"].get("capability_text"), str)), None)
+        if canonical is None:
+            return text
+        room = CORE_REPLY_CHARS - len(canonical) - 2
+        return text[:max(0, room)].rstrip() + "\n\n" + canonical if room > 0 else canonical
+
     async def _final(self, work, text, *, rewrite=True, budget_line=True, one_shot=False):
         text = render.finish(text) or "I don't have an answer for that yet."
         if rewrite and not await self._executed_since_admission(work):
@@ -345,6 +366,7 @@ class Runner:
         if budget_line and work.budget.near_limit():
             text = f"{text}\n\n{limits.TOPIC_WARNING}"
         closed = one_shot and await self._finished(work, text)
+        text = await self._capability_reply(work.turn, text)
         await self.outbox.send(work.turn, "final", text, work.refs[: render.MAX_REFS], state="finished",
                                subject_closed=closed)
 
@@ -693,7 +715,10 @@ class Runner:
                                                 "content": content, "not_run": True, "result_sha256": digest(content)})
 
     async def _tool(self, work, call):
-        response = await self.core.tool(work.env, call["name"], call["arguments"],declared_intent=work.declared_intent or "read",wrap_up=work.wrap_up)
+        block = call["name"] == "self_description" and work.context.get("capability_block") is True
+        renderer = {"capability_block": True} if block else {}
+        response = await self.core.tool(work.env, call["name"], call["arguments"],
+                                        declared_intent=work.declared_intent or "read", wrap_up=work.wrap_up, **renderer)
         work.budget.take_tool()
         work.reads.append(call["name"])
         if response.get("terminal") is True and isinstance(response.get("answer_text"),str):
@@ -721,6 +746,10 @@ class Runner:
                                                     **({"bounded_arguments":True} if "valid_arguments" in error else {})})
             return
         result = response.get("result")
+        canonical = response.get("capability_text") if block else None
+        if block and (not isinstance(canonical, str) or not canonical or len(canonical) > CORE_REPLY_CHARS
+                      or not isinstance(result, dict) or result.get("text") != canonical):
+            raise CoreUnavailable("invalid_capability_result")
         work.found.append(call["name"])
         if response.get("postcondition_result") is not None:
             work.postcondition = response["postcondition_result"]
@@ -736,6 +765,8 @@ class Runner:
                 work.refs.append(ref)
         base = {"tool_call_id": call["id"], "name": call["name"], "result_sha256": digest(body), "evidence_refs": refs,
                 "reread": {"name": call["name"], "arguments": call["arguments"]}}
+        if canonical is not None:
+            base["capability_text"] = canonical
         if bounded_summary:base["bounded_summary"]=True
         if response.get("sensitive"):
             seq = await self._event(work, "tool_result", {**base, "receipt": SENSITIVE_RECEIPT}, sensitive=True)
@@ -745,6 +776,10 @@ class Runner:
             work.overlay[seq] = body
         else:
             await self._event(work, "tool_result", {**base, "content": body})
+        if canonical is not None:
+            # A budget switch can rebind this same turn to a new investigation.
+            # Keep only a pointer to its trusted receipt; never copy it to another turn.
+            await self.store.update_meta(work.turn_id, capability_source=work.investigation)
 
     async def _action(self, work, call):
         args = call["arguments"]
@@ -835,4 +870,5 @@ class Runner:
             text += " Observed: " + (observed if isinstance(observed, str) else json.dumps(observed, ensure_ascii=False))[:500] + "."
         if work.reads:
             text += " I checked " + ", ".join(dict.fromkeys(tools.plain(name) for name in work.reads)) + "."
-        await self.outbox.send(turn, "final", render.finish(text), work.refs[: render.MAX_REFS], state="finished")
+        text = await self._capability_reply(turn, render.finish(text))
+        await self.outbox.send(turn, "final", text, work.refs[: render.MAX_REFS], state="finished")
