@@ -126,7 +126,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 49
+_SCHEMA_VERSION = 50
 
 
 class AccountStore:
@@ -414,6 +414,9 @@ class AccountStore:
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(47,?)", (self._now(),))
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(48,?)", (self._now(),))
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(49,?)", (self._now(),))
+            # 50: existing schema-49 installs need the additive intent/privacy columns,
+            # proposal cursor and authoritative action-outcome triggers above.
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(50,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

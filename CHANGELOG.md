@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot upgrades existing installations to the current turn and reply schema so requests, fallback replies and timeout recovery remain available after updating.
 - Ask AVA describes approval cards without assigning the approver and reports operator-model failure classes at INFO without request or credential data.
 - Admin UI pins a compatible telemetry dependency so fresh images can serve requests with default telemetry enabled.
 - AVA Bot can review an authorized proposal whose generated reference resembles a bank identifier while preserving secret filtering and current review grants.
