@@ -35,7 +35,8 @@ def commands(principal):
                               "and set quiet hours"})
     found.append({"command": "privacy", "does": "show what AVA keeps about this chat"})
     if principal.group_id is None:
-        found += [{"command": "list notes", "does": "list your saved notes"},
+        found += [{"command": "/remember <text>", "does": "save a personal note"},
+                  {"command": "list notes", "does": "list your saved notes"},
                   {"command": "forget note <n>", "does": "delete saved note number n"}]
     found.append({"command": "forget this conversation", "does": "clear this chat's recent messages"})
     if principal.audience == "direct" and principal.has("calls.content"):

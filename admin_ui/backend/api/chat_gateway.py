@@ -145,7 +145,7 @@ def _capability_list(principal):
             line += " Your chat provider receives the Asterisk measurements you request here."
         lines.append(line)
     if principal.group_id is None:
-        actions = ["Save a personal note when you say “remember that …”"]
+        actions = ["Use /remember … to save a personal note"]
         if chat_approval.eligible(principal):
             actions.append("review a pending change on its approval card")
         lines.append(" or ".join(actions) + ".")
@@ -237,6 +237,21 @@ def _question(text):
     return " ".join(text.casefold().split()).rstrip(" ?.!")
 
 
+def _fixed_message(text, memory_command):
+    """Recognize command syntax and existing button payloads, never user intent."""
+    words = " ".join(text.casefold().split())
+    if text.lstrip().startswith("/"):
+        return True
+    if words in {"privacy", "alerts", "send pages again", "send page again"} or chat_call_feed.fixed_command(text):
+        return True
+    if memory_command and memory_command[0] in {"list", "delete", "forget"}:
+        return True
+    if call_feed_actions.is_command(text, exact=True):
+        return True
+    return bool(re.fullmatch(r"(?:waitdetails|pbxdetails) [0-9a-f]{32}|"
+                             r"alertreview (?:switch|restart) [0-9a-f]{32}|pick cc_[a-z]{24}", words))
+
+
 async def handle_message(payload):
     if payload.get("kind") in {"check_delivery", "delivered"}:
         try:
@@ -309,8 +324,13 @@ async def handle_message(payload):
     wait_action = chat_wait_details.is_command(body.text)
     feed_action = call_feed_actions.is_command(body.text) or wait_action or pbx_action
     command = chat_conversation.memory_command(body.text)
+    harness_prose = (principal is not None and not _fixed_message(body.text, command)
+                     and await asyncio.to_thread(agent_routing.available, principal))
+    if harness_prose:
+        command = None
+        feed_action = False
     conversation = None
-    private_call = False
+    private_call = harness_prose
 
     async def finish(result, text, card=None):
         receipt = None
@@ -374,7 +394,7 @@ async def handle_message(payload):
         from services import chat_call_flow
         from services import chat_call_pages
         from services import chat_notice_actions
-        if chat_notice_actions.is_command(body.text):
+        if not harness_prose and chat_notice_actions.is_command(body.text):
             private_call = True
             if not body.want_receipt:
                 return await finish("withheld", chat_notice_actions.UNAVAILABLE)
@@ -385,7 +405,7 @@ async def handle_message(payload):
             edited=await asyncio.to_thread(chat_call_flow.accept_edit,principal,body.delivery_room,body.text,body.reply_to) if body.want_receipt else None
         if not edited and body.want_receipt:
             edited=await asyncio.to_thread(chat_call_flow.review_existing,principal,body.delivery_room,body.text)
-        if not edited and body.want_receipt:
+        if not edited and body.want_receipt and not harness_prose:
             from services.chat_call_request import fast_request
             edited=await fast_request(principal,body.conversation_id,body.text,body.thread_ts)
         if edited:
@@ -432,9 +452,9 @@ async def handle_message(payload):
         feed_text = body.text
         if question == "feed" or question.startswith(("feed quiet hours", "feed digest at ")):
             feed_text = "/" + feed_text.strip()
-        feed_reply = await asyncio.to_thread(chat_call_feed.handle, principal, feed_text)
-        report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
-        notice_reply = await asyncio.to_thread(chat_operator_notices.handle, principal, body.text)
+        feed_reply = None if harness_prose else await asyncio.to_thread(chat_call_feed.handle, principal, feed_text)
+        report_reply = None if harness_prose else await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
+        notice_reply = None if harness_prose else await asyncio.to_thread(chat_operator_notices.handle, principal, body.text)
         if notice_reply is not None:
             text, outcome = notice_reply, "completed"
         elif feed_reply is not None:
@@ -461,6 +481,7 @@ async def handle_message(payload):
                 elif re.fullmatch(r"pick cc_[a-z]{24}", body.text.strip()):
                     outcome, text = "withheld", "That card is for another chat or has expired. Repeat your request to get a new one."
                 elif (routed := await _agent_answer(principal, conversation, body)) is not None:
+                    private_call = True  # Activity retains metadata, never agent request text.
                     # Accepted by the assistant container: its reply or card, never Core's runtime as well.
                     if routed.kind == "none":
                         # A progress line already shows in this chat; the answer follows by the poll.

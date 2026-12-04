@@ -22,7 +22,7 @@ def _names(person):
 
 def test_commands_follow_the_channel_and_the_grants(monkeypatch):
     monkeypatch.setattr(chat_call_feed, "settings", lambda actor: object())
-    assert _names(_person()) == ["/feed", "privacy", "list notes", "forget note <n>", "forget this conversation",
+    assert _names(_person()) == ["/feed", "privacy", "/remember <text>", "list notes", "forget note <n>", "forget this conversation",
                                  "/call open <id>"]
     assert _names(_person("slack"))[0] == "feed" and "call open <id>" in _names(_person("slack"))
     assert "/call open <id>" not in _names(_person(content=False))

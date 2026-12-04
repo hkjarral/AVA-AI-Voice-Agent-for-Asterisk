@@ -91,9 +91,9 @@ export default function AssistantActivity() {
                             onChange={updateCapture}
                         />
                         Capture message text for troubleshooting
-                    </label><HelpTooltip content="Capture linked chat message text for troubleshooting. Captured text may contain customer details."/></div>
+                    </label><HelpTooltip content="Include linked chat message text, except agent requests and private call details. Activity still records their status and timing."/></div>
                     <p className="text-sm text-muted-foreground">
-                        Capture includes linked chat messages and may contain customer details.
+                        Capture includes linked chat messages except agent requests and private call details. Activity still records their status and timing.
                         Turning it off clears previously captured text.
                     </p>
                 </div>

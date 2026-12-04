@@ -66,7 +66,9 @@ When you ask what AVA can do, Core supplies the answer from your current grants.
 
 For an existing installation, update the AI engine before the Admin and optional chat package when installing this request-safety change. The engine must recognize the new read-safe permission-description and cancellation tools before the updated chat service can offer them. Follow the reviewed update plan and wait for calls to finish before any service recreation.
 
-Ask in your own words, such as “How many calls today?” and then “And yesterday?”. Answers to questions come from Ask AVA, so it must be enabled; AVA no longer matches fixed phrases. You can also ask about an item in the most recent list, such as “the second one.” Core checks that you can still open the item before using its reference. Fixed commands still work as before: `/help`, `remember …`, `list notes`, `forget …`, feed, report and notice commands, and card buttons.
+Ask in your own words, such as “How many calls today?” and then “And yesterday?”. Answers to questions come from Ask AVA, so it must be enabled; AVA no longer matches fixed phrases. You can also ask about an item in the most recent list, such as “the second one.” Core checks that you can still open the item before using its reference. Fixed commands still work as before: `/help`, `/remember …`, `list notes`, `forget …`, feed, report and notice commands, and card buttons.
+
+Activity records the status and timing of agent requests without their message text, even when **Capture message text for troubleshooting** is enabled. Text capture still applies to other linked chat messages; private call details stay excluded.
 
 Core keeps up to ten recent exchanges per conversation. After 24 hours without a message, the next conversation starts fresh. Changing a role, grant or group audience clears the affected history. A shared group has its own context. Use a direct message for personal information.
 
@@ -80,7 +82,7 @@ A reply can show one key figure in bold, a short list with dashes and a blank li
 
 ## Save or forget a personal note
 
-1. In your linked direct chat, send `remember that I prefer the morning digest`. Check the text AVA repeats back. A note records a preference. To change the actual delivery schedule, use the feed or report settings.
+1. In your linked direct chat, send `/remember that I prefer the morning digest`. Check the text AVA repeats back. A note records a preference. To change the actual delivery schedule, use the feed or report settings.
 2. Send `list notes` to see your saved notes and their numbers. You can keep up to 50 notes of 300 characters each.
 3. Send `forget note 3` to remove note 3. In the web UI, open **My Chat → Show my saved notes** or **AVA Bot → People** to review and delete your own notes. Deleting a note also clears your recent direct-chat context so an earlier reply cannot repeat the deleted text.
 4. Send `forget this conversation` to clear the recent exchange. Saved notes have their own delete command. Unlinking your last chat or deleting your account clears your notes.

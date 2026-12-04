@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot sends ordinary call-history, memory and report questions to the assistant while keeping explicit commands and card replies available. Use /remember to save a personal note. Agent requests keep only status and timing in Activity, even with message text capture enabled.
 - AVA Bot delivers a completed answer from its last allowed model round without falsely reporting exhausted steps, while preserving action verification and existing limits.
 - AVA Bot preserves complete tool evidence during a turn and budgets model requests with tool schemas and response space.
 - AVA Bot's request-safety assistant and Core fallback bind actions to the initial request, keep questions and all budget-final rounds read-only, lets you cancel pending requests and follow up without losing late cards, summarizes recent calls within a bounded read, and reports effective greetings, permissions and refusals in Core-verified words.

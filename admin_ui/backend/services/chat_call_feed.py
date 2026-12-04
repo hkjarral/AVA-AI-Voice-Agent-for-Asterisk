@@ -361,6 +361,16 @@ def set_level(actor, level=None, *, announce_answered=None, card_fields=None, se
         return public(_settings_in(db, store, actor))
 
 
+
+def fixed_command(text):
+    """Bare feed commands documented for Slack, using the handler's clock syntax."""
+    command = " ".join(text.casefold().split()).rstrip(" ?.!")
+    if command in LEVELS or command in {"feed", "feed quiet hours off", "feed quiet hours", "feed uncertain"}:
+        return True
+    return bool(re.fullmatch(rf"feed quiet hours {_CLOCK}-{_CLOCK}|feed digest at {_CLOCK}|"
+                             r"feed uncertain [0-9a-f]{32}", command))
+
+
 def handle(actor, text):
     """Interpret a closed set of operator choices with no model or transcript access."""
     command = " ".join(text.casefold().split()).rstrip(" ?.!")

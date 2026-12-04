@@ -36,6 +36,7 @@ it('renders recorded actions and changes capture only after an explicit selectio
         </MemoryRouter>
     );
     expect(await screen.findByText('desk')).toBeVisible();
+    expect(screen.getByText(/Capture includes linked chat messages except agent requests and private call details/)).toBeVisible();
     expect(screen.getByRole('link', { name: 'Revision 17' })).toHaveAttribute(
         'href',
         '/changes?rev=17'

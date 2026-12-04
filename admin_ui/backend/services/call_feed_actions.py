@@ -35,9 +35,10 @@ class Reply:
     memory_calls: tuple[str, ...] = ()
 
 
-def is_command(text):
+def is_command(text, *, exact=False):
     text = text.strip()
-    return bool(re.match(r"/call(?:\s|$)", text, re.IGNORECASE) or _PLAIN_ACTION.match(text))
+    plain = _ACTION.fullmatch(text) if exact else _PLAIN_ACTION.match(text)
+    return bool(re.match(r"/call(?:\s|$)", text, re.IGNORECASE) or plain)
 
 
 def command_hint(actor):
