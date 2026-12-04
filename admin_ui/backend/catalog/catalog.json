@@ -159,6 +159,13 @@
     "agents[].median_duration_s": "business",
     "agents[].median_latency_ms": "business",
     "agents[].transfers": "business",
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "period": "business",
     "totals.calls": "business",
     "totals.median_duration_s": "business",
@@ -213,6 +220,20 @@
       "default": null,
       "title": "Context Name"
      },
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; restart without cursor if the source changes.",
+      "title": "Cursor"
+     },
      "end_date": {
       "anyOf": [
        {
@@ -239,6 +260,19 @@
       "default": null,
       "title": "Exclude Outcome"
      },
+     "field": {
+      "anyOf": [
+       {
+        "const": "agents",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
      "has_tool_calls": {
       "anyOf": [
        {
@@ -250,6 +284,13 @@
       ],
       "default": null,
       "title": "Has Tool Calls"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
      },
      "max_duration": {
       "anyOf": [
@@ -360,7 +401,7 @@
       "title": "Transcript Search"
      }
     },
-    "title": "PeriodParams",
+    "title": "AgentPageParams",
     "type": "object"
    },
    "policy": "cap:calls.read",
@@ -386,6 +427,13 @@
     "modular[].measured_calls": "business",
     "modular[].median_stage_ms": "business",
     "modular[].provider": "business",
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "period": "business",
     "stages{}": "business"
    },
@@ -437,6 +485,20 @@
       "default": null,
       "title": "Context Name"
      },
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; restart without cursor if the source changes.",
+      "title": "Cursor"
+     },
      "end_date": {
       "anyOf": [
        {
@@ -463,6 +525,22 @@
       "default": null,
       "title": "Exclude Outcome"
      },
+     "field": {
+      "anyOf": [
+       {
+        "enum": [
+         "full_agents",
+         "modular"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
      "has_tool_calls": {
       "anyOf": [
        {
@@ -474,6 +552,13 @@
       ],
       "default": null,
       "title": "Has Tool Calls"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
      },
      "max_duration": {
       "anyOf": [
@@ -584,7 +669,7 @@
       "title": "Transcript Search"
      }
     },
-    "title": "PeriodParams",
+    "title": "ProviderPageParams",
     "type": "object"
    },
    "policy": "cap:calls.read",
@@ -674,9 +759,9 @@
        {
         "enum": [
          "providers",
-         "pipelines",
          "contexts",
-         "outcomes"
+         "outcomes",
+         "pipelines"
         ],
         "type": "string"
        },
@@ -711,6 +796,13 @@
     "call_content"
    ],
    "fields": {
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "stacks[].median_ms": "business",
     "stacks[].p95_ms": "business",
     "stacks[].samples": "business",
@@ -721,11 +813,45 @@
    "params": {
     "additionalProperties": false,
     "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; restart without cursor if the source changes.",
+      "title": "Cursor"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "const": "stacks",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
      "hours": {
       "default": 24,
       "maximum": 8760,
       "minimum": 1,
       "title": "Hours",
+      "type": "integer"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
       "type": "integer"
      }
     },
@@ -1141,7 +1267,14 @@
     "contexts": "business",
     "max_duration_seconds": "business",
     "min_duration_seconds": "business",
+    "next_cursor": "business",
     "outcomes": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
     "pipelines": "business",
     "providers": "business",
     "top_callers[]": "caller_pii",
@@ -1199,6 +1332,20 @@
       "default": null,
       "title": "Context Name"
      },
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Copy next_cursor unchanged; restart without cursor if the source changes.",
+      "title": "Cursor"
+     },
      "end_date": {
       "anyOf": [
        {
@@ -1225,6 +1372,24 @@
       "default": null,
       "title": "Exclude Outcome"
      },
+     "field": {
+      "anyOf": [
+       {
+        "enum": [
+         "providers",
+         "contexts",
+         "outcomes",
+         "pipelines"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
      "has_tool_calls": {
       "anyOf": [
        {
@@ -1236,6 +1401,13 @@
       ],
       "default": null,
       "title": "Has Tool Calls"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
      },
      "max_duration": {
       "anyOf": [
@@ -1334,7 +1506,7 @@
       "title": "Transcript Search"
      }
     },
-    "title": "Filters",
+    "title": "StatsParams",
     "type": "object"
    },
    "policy": "cap:calls.read",
@@ -2335,5 +2507,5 @@
    "topic": "system"
   }
  ],
- "version": "e7c4b79d7d873bb4cb82d20e2243e010d01b58ec4f7303743e4564ab4562b39a"
+ "version": "09b8a08fcd9e3dc990b955bd01033f362b6c6f46bfe09ff63cea7e3bbf382538"
 }

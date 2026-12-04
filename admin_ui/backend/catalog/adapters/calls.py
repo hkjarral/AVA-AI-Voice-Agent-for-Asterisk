@@ -2,7 +2,7 @@
 import asyncio
 from dataclasses import asdict
 from datetime import timezone
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
@@ -120,16 +120,48 @@ class _GrantView:
         return self._actor.has(name)
 
 
+class AggregatePage(BaseModel):
+    page_info: PageInfo | None = Field(None, exclude_if=lambda value: value is None)
+    next_cursor: str | None = Field(None, exclude_if=lambda value: value is None)
+
+
+class AggregateParams(Params):
+    cursor: str | None = Field(None, max_length=80, description="Copy next_cursor unchanged; restart without cursor if the source changes.")
+    limit: int = Field(50, ge=1, le=50)
+
+    @model_validator(mode='after')
+    def valid_cursor(self):
+        position(self.cursor, self.field, get_args(get_args(type(self).model_fields['field'].annotation)[0]))
+        return self
+
+
+def _aggregate_page(model, data, fields, actor, resource, params):
+    data = model.model_validate(data).model_dump(mode='json', exclude_none=False)
+    data.pop('page_info', None)
+    data.pop('next_cursor', None)
+    return model.model_validate(field_page(data, fields, actor=actor, resource=resource,
+        query=params.model_dump(mode='json', exclude={'cursor'}), field=params.field,
+        cursor=params.cursor, limit=params.limit))
+
+
+class StatsParams(Filters, AggregateParams):
+    field: Literal['providers', 'contexts', 'outcomes', 'pipelines'] | None = None
+
+
+class StatsPage(api.CallStatsResponse, AggregatePage):
+    pass
+
+
 # ---- calls.stats ----
 
-@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=Filters, result=api.CallStatsResponse,
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=StatsParams, result=StatsPage,
          fields={"total_calls": "business", "avg_duration_seconds": "business", "max_duration_seconds": "business",
                  "min_duration_seconds": "business", "total_duration_seconds": "business",
                  "avg_latency_ms": "business", "total_turns": "business", "total_barge_ins": "business",
                  "outcomes": "business", "providers": "business", "pipelines": "business", "contexts": "business",
                  "calls_per_day[]": "business", "top_callers[]": "caller_pii", "calls_with_tools": "business",
-                 "top_tools": "business", "active_calls": "business"})
-async def call_stats(actor, params: Filters):
+                 "top_tools": "business", "active_calls": "business", **PAGE_FIELDS})
+async def call_stats(actor, params: StatsParams):
     from api.system import _fetch_ai_engine_sessions_stats
     from assistant.redaction import redact_for
 
@@ -147,7 +179,7 @@ async def call_stats(actor, params: Filters):
         stats["top_callers"] = [
             {"number": redact_for(actor, {"caller_number": item["number"]})["caller_number"], "count": item["count"]}
             for item in stats.get("top_callers", []) if isinstance(item, dict) and {"number", "count"} <= set(item)]
-    return api.CallStatsResponse(**stats)
+    return _aggregate_page(StatsPage, stats, ('providers', 'contexts', 'outcomes', 'pipelines'), actor, 'calls.stats', params)
 
 
 # ---- calls.summary, calls.by_agent, calls.by_provider ----
@@ -247,16 +279,20 @@ class AgentTotals(BaseModel):
     median_latency_ms: float | None
 
 
-class ByAgent(BaseModel):
+class AgentPageParams(PeriodParams, AggregateParams):
+    field: Literal['agents'] | None = None
+
+
+class ByAgent(AggregatePage):
     period: str
     agents: list[AgentRow]
     totals: AgentTotals
 
 
-@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=PeriodParams, result=ByAgent,
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=AgentPageParams, result=ByAgent,
          fields={"period": "business", **{f"agents[].{k}": "business" for k in AgentRow.model_fields},
-                 **{f"totals.{k}": "business" for k in AgentTotals.model_fields}})
-async def by_agent(actor, params: PeriodParams):
+                 **{f"totals.{k}": "business" for k in AgentTotals.model_fields}, **PAGE_FIELDS})
+async def by_agent(actor, params: AgentPageParams):
     import sqlite3
     from services.call_history_summary import by_agent as summarize
 
@@ -272,7 +308,7 @@ async def by_agent(actor, params: PeriodParams):
     if not is_admin(actor):
         for row in result["agents"]:
             row["agent"] = display_id(row["agent"])
-    return ByAgent.model_validate(result)
+    return _aggregate_page(ByAgent, result, ('agents',), actor, 'calls.by_agent', params)
 
 
 class FullAgent(BaseModel):
@@ -292,18 +328,22 @@ class Modular(BaseModel):
     measured_calls: int
 
 
-class ByProvider(BaseModel):
+class ProviderPageParams(PeriodParams, AggregateParams):
+    field: Literal['full_agents', 'modular'] | None = None
+
+
+class ByProvider(AggregatePage):
     period: str
     full_agents: list[FullAgent]
     modular: list[Modular]
     stages: dict[str, str]
 
 
-@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=PeriodParams, result=ByProvider,
+@adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=ProviderPageParams, result=ByProvider,
          fields={"period": "business", **{f"full_agents[].{k}": "business" for k in FullAgent.model_fields},
                  "full_agents[].last_error": "caller_pii",
-                 **{f"modular[].{k}": "business" for k in Modular.model_fields}, "stages{}": "business"})
-async def by_provider(actor, params: PeriodParams):
+                 **{f"modular[].{k}": "business" for k in Modular.model_fields}, "stages{}": "business", **PAGE_FIELDS})
+async def by_provider(actor, params: ProviderPageParams):
     from assistant.redaction import redact_for
     from services.call_history_summary import by_provider as summarize
 
@@ -317,12 +357,13 @@ async def by_provider(actor, params: PeriodParams):
     if not is_admin(actor):
         for row in result["full_agents"] + result["modular"]:
             row["provider"] = display_id(row["provider"])
-    return ByProvider.model_validate(result)
+    return _aggregate_page(ByProvider, result, ('full_agents', 'modular'), actor, 'calls.by_provider', params)
 
 
 # ---- calls.latency, calls.filters, calls.stages ----
 
-class LatencyParams(Params):
+class LatencyParams(AggregateParams):
+    field: Literal['stacks'] | None = None
     hours: int = Field(24, ge=1, le=24 * 365)
 
 
@@ -333,13 +374,13 @@ class Stack(BaseModel):
     p95_ms: float
 
 
-class Latency(BaseModel):
+class Latency(AggregatePage):
     window_hours: int
     stacks: list[Stack]
 
 
 @adapter(policy="cap:calls.read", audiences=("direct", "call_content"), params=LatencyParams, result=Latency,
-         fields={"window_hours": "business", **{f"stacks[].{k}": "business" for k in Stack.model_fields}})
+         fields={"window_hours": "business", **{f"stacks[].{k}": "business" for k in Stack.model_fields}, **PAGE_FIELDS})
 async def latency(actor, params: LatencyParams):
     from datetime import datetime, timedelta
 
@@ -347,7 +388,7 @@ async def latency(actor, params: LatencyParams):
     stacks = await (await _store()).latency_by_stack(since_ts=cutoff.timestamp())
     if not is_admin(actor):
         stacks = [{**row, "stack": display_id(row["stack"])} for row in stacks]
-    return Latency(window_hours=params.hours, stacks=stacks)
+    return _aggregate_page(Latency, dict(window_hours=params.hours, stacks=stacks), ('stacks',), actor, 'calls.latency', params)
 
 
 FILTER_FIELDS = ('providers', 'pipelines', 'contexts', 'outcomes')

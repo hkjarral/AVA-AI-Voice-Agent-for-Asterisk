@@ -83,13 +83,16 @@ def field_page(data, fields, *, actor, resource, query, field=None, cursor=None,
     from assistant.redaction import redact_for
     envelope = {'data': {key: data[key] for key in fields}}
     safe = redact_for(actor, envelope, source=envelope)['data']
-    source = _digest([resource, query, safe])
+    source = _digest([resource, query, {key: list(value.items()) if isinstance(value, dict) else value
+                                      for key, value in safe.items()}])
     def version(key):
         return _digest([source, key])
     current_version = version(name)
     if cursor is not None and cursor != cursor_for(name, start, current_version):
         raise SourceChanged()
-    rows = data[name][start:start + limit]
+    collection = data[name]
+    rows = (dict(list(collection.items())[start:start + limit]) if isinstance(collection, dict)
+            else collection[start:start + limit])
     end = start + len(rows)
     if end < totals[name]:
         following = cursor_for(name, end, current_version)
@@ -98,6 +101,6 @@ def field_page(data, fields, *, actor, resource, query, field=None, cursor=None,
         following = next((cursor_for(key, 0, version(key)) for key in rest if totals[key]), None)
     else:
         following = None
-    return {**data, **{key: rows if key == name else [] for key in fields},
+    return {**data, **{key: rows if key == name else ({} if isinstance(data[key], dict) else []) for key in fields},
             'page_info': {'field': name, 'start': start, 'returned': len(rows),
                           'total': totals[name], 'totals': totals, 'source_version': current_version}, 'next_cursor': following}

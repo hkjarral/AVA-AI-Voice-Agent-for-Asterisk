@@ -129,7 +129,10 @@ def _fit(data, resource, params, cursor, principal):
     if fits(data, cursor, truncated=False):
         return data, False, cursor
     field_resources = {"knowledge.tree": ('folders', 'entries'),
-                       "calls.filters": ('providers', 'pipelines', 'contexts', 'outcomes')}
+                       "calls.filters": ('providers', 'pipelines', 'contexts', 'outcomes'),
+                       "calls.stats": ('providers', 'contexts', 'outcomes', 'pipelines'),
+                       "calls.by_agent": ('agents',), "calls.by_provider": ('full_agents', 'modular'),
+                       "calls.latency": ('stacks',)}
     if resource in field_resources:
         if not data.get('page_info'):
             data = field_page(data, field_resources[resource], actor=principal, resource=resource,
@@ -143,7 +146,7 @@ def _fit(data, resource, params, cursor, principal):
         rows = data[field]
 
         def candidate(count):
-            selected = rows[:count]
+            selected = dict(list(rows.items())[:count]) if isinstance(rows, dict) else rows[:count]
             value = {**data, field: selected}
             following = cursor
             if 'page_info' in data:
