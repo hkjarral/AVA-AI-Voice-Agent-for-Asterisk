@@ -127,12 +127,11 @@ async def test_budget_line_when_the_topic_is_nearly_spent(harness):
     assert not any(e["kind"] == "budget" and e["payload"]["limit"] == "warning" for e in harness.events())
 
 
-async def test_a_stop_on_the_step_limit_names_it(harness):
+async def test_a_completed_answer_on_the_step_limit_has_no_false_stop_line(harness):
     harness.fake.completions = [answer("", [tool_call("system_health", {"n": i}, f"c{i}")]) for i in range(5)] + [
         answer("The engine is degraded. Next I would read its logs.")]
     await harness.turn()
-    assert final(harness)["text"] == ("The engine is degraded. Next I would read its logs.\n\n"
-                                      + budget.STOP_LINES["turn_rounds"] + "\n" + loop.CONTINUE)
+    assert final(harness)["text"] == "The engine is degraded. Next I would read its logs."
 
 
 async def test_sensitive_result_used_in_turn_but_never_persisted(harness, tmp_path):

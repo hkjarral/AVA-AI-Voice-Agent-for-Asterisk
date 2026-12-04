@@ -11,7 +11,7 @@ def reads(n, name="system_health"):
     return [answer("", [tool_call(name, {"n": i}, f"c{i}")]) for i in range(n)]
 
 
-async def test_round_limit_reply_summarises_what_was_found(harness):
+async def test_round_limit_completed_summary_is_delivered_without_false_exhaustion(harness):
     harness.fake.completions = reads(5) + [answer(FOUND)]
     await harness.turn("Why are calls failing?")
     bodies = harness.fake.bodies("complete")
@@ -20,10 +20,9 @@ async def test_round_limit_reply_summarises_what_was_found(harness):
     assert wrap["tools"] == []
     assert loop.WRAP_UP in wrap["messages"][0]["content"]
     text = harness.fake.replies()[-1]["text"]
-    assert text.startswith(FOUND) and text.endswith(loop.CONTINUE)
+    assert text == FOUND
     assert loop.TURN_STEPS not in text
-    (carry,) = [e for e in harness.events() if e["kind"] == "carryover"]
-    assert carry["payload"]["text"] == FOUND and carry["payload"]["stop"] == "turn_rounds"
+    assert not [e for e in harness.events() if e["kind"] in {"carryover", "budget"}]
 
 
 async def test_round_limit_with_nothing_found_keeps_the_bare_text(harness):
@@ -43,7 +42,7 @@ async def test_tool_limit_reply_summarises_too(harness):
     last = harness.fake.bodies("complete")[-1]
     assert "system_health" not in [t["function"]["name"] for t in last["tools"]]
     assert loop.WRAP_UP in last["messages"][0]["content"]
-    assert harness.fake.replies()[-1]["text"].endswith(loop.CONTINUE)
+    assert harness.fake.replies()[-1]["text"] == FOUND
 
 
 async def test_a_read_on_the_last_step_does_not_run(harness):
@@ -62,8 +61,9 @@ async def test_a_model_failure_in_the_wrap_up_still_summarises_from_the_reads(ha
 
 
 async def test_continue_starts_from_the_carryover(harness):
-    harness.fake.completions = reads(5) + [answer(FOUND)]
+    harness.fake.completions = reads(5) + [{"error":"model_unavailable"}]
     await harness.turn("Why are calls failing?")
+    assert [e for e in harness.events() if e["kind"] == "carryover"]
     harness.fake.context = context_block(turn_id="t2")
     harness.fake.completions = [answer("same"), answer("The logs show a 401 from the trunk.")]
     await harness.turn("continue", turn_id="t2")

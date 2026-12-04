@@ -571,6 +571,9 @@ class Runner:
                 if card is not None:
                     await self._awaiting(work, content, card)
                     return "awaiting"
+                if not failed and not response.get("tool_calls") and render.finish(content):
+                    await self._final(work, content, budget_line=False, one_shot=True)
+                    return "answered"
                 await self._budget_stop(work, ceiling, summary=content)
                 return "budget"
             first=work.declared_intent is None
