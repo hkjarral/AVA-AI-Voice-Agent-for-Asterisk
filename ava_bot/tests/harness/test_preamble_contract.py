@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Elastic-2.0
 """Prompt contract: ordinary first questions receive answers without identity/capability preambles."""
 import pytest
 from ava_bot.harness import view

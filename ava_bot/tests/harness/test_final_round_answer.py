@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Elastic-2.0
 """A completed last-round answer is delivered within the existing ceilings."""
 import pytest
 
