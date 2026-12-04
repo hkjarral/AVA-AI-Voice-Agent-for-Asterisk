@@ -128,22 +128,30 @@ def _fit(data, resource, params, cursor, principal):
 
     if fits(data, cursor, truncated=False):
         return data, False, cursor
+    if resource == 'home.overview':
+        raise ToolError('too_large', valid_arguments={'resource': resource, 'admin_location': '/',
+            'hint': 'Complete overview exceeds the reply limit. Open Home in Admin.'})
     field_resources = {"knowledge.tree": ('folders', 'entries'),
                        "calls.filters": ('providers', 'pipelines', 'contexts', 'outcomes'),
                        "calls.stats": ('providers', 'contexts', 'outcomes', 'pipelines'),
                        "calls.by_agent": ('agents',), "calls.by_provider": ('full_agents', 'modular'),
                        "calls.latency": ('stacks',),
                        "providers.health": ('providers',), "providers.meta": ('providers',),
-                       "providers.cost_estimate": ('providers',)}
+                       "providers.cost_estimate": ('providers',), "home.alerts": ('alerts',)}
     if resource in field_resources:
         if not data.get('page_info'):
             data = field_page(data, field_resources[resource], actor=principal, resource=resource,
                               query=params.model_dump(mode='json', exclude={'cursor'}), field=params.field,
-                              cursor=params.cursor, limit=params.limit, force=True)
+                              cursor=params.cursor, limit=params.limit, force=True,
+                              context_fields=('attention',) if resource == 'home.alerts' else ())
+            if resource == 'home.alerts':
+                data['selection'] = {'state': params.state, 'limit': params.limit,
+                                     'order': 'latest', 'maximum_available': 100}
             cursor = data.pop('next_cursor', None)
         field = data['page_info']['field']
     else:
-        field = {"calls.list": "calls", "agents.list": "agents", "changes.list": "revisions"}.get(resource)
+        field = {"calls.list": "calls", "agents.list": "agents", "changes.list": "revisions",
+                 "home.agent_health": "agents"}.get(resource)
     if field is not None:
         rows = data[field]
 
@@ -162,7 +170,7 @@ def _fit(data, resource, params, cursor, principal):
                               if params.cursor and params.cursor.startswith('offset:')
                               else (int(params.cursor or 1) - 1) * params.page_size)
                     following = cursor_for('offset', offset + count)
-                elif resource == 'agents.list':
+                elif resource in ('agents.list', 'home.agent_health'):
                     following = selected[-1]['slug']
                 else:
                     following = str(selected[-1]['rev'])

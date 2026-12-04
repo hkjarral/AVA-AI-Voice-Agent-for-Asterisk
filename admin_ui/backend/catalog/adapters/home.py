@@ -3,16 +3,25 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from catalog import Refused, adapter
 from catalog.adapters import NoParams, Params, is_admin
+from catalog.paging import PAGE_FIELDS, PageInfo, field_page, position
 from services import alerts, checklist, home_health
 
 
 class AlertParams(Params):
+    field: Literal['alerts'] | None = None
+    cursor: str | None = Field(None, max_length=80, description="Continuation within the selected latest limit alerts, not older history; restart without cursor if source changes.")
+
+    @model_validator(mode='after')
+    def valid_cursor(self):
+        position(self.cursor, self.field, ('alerts',))
+        return self
+
     state: Literal["open", "acknowledged", "resolved"] | None = None
-    limit: int = Field(25, ge=1, le=100)
+    limit: int = Field(25, ge=1, le=100, description="Select the latest matching alerts, at most 100. Continuation stays within this selection; not all alert history.")
 
 
 class Alert(BaseModel):
@@ -31,7 +40,17 @@ class Alert(BaseModel):
     href: str
 
 
+class AlertSelection(BaseModel):
+    state: str | None
+    limit: int
+    order: Literal['latest'] = 'latest'
+    maximum_available: Literal[100] = 100
+
+
 class Alerts(BaseModel):
+    page_info: PageInfo | None = Field(None, exclude_if=lambda value: value is None)
+    next_cursor: str | None = Field(None, exclude_if=lambda value: value is None)
+    selection: AlertSelection | None = Field(None, exclude_if=lambda value: value is None)
     alerts: list[Alert]
     attention: Alert | None
 
@@ -40,12 +59,19 @@ _ALERT = {k: "business" for k in Alert.model_fields}
 
 
 @adapter(policy="cap:config.read", audiences=("direct",), params=AlertParams, result=Alerts,
-         fields={**{f"alerts[].{k}": v for k, v in _ALERT.items()}, **{f"attention.{k}": v for k, v in _ALERT.items()}})
+         fields={**{f"alerts[].{k}": v for k, v in _ALERT.items()}, **{f"attention.{k}": v for k, v in _ALERT.items()}, **PAGE_FIELDS,
+                 **{f"selection.{k}": "business" for k in AlertSelection.model_fields}})
 async def list_alerts(actor, params: AlertParams):
     options = {"include_actor": is_admin(actor), "include_calls": actor.has("calls.read")}
     rows = await alerts.list_alerts(state=params.state, limit=params.limit, **options)
     priority = await alerts.list_alerts(state="open", limit=1, priority=True, **options)
-    return Alerts(alerts=rows, attention=next(iter(priority), None))
+    data = Alerts(alerts=rows, attention=next(iter(priority), None)).model_dump(mode='json')
+    page = field_page(data, ('alerts',), actor=actor, resource='home.alerts',
+        query=params.model_dump(mode='json', exclude={'cursor'}), field=params.field,
+        cursor=params.cursor, limit=min(params.limit, 50), context_fields=('attention',))
+    if page.get('page_info'):
+        page['selection'] = dict(state=params.state, limit=params.limit)
+    return Alerts.model_validate(page)
 
 
 class Pending(BaseModel):

@@ -208,6 +208,13 @@ async def call_tool(principal: Principal, name: str, raw_args: dict, *, turn=Non
     except ToolError as exc:
         if exc.code == 'bad_args' and exc.valid_arguments is not None:
             raise
+        if name == 'ava_read' and exc.code == 'too_large' and isinstance(raw_args, dict):
+            remedy = {'resource': 'home.overview', 'admin_location': '/',
+                      'hint': 'Complete overview exceeds the reply limit. Open Home in Admin.'}
+            if (raw_args.get('resource') == remedy['resource'] and isinstance(exc.valid_arguments, dict)
+                    and all(exc.valid_arguments.get(key) == value for key, value in remedy.items())):
+                # Only this fixed catalog remedy crosses the exception boundary.
+                raise ToolError('too_large', valid_arguments=remedy) from None
         from assistant.tools.frogman_reads import PassiveUnavailable
         from services.frogman_reads import ASSISTANT_NAMES
         if name in ASSISTANT_NAMES and isinstance(exc, PassiveUnavailable):

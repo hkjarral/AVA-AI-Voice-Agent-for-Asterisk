@@ -68,7 +68,7 @@ def position(cursor, field, fields):
     return parts[0], decode_offset(parts[1])
 
 
-def field_page(data, fields, *, actor, resource, query, field=None, cursor=None, limit=50, force=False):
+def field_page(data, fields, *, actor, resource, query, field=None, cursor=None, limit=50, force=False, context_fields=()):
     """Retain the original small shape, otherwise page one explicitly named field.
 
     With no field selection, next_cursor traverses all collections in their
@@ -81,7 +81,7 @@ def field_page(data, fields, *, actor, resource, query, field=None, cursor=None,
     if name is None:
         name = next((key for key in fields if totals[key]), fields[0])
     from assistant.redaction import redact_for
-    envelope = {'data': {key: data[key] for key in fields}}
+    envelope = {'data': {key: data[key] for key in (*fields, *context_fields)}}
     safe = redact_for(actor, envelope, source=envelope)['data']
     source = _digest([resource, query, {key: list(value.items()) if isinstance(value, dict) else value
                                       for key, value in safe.items()}])

@@ -1963,14 +1963,53 @@
     "attention.severity": "business",
     "attention.state": "business",
     "attention.subject": "business",
-    "attention.summary": "business"
+    "attention.summary": "business",
+    "next_cursor": "business",
+    "page_info.field": "business",
+    "page_info.returned": "business",
+    "page_info.source_version": "business",
+    "page_info.start": "business",
+    "page_info.total": "business",
+    "page_info.totals{}": "business",
+    "selection.limit": "business",
+    "selection.maximum_available": "business",
+    "selection.order": "business",
+    "selection.state": "business"
    },
    "name": "home.alerts",
    "params": {
     "additionalProperties": false,
     "properties": {
+     "cursor": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Continuation within the selected latest limit alerts, not older history; restart without cursor if source changes.",
+      "title": "Cursor"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "const": "alerts",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Field"
+     },
      "limit": {
       "default": 25,
+      "description": "Select the latest matching alerts, at most 100. Continuation stays within this selection; not all alert history.",
       "maximum": 100,
       "minimum": 1,
       "title": "Limit",
@@ -2632,5 +2671,5 @@
    "topic": "system"
   }
  ],
- "version": "9e241b57f09df51b42a04ed75e67e0c87a8b2ba429f22809aa7d737a7ee9fdc1"
+ "version": "8960b1f393e235422970e91ba5dbc7628ef21e7e36c746b954ed5814c0ce98fc"
 }
