@@ -39,6 +39,22 @@ def test_hop_requires_actual_current_source_and_exact_target(versions, source, t
     assert p.stepping_stone_hop(str(root), None, commits[target]) is False
 
 
+def test_hop_accepts_non_tag_source_but_binds_its_actual_commit(versions):
+    root, commits = versions
+    git(root, 'tag', 'v7.7.5', commits['7.7.5'])
+    git(root, 'checkout', '-qb', 'development-source')
+    for index in range(12):
+        (root / 'development.txt').write_text(str(index))
+        git(root, 'add', 'development.txt')
+        git(root, 'commit', '-qm', 'Development change')
+    source = git(root, 'rev-parse', 'HEAD')
+    assert git(root, 'rev-list', '--count', 'v7.7.5..HEAD') == '12'
+    assert git(root, 'describe', '--tags', '--abbrev=0') == 'v7.7.5'
+    assert p.stepping_stone_hop(str(root), source, commits['7.7.6']) is True
+    assert p.stepping_stone_hop(str(root), commits['7.7.5'], commits['7.7.6']) is False
+    assert p.stepping_stone_hop(str(root), source, commits['8.0.0']) is False
+
+
 def test_external_low_space_never_becomes_warning():
     measured = dict(docker_free=40*p.G,project_free=40*p.G,external_stores=[dict(device=123,free=5*p.G,mount_point='/var')])
     with pytest.raises(p.Refusal, match='/var') as failure:

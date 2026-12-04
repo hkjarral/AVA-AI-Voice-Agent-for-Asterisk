@@ -7,6 +7,9 @@ import {
     callsScopeNote,
     checkedAge,
     hasKnownCodes,
+    hostBackupPrerequisite,
+    hostBackupPrerequisiteNext,
+    hostBackupPrerequisiteCommand,
     observationCopy,
     ownBackupLabel,
     preparationGuide,
@@ -237,6 +240,13 @@ export function PrepareFor8View({
                                         destination, block new calls and wait for current calls to
                                         finish first.
                                     </p>
+                                    {!verified && (
+                                        <>
+                                            <p>{hostBackupPrerequisite}</p>
+                                            <p>{hostBackupPrerequisiteNext}</p>
+                                            <pre className="overflow-auto whitespace-pre-wrap text-xs p-3">{hostBackupPrerequisiteCommand}</pre>
+                                        </>
+                                    )}
                                     <ol className="list-decimal pl-5 space-y-1">
                                         <li>
                                             Follow the guide to obtain and verify the complete

@@ -753,7 +753,7 @@ def test_update_recover_preflights_runtime_dependencies() -> None:
     for command in ("bash", "git", "stat", "mktemp", "chown", "chmod", "install", "date", "awk", "sed", "tr", "tee", "cp"):
         assert f"need_cmd {command}" in main
     assert "need_python3" in main
-    assert "Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y python3" in script
+    assert "Python 3.8 or newer with sqlite3.Connection.backup" in script
     assert "need_cmd find" not in main
     assert "need_cmd sort" not in main
     assert "need_cmd xargs" not in main
@@ -1345,3 +1345,69 @@ def test_update_recover_jobs_owner_is_only_the_verified_shared_admin():
     assert eval(expression,{'shared_gid':1000,'uid':0}) == 1000
     assert eval(expression,{'shared_gid':None,'uid':0}) == 0
     assert eval(expression,{'shared_gid':None,'uid':1000}) == 1000
+
+
+def test_python_prerequisite_refuses_before_mutation(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.write_text("#!/bin/sh\nprintf '3.6.15\\n'\nexit 1\n")
+    python.chmod(0o755)
+    result = _run_bash_harness(
+        'source "$SOURCE"; need_python3; touch "' + str(tmp_path / "mutation") + '"',
+        tmp_path, check=False,
+    )
+    assert result.returncode == 2
+    assert "Python 3.6.15 detected" in result.stderr
+    assert "Python 3.8 or newer with sqlite3.Connection.backup" in result.stderr
+    assert not (tmp_path / "mutation").exists()
+
+
+def test_python_prerequisite_precedes_recovery_mutations() -> None:
+    main = _script().split("main() {", 1)[1]
+    assert main.index("need_python3") < main.index("detect_repo")
+    assert main.index("need_python3") < main.index("trap cleanup")
+
+
+def test_python_prerequisite_requires_sqlite_backup(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.write_text(
+        '#!/usr/bin/python3\n'
+        'import sys, types\n'
+        'sys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\n'
+        'exec(sys.argv[-1])\n'
+    )
+    python.chmod(0o755)
+    result = _run_bash_harness('source "$SOURCE"; need_python3', tmp_path, check=False)
+    assert result.returncode == 2
+    assert "sqlite3.Connection.backup" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_recovery_launchers_share_early_python_prerequisite() -> None:
+    script = _script()
+    guard = script.split("need_python3() {", 1)[1].split("\n}\n", 1)[0]
+    for name in ("ava-upgrade-backup.sh", "ava-restore-7x.sh"):
+        launcher = (ROOT / "scripts" / name).read_text()
+        actual = launcher.split("need_python3() {", 1)[1].split("\n}\n", 1)[0]
+        assert actual.replace("prerequisite_error ", "die ") == guard
+        assert launcher.index("\nneed_python3\n") < launcher.index("/upgrade_recovery")
+        assert "python3 -I -S -B" in launcher
+
+
+def test_python_prerequisite_broken_interpreter_refuses_cleanly(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.write_text('#!/bin/sh\nexit 126\n')
+    python.chmod(0o755)
+    result = _run_bash_harness('source "$SOURCE"; need_python3', tmp_path, check=False)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == (
+        "ERROR: Python unknown detected; recovery requires Python 3.8 or newer with "
+        "sqlite3.Connection.backup. Install a supported interpreter as python3, "
+        "then rerun recovery.\n"
+    )

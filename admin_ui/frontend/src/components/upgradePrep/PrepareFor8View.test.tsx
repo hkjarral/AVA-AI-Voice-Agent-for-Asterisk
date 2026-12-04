@@ -9,6 +9,15 @@ afterEach(cleanup);
 import { report } from './fixtures/report';
 
 describe('Prepare for 8.0', () => {
+    it('keeps backup not observed while explaining the unverified host prerequisite', () => {
+        render(<PrepareFor8View report={report} status="available" onFinish={vi.fn()} onOwnBackupChange={vi.fn()} />);
+        expect(screen.getByText(/AVA cannot verify the host Python prerequisite from this check/)).toBeInTheDocument();
+        expect(screen.getByText(/Python 3.8 or newer with SQLite backup support/)).toBeInTheDocument();
+        expect(screen.getByText(/python3 -I -S -B -c/)).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', {name: ownBackupLabel})).toBeEnabled();
+        expect(screen.getByRole('button', {name: 'Finish preparation'})).toBeEnabled();
+        expect(screen.queryByText(/host Python.*Needs action/i)).not.toBeInTheDocument();
+    });
     it('shows current capacity before preparation and hides stale measurements', () => {
         const measured = {...report, resource_preflight: {warnings: ['External capacity is unknown, not sufficient.'], capacity: {
             components: [{name: 'local_ai_server', bytes: 8 * 1024 ** 3}],

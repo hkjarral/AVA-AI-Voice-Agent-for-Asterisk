@@ -151,6 +151,8 @@ keep the copy private and know how you will restore it.
 
 ### Choice A: AVA’s host backup tool
 
+The host backup and restore launchers require **Python 3.8 or newer** with `sqlite3.Connection.backup`, available as `python3` on the command path. The host launcher reports a missing or older interpreter as an unmet prerequisite. The Web page does not inspect the host Python version; without a qualifying verification record, backup remains **Not observed**. Install a supported interpreter with SQLite backup support before running the host tool. Container Python does not satisfy this host requirement.
+
 1. Obtain the **complete published recovery-tool bundle**, verify its checksum
    against the trusted release assets, and extract it outside the installation.
    The release asset is named `ava-recovery-tools-v7.7.6.tar.gz`, with its matching

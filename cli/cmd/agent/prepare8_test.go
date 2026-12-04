@@ -315,3 +315,41 @@ func TestPrepare8BranchChecksFetchedTargetRatherThanStaleLocalBranch(t *testing.
 		t.Fatal("report command changed the local branch")
 	}
 }
+
+func TestPrepare8HumanBackupPrerequisiteRemainsAdvisory(t *testing.T) {
+	initRecoveryUpdateRepo(t)
+	command, _, err := rootCmd.Find([]string{"prepare-8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCommand := preparationCommand
+	output := &bytes.Buffer{}
+	command.SetOut(output)
+	t.Cleanup(func() {
+		preparationCommand = oldCommand
+		command.SetOut(nil)
+		_ = command.Flags().Set("ref", "v8.0.0")
+		_ = command.Flags().Set("json", "false")
+	})
+	preparationCommand = func(options preparationOptions) (json.RawMessage, error) {
+		return json.RawMessage(`{"items":[{"id":"backup","state":"not_observed","reason":"backup_unavailable","actions":["review_backup"]}],"backup":{"state":"not_verified"},"can_record":true}`), nil
+	}
+	_ = command.Flags().Set("json", "false")
+	if err := command.RunE(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Recovery backup: Not checked", "Python 3.8 or newer with SQLite backup support", "AVA cannot verify the host Python prerequisite from this check", "python3 -I -S -B -c", "own backup or snapshot"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("missing %q in %s", want, output)
+		}
+	}
+	output.Reset()
+	_ = command.Flags().Set("json", "true")
+	if err := command.RunE(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil || len(result) != 3 {
+		t.Fatalf("JSON report changed: %s (%v)", output, err)
+	}
+}

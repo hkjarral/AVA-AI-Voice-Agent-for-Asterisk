@@ -13,6 +13,32 @@ if [[ -L "${BASH_SOURCE[0]}" ]]; then
     exit 2
 fi
 set -euo pipefail
+
+prerequisite_error() {
+    printf '%s\n' "Recovery refused: $*" >&2
+    exit 2
+}
+need_python3() {
+  local observed
+  command -v python3 >/dev/null 2>&1 || prerequisite_error "python3 not found; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+  if ! observed="$(python3 -I -S -B -c '
+import sys
+print(".".join(str(part) for part in sys.version_info[:3]))
+if sys.version_info < (3, 8):
+    sys.exit(1)
+try:
+    import sqlite3
+    supported = callable(getattr(sqlite3.Connection, "backup", None))
+except ImportError:
+    supported = False
+sys.exit(0 if supported else 1)
+'
+)"; then
+    prerequisite_error "Python ${observed:-unknown} detected; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+  fi
+}
+need_python3
+
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:?}")" && pwd -P)
 if [[ -L "${SCRIPT_DIR:?}/upgrade_recovery" ]]; then
     printf '%s\n' 'Recovery refused: the recovery module directory must not be a symbolic link.' >&2

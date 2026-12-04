@@ -268,6 +268,8 @@ backing up the wrong file. Use the manual upgrade path with coherent snapshots o
 the actual configured files and bind mounts; never temporarily unset an override
 to bypass this check.
 
+The target-versioned host recovery script and host backup/restore launchers additionally require **Python 3.8 or newer** with `sqlite3.Connection.backup`, available as `python3` on the command path. They check this prerequisite before changing installation state. Install a supported host interpreter and rerun the reviewed command if refused; replacing the CLI or container Python does not satisfy it.
+
 For GUI rollback, choose the original job whose pre-update revision is the desired
 baseline, not a later retry already at the newer commit. The updater image embeds
 the compatible build helper so rollback to older source still works. Successful
@@ -276,7 +278,7 @@ failed rollback keeps them for another rollback attempt. For a manual rollback,
 retain the journal until the restored revision's builds/recreations and health
 checks succeed, then move it aside as recovery evidence. Operator databases and
 managed credentials are not automatically rewound; follow the
-[integration rollback boundaries](INTEGRATION_BACKUPS.md).
+[integration rollback boundaries](INTEGRATION_BACKUPS.md). To return to an older release after data migrations, restore a pre-upgrade snapshot or verified recovery copy with matching source, images, configuration and databases. Checking out an older tag against migrated operator data is unsupported; see [7.7.6 recovery](UPGRADE_7_7_6.md#follow-an-interrupted-update).
 
 ### Manual builds on affected Compose/Buildx versions
 

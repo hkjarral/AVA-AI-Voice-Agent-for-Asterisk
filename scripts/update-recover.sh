@@ -104,7 +104,23 @@ need_cmd() {
 }
 
 need_python3() {
-  command -v python3 >/dev/null 2>&1 || die "required command not found: python3; install it first (Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y python3; RHEL/CentOS/Fedora: sudo dnf install -y python3, or sudo yum install -y python3)"
+  local observed
+  command -v python3 >/dev/null 2>&1 || die "python3 not found; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+  if ! observed="$(python3 -I -S -B -c '
+import sys
+print(".".join(str(part) for part in sys.version_info[:3]))
+if sys.version_info < (3, 8):
+    sys.exit(1)
+try:
+    import sqlite3
+    supported = callable(getattr(sqlite3.Connection, "backup", None))
+except ImportError:
+    supported = False
+sys.exit(0 if supported else 1)
+'
+)"; then
+    die "Python ${observed:-unknown} detected; recovery requires Python 3.8 or newer with sqlite3.Connection.backup. Install a supported interpreter as python3, then rerun recovery."
+  fi
 }
 
 is_release_ref() {
@@ -2165,9 +2181,9 @@ main() {
 
   [ "$(uname -s)" = "Linux" ] || die "this recovery script supports Linux AAVA/Asterisk Docker deployments only"
   [ "${EUID}" -eq 0 ] || die "run this script with sudo/root so it can repair bounded metadata and install the CLI"
+  need_python3
   need_cmd bash
   need_cmd git
-  need_python3
   need_cmd stat
   need_cmd mktemp
   need_cmd chown
