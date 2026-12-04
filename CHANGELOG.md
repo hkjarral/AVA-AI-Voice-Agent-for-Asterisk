@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- OpenAI Realtime full-agent GA providers support opt-in Semantic VAD/eagerness and input noise reduction with optional strength through aligned Admin UI, save validation and runtime payloads. Existing Server VAD defaults and other providers remain unchanged; unsupported Push to Talk is no longer offered (#926).
 - Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
 
 ## [7.7.5] - 2026-11-25

@@ -632,7 +632,8 @@ For ElevenLabs full-agent deployments, also follow the provider-side client-even
 - providers.openai_realtime.output_encoding/output_sample_rate_hz: Provider output; for telephony, prefer `mulaw` at 8 kHz (for example: `output_encoding: mulaw`, `output_sample_rate_hz: 8000`) to avoid mid-stream PCM → μ-law conversion artifacts.
 - providers.openai_realtime.target_encoding/target_sample_rate_hz: Downstream transport expectations (e.g., μ‑law at 8 kHz).
 - providers.openai_realtime.egress_pacer_enabled: When true, OpenAI provider emits fixed 20 ms audio cadence (silence on underrun); prefer `false` when downstream playback already paces reliably.
-- providers.openai_realtime.turn_detection: Server‑side VAD (type, silence_duration_ms, threshold, prefix_padding_ms); improves turn handling.
+- providers.openai_realtime.turn_detection: OpenAI-only automatic VAD. Existing `server_vad` uses silence_duration_ms, threshold, prefix_padding_ms; opt-in GA `semantic_vad` uses eagerness (`auto`, `low`, `medium`, `high`). Inactive mode values stay saved but are not sent. Missing/null keeps automatic Server VAD; `type: none` is unsupported.
+- providers.openai_realtime.noise_reduction: Optional GA input filter `{type: near_field|far_field, strength: 0..1}`; strength is optional, default 1 when enabled. Missing retains historical Off behavior; null explicitly disables. Available on named OpenAI Realtime instances, independent of VAD mode. Save and restart AI Engine after calls drain. See [OpenAI input processing](Provider-OpenAI-Setup.md#semantic-vad-and-input-noise-reduction).
   - Metrics: `ai_agent_openai_assumed_output_sample_rate_hz`, `ai_agent_openai_provider_output_sample_rate_hz`, and `ai_agent_openai_measured_output_sample_rate_hz` are **low-cardinality gauges** (latest observed across calls). Use Call History for per-call debugging.
 
 ### xAI Grok Voice Agent (monolithic agent, NEW in v6.5.2)
