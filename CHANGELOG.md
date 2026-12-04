@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot removes exact echoes of Core permission wording and instructs first-question answers to omit unsolicited identity or capability preambles.
 - AVA Bot carries proposal review grants and acknowledged privacy notices through chat, reconciles browser-approved changes before timeouts, and reports Core-verified outcomes once across retries and restarts.
 - AVA Bot classifies each new request separately from answer context, freezes one permitted action class in Core, and keeps failed or unverifiable confirmations read-only.
 - AVA Bot can page provider health, voice metadata and cost rosters while preserving complete provider records.

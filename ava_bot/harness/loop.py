@@ -341,8 +341,10 @@ class Runner:
                           and isinstance(event["payload"].get("capability_text"), str)), None)
         if canonical is None:
             return text
+        # Only the exact trusted current-turn string is removable; paraphrases stay prose.
+        text = text.replace(canonical, "").strip()
         room = CORE_REPLY_CHARS - len(canonical) - 2
-        return text[:max(0, room)].rstrip() + "\n\n" + canonical if room > 0 else canonical
+        return text[:max(0, room)].rstrip() + "\n\n" + canonical if text and room > 0 else canonical
 
     async def _final(self, work, text, *, rewrite=True, budget_line=True, one_shot=False):
         text = render.finish(text) or "I don't have an answer for that yet."
