@@ -50,7 +50,9 @@ beforeEach(() => {
   loadHistory = async () => ({ data: { jobs: [failedJob] } });
   loadBranches = async () => ({ data: { branches: ['main', 'fixture-branch'] } });
   loadStatus = async () => ({ data: { local: { branch: 'main', head_sha: 'synthetic-old', describe: 'fixture' }, remote: { latest_tag: 'v-fixture' } } });
+  vi.mocked(axios.put).mockResolvedValue({ data: {} });
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    if (url === '/api/upgrade-prep/8') return { data: preparationReport };
     if (url === '/api/system/updates/status') return loadStatus();
     if (url === '/api/system/updates/plan') return loadPlan(config);
     if (url === '/api/system/updates/history') return loadHistory();
@@ -843,4 +845,80 @@ describe('cancelled jobs retain terminal recovery actions', () => {
     expect(row.querySelector('.animate-spin')).toBeNull();
     expect(within(row).queryByRole('button', { name: 'Follow job' })).not.toBeInTheDocument();
   });
+});
+
+// The major upgrade owns a fresh record immediately before the existing run.
+import { report as preparationReport } from '../../components/upgradePrep/fixtures/report';
+describe('Prepare for 8.0 in Updates', () => {
+  const majorFixture = () => {
+    loadStatus = async () => ({ data: { local: { branch: 'release/7.7', head_sha: 'a'.repeat(40), describe: 'v7.7.6' }, remote: { latest_tag: 'v8.0.0' } } });
+    loadPlan = async () => {
+      const reply = plan('v8.0.0') as { data: { plan: Record<string, unknown> } };
+      return { data: { plan: { ...reply.data.plan, target_version: '8.0.0', target_commit: 'b'.repeat(40) } } };
+    };
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/upgrade-prep/8' ? { data: preparationReport } : get(url, config));
+    vi.mocked(axios.put).mockResolvedValue({ data: {} });
+    vi.mocked(axios.post).mockImplementation(async url => url === '/api/upgrade-prep/8/record' ? { data: { id: 'c'.repeat(32), state: 'valid', expires_at: '2026-12-03T12:15:00Z' } } : { data: { job_id: 'new-job' } });
+  };
+  it('mounts the page and fresh-records an advisory no-backup major update before starting', async () => {
+    majorFixture();
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await waitFor(() => expect(proceed()).toBeEnabled());
+    expect(screen.getByRole('region', { name: 'Prepare for 8.0' })).toBeInTheDocument();
+    fireEvent.click(proceed());
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ ref: 'v8.0.0' })));
+    const writes = vi.mocked(axios.post).mock.calls.map(([url]) => url);
+    expect(writes).toEqual(['/api/upgrade-prep/8/record', '/api/system/updates/run']);
+    expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({ own_backup_acknowledged: false });
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('You have not verified a backup.') }));
+  });
+  it('does not submit an update after a changed-generation preparation refusal', async () => {
+    majorFixture();
+    vi.mocked(axios.post).mockRejectedValue({ isAxiosError: true, response: { status: 409, data: { detail: 'Something changed since this check. Check again.' } } });
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await waitFor(() => expect(proceed()).toBeEnabled());
+    fireEvent.click(proceed());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something changed since this check. Check again.');
+    expect(vi.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual(['/api/upgrade-prep/8/record']);
+  });
+});
+
+it('refuses a moved major target after the operator preview instead of recording a different commit', async () => {
+  loadStatus = async () => ({ data: { local: { branch: 'release/7.7', head_sha: 'a'.repeat(40), describe: 'v7.7.6' }, remote: { latest_tag: 'v8.0.0' } } });
+  const initial = plan('v8.0.0') as { data: { plan: Record<string, unknown> } };
+  loadPlan = async () => ({ data: { plan: { ...initial.data.plan, target_version: '8.0.0', target_commit: 'b'.repeat(40) } } });
+  const original = vi.mocked(axios.get).getMockImplementation()!;
+  let checks = 0;
+  vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    if (url !== '/api/upgrade-prep/8') return original(url, config);
+    checks++;
+    return { data: { ...preparationReport, target: { ...preparationReport.target, commit: (checks > 1 ? 'd' : 'b').repeat(40) } } };
+  });
+  render(<UpdatesPage />);
+  fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+  await waitFor(() => expect(proceed()).toBeEnabled());
+  fireEvent.click(proceed());
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something changed since this check. Check again.');
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('initializes update selection when Check this server is the first action', async () => {
+  render(<UpdatesPage />);
+  fireEvent.click(screen.getByRole('button', { name: 'Check this server' }));
+  await screen.findByText('synthetic-v-fixture');
+  await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/upgrade-prep/8/selection', { schema_version: 1, mode: 'stable', ref: 'v-fixture' }));
+  expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/upgrade-prep/8')).toBe(true);
+});
+
+it('shows an unavailable source-helper plan without invented rebuild or restart lists', async () => {
+  loadPlan = async () => ({ data: { plan: { ref: 'v-fixture', planning_status: 'unavailable', target_version: '8.0.0', target_commit: 'b'.repeat(40), preparation_required: true, preparation_message: 'AVA 8.0 is not available yet.' } } });
+  render(<UpdatesPage />);
+  fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+  await screen.findByText('AVA 8.0 is not available yet.');
+  expect(screen.queryByText('Will rebuild')).not.toBeInTheDocument();
+  expect(screen.queryByText('Will restart')).not.toBeInTheDocument();
+  expect(proceed()).toBeDisabled();
 });

@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Updates includes Prepare for 8.0 with seven checks, fixed explanations, host backup instructions and an optional own-backup acknowledgement. It reports release availability and refreshes preparation before a major update.
+
 - Web preparation binds the selected update mode and exact target commit to a short-lived record. Major updates consume that record into their durable job, retain the original job after a lost reply, and refresh safety checks before launch.
 
 - Release builds package the complete backup and restore tool bundle with a source-bound identity descriptor and checksum. Supported source builds provide matching preparation metadata through the Compose build wrapper.

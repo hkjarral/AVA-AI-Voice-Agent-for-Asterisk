@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, RefreshCw, Play, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import axios from 'axios';
+import { PrepareFor8View } from '../../components/upgradePrep/PrepareFor8View';
+import { usePreparation } from '../../components/upgradePrep/usePreparation';
+import { backupWarning } from '../../components/upgradePrep/presentation';
 import { apiErrorMessage, describeApiError } from '../../utils/apiErrors';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { ConfigSection } from '../../components/ui/ConfigSection';
@@ -28,6 +31,11 @@ interface UpdatesStatus {
 }
 
 interface UpdatePlan {
+  planning_status?: string;
+  preparation_required?: boolean;
+  preparation_message?: string;
+  target_version?: string | null;
+  target_commit?: string | null;
   repo_root: string;
   remote: string;
   ref: string;
@@ -109,11 +117,11 @@ const isOwnershipRefusalResponse = (error: unknown) => {
 };
 const InterruptedUpdateGuidance = ({unreadable=false}:{unreadable?:boolean}) => unreadable ? <p>
   AVA cannot automatically mark this record as stopped. Keep its JSON, logs, locks and backups unchanged. On the original server, follow the metadata-only checks with the same Docker user and context.{' '}
-  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_7_7_6.md#unreadable-update-record"
+  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#unreadable-update-record"
     target="_blank" rel="noreferrer" className="text-primary underline">Check the unreadable record on the server</a>.
 </p> : <p>
   Do not repeat this update while its state is unconfirmed. Check Docker access and follow the same job in Recent Runs. If it stays unconfirmed,{' '}
-  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update"
+  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update"
     target="_blank" rel="noreferrer" className="text-primary underline">Follow interrupted update recovery</a>.
 </p>;
 const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale', 'cancelled']);
@@ -202,6 +210,10 @@ const UpdatesPage = () => {
     return selectedBranch;
   }, [targetMode, status, selectedBranch]);
 
+  const preparationSelection = useMemo(() => initialized && targetRef ? ({ mode: targetMode, ref: targetRef }) : null,
+    [initialized, targetMode, targetRef]);
+  const preparation = usePreparation(preparationSelection);
+
   const targetCheckout = useMemo(() => {
     // For release tags, avoid branch switching semantics. For main/branches, allow checkout.
     return targetMode !== 'stable';
@@ -213,6 +225,9 @@ const UpdatesPage = () => {
   }) : null, [initialized, targetRef, includeUI, targetCheckout, localChangesPolicy, checkVersion]);
   const activePlanQuery = useRef<PlanQuery | null>(null);
   const plan = planResult?.query === planQuery ? planResult.value : null;
+  const majorUpdate = Number((plan?.target_version || targetRef).replace(/^v/, '').split('.')[0]) >= 8;
+  const planUnavailable = plan?.planning_status === 'unavailable';
+  const preparationRequired = planUnavailable || majorUpdate && (preparation.status !== 'available' || !preparation.report?.can_record);
   const planError = planFailure?.query === planQuery ? planFailure.message : null;
   const planLoading = Boolean(planQuery && !plan && !planError);
   const jobView = useMemo(() => ({ id: jobId }), [jobId]);
@@ -224,8 +239,8 @@ const UpdatesPage = () => {
   const unconfirmedJob = unfinishedJob && ['unknown','stopped'].includes(job?.runner_reconciliation?.state);
   const historyRef = useRef(history);
   const targetModeRef = useRef(targetMode);
-  const actionView = useMemo(() => ({ preview: planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls }),
-    [planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls]);
+  const actionView = useMemo(() => ({ preview: planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls, ownBackup: preparation.ownBackup }),
+    [planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls, preparation.ownBackup]);
   const activeActionView = useRef<typeof actionView | null>(null);
   useLayoutEffect(() => {
     activePlanQuery.current = planQuery;
@@ -522,6 +537,7 @@ const UpdatesPage = () => {
       const response = await axios.post('/api/system/updates/rollback', { from_job_id: fromJobId, force_active_calls: force });
       followJob(response.data.job_id);
     } catch (error) {
+      if (majorUpdate && describeApiError(error).status === 409 && stillOwned()) preparation.invalidate(error);
       const ownershipResponse=submitted&&isOwnershipRefusalResponse(error);
       const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (submitted) {
@@ -578,7 +594,7 @@ const UpdatesPage = () => {
   };
 
   const runUpdate = async () => {
-    if (actionLock.current || running || unfinishedJob || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
+    if (actionLock.current || preparationRequired || running || unfinishedJob || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
         (activeCallOverrideRequired && !forceActiveCalls)) return;
     actionLock.current = true;
     setActionPending(true);
@@ -601,10 +617,14 @@ const UpdatesPage = () => {
       setRunError(null);
       const accepted = await confirm({
         title: 'Proceed with Update?',
-        description: `Target: ${planQuery.ref}\nMode: ${targetMode === 'stable' ? 'stable release' : targetMode === 'main' ? 'main hotfixes' : 'advanced branch'}\nUpdate UI: ${includeUI ? 'yes' : 'no'}\nUpdate CLI: ${updateCliHost ? 'yes' : 'no'}\nLocal changes: ${localChangeText}\nWill rebuild: ${rebuild}\nWill restart: ${restart}\nSkipped services: ${skipped}\nFiles changed: ${plan.changed_file_count ?? 'unknown'}\nActive calls: ${typeof plan.active_calls === 'number' ? plan.active_calls : 'unknown'}${forceActiveCalls ? ' (override enabled)' : ''}\n\nServices may restart during update.`,
+        description: `Target: ${planQuery.ref}\nMode: ${targetMode === 'stable' ? 'stable release' : targetMode === 'main' ? 'main hotfixes' : 'advanced branch'}\nUpdate UI: ${includeUI ? 'yes' : 'no'}\nUpdate CLI: ${updateCliHost ? 'yes' : 'no'}\nLocal changes: ${localChangeText}\nWill rebuild: ${rebuild}\nWill restart: ${restart}\nSkipped services: ${skipped}\nFiles changed: ${plan.changed_file_count ?? 'unknown'}\nActive calls: ${typeof plan.active_calls === 'number' ? plan.active_calls : 'unknown'}${forceActiveCalls ? ' (override enabled)' : ''}${majorUpdate && preparation.report?.backup?.state !== 'verified' ? `\n\n${backupWarning}` : ''}\n\nServices may restart during update.`,
         confirmText: 'Start Update', variant: 'default',
       });
       if (!accepted || !stillOwned()) return;
+      if (majorUpdate) {
+        const saved = await preparation.save(plan.target_commit);
+        if (!saved || !stillOwned()) return;
+      }
       setRecoveryNotice(null);
       setSubmissionError(null);
       setSubmissionOwnershipRefusal(false);
@@ -979,7 +999,8 @@ const UpdatesPage = () => {
           )}
           {renderUpdaterImageStatus('plan')}
 
-          {plan && (
+          {planUnavailable && <p role="status" className="text-sm text-muted-foreground">AVA 8.0 is not available yet.</p>}
+          {plan && !planUnavailable && (
             <div className="space-y-2 text-sm">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="p-3 border border-border rounded-lg">
@@ -1115,6 +1136,14 @@ const UpdatesPage = () => {
         </div>
       </ConfigCard>
 
+      <PrepareFor8View report={preparation.report} status={statusLoading ? 'loading' : preparation.status} message={preparation.message}
+        saving={preparation.saving || actionPending} ownBackup={preparation.ownBackup}
+        onOwnBackupChange={preparation.setOwnBackup} onCheck={() => {
+          if (!preparationSelection) { void checkUpdates(); return; }
+          void preparation.check(); void fetchPlan();
+        }}
+        onFinish={() => { void preparation.save(); }} />
+
       <ConfigCard>
         <div className="flex items-center gap-2 mb-3">
           <Play className="w-5 h-5" />
@@ -1132,7 +1161,7 @@ const UpdatesPage = () => {
           <div className="flex items-center gap-2">
             <button
               onClick={runUpdate}
-              disabled={actionPending || running || unfinishedJob || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && !forceActiveCalls)}
+              disabled={actionPending || preparation.saving || preparationRequired || running || unfinishedJob || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && !forceActiveCalls)}
               className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               title="Proceed"
             >

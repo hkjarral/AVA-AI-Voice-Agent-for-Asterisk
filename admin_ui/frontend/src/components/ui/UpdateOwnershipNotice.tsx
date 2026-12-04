@@ -80,7 +80,7 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
                 </>
             )}
             <a
-                href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_7_7_6.md#update-file-ownership"
+                href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#update-file-ownership"
                 target="_blank"
                 rel="noreferrer"
                 className="block text-primary underline"

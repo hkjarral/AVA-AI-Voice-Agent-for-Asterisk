@@ -14,6 +14,18 @@ export const reasonCopy: Record<string, string> = {
     ownership_mismatch: 'Installation ownership needs review on the server.',
     ownership_unavailable: 'Installation ownership could not be observed.',
     accounts_readable: 'The existing account data could be read. This does not convert accounts.',
+    accounts_need_review: 'Some accounts need attention. Review account access before the upgrade.',
+    config_agents_compatible: 'Agents and settings match the supported upgrade checks.',
+    config_inputs_unavailable:
+        'Settings could not be read reliably. Review access and check again.',
+    config_metadata_ambiguous:
+        'Settings contain conflicting or unsupported entries. Review them before continuing.',
+    config_route_unresolved:
+        'An Agent uses a provider or pipeline that could not be found. Review its routing.',
+    config_credentials_missing:
+        'An active Agent is missing credentials. Add them in Settings, then check again.',
+    config_credentials_unavailable:
+        'Credentials for an active Agent could not be checked. Review their configuration.',
     accounts_unavailable: 'The existing account data could not be checked.',
     agents_readable:
         'Agent metadata could be read. This alone does not validate all settings or test migration.',
@@ -28,12 +40,18 @@ export const reasonCopy: Record<string, string> = {
     calls_unavailable:
         "AVA could not read the engine's call count. Check on the phone system that no calls are active before you start.",
     backup_verified:
-        'The server reported a verified backup observation. A current bound preparation record is still required.',
+        'The backup tool reported a completed verified copy. Review its time and scope below.',
     backup_unavailable: 'No verified backup observation is available.',
     target_resolved: 'The upgrade release was resolved at the checked time.',
+    target_readiness_available: 'AVA 8.0 is available and its declared prerequisites are met.',
+    target_readiness_unavailable: 'AVA 8.0 is not available yet.',
+    target_prerequisites_not_met:
+        'The selected release prerequisites are not met. Review its upgrade guide.',
     target_unavailable: 'The upgrade release could not be resolved. It may not be available yet.',
 };
 export const actionCopy: Record<string, string> = {
+    account_migration_not_included:
+        '8.0 keeps your current admin account; create a named user for each person after the upgrade',
     run_checks: 'Check this server before continuing.',
     check_again: 'Check again before continuing.',
     check_server: 'Review server access, then check again.',
@@ -118,3 +136,12 @@ export function observationCopy(item: PreparationItem): string {
     }
     return reasonCopy.calls_unavailable;
 }
+
+export const backupScope =
+    "AVA checks the backup tool's own verification record. It does not read the backup contents.";
+export const backupWarning =
+    'You have not verified a backup. If the upgrade fails, you may not be able to go back.';
+export const ownBackupLabel =
+    'I have my own current backup of this server (for example a VM snapshot taken after calls stopped)';
+export const preparationGuide =
+    'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/PREPARE_FOR_8.md';

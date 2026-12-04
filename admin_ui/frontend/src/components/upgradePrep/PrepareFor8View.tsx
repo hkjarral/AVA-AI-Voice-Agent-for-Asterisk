@@ -1,66 +1,70 @@
 import { ConfigCard } from '../ui/ConfigCard';
 import {
     actionCopy,
+    backupScope,
+    backupWarning,
     callsScopeNote,
     checkedAge,
     hasKnownCodes,
     observationCopy,
-    reasonCopy,
-    unknownReason,
+    ownBackupLabel,
+    preparationGuide,
 } from './presentation';
-import { FormSwitch } from '../ui/FormComponents';
 import type { PreparationItemId, PreparationReport } from './types';
 
 interface Props {
     report?: PreparationReport;
-    /** Clock for readable age only; never used to decide freshness or readiness. */
     now?: number;
     status?: 'initial' | 'loading' | 'available' | 'stale' | 'error';
-    /** Internal T4 choice, not an operator preference or an implemented worker. */
-    backupMethod?: 'undecided' | 'web' | 'host';
+    onCheck?: () => void;
+    onFinish?: () => void;
+    ownBackup?: boolean;
+    onOwnBackupChange?: (value: boolean) => void;
+    saving?: boolean;
+    message?: string | null;
 }
-const checks: {
-    id: Exclude<PreparationItemId, 'target'>;
-    title: string;
-    initial: string;
-    next: string;
-}[] = [
+const checks: { id: PreparationItemId; title: string; initial: string; next: string }[] = [
     {
         id: 'server',
         title: 'Server and storage',
-        initial: 'Docker, available disk space, memory and swap have not been checked.',
-        next: 'Make room for the upgrade and saved images. Allow about 1 minute for this check.',
+        initial: 'The server and available storage have not been checked.',
+        next: 'Make room for the upgrade and saved images before continuing.',
     },
     {
         id: 'ownership',
         title: 'Installation access',
         initial: 'Installation ownership and access have not been checked.',
-        next: 'Access problems need review on the server. This page does not repair ownership automatically.',
+        next: 'Access problems need review on the server. This page does not repair ownership.',
     },
     {
         id: 'accounts',
         title: 'People and sign-in',
         initial: 'Accounts and upgrade guidance have not been checked.',
-        next: 'This check does not convert accounts. Review 8.0 account guidance before upgrading.',
+        next: 'Review the selected release’s sign-in guidance.',
     },
     {
         id: 'config_agents',
         title: 'Agents and settings',
-        initial:
-            'Agents, older context settings (replaced by Agents in 8.0) and credentials have not been checked.',
+        initial: 'Agents, older context settings and credentials have not been checked.',
         next: 'These checks do not contact providers or change your settings.',
     },
     {
         id: 'active_calls',
         title: 'Active calls',
         initial: 'Current calls have not been checked.',
-        next: 'Block new calls in your PBX, let current calls finish, then check again immediately before stopping AVA.',
+        next: 'Block new calls in your PBX, let current calls finish, then check again immediately before updating.',
     },
     {
         id: 'backup',
-        title: 'Save a verified recovery backup',
-        initial: 'No verified backup is available yet.',
-        next: 'The backup saves settings, private credentials, databases, local code and the exact running software. Keep it private.',
+        title: 'Backup',
+        initial: 'No backup has been verified.',
+        next: 'A backup is recommended. Keep settings, private credentials and recovery copies private.',
+    },
+    {
+        id: 'target',
+        title: 'AVA 8.0 release',
+        initial: 'AVA 8.0 is not available yet.',
+        next: 'An available release and its prerequisites are needed before preparation can be saved.',
     },
 ];
 const labels = {
@@ -71,218 +75,247 @@ const labels = {
     fail: 'Needs action',
 };
 const buttonClass =
-    'rounded-md border border-border px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary';
+    'rounded-md border border-border px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
+const hostTemplate = `TOOLS='/REPLACE_WITH_VERIFIED_EXTRACTED_TOOL_BUNDLE'
+INSTALL='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
+BACKUP='/REPLACE_WITH_NEW_PRIVATE_BACKUP_PATH_OUTSIDE_INSTALL'
+case "$TOOLS:$INSTALL:$BACKUP" in *REPLACE_WITH*) echo 'Replace all placeholders after reviewing the guide.'; exit 1;; esac
+bash "$TOOLS/scripts/ava-upgrade-backup.sh" --install "$INSTALL" --backup "$BACKUP" --apply`;
 
-/** Presentation only: the server owns all facts and readiness decisions. No I/O. */
 export function PrepareFor8View({
     report,
     status = 'initial',
-    backupMethod = 'undecided',
     now = Date.now(),
+    onCheck,
+    onFinish,
+    ownBackup = false,
+    onOwnBackupChange,
+    saving = false,
+    message,
 }: Props) {
     const current = status === 'available';
-    const target = report?.items.find(item => item.id === 'target');
+    const verified = current && report?.backup?.state === 'verified';
+    const checking = status === 'loading';
+    const qualified =
+        current &&
+        report?.schema_version === 2 &&
+        report.can_record &&
+        report.items.every(hasKnownCodes);
     return (
-        <main className="mx-auto w-full max-w-4xl space-y-6 px-4 py-6 text-foreground">
-            <header className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h1 className="text-2xl font-semibold">Prepare for 8.0</h1>
-                    <button disabled className={buttonClass}>
-                        Upgrade guide (not available yet)
-                    </button>
-                </div>
+        <section aria-label="Prepare for 8.0" className="w-full space-y-4">
+            <header className="space-y-2">
+                <h2 className="text-xl font-semibold">Prepare for 8.0</h2>
                 <p>
-                    Check this server, save a verified backup, then review the upgrade. Your
-                    settings and calls stay in place until you choose to make the backup.
+                    Check this server and review the upgrade. Checking does not change settings,
+                    stop AVA or start an update.
                 </p>
-                <p className="text-sm text-muted-foreground">
-                    Allow about 10–30 minutes for a small backup, plus the checks. The update itself
-                    can take 20–60 minutes or longer.
-                </p>
-                <p>
-                    8.0 release:{' '}
-                    {current && target
-                        ? hasKnownCodes(target)
-                            ? labels[target.state]
-                            : 'Not observed'
-                        : 'not checked yet'}
-                    . A release must be available before preparation can be completed.
-                </p>
-                {current && target && (
-                    <p className="text-sm text-muted-foreground">
-                        {hasKnownCodes(target) ? reasonCopy[target.reason] : unknownReason}
-                    </p>
-                )}
+                <a
+                    href={preparationGuide}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-primary underline"
+                >
+                    Prepare for 8.0 guide
+                </a>
             </header>
-            <section
+            <div
                 aria-label="Preparation summary"
-                className="rounded-lg border border-border bg-muted/30 p-4 space-y-2"
                 aria-live="polite"
-                aria-busy={status === 'loading'}
+                aria-busy={checking}
+                className="rounded-lg border border-border p-4 space-y-2"
             >
-                <p className="font-semibold">
-                    {status === 'loading'
+                <p>
+                    {checking
                         ? 'Checking this server'
-                        : status === 'stale'
-                          ? 'Check again before continuing'
-                          : status === 'error'
-                            ? 'Checks could not be loaded'
-                            : current
-                              ? 'Review the checks below'
-                              : 'Start by checking this server'}
+                        : current
+                          ? 'Review the checks below'
+                          : 'Check this server before continuing.'}
                 </p>
                 <p>
-                    {status === 'initial'
-                        ? 'Nothing has been checked yet. No backup has been verified.'
-                        : 'A current, verified backup and preparation record are required before upgrading.'}
+                    A backup is recommended. The preparation must be current when you start the 8.0
+                    update.
                 </p>
-                {status === 'error' && (
-                    <p role="alert">
-                        The current result is unknown. Check again; do not assume earlier results
-                        still apply.
+                {current && !verified && <p>{backupWarning}</p>}
+                {message && (
+                    <p role={status === 'error' || status === 'stale' ? 'alert' : 'status'}>
+                        {message}
                     </p>
                 )}
-                <button disabled className={buttonClass}>
+                <button
+                    type="button"
+                    className={buttonClass}
+                    disabled={!onCheck || checking || saving}
+                    onClick={onCheck}
+                >
                     {status === 'initial' ? 'Check this server' : 'Check again'}
                 </button>
-                <p className="text-sm text-muted-foreground">Checks are not available yet.</p>
-            </section>
-            <div className="space-y-4">
-                {checks.map((check, index) => {
-                    const item = report?.items.find(entry => entry.id === check.id);
-                    return (
-                        <ConfigCard key={check.id} title={`${index + 1}. ${check.title}`}>
-                            <div className="min-w-0 space-y-3 break-words">
-                                <p className="text-sm font-medium">
-                                    {current && item
-                                        ? hasKnownCodes(item)
-                                            ? labels[item.state]
-                                            : 'Not observed'
-                                        : status === 'initial'
-                                          ? 'Not checked'
-                                          : 'Not current'}
-                                </p>
-                                <p>
-                                    {!current || !item || item.state === 'not_checked'
-                                        ? check.initial
-                                        : hasKnownCodes(item)
-                                          ? observationCopy(item)
-                                          : check.id === 'active_calls'
-                                            ? reasonCopy.calls_unavailable
-                                            : unknownReason}
-                                </p>
-                                {item?.checked_at && (
-                                    <p className="text-xs text-muted-foreground">
-                                        {current ? 'Checked:' : 'Previous check:'}{' '}
-                                        <time dateTime={item.checked_at}>
-                                            {checkedAge(item.checked_at, now)} — {item.checked_at}
-                                        </time>
-                                    </p>
-                                )}
-                                <p className="text-sm text-muted-foreground">{check.next}</p>
-                                {check.id === 'active_calls' && (
-                                    <p className="text-sm text-muted-foreground">
-                                        {callsScopeNote}
-                                    </p>
-                                )}
-                                {current && item && item.actions.length > 0 && (
-                                    <ul className="list-disc space-y-1 pl-5 text-sm">
-                                        {Array.from(
-                                            new Set(
-                                                item.actions.map(action =>
-                                                    Object.prototype.hasOwnProperty.call(
-                                                        actionCopy,
-                                                        action
-                                                    )
-                                                        ? actionCopy[action]
-                                                        : 'Check again before continuing.'
-                                                )
-                                            )
-                                        ).map(copy => (
-                                            <li key={copy}>{copy}</li>
-                                        ))}
-                                    </ul>
-                                )}
-                                {check.id === 'accounts' && (
-                                    <>
-                                        <p>
-                                            8.0 copies each existing login to a named administrator
-                                            with the same password. A login still using the default
-                                            password will need a one-time reset on the server. API
-                                            keys created by the shared admin login stop working
-                                            after 8.0 and must be created again from a named
-                                            account.
-                                        </p>
-                                        <p>
-                                            Before upgrading to 8.0, install the <code>agent</code>{' '}
-                                            CLI version specified in that release’s trusted upgrade
-                                            instructions. Check{' '}
-                                            <code>agent users first-password --help</code> on the
-                                            server before upgrading. Updating the Web UI alone does
-                                            not update the server’s CLI.
-                                        </p>
-                                    </>
-                                )}
-                                {check.id === 'backup' && (
-                                    <>
-                                        <p>
-                                            AVA cannot answer calls while it is stopped. Use your
-                                            PBX’s maintenance destination during this time.
-                                        </p>
-                                        <p className="text-sm text-muted-foreground">
-                                            Allow about 10–30 minutes for a small backup; larger
-                                            backups take longer. The destination and verification
-                                            result are not available yet.
-                                        </p>
-                                        {backupMethod === 'web' ? (
-                                            <>
-                                                <FormSwitch
-                                                    disabled
-                                                    label="I have blocked new calls and current calls have finished"
-                                                />
-                                                <button disabled className={buttonClass}>
-                                                    Stop AVA and make the backup now
-                                                </button>
-                                            </>
-                                        ) : backupMethod === 'host' ? (
-                                            <>
-                                                <p>
-                                                    Use the reviewed interactive host backup
-                                                    procedure on the server. A supported command and
-                                                    completed backup receipt are required before
-                                                    verification.
-                                                </p>
-                                                <button disabled className={buttonClass}>
-                                                    Verify completed backup
-                                                </button>
-                                            </>
-                                        ) : (
-                                            <p>The backup method is not available yet.</p>
-                                        )}
-                                    </>
-                                )}
-                            </div>
-                        </ConfigCard>
-                    );
-                })}
-                <ConfigCard title="7. Finish preparation and review the update">
-                    <div className="space-y-3">
-                        <p>No preparation record has been created.</p>
-                        <p>
-                            Finish preparation only after the server has verified the backup and all
-                            current checks. A release observation alone does not make this
-                            installation ready.
-                        </p>
-                        <button disabled className={buttonClass}>
-                            Finish preparation
-                        </button>
-                        <p className="text-sm text-muted-foreground">
-                            If a backup fails or its status is unknown, keep the same job evidence
-                            and review it before continuing. Do not automatically retry or restore.
-                        </p>
-                    </div>
-                </ConfigCard>
             </div>
-        </main>
+            {checks.map((check, index) => {
+                const item = report?.items.find(entry => entry.id === check.id);
+                return (
+                    <ConfigCard key={check.id} title={`${index + 1}. ${check.title}`}>
+                        <div className="space-y-3 break-words">
+                            <p className="font-medium">
+                                {current && item && hasKnownCodes(item)
+                                    ? labels[item.state]
+                                    : current
+                                      ? 'Not observed'
+                                      : 'Not checked'}
+                            </p>
+                            <p>{current && item ? observationCopy(item) : check.initial}</p>
+                            {item?.checked_at && (
+                                <p className="text-xs text-muted-foreground">
+                                    {current ? 'Checked:' : 'Previous check:'}{' '}
+                                    <time dateTime={item.checked_at}>
+                                        {checkedAge(item.checked_at, now)} — {item.checked_at}
+                                    </time>
+                                </p>
+                            )}
+                            <p className="text-sm text-muted-foreground">{check.next}</p>
+                            {check.id === 'active_calls' && (
+                                <p className="text-sm text-muted-foreground">{callsScopeNote}</p>
+                            )}
+                            {current && item && item.actions.length > 0 && (
+                                <ul className="list-disc pl-5">
+                                    {Array.from(
+                                        new Set(
+                                            item.actions.map(
+                                                action =>
+                                                    actionCopy[action] ||
+                                                    'Check again before continuing.'
+                                            )
+                                        )
+                                    ).map(copy => (
+                                        <li key={copy}>{copy}</li>
+                                    ))}
+                                </ul>
+                            )}
+                            {check.id === 'accounts' && (
+                                <p>
+                                    The command-line tool on the server is checked when you run{' '}
+                                    <code>agent prepare-8</code>.
+                                </p>
+                            )}
+                            {check.id === 'backup' && (
+                                <>
+                                    <p>{backupScope}</p>
+                                    {verified && report?.backup && (
+                                        <p>
+                                            Backup verified on this server at{' '}
+                                            {report.backup.completed_at} (
+                                            {checkedAge(
+                                                report.backup.completed_at || '',
+                                                now
+                                            ).toLowerCase()}
+                                            ). Path: {report.backup.path}.
+                                        </p>
+                                    )}
+                                    {verified &&
+                                        report?.backup?.provenance === 'operator_trusted' && (
+                                            <p>
+                                                This verification record is trusted from the server
+                                                operator.
+                                            </p>
+                                        )}
+                                    {current && !verified && (
+                                        <p>
+                                            {report?.backup?.reason === 'stale_or_changed'
+                                                ? 'This backup is older than 24 hours or the installation changed since it was taken. Take a new backup or confirm you have your own.'
+                                                : report?.backup?.reason === 'too_many_records'
+                                                  ? 'Too many backup records were found. Move older records out of data/upgrade-prep/backup-receipts in the AVA installation on the server, then check again.'
+                                                  : report?.backup?.reason === 'not_found'
+                                                    ? 'No completed backup has been found yet. Run the commands on this server, then check again.'
+                                                    : 'AVA could not verify this backup. Do not upgrade; follow the recovery guide.'}
+                                        </p>
+                                    )}
+                                    <p>
+                                        A verified backup counts for 24 hours. Making the backup
+                                        stops AVA temporarily. Use your PBX’s maintenance
+                                        destination, block new calls and wait for current calls to
+                                        finish first.
+                                    </p>
+                                    <ol className="list-decimal pl-5 space-y-1">
+                                        <li>
+                                            Follow the guide to obtain and verify the complete
+                                            published recovery-tool bundle. Do not use a single
+                                            downloaded script.
+                                        </li>
+                                        <li>
+                                            Connect to this AVA server in a persistent SSH session,
+                                            using the account and Docker context that run AVA.
+                                        </li>
+                                        <li>
+                                            Choose a new private backup folder outside the
+                                            installation. Review the command template and answer the
+                                            tool’s terminal confirmations.
+                                        </li>
+                                        <li>
+                                            Keep the completed copy and return here to verify its
+                                            completion record.
+                                        </li>
+                                    </ol>
+                                    <details>
+                                        <summary className="cursor-pointer">
+                                            Host backup command template
+                                        </summary>
+                                        <pre className="overflow-auto whitespace-pre-wrap text-xs p-3">
+                                            {hostTemplate}
+                                        </pre>
+                                    </details>
+                                    <button
+                                        type="button"
+                                        disabled={!onCheck || checking || saving}
+                                        onClick={onCheck}
+                                        className={buttonClass}
+                                    >
+                                        Verify completed backup
+                                    </button>
+                                    <label className="flex items-start gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={!verified && ownBackup}
+                                            disabled={verified || !onOwnBackupChange || saving}
+                                            onChange={event =>
+                                                onOwnBackupChange?.(event.target.checked)
+                                            }
+                                        />
+                                        {ownBackupLabel}
+                                    </label>
+                                    {!verified && ownBackup && (
+                                        <p>
+                                            Your own backup (not verified by AVA). Restore your own
+                                            backup or snapshot if needed; AVA cannot restore it for
+                                            you.
+                                        </p>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    </ConfigCard>
+                );
+            })}
+            <div className="rounded-lg border border-border p-4 space-y-3">
+                <p>
+                    {current && report?.record?.state === 'valid'
+                        ? `Preparation saved until ${report.record.expires_at}.`
+                        : current && report?.record?.state === 'expired'
+                          ? 'This check has expired. Check again.'
+                          : 'No current preparation record has been saved.'}
+                </p>
+                {qualified && !verified && <p>{backupWarning}</p>}
+                <button
+                    type="button"
+                    className={buttonClass}
+                    onClick={onFinish}
+                    disabled={!qualified || !onFinish || saving}
+                >
+                    {saving ? 'Saving preparation…' : 'Finish preparation'}
+                </button>
+                <p>
+                    The 8.0 update saves a fresh preparation immediately before starting. Nothing
+                    updates when you click Finish preparation.
+                </p>
+            </div>
+        </section>
     );
 }
