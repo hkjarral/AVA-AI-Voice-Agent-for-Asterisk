@@ -448,23 +448,53 @@ sync_agent_cli() {
     ver="$(git -c safe.directory="${PROJECT_ROOT}" describe --tags --always --dirty 2>/dev/null || echo "dev")"
     bt="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
+    local artifact_build=false
     set +e
-    docker run --rm \
-      --user "$(id -u):$(id -g)" \
-      -v "${PROJECT_ROOT}:/src" \
-      -w /src/cli \
-      -e HOME=/tmp \
-      -e GOCACHE=/tmp/go-build \
-      -e GOMODCACHE=/tmp/go-mod \
-      -e AAVA_CLI_VERSION="${ver}" \
-      -e AAVA_BUILD_TIME="${bt}" \
-      golang:1.22-bookworm \
-      bash -c "go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags \"-X main.version='\$AAVA_CLI_VERSION' -X main.buildTime='\$AAVA_BUILD_TIME'\" -o /src/.agent/bin/agent ./cmd/agent"
-    rc=$?
+    if [ -f "${PROJECT_ROOT}/scripts/build_prepare8_identity.py" ] \
+      && [ -f "${PROJECT_ROOT}/updater/Dockerfile" ] \
+      && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "${PROJECT_ROOT}/updater/Dockerfile"; then
+      # Build/export the reviewed identity-producing stage; never rewrite source assets.
+      artifact_build=true
+      local artifact_dir source_commit cli_version build_platform
+      artifact_dir="$(mktemp -d "${TMPDIR:-/tmp}/aava-cli-artifact.XXXXXXXX")"
+      rc=$?
+      if [ "${rc}" -eq 0 ]; then
+        cli_version="$(python3 "${PROJECT_ROOT}/scripts/build_prepare8_identity.py" --root "${PROJECT_ROOT}" --print-source-release)" \
+          && source_commit="$(git -c safe.directory="${PROJECT_ROOT}" rev-parse --verify 'HEAD^{commit}')" \
+          && build_platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+          && [[ "${build_platform}" = linux/amd64 || "${build_platform}" = linux/arm64 ]] \
+          && "${COMPOSE_BUILD_HELPER}" --docker-build --platform "${build_platform}" \
+            --target cli-artifact --output "type=local,dest=${artifact_dir}" \
+            --build-arg "AAVA_CLI_VERSION=${cli_version}" \
+            --build-arg "AAVA_SOURCE_SHA=${source_commit}" \
+            -f "${PROJECT_ROOT}/updater/Dockerfile" "${PROJECT_ROOT}" \
+          && [ -f "${artifact_dir}/agent" ] && [ ! -L "${artifact_dir}/agent" ] \
+          && install -m 0755 "${artifact_dir}/agent" "${AGENT_BIN}"
+        rc=$?
+        rm -rf -- "${artifact_dir}"
+      fi
+    else
+      # Historical targets lack the identity stage; keep their existing build path.
+      docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        -v "${PROJECT_ROOT}:/src" \
+        -w /src/cli \
+        -e HOME=/tmp \
+        -e GOCACHE=/tmp/go-build \
+        -e GOMODCACHE=/tmp/go-mod \
+        -e AAVA_CLI_VERSION="${ver}" \
+        -e AAVA_BUILD_TIME="${bt}" \
+        golang:1.26-bookworm \
+        bash -c "go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags \"-X main.version='\$AAVA_CLI_VERSION' -X main.buildTime='\$AAVA_BUILD_TIME'\" -o /src/.agent/bin/agent ./cmd/agent"
+      rc=$?
+    fi
     set -e
 
     if [ "${rc}" -ne 0 ]; then
       echo "WARN: failed to build agent CLI from updated source; keeping bundled agent binary" >&2
+      if [ "${artifact_build}" = true ]; then
+        echo "HINT: Verify Docker 23+ and local output support in the selected BuildKit builder, then retry the CLI build." >&2
+      fi
       if [ -x "${BUILTIN_AGENT}" ]; then
         cp -f "${BUILTIN_AGENT}" "${AGENT_BIN}" || true
         chmod +x "${AGENT_BIN}" || true

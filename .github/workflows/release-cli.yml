@@ -21,11 +21,14 @@ jobs:
         with:
           fetch-depth: 0  # Fetch all history for git describe
           persist-credentials: false
+
+      - name: Verify final release documentation
+        run: python3 scripts/check_release_docs.py --release
       
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache: false
       
       - name: Download Go dependencies

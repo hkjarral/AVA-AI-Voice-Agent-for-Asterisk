@@ -43,7 +43,7 @@ jobs:
       - name: Setup Go for offline CLI fixture tests
         uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache-dependency-path: cli/go.sum
 
       - name: Prepare declared Go modules for offline tests
@@ -114,7 +114,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache-dependency-path: cli/go.sum
 
       - name: Setup paired parser Python

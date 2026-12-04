@@ -1,6 +1,6 @@
 # Agent CLI Tools Guide
 
-Operator reference for the `agent` command for Asterisk AI Voice Agent v7.7.5.
+Operator reference for the `agent` command for Asterisk AI Voice Agent v7.7.6 candidate.
 
 Run commands from the repository root on the Docker Compose host. Global flags are `--verbose` and `--no-color`.
 
@@ -13,6 +13,7 @@ Run commands from the repository root on the Docker Compose host. Global flags a
 | `agent rca` | Analyze a completed call using persisted Call History and logs |
 | `agent config validate` | Validate provider, pipeline, model, transport, and audio settings |
 | `agent dialplan` | Generate an `AI_AGENT` dialplan snippet |
+| `agent prepare-8` | Check the installation and selected 8.0 release without updating |
 | `agent update` | Plan or apply a safe repository update |
 | `agent version` | Print CLI version and build information |
 
@@ -147,6 +148,34 @@ agent dialplan --file /etc/asterisk/extensions_custom.conf
 
 Generated snippets set `AI_AGENT`. `AI_PROVIDER` is emitted only when `--provider` is supplied, so the selected agent's configured target remains authoritative by default. The command prints a snippet; it does not edit Asterisk files.
 
+## Prepare for 8.0
+
+Install 7.7.6 first. From the AVA repository root on its Docker host, run:
+
+```bash
+agent prepare-8
+agent prepare-8 --ref v8.0.0 --json
+```
+
+The default ref is `v8.0.0`; a missing/unready release reports **AVA 8.0 is not
+available yet.** `--json` emits the bounded report; the normal output summarizes
+Server, File ownership, Admin accounts, Agents/settings, Calls, Recovery backup
+and AVA 8.0 release. Ready/Needs action/Not checked correspond to the page’s
+underlying observations. This command does not migrate data, create a required
+`--record` step or start a backup. It checks its executing CLI version against
+the target minimum; update `agent` to the version named by a refusal first.
+
+`agent update` refreshes preparation before a major update and saves a short-lived
+record for the exact source and target. `--own-backup` acknowledges an operator
+backup as **Your own backup (not verified by AVA)**; it never makes that copy verified.
+
+`--skip-prepare` skips only the check that AVA 8.0 is published and ready for this
+server. All other checks still apply, including account/configuration readiness,
+admission, source, calls, ownership and storage. The unsupported skip is recorded.
+An active-call override is not accepted for a major update, even if a previous
+7.x command used it. See [Prepare for 8.0](PREPARE_FOR_8.md) for backups, expiry,
+recovery and the seven operator checks.
+
 ## Safe updates
 
 Preview an update before applying it:
@@ -160,7 +189,7 @@ Apply an update:
 
 ```bash
 agent update
-agent update --ref v7.7.5   # Only after this tag/artifacts are published
+agent update --ref v7.7.6   # Only after this tag/artifacts are published
 agent update --checkout --ref main
 agent update --rebuild auto
 agent update --rebuild none

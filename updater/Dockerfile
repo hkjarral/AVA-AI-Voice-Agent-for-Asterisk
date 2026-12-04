@@ -20,7 +20,7 @@ RUN python3 scripts/build_prepare8_identity.py --root /source \
     --release "$AAVA_CLI_VERSION" --source-commit "$AAVA_SOURCE_SHA" \
     --output /tool-identity.json --allow-unavailable
 
-FROM golang:1.22-bookworm AS agent-builder
+FROM golang:1.26-bookworm AS agent-builder
 
 WORKDIR /src/cli
 
@@ -33,6 +33,10 @@ ARG AAVA_CLI_VERSION=dev
 RUN CGO_ENABLED=0 go build \
     -ldflags="-X main.version=${AAVA_CLI_VERSION}" \
     -o /out/agent ./cmd/agent
+
+# Export the CLI through BuildKit without running a temporary container.
+FROM scratch AS cli-artifact
+COPY --from=agent-builder /out/agent /agent
 
 FROM debian:bookworm-slim
 
@@ -62,6 +66,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $(. /etc/os-release && echo \"$VERSION_CODENAME\") stable" > /etc/apt/sources.list.d/docker.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        zlib1g libzstd1 libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+    && for requirement in \
+        'zlib1g=1:1.2.13.dfsg-1+deb12u1' \
+        'libzstd1=1.5.4+dfsg2-5+deb12u1' \
+        'libpam0g=1.5.2-6+deb12u3' \
+        'libpam-modules=1.5.2-6+deb12u3' \
+        'libpam-modules-bin=1.5.2-6+deb12u3' \
+        'libpam-runtime=1.5.2-6+deb12u3'; do \
+        package="${requirement%%=*}"; minimum="${requirement#*=}"; \
+        status="$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)"; \
+        if [ "$status" = 'install ok installed' ]; then \
+            dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge "$minimum" \
+                || { echo "$package is below its required security version" >&2; exit 1; }; \
+        fi; \
+    done \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

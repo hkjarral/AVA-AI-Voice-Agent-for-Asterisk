@@ -32,6 +32,14 @@ func initRecoveryUpdateRepo(t *testing.T) (string, string, string) {
 	initDiscardLocalChangesRepo(t)
 	root, _ := os.Getwd()
 	runLocalGit(t, "branch", "-M", "main")
+	if err := os.MkdirAll(filepath.Join(root, "admin_ui", "backend"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "admin_ui", "backend", "main.py"), []byte("app = FastAPI(version=\"7.7.6\")\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "admin_ui/backend/main.py")
+	runLocalGit(t, "commit", "-m", "synthetic installed version")
 	base, _ := gitRevParse("HEAD")
 	if err := os.WriteFile("Dockerfile", []byte("FROM scratch\n"), 0600); err != nil {
 		t.Fatal(err)

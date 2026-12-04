@@ -398,7 +398,7 @@ def test_update_plan_branch_recovery_builds_cli_from_exact_selected_ref(tmp_path
     assert "config --get remote.origin.url" not in detail
     assert '--branch "$AAVA_CLI_REF"' in detail
     assert '-- "$AAVA_CLI_REMOTE" "$AAVA_CLI_SRC/repo"' in detail
-    assert '-e AAVA_CLI_VERSION="$AAVA_CLI_REF" golang:1.22-bookworm' in detail
+    assert '-e AAVA_CLI_VERSION="$AAVA_CLI_REF" golang:1.26-bookworm' in detail
     assert '-o /out/agent ./cmd/agent' in detail
     assert 'sudo install -m 0755 "$AAVA_CLI_SRC/out/agent" /usr/local/bin/agent' in detail
     assert "Failed to fetch selected CLI source; update not attempted" in detail

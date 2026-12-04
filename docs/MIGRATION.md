@@ -5,6 +5,46 @@ This guide covers upgrading between releases of Asterisk AI Voice Agent.
 Read the release-specific compatibility and recovery notes before upgrading.
 The [Admin API changes](#upcoming-admin-api-changes) apply from v7.7.5.
 
+## v7.7.5 to v7.7.6
+
+Use the [7.7.6 upgrade procedure](INSTALLATION.md#upgrade-to-v776-existing-checkout)
+after publication. The candidate keeps the 7.x Compose layout and does not migrate
+accounts or data or add a service. Preserve the existing private backup and local
+change policies. The supported major path is **7.x → 7.7.6 → Prepare for 8.0 → 8.0**;
+a direct jump from 7.7.5 or older is not the supported path. Older Stable Updates
+pages may offer 8.0 directly once it is published; select **Advanced → release/7.7**
+first. See [Prepare for 8.0](PREPARE_FOR_8.md).
+
+- Updates and rollback measure Docker/storage/capacity and installation ownership
+  before mutation. Web requires Docker 23 or later; update-only requirements do
+  not apply to ordinary service restarts or Local AI rebuilds. Follow an explicit
+  refusal or [ownership recovery](UPGRADE_7_7_6.md#update-file-ownership).
+- Preparation uses seven current checks and a 15-minute saved result. Backup is
+  advisory. A verified host-tool completion record is valid for 24 hours while
+  its source/configuration/runtime selection still matches; own backups remain
+  explicitly unverified. No Web action starts a full backup.
+- `agent prepare-8` checks its executing CLI version. Web checks the matching
+  updater helper’s built-in CLI metadata; it does not require an independently
+  observed host CLI. Until the target release declares readiness, the offer is off.
+- `PATCH /api/agents/{slug}` now returns HTTP 422 and saves nothing for unknown
+  fields or `null` `display_name`/`prompt`. Clients echoing full Agent records must
+  remove read-only fields; omit a field to keep its current value (#916, #917).
+- Configuration export returns HTTP 503 without a ZIP when an existing Agents
+  database cannot be snapshotted safely. Inspect `export_manifest.json` and treat
+  absent Agents data explicitly rather than assuming every export includes it (#924).
+- `barge_in.pre_greeting_input_suppress_ms` holds early caller input until greeting
+  playback, for up to 8000 ms by default (0 disables it). Configure it under
+  **Advanced → Barge-in**; it does not apply to native full-duplex modes (#919).
+- OpenAI Realtime adds opt-in Semantic VAD/eagerness and input noise reduction.
+  Server VAD remains the default. The unsupported Push to Talk option is removed (#927).
+- Local AI TTS is filtered before downsampling, and locally loaded Kokoro models
+  use CUDA when available, with a CPU fallback. The candidate’s actual GPU and
+  handset-quality validation remain [pending in the matrix](baselines/golden/v7.7.6-validation-matrix.md).
+
+There is no carried-over testing waiver or security exception from 7.7.5.
+See the [7.7.6 checklist](RELEASE_CHECKLIST.md#v776-release-gates) and
+[release candidate notes](releases/v7.7.6.md) for outstanding publication gates.
+
 ## v7.7.4 to v7.7.5
 
 Use the [v7.7.5 upgrade procedure](INSTALLATION.md#upgrade-to-v775-existing-checkout)

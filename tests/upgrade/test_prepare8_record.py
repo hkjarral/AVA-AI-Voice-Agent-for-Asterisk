@@ -152,3 +152,17 @@ def test_renamed_parent_during_publish_never_reports_success(tmp_path,monkeypatc
         record.write_record(parent,make(),owner_uid=os.geteuid(),now=NOW)
     assert not (parent/'8.0.json').exists()
     assert (moved/'8.0.json').exists()  # Publication is unknown, never silently retried.
+
+
+def test_owned_public_receipt_parent_keeps_private_record(tmp_path):
+    tmp_path.chmod(0o755)
+    record.write_record(tmp_path,make(),owner_uid=os.geteuid(),now=NOW)
+    assert record.read_record(tmp_path,owner_uid=os.geteuid(),now=NOW)==make(existing=record.read_record(tmp_path,owner_uid=os.geteuid(),now=NOW))
+    assert (tmp_path/'8.0.json').stat().st_mode & 0o777==0o600
+
+
+def test_actual_producer_timestamp_retained_exactly():
+    backup=verified(); backup['completed_at']='2026-12-03T11:59:59.123456+00:00'
+    value=record.make_record(request(),binding(),{},backup,now=NOW)
+    assert value['backup']['completed_at']==backup['completed_at']
+    assert record.validate_record(value,now=NOW)==value

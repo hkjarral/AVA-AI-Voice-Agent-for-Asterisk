@@ -25,6 +25,10 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setenv('AGENTS_DB_PATH', str(tmp_path/'data/agents.db'))
     monkeypatch.setenv('AAVA_MEDIA_DIR', str(tmp_path/'media'))
     monkeypatch.setenv('AAVA_MODELS_DIR', str(tmp_path/'models'))
+    # Mixed root/Admin collection may prepend the engine repository path.
+    # This fixture exercises the backend application explicitly.
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     main = importlib.import_module('main')
     calls = []
     from services import upgrade_prep_gate as gate, update_preflight
@@ -340,6 +344,8 @@ def ready_installation(site, installed_engine, monkeypatch):
     monkeypatch.setenv('AGENTS_DB_PATH',str(installed_engine['database']))
     monkeypatch.setattr(upgrade_prep,'installed_engine_profile',lambda:installed_engine['profile'])
     state={'source':'a'*40,'target':'b'*40,'checks':[]}
+    helper=dict(image_id='sha256:'+'f'*64,cli_version='7.7.6',source_commit='a'*40)
+    monkeypatch.setattr(gate,'source_helper',lambda *a:helper.copy())
     monkeypatch.setattr(system,'_current_project_head_sha',lambda:state['source'])
     monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/installed/project')
     monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/synthetic.sock')
@@ -349,7 +355,7 @@ def ready_installation(site, installed_engine, monkeypatch):
         cli_min_version='7.7.6',docker_min='23.0.0',compose_min='2.20.0',notes=['account_migration_not_included'])).encode()
     monkeypatch.setattr(gate,'read_tree_file',lambda root,commit,path,maximum:b'app=FastAPI(version="8.0.0")' if path=='admin_ui/backend/main.py' else evidence)
     monkeypatch.setattr(gate,'has_8_tag',lambda root:True)
-    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.6',cli_version='7.7.6',docker_version='24.0.0',compose_version='2.20.0'))
+    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.6',cli_version='7.7.6',docker_version='24.0.0',compose_version='2.20.0',_helper=helper.copy()))
     closure=gate.canonical('receipt_binding')
     tool=dict(release='v7.7.6',commit='a'*40,modules_sha256={name:'c'*64 for name in closure.TOOL_FILES})
     monkeypatch.setattr(gate,'tool_identity',lambda:tool)
@@ -369,7 +375,11 @@ def ready_installation(site, installed_engine, monkeypatch):
         with monkeypatch.context() as platform:
             platform.setattr(receipt.os if hasattr(receipt,'os') else __import__('os'),'geteuid',lambda:1000)
             platform.setattr(__import__('os'),'getegid',lambda:1000)
-            platform.setattr(receipt,'_proc_map',lambda name:'0 0 4294967295\n')
+            def uid_mapping(name):
+                if state.get('receipt_mapping') == 'unavailable':
+                    raise OSError('synthetic unqualified receipt UID mapping')
+                return '0 0 4294967295\n'
+            platform.setattr(receipt,'_proc_map',uid_mapping)
             return collection._collect_observations(root,database,lambda names:{name:binding_fact(None,defined=False) for name in names},
                 checked_at=gate.now(),configured_source=users,engine_profile=profile,request_health=lambda:None,
                 receipt_context=dict(source_commit=source_commit,tool_identity=tool_identity))
@@ -382,7 +392,7 @@ def ready_installation(site, installed_engine, monkeypatch):
     monkeypatch.setattr(system,'_check_active_calls',AsyncMock(return_value={'active_calls':0,'reachable':True}))
     docker=Mock()
     docker.info.return_value={'ID':'example-daemon'}
-    docker.containers.run.return_value=Mock()
+    docker.containers.create.return_value=Mock()
     monkeypatch.setattr(system.docker,'from_env',lambda **kw:docker)
     state.update(client=client,headers=headers,root=root,docker=docker,engine=installed_engine)
     response=client.put('/api/upgrade-prep/8/selection',headers=headers,json={'schema_version':1,'mode':'main','ref':'main'})
@@ -402,29 +412,40 @@ def _prepare(ready, *, own=False, request_id='1'*32):
     return body,response.json()
 
 
-def test_real_collection_record_and_exact_sha_launch_without_verified_backup(ready_installation):
+@pytest.mark.parametrize('mode,ref', [('main','main'),('advanced','main'),('stable','v8.0.0'),('advanced','feature/next')])
+def test_real_collection_record_and_exact_sha_launch_without_verified_backup(ready_installation,mode,ref):
     ready=ready_installation
     from api import system
+    chosen=ready['client'].put('/api/upgrade-prep/8/selection',headers=ready['headers'],json={'schema_version':1,'mode':mode,'ref':ref})
+    assert chosen.status_code==200,chosen.text
     body,record=_prepare(ready)
     report=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers']).json()
     assert report['can_upgrade'] and report['backup']['state']=='not_verified'
     assert report['record']==record
     assert 'account_migration_not_included' in next(i for i in report['items'] if i['id']=='target')['actions']
     before=len(ready['checks'])
-    response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':ref})
     assert response.status_code==200,response.text
     job_id=response.json()['job_id']
     assert len(ready['checks'])>before
-    env=ready['docker'].containers.run.call_args.kwargs['environment']
+    env=ready['docker'].containers.create.call_args.kwargs['environment']
     assert env['AAVA_UPDATE_RESOLVED_SHA']=='b'*40
     assert env['AAVA_UPDATE_PREP_RECORD_ID']==record['id']
+    assert env['AAVA_UPDATE_PREP_MODE']==mode
+    assert env['AAVA_UPDATE_REF']==ref
+    plan_env=system._run_updater_ephemeral.call_args.kwargs['env']
+    assert plan_env['AAVA_UPDATE_REF']==ref and plan_env['AAVA_UPDATE_RESOLVED_SHA']=='b'*40
     job=json.loads((ready['root']/'.agent/updates/jobs'/f'{job_id}.json').read_text())
     assert job['prep_record_id']==record['id'] and job['backup_state']=='none'
+    assert job['prep_mode']==mode
     assert job['source_commit']=='a'*40 and job['target_commit']=='b'*40
-    assert system._ensure_updater_image_for_ref.call_args.kwargs['resolved_source_sha']=='b'*40
-    reply=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    system._ensure_updater_image_for_ref.assert_not_called()
+    assert ready['docker'].containers.create.call_args.args[0]=='sha256:'+'f'*64
+    assert system._run_updater_ephemeral.call_args.kwargs['prepared_image']=='sha256:'+'f'*64
+    assert job['updater_image_id']=='sha256:'+'f'*64
+    reply=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':ref})
     assert reply.status_code==200 and reply.json()['job_id']==job_id
-    ready['docker'].containers.run.assert_called_once()
+    ready['docker'].containers.create.assert_called_once()
 
 
 @pytest.mark.parametrize('change',['config','source','target','selection','calls','expired'])
@@ -450,7 +471,7 @@ def test_changes_after_preparation_refuse_before_image_or_job(ready_installation
     if change=='expired':assert 'This check has expired' in response.text
     system._ensure_updater_image_for_ref.assert_not_called()
     assert not (ready['root']/'.agent/updates/jobs').exists()
-    ready['docker'].containers.run.assert_not_called()
+    ready['docker'].containers.create.assert_not_called()
 
 
 def test_record_ack_replay_and_changed_body_are_durable(ready_installation):
@@ -475,7 +496,7 @@ def test_lost_start_reply_reconciles_same_job_after_restart_expiry_and_migration
     from api import system
     ready=ready_installation
     _prepare(ready)
-    ready['docker'].containers.run.side_effect=RuntimeError('synthetic lost Docker create receipt')
+    ready['docker'].containers.create.side_effect=RuntimeError('synthetic lost Docker create receipt')
     first=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
     assert first.status_code==503,first.text
     files=list((ready['root']/'.agent/updates/jobs').glob('*.json'))
@@ -490,7 +511,7 @@ def test_lost_start_reply_reconciles_same_job_after_restart_expiry_and_migration
     system._ensure_updater_image_for_ref.reset_mock()
     reply=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
     assert reply.status_code==200 and reply.json()['job_id']==job_id
-    ready['docker'].containers.run.assert_called_once()
+    ready['docker'].containers.create.assert_called_once()
     system._ensure_updater_image_for_ref.assert_not_called()
     changed=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main','include_ui':True})
     assert changed.status_code==409
@@ -524,7 +545,7 @@ def test_terminal_failure_requires_new_preparation_for_another_job(ready_install
     _prepare(ready,request_id='2'*32)
     new=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
     assert new.status_code==200 and new.json()!=first.json(),new.text
-    assert ready['docker'].containers.run.call_count==2
+    assert ready['docker'].containers.create.call_count==2
 
 
 def test_verified_backup_acknowledgment_refusal_and_false_replay_write_once(ready_installation,monkeypatch):
@@ -564,4 +585,50 @@ def test_changed_verified_backup_identity_requires_recheck_before_apply(ready_in
     proof['file_sha256']='7'*64
     response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
     assert response.status_code==409,response.text
-    ready['docker'].containers.run.assert_not_called()
+    ready['docker'].containers.create.assert_not_called()
+
+
+def test_unavailable_receipt_mapping_keeps_independently_qualified_preparation(ready_installation):
+    ready=ready_installation
+    ready['receipt_mapping']='unavailable'
+    _prepare(ready,own=True)
+    response=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers'])
+    assert response.status_code==200,response.text
+    report=response.json()
+    assert report['can_record'] and report['can_upgrade']
+    assert report['backup']['state']=='own_backup' and report['backup']['provenance']=='none'
+    ownership=next(item for item in report['items'] if item['id']=='ownership')
+    assert ownership['state']=='pass' and ownership['reason']=='ownership_matches'
+
+
+def test_major_helper_is_pinned_across_source_tag_replacement(ready_installation,monkeypatch):
+    from services import upgrade_prep_gate as gate
+    from api import system
+    ready=ready_installation
+    _prepare(ready)
+    original=gate.admit_update
+    async def admitted(*args,**kwargs):
+        value=await original(*args,**kwargs)
+        monkeypatch.setattr(gate,'source_helper',lambda *a:dict(image_id='sha256:'+'d'*64,cli_version='7.7.6',source_commit='a'*40))
+        return value
+    monkeypatch.setattr(gate,'admit_update',admitted)
+    response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
+    assert response.status_code==200,response.text
+    assert ready['docker'].containers.create.call_args.args[0]=='sha256:'+'f'*64
+    assert system._run_updater_ephemeral.call_args.kwargs['prepared_image']=='sha256:'+'f'*64
+    system._ensure_updater_image_for_ref.assert_not_called()
+
+
+def test_missing_source_helper_keeps_exact_major_target_visible_without_fabricated_plan(ready_installation,monkeypatch):
+    from services import upgrade_prep_gate as gate
+    from api import system
+    ready=ready_installation
+    monkeypatch.setattr(gate,'source_helper',lambda *a:None)
+    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.6',cli_version=None,docker_version='24.0.0',compose_version='2.20.0',_helper=None))
+    report=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers']).json()
+    assert not report['can_record'] and not report['can_upgrade']
+    response=ready['client'].get('/api/system/updates/plan',headers=ready['headers'],params={'ref':'main'})
+    assert response.status_code==200,response.text
+    assert response.json()['plan']==dict(target_version='8.0.0',target_commit='b'*40,planning_status='unavailable',preparation_required=True,preparation_message='AVA 8.0 is not available yet.')
+    system._run_updater_ephemeral.assert_not_called()
+    system._ensure_updater_image_for_ref.assert_not_called()

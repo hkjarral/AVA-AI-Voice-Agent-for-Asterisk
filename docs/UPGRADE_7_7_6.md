@@ -1,6 +1,6 @@
 # Updating through 7.7.6
 
-7.7.6 is the stepping stone for an installation upgrading from 7.x to 8.x. Use the release guide and a verified published release or RC tag for each hop. Tag names shown by the templates below are placeholders, not assertions that a release has been published. Do not replace a missing corrected tag with v7.7.5 or main.
+7.7.6 is the stepping stone for an installation upgrading from 7.x to 8.x. Use the [release guide](INSTALLATION.md#upgrade-to-v776-existing-checkout) and a verified published release or RC tag for each hop. Before the 8.0 hop, run [Prepare for 8.0](PREPARE_FOR_8.md). Tag names shown by the templates below are placeholders, not assertions that a release has been published. Do not replace a missing corrected tag with v7.7.5 or main.
 
 ## Follow an interrupted update
 
@@ -64,7 +64,7 @@ In the original Docker user/context and a persistent SSH terminal, run the saved
 These steps apply when Updates reports one of the specific checkout-owner refusals for **Git metadata** or **updater state**. They are not a general fix for unrelated update failures. Older installed Admin/helper versions may still need this first recovery step; refreshing update information or allowing an image build does not by itself replace a cached helper.
 
 1. Keep new calls paused. Confirm that the earlier updater has stopped and record the installation path and target release. If its state is unconfirmed, resolve that uncertainty before running recovery.
-2. Verify the corrected published tag in the release guide. Use the 7.7.6 block for the first hop to 7.7.6, or the 8.x block for the major hop. If a suitable corrected tag is unavailable, stop and get upgrade help.
+2. Verify the corrected published tag in the [release guide](INSTALLATION.md#upgrade-to-v776-existing-checkout). Use the 7.7.6 block for the first hop to 7.7.6, or the 8.x block for the major hop. If a suitable corrected tag is unavailable, stop and get upgrade help.
 3. Copy the appropriate complete block into an SSH terminal on the AVA server, preferably inside a persistent terminal session. Replace both placeholders with the verified tag and confirmed absolute installation path. The unchanged template refuses to download or run anything. Read the script's local-change choices before proceeding; do not discard changes you need.
 4. Keep the recovery directory and examine the result. Recovery can build and restart services as part of the requested update; this is not a read-only permission check. Check the installation and calls before resuming normal use.
 

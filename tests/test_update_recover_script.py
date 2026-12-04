@@ -70,7 +70,7 @@ def test_update_recover_supports_release_and_branch_cli_bootstrap() -> None:
     assert "SHA256SUMS" in script
     assert "install_branch_cli()" in script
     assert "git clone --quiet --no-local --no-hardlinks --depth 1 --single-branch --branch" in script
-    assert "golang:1.22-bookworm" in script
+    assert "golang:1.26-bookworm" in script
     assert "AAVA_CLI_VERSION=${ref}" in script
     assert "--self-update=false" in script
     assert "pin_branch_cli_output" in script
@@ -318,7 +318,7 @@ install_branch_cli codex/update-recovery-script
     assert "--add http.https://example.invalid/.extraHeader" not in commands
     assert "--add credential.helper" not in commands
     assert "unsafe-helper" not in commands
-    assert "golang:1.22-bookworm" in commands
+    assert "golang:1.26-bookworm" in commands
     assert "AAVA_CLI_VERSION=codex/update-recovery-script" in commands
     assert "git ls-remote -- aava-recovery-origin:" in commands
     assert " clone --quiet --no-local --no-hardlinks --depth 1 --single-branch --branch codex/update-recovery-script" in commands
@@ -1178,6 +1178,6 @@ validate_args
 def test_recovery_help_requires_the_corrected_release_stage() -> None:
     usage = _script().split("usage() {", 1)[1].split("\nOptions:", 1)[0]
     assert "verified corrected 7.7.6 or 8.x release or RC tag" in usage
-    assert "REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG" in usage
+    assert "AAVA_RECOVERY_REF=v7.7.6" in usage
     assert "Do not use the v7.7.5 script or substitute main" in usage
     assert "AAVA_RECOVERY_REF=v7.7.5" not in usage

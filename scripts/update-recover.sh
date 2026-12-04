@@ -44,8 +44,8 @@ Usage:
 For a stuck upgrade, use a verified corrected 7.7.6 or 8.x release or RC tag
 from the upgrade guide. Choose 7.7.6 for the first hop or 8.x for the major hop.
 Do not use the v7.7.5 script or substitute main. If no corrected tag is
-available, stop and get upgrade help. Replace the placeholder before running:
-  AAVA_RECOVERY_REF=REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG
+available, stop and get upgrade help. Run this only after v7.7.6 is published:
+  AAVA_RECOVERY_REF=v7.7.6
   AAVA_RECOVERY_STATUS=0
   AAVA_RECOVERY_SCRIPT="$(mktemp)" &&
     curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/${AAVA_RECOVERY_REF}/scripts/update-recover.sh" -o "${AAVA_RECOVERY_SCRIPT}" &&
@@ -1474,17 +1474,37 @@ install_branch_cli() {
     || die "failed to unpack validated CLI source into root-owned build directory"
   chmod -R u+rwX,go-rwx "${build_repo}" "${build_out}" \
     || die "failed to secure root-owned CLI build directories"
-  docker run --rm \
-    -v "${build_repo}/cli:/src:ro,Z" \
-    -v "${build_out}:/out:Z" \
-    -w /src \
-    -e HOME=/tmp \
-    -e GOCACHE=/tmp/go-build \
-    -e GOMODCACHE=/tmp/go-mod \
-    -e "AAVA_CLI_VERSION=${ref}" \
-    golang:1.22-bookworm \
-    bash -c 'go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags "-X main.version=$AAVA_CLI_VERSION" -o /out/agent ./cmd/agent' \
-    || die "failed to build CLI from selected ref"
+  if [ -f "${build_repo}/scripts/build_prepare8_identity.py" ] \
+    && [ -f "${build_repo}/updater/Dockerfile" ] \
+    && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "${build_repo}/updater/Dockerfile"; then
+    local source_version build_platform
+    source_version="$(python3 "${build_repo}/scripts/build_prepare8_identity.py" --root "${build_repo}" --print-source-release)" \
+      || die "failed to read selected CLI source version"
+    build_platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+      || die "failed to inspect the Docker host platform for the CLI build"
+    case "${build_platform}" in
+      linux/amd64|linux/arm64) ;;
+      *) die "unsupported Docker host platform for CLI recovery: ${build_platform}" ;;
+    esac
+    bash "${build_repo}/cli/internal/buildpolicy/compose-build.sh" --docker-build --platform "${build_platform}" \
+      --target cli-artifact --output "type=local,dest=${build_out}" \
+      --build-arg "AAVA_CLI_VERSION=${source_version}" \
+      --build-arg "AAVA_SOURCE_SHA=${expected_oid}" \
+      -f "${build_repo}/updater/Dockerfile" "${build_repo}" \
+      || die "failed to export CLI; verify Docker 23+ and the selected BuildKit builder's local output support"
+  else
+    docker run --rm \
+      -v "${build_repo}/cli:/src:ro,Z" \
+      -v "${build_out}:/out:Z" \
+      -w /src \
+      -e HOME=/tmp \
+      -e GOCACHE=/tmp/go-build \
+      -e GOMODCACHE=/tmp/go-mod \
+      -e "AAVA_CLI_VERSION=${ref}" \
+      golang:1.26-bookworm \
+      bash -c 'go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags "-X main.version=$AAVA_CLI_VERSION" -o /out/agent ./cmd/agent' \
+      || die "failed to build CLI from selected ref"
+  fi
   pin_branch_cli_output "${build_out}/agent" "${tmp_src}/agent.pinned" \
     || die "failed to pin selected-ref CLI build output"
   mkdir -p -- "$(dirname "${AGENT_BIN}")" \

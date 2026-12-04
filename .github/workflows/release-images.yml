@@ -26,6 +26,9 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_ref || github.ref }}
 
+      - name: Verify final release documentation
+        run: python3 scripts/check_release_docs.py --release
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 

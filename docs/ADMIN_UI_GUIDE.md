@@ -380,6 +380,24 @@ outlives a change of view does not apply to the old lead. Existing campaign and
 lead state rules continue to control which actions are allowed.
 
 
+## Prepare for 8.0
+
+On 7.7.6, open **System → Updates → Prepare for 8.0**. Choose the intended target
+and click **Check this server**. Read all seven results and their next steps;
+**Check again** refreshes observations without making a backup or starting an update.
+The page says **AVA 8.0 is not available yet.** until the target release declares
+qualified readiness. Web checks the matching updater helper’s CLI metadata;
+the host command-line tool is checked separately by `agent prepare-8`.
+
+Backup is recommended, not enforced. The page explains the separate interactive
+host backup procedure and can verify its completion record; it never starts a
+Web backup worker or reads private backup contents. You may instead acknowledge
+**Your own backup (not verified by AVA)**. Every otherwise-qualified nonverified
+offer keeps its warning visible. **Finish preparation** saves a current result;
+starting an 8.0 update repeats the check and saves a fresh 15-minute record.
+Changed/expired results ask you to check again. Active-call protection cannot be
+overridden for a major update. Follow the full [Prepare for 8.0 guide](PREPARE_FOR_8.md).
+
 ## Update previews and recovery
 
 Changing the update target or preview options hides the previous preview and

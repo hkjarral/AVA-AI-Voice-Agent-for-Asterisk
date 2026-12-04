@@ -52,9 +52,6 @@ def collect_current(sources, observer, source_commit, tool_identity, *, now):
     data_info = os.fstat(data_fd)
     if root_info.st_mode & 2 or data_info.st_mode & 2 or root_info.st_dev != data_info.st_dev:
         raise ValueError
-    uid_map, gid_map = (_proc_map('uid_map'), _proc_map('gid_map'))
-    reader._host(1000, uid_map)
-    reader._host(1000, gid_map)
     siblings = initial['siblings']
     if not siblings:
         raise ValueError
@@ -124,7 +121,15 @@ def collect_current(sources, observer, source_commit, tool_identity, *, now):
         b._tool(tool_identity)
         result['tool_sha256'] = b.digest_json(tool_identity)
         expected = {'install_path': result['install_path'], 'source_commit': source_commit, 'tool': tool_identity, 'selection': selected, 'configuration': configuration}
-        backup = reader.read_receipts(sources.root, expected, {'uid_map': uid_map, 'gid_map': gid_map, 'reader_uid': 1000, 'reader_gid': 1000, 'device': root_info.st_dev}, now=now)
+        # Receipt UID provenance is advisory. The independently observed source,
+        # configuration and Docker binding remain useful without this mapping.
+        try:
+            uid_map, gid_map = (_proc_map('uid_map'), _proc_map('gid_map'))
+            reader._host(1000, uid_map)
+            reader._host(1000, gid_map)
+            backup = reader.read_receipts(sources.root, expected, {'uid_map': uid_map, 'gid_map': gid_map, 'reader_uid': 1000, 'reader_gid': 1000, 'device': root_info.st_dev}, now=now)
+        except (OSError, ValueError, UnicodeError):
+            backup = reader.unavailable('unavailable')
     return {'receipt_binding': result, 'backup': backup}
 
 def validate_private(value):

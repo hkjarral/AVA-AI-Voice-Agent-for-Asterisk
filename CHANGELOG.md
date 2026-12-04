@@ -7,72 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [7.7.6] - Unreleased
 
-- Service restarts and Local AI rebuilds can prepare their helper image without inheriting update-only resource requirements. Updates still check resources before pulling or building the helper.
-- Backup completion records require the existing preparation directory, preventing a failed group-writer attempt from leaving an inaccessible shared directory.
+7.7.6 is the stepping stone to AVA 8.0. Every 7.x server reaches 8.0 by updating
+to 7.7.6 first, running **Prepare for 8.0**, and then updating to 8.0 once it is
+published. Candidate release head `<<TBD: release commit SHA>>`,
+covering main through #929 (#905, #907, #908, #910, #916, #917, #918, #919, #923,
+#924, #927, #928 and #929) plus the 8.0 preparation work. There is no data
+migration and no new service; the Compose layout is unchanged from 7.7.5. See the
+[upgrade and migration notes](docs/MIGRATION.md#v775-to-v776),
+[Prepare for 8.0](docs/PREPARE_FOR_8.md) and
+[validation matrix](docs/baselines/golden/v7.7.6-validation-matrix.md).
 
-- Web update previews measure the selected host resource policy without reserving a job, and update/rollback submissions measure again before launch. Unsupported Docker versions, unknown storage layouts, insufficient capacity and unsafe ownership fail before work starts; the packaged probe remains available independently of the checkout.
-
-- A Kokoro model loaded from the local model folder now uses the GPU when CUDA is available, with a logged CPU fallback if GPU placement fails (for example, insufficient VRAM). `KPipeline` only chooses a device when it builds the model itself, so the locally loaded `KModel` stayed on the CPU even on GPU builds, adding seconds of TTS latency per sentence.
-- Local AI TTS output (for example Kokoro at 24 kHz) is low-pass filtered before it is downsampled to telephone audio, including negotiated PCM output. `audioop.ratecv` interpolates without band-limiting, so speech energy above 4 kHz, mainly "s" and "sh" sounds, folded back into the 8 kHz speech band and sounded like a lisp on calls. A 5.5 kHz test tone now leaves under 1% of its level in the 8 kHz output instead of almost all of it. Short clips retain their sample count before resampling; streaming STT packet conversion and upsampling are unchanged.
-- Configuration exports fail without a ZIP when an existing Agents snapshot cannot be verified, and report absent/included Agents consistently in a manifest, download status and UI instead of silently omitting the database (#922).
-- Document owner-only Agents backup access and use verified private SQLite snapshots in host backup examples, with WAL-aware backup/restore regression coverage (#915).
-- The Barge-in page clears its partial-reload restart fallback after a successful status refresh confirms that no restart is needed, preventing a later status outage from offering an obsolete restart action.
-- Google Live sessions with engine-managed input gating and a configured greeting now send silence in place of caller audio from call start until the first playback, normally the greeting, begins, for at most the new `barge_in.pre_greeting_input_suppress_ms` (default 8000, range 0 to 10000, 0 disables, Admin **Advanced → Barge-in**). Caller audio in that interval could let Google's server VAD cancel and discard the in-progress greeting generation, leaving the caller in silence. Caller audio resumes when the window elapses even if no greeting plays. Wizard provider saves preserve this global setting and its absent-key default; its control remains on the Barge-in page. Gemini 3.8 native full-duplex, sessions without a greeting, and other providers are unchanged (#914).
-- Agents store permission updates use no-follow file descriptors to check and chmod the same regular inode, preventing a replacement sidecar symlink from redirecting the mode change to another file (#913).
-- The Admin UI pins each Agents store open to its resolved database target, keeping SQLite and permission updates on the same file if the configured database symlink is retargeted during the open (#913).
-- The Admin UI now sets `0600` on `agents.db-wal` and `agents.db-shm`, when they exist, each time it opens the Agents store, and removes every bit except owner read and write from an existing `agents.db` before SQLite opens it. This applies where chmod is permitted. A refused chmod leaves modes unchanged and the store still opens (#913).
-- `PATCH /api/agents/{slug}` returns `422` with the field in `loc` when `display_name` or `prompt` is sent as `null`, instead of failing with `500` on the `NOT NULL` column. Omit the field to leave it unchanged (#912).
-- `PATCH /api/agents/{slug}` rejects a request body that carries a field the Agent schema does not define. The API answers HTTP 422, names each unknown field, and saves nothing. Previously it applied the declared fields, silently dropped the rest, and returned 200, so a body such as `{"greeting": "x", "system_prompt": "y"}` saved `greeting` and ignored `system_prompt`. The Admin UI sends only declared fields, so it is unaffected. Clients that echo a whole Agent record into a PATCH must drop every column that `GET` returns and `PATCH` does not declare: `id`, `slug`, `created_at`, `updated_at`, `is_default`, `is_operator_managed`, and `source_file`. Request-body validation errors on this route keep `loc` and `type`, omit `input` and `ctx`, and replace `msg` with "Invalid field value" except for `extra_forbidden`, `missing`, and basic type errors such as `string_type`. Errors that the handler raises itself keep their string `detail` (#911).
-- Grok caller speech preserves a completed response's buffered blind-transfer handoff until playback drains; cancellation and transfer failure still release the pending action and restore normal interruption (#909).
-- Deferred blind transfers fail closed when initial or final admission is rejected, including ownership changes during predial preparation (#908).
-- Google Live sends raw MCP tool schemas through `parametersJsonSchema`, preserving `$schema`, nested `additionalProperties`, and the original execution schema while allowing session setup to succeed (#906).
+Candidate status: the installed upgrade, complete 36-call run, final security disposition and publication remain pending. Automated checks do not replace those gates.
 
 ### Added
 
-- Updates includes Prepare for 8.0 with seven checks, fixed explanations, host backup instructions and an optional own-backup acknowledgement. It reports release availability and refreshes preparation before a major update.
+- **Prepare for 8.0** on the Updates page: a bounded check of server and storage, installation access, accounts, Agents and settings, active calls, backup and AVA 8.0 availability, each with Pass, Attention or Needs action, a plain reason and what to do next. It writes temporary test files and may start short measurement containers; it never changes settings, accounts or calls.
+- `agent prepare-8` runs the same checks from the server's command line and shows the same results as the page.
+- The Prepare for 8.0 backup step shows a command to run on the server; AVA's host backup tool stops the services, saves and verifies a private copy, restarts the services, and leaves a completion record that the page verifies. A verified backup stays valid for 24 hours.
+- Operators who back up another way (for example a virtual machine snapshot) can record "Your own backup (not verified by AVA)" instead; backup is recommended, never required.
+- AVA saves the preparation result right before an update to 8.0 starts; it is valid for 15 minutes and for the server exactly as checked. Until 8.0 is published, the page says "AVA 8.0 is not available yet."
+- `agent update --skip-prepare` skips only the check that AVA 8.0 is published and ready for this server. All other checks still apply, including accounts/configuration, source, admission, calls and ownership; the unsupported skip is recorded.
+- Updates can mark an interrupted update as stopped after AVA verifies again that its runner is gone; this releases the reservation without stopping containers, restoring files or deleting the job or its backup.
+- Conversation completion destinations for `hangup_call.next_step`, with global and per-Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers. Existing calls keep the farewell-and-hangup default (#905).
+- OpenAI Realtime full-agent providers support opt-in Semantic VAD with eagerness, and input noise reduction with optional strength, in the Admin UI, save validation and runtime. Server VAD defaults and other providers are unchanged (#927).
 
-- Web preparation binds the selected update mode and exact target commit to a short-lived record. Major updates consume that record into their durable job, retain the original job after a lost reply, and refresh safety checks before launch.
+### Changed
 
-- Release builds package the complete backup and restore tool bundle with a source-bound identity descriptor and checksum. Supported source builds provide matching preparation metadata through the Compose build wrapper.
-
-- Preparation checks read bounded backup completion records through the qualified installation mount, preserving unavailable results for stale records or unsupported ownership. The backup contents remain private.
-
-- Preparation validates versioned target-release requirements and stores bounded, expiring records with current configuration and backup identity checks. Repeated requests retain their original record, and unsafe or changing record files are refused.
-
-- The host backup tool can publish a bounded, nonsecret completion record only after the saved copy is verified and the exact prior services are resumed. Records bind the trusted tool bundle, source, configuration and runtime selection without exposing backup contents or relaxing private archive permissions. Unavailable record publication is reported separately and never repeats a completed backup; both standalone launchers carry the complete shared receipt dependency.
-
-- Enabled legacy Web users can request a bounded, read-only preparation report. The partial report keeps unfinished checks unchecked, redacts private engine identity and cannot record preparation or authorize an upgrade. Call observation text uses browser-local time and zone while retaining the exact checked timestamp.
-
-- Internal preparation observations can read a bounded call-count advisory from a qualified local installed engine endpoint. The checklist preserves unknown results and asks operators to confirm calls on the phone system; this does not prove listener ownership, certify upgrade readiness, or expose a public preparation action.
-
-- Internal preparation checks now bind legacy account metadata to the same bounded source generation as settings and Agents, while keeping unavailable sections independent. The preparation checklist also explains the release-specific CLI prerequisite; these changes do not authorize an upgrade.
-- Shared preparation-report projection and bounded, isolated read-only Agent census; this partial component does not certify upgrade readiness or create preparation records.
-- Added preparation metadata adapters for existing native YAML parsers, with preserved override uncertainty and value-free legacy account-format/credential-presence reporting. Upgrade readiness remains separate.
-- Preparation configuration reads share the existing strict YAML parser in a bounded, cancellable child, with combined-source change detection and explicit paired-parser CI coverage. This internal component does not expose a preparation action or certify readiness.
-- Internal preparation aggregation now distinguishes an Agent census from combined configuration compatibility, checks observed migration/routing/credential metadata in an isolated reader, and keeps unknown facts separate from failures. Full collectors and the preparation API/command remain separate.
-- Preparation Context observation now reads a bounded fixed directory, preserves changed/unsupported input states, and qualifies native YAML metadata parity with retired-demo handling after overrides. This internal component does not expose a preparation action or observe provider readiness.
-- Internal preparation environment observations preserve unset, empty and nonempty whitespace facts without exposing values, qualify existing Python/CLI parser profiles, and refuse changed or unsupported inputs. Combined-source readiness and public preparation actions remain separate.
-- Preparation metadata now preserves whitespace/default/reference uncertainty, models env-only injection before factory admission, and keeps conflicting process/file observations unknown. This internal assessment does not authenticate providers or certify running-engine readiness.
-- Internal preparation collection now selects required sources, retains SQLite and filesystem generation checks across a bounded parent/child fact exchange, and drains cancellation before admitting another read. Public report wiring, backup and upgrade authorization remain separate.
-- Preparation status presentation with plain reasons, next steps and checked times; live page integration, backup actions and owner acceptance remain separate.
-- OpenAI Realtime full-agent GA providers support opt-in Semantic VAD/eagerness and input noise reduction with optional strength through aligned Admin UI, save validation and runtime payloads. Existing Server VAD defaults and other providers remain unchanged; unsupported Push to Talk is no longer offered (#926).
-- Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
+- Web updates and the host `agent` CLI now use the same updater helper and CLI that AVA 8.0 uses, packaged with its runtime evidence and recovery modules, while keeping the 7.x Compose layout.
+- Update and rollback admission check Docker, storage layout, available resources and installation ownership before mutation. Ordinary service restarts and Local AI rebuilds do not inherit these update-only requirements.
+- Normal Web updates check the update plan before reserving a job, so a permission failure, timeout or cancelled preview cannot leave a starting job behind or launch a runner.
+- Recovery help and the ownership recovery templates point to a corrected 7.7.6 tag for the first hop and a corrected 8.x tag for the major hop.
+- `PATCH /api/agents/{slug}` rejects fields the Agent schema does not define with HTTP 422 and saves nothing; the Admin UI is unaffected, but API clients that echo a whole Agent record must drop read-only fields (#916).
+- OpenAI Realtime no longer offers the unsupported Push to Talk option (#927).
+- CI prepares Go modules on cold runners, resolves the complete cross-stack test dependencies, and uses portable test fixtures.
 
 ### Fixed
 
-- Cold CI runners prepare the declared Go modules before offline CLI checks. Rollback source tests supply an explicit strict CLI protocol fixture while keeping the separate packaged-image test lane unchanged.
+- Google Live calls with a greeting no longer go silent when the caller speaks before the greeting starts: AVA holds caller audio until playback begins, for up to `barge_in.pre_greeting_input_suppress_ms` (default 8000 ms, 0 turns it off, **Advanced → Barge-in**) (#919).
+- The Barge-in page no longer offers an out-of-date restart after a status refresh confirms that no restart is needed (#919).
+- Local AI Kokoro voices loaded from the local model folder use the GPU when CUDA is available, with a logged CPU fallback, removing seconds of delay per sentence (#929).
+- Local AI speech is filtered before it is converted to telephone audio, so "s" and "sh" sounds no longer sound lisped on calls (#928).
+- Configuration exports fail without a ZIP when the Agents database cannot be copied safely, instead of silently leaving Agents out, and report whether Agents were included (#924).
+- `PATCH /api/agents/{slug}` returns HTTP 422 instead of 500 when `display_name` or `prompt` is sent as `null` (#917).
+- Grok keeps a completed blind-transfer handoff when the caller speaks, until playback finishes (#910).
+- Deferred blind transfers stop safely when the transfer is refused, including when call ownership changes while the transfer is being prepared (#908).
+- Google Live sessions that use MCP tools no longer fail at setup because of tool schema format (#907).
+- Check updates runs Git as the installation owner without replacing the Git index, recognizes unchanged binary files, and accepts only complete stable release tags.
+- An update whose browser connection was lost keeps its saved intent; Recent Runs shows whether it is running, stopped or unconfirmed instead of allowing a second update.
+- Command-line preparation reads the Agents database used by the running installation, checks the fetched update target, and leaves a failed-job result after a known admission refusal so a fresh attempt can proceed.
+- Update and rollback launches keep normal Docker timeouts after a short readiness check, and saving job records no longer slows the Admin UI.
 
-- ROOT CI tests resolve the complete canonical cross-stack test dependencies and explicitly include backend imports, so preparation-report tests collect without relying on unrelated import order. Upgrade rehearsal tests include their referenced synthetic fixtures, and local Unix-socket tests use a portable short temporary path.
+### Security
 
-- Recovery help directs upgrades to a corrected 7.7.6 or 8.x helper. Release checks allow the exact verified-tag placeholder only while unreleased changes remain, then require the actual release tag when finalizing the changelog.
-
-- Check updates runs Git metadata commands as the checkout owner without replacing the index, recognizes unchanged binary files, and accepts only complete stable release tags with quoted helper values.
-- Normal Web updates validate the foreground plan before reserving a job; permission failures, timeouts and cancelled previews cannot leave a new starting job or launch a runner.
-- The updater carries its matching CLI, runtime evidence and recovery modules while preserving the 7.x Compose layout. Host recovery refuses shared files and unsafe links before changing ownership; release-specific command templates distinguish the 7.7.6 first hop from an 8.x upgrade.
-- Web update and rollback admission now spans Admin processes. Lost runner replies retain their saved intent; current runner observations distinguish running, stopped and unconfirmed states. An authenticated operator can mark an interrupted job stopped only after AVA verifies runner absence again, without killing a process or discarding backups.
-- Update and rollback launches retain normal Docker timeouts after a short readiness probe, and durable job writes no longer block Admin requests. Routine status reads avoid full runner scans; cancelled jobs remain eligible for rollback, and unreadable records link metadata-only host recovery checks.
+- Build the updater and released CLI with Go 1.26, force fixed Debian zlib/libzstd/PAM runtime package floors, and use Admin `urllib3>=2.8.0,<3` after compatibility review. These changes still require the recorded final-image rescan.
+- Include the updater image in CI Trivy scanning and preserve its scan artifacts.
+- The Admin UI keeps `agents.db` and its `-wal` and `-shm` files readable only by their owner where the system allows it, and checks and changes permissions on the same file even if a link is swapped during opening (#918).
+- Backup guidance keeps Agents data owner-only and uses verified private database snapshots in host backup examples (#923).
+- Host recovery refuses shared files and unsafe links before it changes file ownership.
+- The backup completion record contains no secrets or backup contents and does not loosen the permissions of the private backup.
+- <<TBD: v7.7.6 security disposition. The v7.7.5-only exception does not carry forward; record the fresh image rescan result and either the remediation or a new v7.7.6-only exception approved by the maintainer.>>
 
 ## [7.7.5] - 2026-11-25
 

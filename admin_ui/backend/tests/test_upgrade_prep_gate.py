@@ -59,7 +59,10 @@ def test_helper_cli_version_metadata_is_bound_to_installed_source(monkeypatch):
     source = 'b'*40
     client=Mock()
     client.images.get.return_value.labels={'aava.updater.sha':source,'org.ava.cli.version':'7.7.6'}
+    client.images.get.return_value.id='sha256:'+'d'*64
     monkeypatch.setattr(system.docker,'from_env',lambda **kw:client)
+    assert gate.updater_cli_version(source)=='7.7.6'
+    client.images.get.return_value.labels['org.ava.cli.version']='v7.7.6'
     assert gate.updater_cli_version(source)=='7.7.6'
     assert gate.updater_cli_version('c'*40) is None
     client.images.get.return_value.labels['org.ava.cli.version']='main'
@@ -84,3 +87,24 @@ def test_selection_parent_replacement_is_refused(tmp_path,monkeypatch):
     with pytest.raises(HTTPException):
         gate.save_selection(tmp_path,{'schema_version':1,'mode':'main','ref':'main'})
     assert gate.load_selection(tmp_path) is None
+
+
+def test_pinned_helper_create_never_pulls_a_replacement_image():
+    from api import system
+    from docker.errors import ImageNotFound
+    client=Mock()
+    client.containers.create.side_effect=ImageNotFound('missing immutable helper')
+    with pytest.raises(ImageNotFound):
+        system._run_updater_container(client,'sha256:'+'a'*64,pinned=True,detach=True)
+    client.containers.run.assert_not_called()
+    client.images.pull.assert_not_called()
+
+
+def test_pinned_helper_starts_the_exact_created_container():
+    from api import system
+    client=Mock()
+    result=system._run_updater_container(client,'sha256:'+'a'*64,pinned=True,detach=True)
+    assert result is client.containers.create.return_value
+    client.containers.create.assert_called_once_with('sha256:'+'a'*64,detach=True)
+    result.start.assert_called_once_with()
+    client.containers.run.assert_not_called()

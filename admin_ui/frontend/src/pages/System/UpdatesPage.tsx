@@ -595,7 +595,7 @@ const UpdatesPage = () => {
 
   const runUpdate = async () => {
     if (actionLock.current || preparationRequired || running || unfinishedJob || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
-        (activeCallOverrideRequired && !forceActiveCalls)) return;
+        (activeCallOverrideRequired && (majorUpdate || !forceActiveCalls))) return;
     actionLock.current = true;
     setActionPending(true);
     const owner = actionView;
@@ -604,7 +604,7 @@ const UpdatesPage = () => {
     const payload = {
       include_ui: planQuery.includeUI, ref: planQuery.ref, checkout: planQuery.checkout,
       local_changes: localChangesPolicy || 'abort', update_cli_host: updateCliHost,
-      cli_install_path: cliInstallPath.trim() || null, force_active_calls: forceActiveCalls,
+      cli_install_path: cliInstallPath.trim() || null, force_active_calls: majorUpdate ? false : forceActiveCalls,
     };
     const rebuild = plan.services_rebuild?.join(', ') || 'none';
     const restart = plan.services_restart?.join(', ') || 'none';
@@ -617,7 +617,7 @@ const UpdatesPage = () => {
       setRunError(null);
       const accepted = await confirm({
         title: 'Proceed with Update?',
-        description: `Target: ${planQuery.ref}\nMode: ${targetMode === 'stable' ? 'stable release' : targetMode === 'main' ? 'main hotfixes' : 'advanced branch'}\nUpdate UI: ${includeUI ? 'yes' : 'no'}\nUpdate CLI: ${updateCliHost ? 'yes' : 'no'}\nLocal changes: ${localChangeText}\nWill rebuild: ${rebuild}\nWill restart: ${restart}\nSkipped services: ${skipped}\nFiles changed: ${plan.changed_file_count ?? 'unknown'}\nActive calls: ${typeof plan.active_calls === 'number' ? plan.active_calls : 'unknown'}${forceActiveCalls ? ' (override enabled)' : ''}${majorUpdate && preparation.report?.backup?.state !== 'verified' ? `\n\n${backupWarning}` : ''}\n\nServices may restart during update.`,
+        description: `Target: ${planQuery.ref}\nMode: ${targetMode === 'stable' ? 'stable release' : targetMode === 'main' ? 'main hotfixes' : 'advanced branch'}\nUpdate UI: ${includeUI ? 'yes' : 'no'}\nUpdate CLI: ${updateCliHost ? 'yes' : 'no'}\nLocal changes: ${localChangeText}\nWill rebuild: ${rebuild}\nWill restart: ${restart}\nSkipped services: ${skipped}\nFiles changed: ${plan.changed_file_count ?? 'unknown'}\nActive calls: ${typeof plan.active_calls === 'number' ? plan.active_calls : 'unknown'}${!majorUpdate && forceActiveCalls ? ' (override enabled)' : ''}${majorUpdate && preparation.report?.backup?.state !== 'verified' ? `\n\n${backupWarning}` : ''}\n\nServices may restart during update.`,
         confirmText: 'Start Update', variant: 'default',
       });
       if (!accepted || !stillOwned()) return;
@@ -707,8 +707,8 @@ const UpdatesPage = () => {
   }, [statusLoading, planLoading, running, fetchUpdaterImageStatus, cancelRead]);
 
   useEffect(() => {
-    if (!activeCallOverrideRequired && forceActiveCalls) setForceActiveCalls(false);
-  }, [activeCallOverrideRequired, forceActiveCalls]);
+    if ((majorUpdate || !activeCallOverrideRequired) && forceActiveCalls) setForceActiveCalls(false);
+  }, [majorUpdate, activeCallOverrideRequired, forceActiveCalls]);
 
   const renderUpdaterImageStatus = (section: 'status' | 'plan' | 'run') => {
     if (!updaterImageVisible) return null;
@@ -1097,12 +1097,12 @@ const UpdatesPage = () => {
                   <div className="font-medium">
                     {planHasActiveCalls ? `Active calls detected: ${plan.active_calls}` : 'Active-call status unavailable'}
                   </div>
-                  {!planHasActiveCalls && (
+                  {majorUpdate ? <p className="mt-1">Block new calls and wait for current calls to finish, then check again. Active-call protection cannot be overridden for the 8.0 upgrade.</p> : !planHasActiveCalls && (
                     <div className="mt-1 text-muted-foreground">
                       The updater could not verify whether calls are active. Explicitly allow the update to proceed.
                     </div>
                   )}
-                  <label className="mt-2 flex items-center gap-2">
+                  {!majorUpdate && <label className="mt-2 flex items-center gap-2">
                     <input
                       type="checkbox"
                       checked={forceActiveCalls}
@@ -1110,7 +1110,7 @@ const UpdatesPage = () => {
                       className="rounded border-border"
                     />
                     Allow update to restart services while call status is active or unknown
-                  </label>
+                  </label>}
                 </div>
               ) : null}
 
@@ -1161,7 +1161,7 @@ const UpdatesPage = () => {
           <div className="flex items-center gap-2">
             <button
               onClick={runUpdate}
-              disabled={actionPending || preparation.saving || preparationRequired || running || unfinishedJob || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && !forceActiveCalls)}
+              disabled={actionPending || preparation.saving || preparationRequired || running || unfinishedJob || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && (majorUpdate || !forceActiveCalls))}
               className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               title="Proceed"
             >

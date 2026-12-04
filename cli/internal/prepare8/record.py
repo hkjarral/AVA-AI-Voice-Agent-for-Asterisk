@@ -70,6 +70,15 @@ def _time(value):
         raise Unavailable() from None
 
 
+def _receipt_time(value):
+    _require(type(value) is str and re.fullmatch(
+        r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)', value))
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        raise Unavailable() from None
+
+
 def _canonical(value):
     try:
         raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
@@ -146,7 +155,7 @@ def _backup(value, created, current):
         identity = value['file_identity']
         _require(type(identity) is list and len(identity) == 8
                  and all(type(n) is int and 0 <= n < 2**64 for n in identity))
-        age = (current - _time(value['completed_at'])).total_seconds()
+        age = (current - _receipt_time(value['completed_at'])).total_seconds()
         _require(0 <= age <= 86400)
     else:
         raise Unavailable()
@@ -225,7 +234,7 @@ def _directory(path, owner_uid):
             os.close(fd)
             fd = child
         info = os.fstat(fd)
-        _require(info.st_uid == owner_uid and not info.st_mode & 0o077)
+        _require(info.st_uid == owner_uid and not info.st_mode & 0o022)
         return fd
     except BaseException:
         os.close(fd)
@@ -278,7 +287,7 @@ def read_record(directory, *, owner_uid, now):
 
 
 def write_record(directory, value, *, owner_uid, now):
-    """Atomic fsynced replacement; directory must already exist with mode 0700.
+    """Atomic fsynced replacement; directory must already exist and be owned without group/world write.
 
     A failure after rename is durability-unknown: callers must reconcile, never
     silently retry or assume the record was not published.
@@ -298,6 +307,8 @@ def write_record(directory, value, *, owner_uid, now):
         except FileNotFoundError:
             old_identity = None
         temp_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        if os.fstat(temp_fd).st_uid != owner_uid and os.geteuid() == 0:
+            os.fchown(temp_fd, owner_uid, -1)
         _require(os.fstat(temp_fd).st_uid == owner_uid)
         view = memoryview(raw)
         while view:

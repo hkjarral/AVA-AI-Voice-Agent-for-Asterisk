@@ -4843,6 +4843,17 @@ def _checkout_owner_command(command: str) -> str:
     )
 
 
+def _run_updater_container(client, image: str, *, pinned=False, **kwargs):
+    """A qualified immutable helper must never trigger the SDK's implicit pull fallback."""
+    if pinned:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise ValueError("Invalid pinned updater image")
+        container = client.containers.create(image, **kwargs)
+        container.start()
+        return container
+    return client.containers.run(image, **kwargs)
+
+
 def _run_updater_ephemeral(
     host_project_root: str,
     *,
@@ -4901,8 +4912,9 @@ def _run_updater_ephemeral(
             # NOTE: docker-py will split string commands (like a shell), which breaks `bash -lc "<cmd>"`
             # by making only the first token the `-c` argument (often `set`), and the remainder positional args.
             # Always pass the command as a single argv element so bash receives it as one string.
-            container = client.containers.run(
-                tag,
+            container = _run_updater_container(
+                client, tag,
+                pinned=bool(prepared_image and re.fullmatch(r"sha256:[0-9a-f]{64}", prepared_image)),
                 command=[command],
                 entrypoint=["bash", "-lc"],
                 environment=env,
@@ -4911,8 +4923,9 @@ def _run_updater_ephemeral(
                 detach=True,
             )
         else:
-            container = client.containers.run(
-                tag,
+            container = _run_updater_container(
+                client, tag,
+                pinned=bool(prepared_image and re.fullmatch(r"sha256:[0-9a-f]{64}", prepared_image)),
                 environment=env,
                 volumes=volumes,
                 name=name,
@@ -5067,14 +5080,30 @@ def _update_plan_failure_detail(
             '"$AAVA_CLI_SRC/repo" || { echo "Failed to fetch selected CLI source; '
             'update not attempted" >&2; exit 2; }\n'
             'mkdir -p "$AAVA_CLI_SRC/out" || exit 2\n'
+            """if [ -f "$AAVA_CLI_SRC/repo/scripts/build_prepare8_identity.py" ] \
+  && [ -f "$AAVA_CLI_SRC/repo/updater/Dockerfile" ] \
+  && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "$AAVA_CLI_SRC/repo/updater/Dockerfile"; then
+  AAVA_CLI_SOURCE_SHA="$(git -C "$AAVA_CLI_SRC/repo" rev-parse --verify 'HEAD^{commit}')" \
+    && AAVA_CLI_SOURCE_VERSION="$(python3 "$AAVA_CLI_SRC/repo/scripts/build_prepare8_identity.py" --root "$AAVA_CLI_SRC/repo" --print-source-release)" \
+    && AAVA_CLI_PLATFORM="$(sudo docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+    && { [ "$AAVA_CLI_PLATFORM" = linux/amd64 ] || [ "$AAVA_CLI_PLATFORM" = linux/arm64 ]; } \
+    && sudo bash "$AAVA_CLI_SRC/repo/cli/internal/buildpolicy/compose-build.sh" --docker-build --platform "$AAVA_CLI_PLATFORM" \
+      --target cli-artifact --output "type=local,dest=$AAVA_CLI_SRC/out" \
+      --build-arg "AAVA_CLI_VERSION=$AAVA_CLI_SOURCE_VERSION" \
+      --build-arg "AAVA_SOURCE_SHA=$AAVA_CLI_SOURCE_SHA" \
+      -f "$AAVA_CLI_SRC/repo/updater/Dockerfile" "$AAVA_CLI_SRC/repo" \
+    || { echo "Failed to build CLI from selected ref; verify Docker 23+ and BuildKit local output support; update not attempted" >&2; exit 2; }
+else
+"""
             'sudo docker run --rm -v "$AAVA_CLI_SRC/repo/cli:/src:ro" '
             '-v "$AAVA_CLI_SRC/out:/out" -w /src -e HOME=/tmp '
             '-e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod '
-            '-e AAVA_CLI_VERSION="$AAVA_CLI_REF" golang:1.22-bookworm '
+            '-e AAVA_CLI_VERSION="$AAVA_CLI_REF" golang:1.26-bookworm '
             "bash -c 'go mod download && CGO_ENABLED=0 go build -buildvcs=false "
             '-ldflags "-X main.version=$AAVA_CLI_VERSION" -o /out/agent ./cmd/agent\' '
             '|| { echo "Failed to build CLI from selected ref; update not attempted" '
             ">&2; exit 2; }\n"
+            'fi\n'
             'sudo install -m 0755 "$AAVA_CLI_SRC/out/agent" /usr/local/bin/agent '
             '|| { echo "Failed to install selected-ref CLI; update not attempted" '
             ">&2; exit 2; }\n"
@@ -5677,6 +5706,21 @@ async def updates_plan(
     target = _resolved_update_target.get()
     if target is None or target['ref'] != ref:
         target = await upgrade_prep_gate.update_target(os.getenv("PROJECT_ROOT", "/app/project"), ref)
+    prepared_image = None
+    if target["version"] and int(target["version"].split(".")[0]) >= 8:
+        prepared_image = target.get("source_helper_image_id")
+        if not prepared_image:
+            source_commit = await _update_docker_io(_current_project_head_sha)
+            helper = await _update_docker_io(upgrade_prep_gate.source_helper, source_commit)
+            if helper is not None:
+                prepared_image = helper["image_id"]
+        if not prepared_image:
+            # Keep the exact target visible without inventing a successful plan.
+            return UpdatePlanResponse(plan={
+                "target_version": target["version"], "target_commit": target["commit"],
+                "planning_status": "unavailable", "preparation_required": True,
+                "preparation_message": upgrade_prep_gate.UNAVAILABLE,
+            })
     env = {
         "PROJECT_ROOT": host_root,
         "BUILDX_BUILDER": os.environ.get("BUILDX_BUILDER") or "default",
@@ -5698,6 +5742,7 @@ async def updates_plan(
         prefer_pull_ref=_updater_prefer_pull_ref_for_update_target(ref),
         allow_build=True,
         resolved_source_sha=target["commit"],
+        prepared_image=prepared_image,
     )
     if code != 0:
         raise HTTPException(
@@ -5892,6 +5937,8 @@ async def updates_run(body: UpdateRunRequest):
     preparation = await upgrade_prep_gate.admit_update(os.getenv("PROJECT_ROOT", "/app/project"), target, body.model_dump())
     if preparation and preparation.get("replay_job_id"):
         return UpdateRunResponse(job_id=preparation["replay_job_id"])
+    if preparation:
+        target = dict(target, source_helper_image_id=preparation["updater_image_id"])
     await _update_docker_io(_reserve_update_job)
     target_token = _resolved_update_target.set(target)
     try:
@@ -5938,15 +5985,20 @@ async def updates_run(body: UpdateRunRequest):
     # the updater from local source so branch-specific updater changes are exercised.
     prefer_pull = _updater_prefer_pull_ref_for_update_target(ref)
     try:
-        tag = await asyncio.to_thread(
-            _ensure_updater_image_for_ref,
-            host_root,
-            tag,
-            prefer_pull_ref=prefer_pull,
-            allow_build=True,
-            source_ref=None if prefer_pull else ref,
-            resolved_source_sha=target["commit"],
-        )
+        if preparation:
+            # The major-hop gate qualified this source helper by immutable ID.
+            # Target code is applied by SHA; it never replaces the admitting tool.
+            tag = _validate_docker_image_ref(preparation["updater_image_id"])
+        else:
+            tag = await asyncio.to_thread(
+                _ensure_updater_image_for_ref,
+                host_root,
+                tag,
+                prefer_pull_ref=prefer_pull,
+                allow_build=True,
+                source_ref=None if prefer_pull else ref,
+                resolved_source_sha=target["commit"],
+            )
     except HTTPException as e:
         await _update_docker_io(_mark_update_job_failed, job_id, str(e.detail))
         raise
@@ -5979,6 +6031,7 @@ async def updates_run(body: UpdateRunRequest):
     }
     if preparation:
         env["AAVA_UPDATE_PREP_RECORD_ID"] = preparation["prep_record_id"]
+        env["AAVA_UPDATE_PREP_MODE"] = preparation["prep_mode"]
     if cli_path:
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_path
 
@@ -5989,8 +6042,9 @@ async def updates_run(body: UpdateRunRequest):
         raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
 
     try:
-        await _update_docker_io(client.containers.run,
-            tag,
+        await _update_docker_io(_run_updater_container,
+            client, tag,
+            pinned=bool(preparation),
             environment=env,
             volumes=volumes,
             name=name,

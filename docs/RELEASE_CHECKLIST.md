@@ -4,7 +4,7 @@ CI is the hard gate for code quality (unit tests + lint/compile checks). Real-ca
 
 ## CI Gate (Must Pass)
 
-Select and record an exact release candidate on `main`. Verify that commit's
+Select and record an exact release candidate on the reviewed release branch. Verify that commit's
 checks and tag it only after the applicable release gates pass.
 
 - GitHub Actions `CI` workflow green
@@ -17,7 +17,50 @@ checks and tag it only after the applicable release gates pass.
 
 ## Manual Golden Baselines (Must Pass Before Tagging)
 
-For v7.7.5, use the [current validation matrix](baselines/golden/v7.7.5-validation-matrix.md).
+### v7.7.6 release gates
+
+Use the [7.7.6 validation matrix](baselines/golden/v7.7.6-validation-matrix.md).
+The candidate is not a completed owner validation. There is **no VM matrix** and
+no carried-over live-call/testing waiver. Publication requires the gates below:
+
+- Exact candidate CI: six required workflows, relevant Engine/Admin/frontend/Go
+  suites, image checks, public hygiene and `python3 scripts/check_release_docs.py`.
+- The owner restores the designated FreePBX 17 test box’s 7.7.5 snapshot, then
+  personally updates through **Updates → Advanced → release/7.7**. Confirm old-helper
+  compatibility, preserved settings/data and post-update service health. Do not
+  initiate a restore or deploy before the coordinated handoff.
+- Prepare for 8.0: current pass/failure/unknown fixtures for all seven items;
+  advisory missing/stale/own-backup behavior; verified host completion record;
+  expired/changed preparation; target-unavailable copy; CLI/Web parity and safe
+  interrupted-job recovery. The owner reviews the mounted page before tagging.
+- A full **36-call** exact-candidate run: 19 provider/transport matrix calls and
+  17 changed-path calls. Include #905/#907/#908/#910/#919/#927/#928/#929; OpenAI
+  Realtime must cover Semantic VAD and input noise reduction. Every row retains
+  its result and revision; failures are not silently replaced by retries.
+- The box stays on 7.7.6. The later 8.0 hop is tested at the 8.0 release candidate,
+  not as part of this handoff. Real rootful/rootless layout claims require their
+  actual qualification; synthetic tests do not establish those deployments.
+- The v7.7.5-only security exception has expired. Complete a fresh scan and
+  [7.7.6 security disposition](baselines/golden/v7.7.6-validation-matrix.md#security-disposition),
+  preserve scanned digests and settle any new v7.7.6-only exception explicitly.
+  No residual finding is silently waived.
+- Keep `release/7.7` reachable under Advanced after 8.0 is published.
+- Candidate documentation uses `## [7.7.6] - Unreleased`. Before the tag workflows,
+  the owner supplies the real date, reviewed source SHA and security disposition,
+  empties generic `[Unreleased]`, and passes `python3 scripts/check_release_docs.py --release`.
+  The reviewed source SHA is not a self-hash of the later documentation update.
+  No pre-publication fact or placeholder may be moved into the post-publication
+  section to bypass this check. A candidate check is not publication approval.
+- After successful tag builds, fill only the four GHCR index digests and two
+  GitHub Actions tag-workflow URLs in the release notes’ single **Post-publication
+  verification** section. Run `python3 scripts/check_release_docs.py --verify-published`
+  by hand: it requires final digest/URL formats and no pending publication facts.
+  Before then those six specifically named placeholders may remain; no other
+  field, contributor identity or checksum-verification result is invented.
+
+### Historical v7.7.5 evidence acceptance
+
+For v7.7.5, use the [historical validation matrix](baselines/golden/v7.7.5-validation-matrix.md).
 The maintainer approved a fresh v7.7.5-only waiver of additional deployment,
 runtime, live-call and upgrade testing, including exact-candidate acceptance and
 a successful-call golden baseline. Retain original revisions and unverified lanes

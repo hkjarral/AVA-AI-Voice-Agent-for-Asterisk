@@ -922,3 +922,29 @@ it('shows an unavailable source-helper plan without invented rebuild or restart 
   expect(screen.queryByText('Will restart')).not.toBeInTheDocument();
   expect(proceed()).toBeDisabled();
 });
+
+it('drops the 7.x active-call override when selecting a major update and never offers it for 8.0', async () => {
+  let majorCalls = 2;
+  loadStatus = async () => ({ data: { local: { branch: 'release/7.7', head_sha: 'a'.repeat(40), describe: 'v7.7.6' }, remote: { latest_tag: 'v8.0.0' } } });
+  loadPlan = async config => {
+    const ref = config?.params.ref;
+    const reply = plan(ref) as { data: { plan: Record<string, unknown> } };
+    return { data: { plan: { ...reply.data.plan, target_version: ref === 'main' ? '7.7.6' : '8.0.0', target_commit: 'b'.repeat(40), active_calls: ref === 'main' ? 2 : majorCalls } } };
+  };
+  vi.mocked(axios.post).mockImplementation(async url => url === '/api/upgrade-prep/8/record' ? { data: { id: 'c'.repeat(32), state: 'valid', expires_at: '2026-12-03T12:15:00Z' } } : { data: { job_id: 'new-job' } });
+  render(<UpdatesPage />);
+  main();
+  fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+  const override = await screen.findByLabelText('Allow update to restart services while call status is active or unknown');
+  fireEvent.click(override);
+  expect(proceed()).toBeEnabled();
+  stable();
+  await screen.findByText('synthetic-v8.0.0');
+  expect(screen.queryByLabelText('Allow update to restart services while call status is active or unknown')).not.toBeInTheDocument();
+  expect(proceed()).toBeDisabled();
+  majorCalls = 0;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }));
+  await waitFor(() => expect(proceed()).toBeEnabled());
+  fireEvent.click(proceed());
+  await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ ref: 'v8.0.0', force_active_calls: false })));
+});

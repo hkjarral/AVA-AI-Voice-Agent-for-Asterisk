@@ -32,6 +32,22 @@ We do **not** target macOS/Windows as production hosts for Asterisk. Those are d
 - x86_64 Linux host (Tier 1/2). Docker Desktop/macOS/Windows and ARM hosts are Tier 3 best-effort for testing only.
 - Asterisk ARI reachable and credentials configured in `.env`
 
+## Update prerequisites
+
+Web update and rollback preflight require **Docker Engine 23 or later**, a
+qualified local storage layout, sufficient disk/memory/swap capacity and safe
+installation access. A supported 7.x runtime on older Docker can still run;
+ordinary service restarts and Local AI rebuilds do not inherit update-only
+policy. Upgrade Docker or follow the refusal’s guarded host-CLI instructions.
+Do not bypass a failed resource, source, ownership or active-call guard.
+
+Use Docker Compose v2 with the project’s supported `build --print`/Buildx
+`bake --allow/--load` capabilities. A future 8.0 release declares additional
+Docker/Compose and executing-updater CLI minimums in its target requirements.
+Missing or unsupported evidence leaves readiness unknown. Rootful/rootless UID
+and mount qualification is separate; synthetic tests do not prove every layout.
+See [preparation](PREPARE_FOR_8.md) and [build troubleshooting](BUILD_TROUBLESHOOTING.md).
+
 ## Tier 3 (Best-effort) Expectations
 
 Tier 3 environments are welcome, but we optimize for failures that are **explainable** and **diagnosable** (not “it works everywhere”).

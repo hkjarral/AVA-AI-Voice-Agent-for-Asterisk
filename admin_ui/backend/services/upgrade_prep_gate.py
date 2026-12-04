@@ -299,7 +299,8 @@ def tool_identity():
 def prerequisite_versions(source_commit=None):
     """Observe Web helper CLI metadata for the installed source, plus Docker/Compose."""
     import main
-    result = dict(source_version=main.app.version, cli_version=updater_cli_version(source_commit) if source_commit else None, docker_version=None, compose_version=None)
+    helper = source_helper(source_commit) if source_commit else None
+    result = dict(source_version=main.app.version, cli_version=helper['cli_version'] if helper else None, docker_version=None, compose_version=None, _helper=helper)
     for key, args in (('docker_version', ['docker', 'version', '--format', '{{.Server.Version}}']), ('compose_version', ['docker', 'compose', 'version', '--short'])):
         try:
             value = subprocess.run(args, capture_output=True, timeout=3)
@@ -310,8 +311,8 @@ def prerequisite_versions(source_commit=None):
             pass
     return result
 
-def updater_cli_version(source_commit):
-    """Only inspect an existing image bound to this exact target; never pull/build."""
+def source_helper(source_commit):
+    """Inspect one existing helper built from the installed source; pin its immutable ID."""
     from api import system
     client = None
     try:
@@ -321,12 +322,24 @@ def updater_cli_version(source_commit):
         if source_commit not in (labels.get('aava.updater.sha'), labels.get('org.opencontainers.image.revision')):
             return None
         value = labels.get('org.ava.cli.version')
-        return value if isinstance(value, str) and re.fullmatch('[0-9]+\\.[0-9]+\\.[0-9]+', value) else None
+        if isinstance(value, str) and value.startswith('v'):
+            value = value[1:]
+        identity = getattr(image, 'id', None)
+        if (not isinstance(value, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value)
+                or not isinstance(identity, str) or not re.fullmatch('sha256:[0-9a-f]{64}', identity)):
+            return None
+        return dict(image_id=identity, cli_version=value, source_commit=source_commit)
     except Exception:
         return None
     finally:
         if client is not None:
             system._close_update_client(client)
+
+
+def updater_cli_version(source_commit):
+    helper = source_helper(source_commit)
+    return helper['cli_version'] if helper else None
+
 
 def record_directory(root, *, create=False):
     return scoped_directory(root, 'data/upgrade-prep', create=create, private=True)
@@ -392,6 +405,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
     tool = await system._update_docker_io(tool_identity)
     value = await upgrade_prep.read_installed_preparation_observations(root, database, users, engine_profile=engine_profile, source_commit=source, tool_identity=tool)
     versions = await system._update_docker_io(prerequisite_versions, source)
+    helper = versions.pop('_helper', None)
     readiness = canonical('readiness').parse_readiness(target['readiness_raw'], target_commit=target['commit'], **versions) if target['commit'] else dict(state='unknown', reason='target_readiness_unavailable', evidence_sha256=None)
     observations = dict(value['observations'])
     from services import update_preflight
@@ -420,7 +434,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
     stable = initial == load_selection(root)
     projected = upgrade_prep._canonical().build_report(observations)
     required = {'server', 'ownership', 'accounts', 'config_agents', 'active_calls', 'target'}
-    valid = bool(binding and stable and readiness['state'] == 'pass' and all(item['state'] == 'pass' for item in projected['items'] if item['id'] in required))
+    valid = bool(binding and helper and stable and readiness['state'] == 'pass' and all(item['state'] == 'pass' for item in projected['items'] if item['id'] in required))
     existing, public_record = current_record(root, binding, stamp)
     if existing is not None:
         jobs = await system._update_docker_io(record_jobs, root, existing['record_id'])
@@ -435,7 +449,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
         public_backup.update(state='own_backup', reason='own_backup_acknowledged')
     notes = ('account_migration_not_included',) if readiness.get('account_migration') == 'not_included' else ()
     report = upgrade_prep._canonical().build_report_v2(observations, checked_at=stamp, generation=generation, target=target, backup=public_backup, record=public_record, can_record=valid, target_note_ids=notes)
-    return dict(report=report, binding=binding, observations=observations, backup=backup, existing=existing, selection=initial, target=target)
+    return dict(report=report, binding=binding, observations=observations, backup=backup, existing=existing, selection=initial, target=target, source_helper=helper)
 
 def refusal_for(context):
     if context['observations'].get('active_calls', {}).get('reason') == 'calls_active':
@@ -524,7 +538,7 @@ async def admit_update(root, target, body):
         bound = {key: value for key, value in existing['backup'].items() if key != 'state'}
         if context['backup']['state'] != 'verified' or any(current_backup.get(key) != value for key, value in bound.items()):
             raise HTTPException(409, CHANGED)
-    return dict(prep_record_id=existing['record_id'], prep_request_id=existing['request_id'], source_commit=existing['binding']['source_commit'], target_commit=target['commit'], backup_state=existing['backup']['state'], preparation_generation=context['report']['generation'], prep_submission_sha256=body_digest)
+    return dict(prep_record_id=existing['record_id'], prep_request_id=existing['request_id'], prep_mode=selection['mode'], updater_image_id=context['source_helper']['image_id'], source_commit=existing['binding']['source_commit'], target_commit=target['commit'], backup_state=existing['backup']['state'], preparation_generation=context['report']['generation'], prep_submission_sha256=body_digest)
 
 
 async def replay_update(root, body):
