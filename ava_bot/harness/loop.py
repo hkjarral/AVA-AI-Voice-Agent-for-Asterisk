@@ -376,12 +376,25 @@ class Runner:
         card = (work.context.get("turn") or {}).get("pending_card") if isinstance(work.context.get("turn"), dict) else None
         return isinstance(card, dict) and card.get("state") == "executed"
 
+    @staticmethod
+    def _completion_envelope(work):
+        env = work.env
+        return {"turn_id": env.turn_id, "investigation": env.investigation,
+                "conversation_epoch": env.conversation_epoch, "seq": env.seq + 1}
+
     async def _complete(self, work, messages, offered):
-        size = view.measure(messages)
+        envelope = self._completion_envelope(work)
+        if not view.fits_request(messages, offered, work.context.get("model"), envelope):
+            return {"error": "context_overflow"}
+        size = view.measure_request(messages, offered, envelope)
         started = time.monotonic()
         response = await self.core.complete(work.env, messages, offered)
         usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
-        prompt = usage.get("prompt_tokens") if type(usage.get("prompt_tokens")) is int else size["tokens"]
+        prompt = usage.get("prompt_tokens")
+        if type(prompt) is not int or prompt < 0:
+            prompt = usage.get("prompt_tokens_estimate")
+        if type(prompt) is not int or prompt < 0:
+            prompt = size["tokens"]
         work.budget.take_round(prompt, time.monotonic() - started)
         return response
 
@@ -509,7 +522,22 @@ class Runner:
             events, summary, messages = await self._view(work)
             if work.declared_intent is None:
                 messages=request_safety.first_messages(work.context,events,work.turn_id)
-            if view.needs_compaction(messages, work.context.get("model")):
+            request_tools = tools.offered(work.context, verify_only=verify or bool((work.context.get("turn") or {}).get("verify_only")),
+                                          declared_intent=work.declared_intent)
+            if work.declared_intent is None:
+                request_tools = request_safety.schemas(request_tools)
+            envelope = self._completion_envelope(work)
+            compact = view.needs_compaction(messages, work.context.get("model"), request_tools, envelope)
+            if compact:
+                after = view.start(summary, events)
+                visible = [event for event in events if event["seq"] > after]
+                # Soft thresholds make room by condensing older units. Once only the
+                # intact latest unit remains, repeated condensation cannot shrink it.
+                # Send that evidence when the full request still fits every hard cap.
+                intact_tail_fits = (view.cut_point(visible) == 0
+                                    and view.fits_request(messages, request_tools, work.context.get("model"), envelope))
+                compact = not intact_tail_fits
+            if compact:
                 if compactions >= 2:
                     await self._final(work, NO_SUMMARY, rewrite=False)
                     return "compaction"
@@ -522,7 +550,7 @@ class Runner:
                     await self._final(work, NO_SUMMARY, rewrite=False)
                     return "compaction"
                 continue
-            reason = work.budget.exhausted(view.measure(messages)["tokens"])
+            reason = work.budget.exhausted(view.measure_request(messages, request_tools, self._completion_envelope(work))["tokens"])
             if reason:
                 if verify:
                     return "budget"
@@ -699,19 +727,19 @@ class Runner:
                 work.notes.append(note)
         body = json.dumps(result, ensure_ascii=False, sort_keys=True)
         bounded_summary=call["name"]=="ava_read" and call["arguments"].get("resource")=="calls.recent_summaries"
-        if bounded_summary and len(body.encode("utf-8"))>EVICT_BYTES:
-            body=json.dumps({"error":"too_large","hint":"Request fewer call summaries."})
         refs = render.collect_refs(result, [])
         for ref in refs:
             if ref not in work.refs:
                 work.refs.append(ref)
-        base = {"tool_call_id": call["id"], "name": call["name"], "result_sha256": digest(body), "evidence_refs": refs}
+        base = {"tool_call_id": call["id"], "name": call["name"], "result_sha256": digest(body), "evidence_refs": refs,
+                "reread": {"name": call["name"], "arguments": call["arguments"]}}
         if bounded_summary:base["bounded_summary"]=True
         if response.get("sensitive"):
             seq = await self._event(work, "tool_result", {**base, "receipt": SENSITIVE_RECEIPT}, sensitive=True)
             work.overlay[seq] = body
         elif len(body.encode("utf-8")) > EVICT_BYTES:
-            await self.store.put_blob(work.investigation, work.turn_id, body.encode("utf-8"), {**base, "head": body[: view.REF_HEAD_CHARS]})
+            _blob_id, seq = await self.store.put_blob(work.investigation, work.turn_id, body.encode("utf-8"), {**base, "head": body[: view.REF_HEAD_CHARS]})
+            work.overlay[seq] = body
         else:
             await self._event(work, "tool_result", {**base, "content": body})
 

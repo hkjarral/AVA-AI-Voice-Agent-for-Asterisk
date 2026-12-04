@@ -46,12 +46,11 @@ def test_unanswered_call_still_gets_a_result():
     assert msgs[-1]["role"] == "tool" and msgs[-1]["tool_call_id"] == "c1"
 
 
-def test_tool_result_truncated_head_and_tail():
+def test_tool_result_keeps_all_evidence():
     body = "H" * 1500 + "M" * 3000 + "T" * 1500
     msgs = view.build({}, None, [ev(1, "user", {"text": "q"}), *pair(2, "c1", body)])
     content = msgs[-1]["content"]
-    assert len(content) <= view.RESULT_CHARS + 60
-    assert content.startswith("H") and content.endswith("T") and "omitted" in content
+    assert content == body
 
 
 def test_ref_renders_pointer_and_first_300_chars():

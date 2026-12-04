@@ -13,7 +13,9 @@ MAX_BYTES = 96 * 1024
 TOKEN_SHARE = 0.70
 DEFAULT_CONTEXT_TOKENS = 32000
 OUTPUT_RESERVE_BYTES = 4 * 1024
-RESULT_CHARS = 2000
+OUTPUT_RESERVE_TOKENS = 1200
+ENGINE_MAX_BYTES = 128 * 1024
+ENGINE_MAX_MESSAGES = 64
 REF_HEAD_CHARS = 300
 SUMMARY_MAX_BYTES = 8 * 1024
 SUMMARY_HEADINGS = (
@@ -72,6 +74,31 @@ def measure(messages):
     return {"messages": len(messages), "bytes": len(raw), "tokens": estimate_tokens(len(raw))}
 
 
+def measure_request(messages, offered, envelope=None):
+    """Measure the signed JSON request, including schemas and identity fields.
+
+    The token count is a byte-based estimate, never provider-reported usage.
+    """
+    body = {**(envelope or {}), "messages": messages, "tools": offered}
+    raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return {"messages": len(messages), "bytes": len(raw), "tokens": estimate_tokens(len(raw))}
+
+
+def fits_request(messages, offered, model=None, envelope=None):
+    """Final safety gate, also used by summaries and wrap-up completions."""
+    model = model if isinstance(model, dict) else {}
+    size = measure_request(messages, offered, envelope)
+    context = model.get("context_tokens")
+    context = context if type(context) is int and context > 0 else DEFAULT_CONTEXT_TOKENS
+    byte_limit = model.get("max_bytes")
+    byte_limit = min(ENGINE_MAX_BYTES, byte_limit) if type(byte_limit) is int and byte_limit > 0 else ENGINE_MAX_BYTES
+    message_limit = model.get("max_messages")
+    message_limit = min(ENGINE_MAX_MESSAGES, message_limit) if type(message_limit) is int and message_limit > 0 else ENGINE_MAX_MESSAGES
+    # Leave room for Core's provider/model binding wrapper as well as output tokens.
+    return (size["messages"] <= message_limit and size["bytes"] + OUTPUT_RESERVE_BYTES <= byte_limit
+            and size["tokens"] + OUTPUT_RESERVE_TOKENS <= context)
+
+
 def thresholds(model):
     model = model if isinstance(model, dict) else {}
     tokens = model.get("context_tokens")
@@ -87,17 +114,14 @@ def thresholds(model):
     return {"messages": messages, "bytes": size, "tokens": int(tokens * TOKEN_SHARE)}
 
 
-def needs_compaction(messages, model):
+def needs_compaction(messages, model, offered=None, envelope=None):
     """True at the earliest of the three thresholds (messages, bytes, tokens)."""
-    size, limit = measure(messages), thresholds(model)
+    size = measure(messages) if offered is None else measure_request(messages, offered, envelope)
+    limit = thresholds(model)
+    if offered is not None:
+        size = {**size, "tokens": size["tokens"] + OUTPUT_RESERVE_TOKENS,
+                "bytes": size["bytes"] + OUTPUT_RESERVE_BYTES}
     return size["messages"] >= limit["messages"] or size["bytes"] >= limit["bytes"] or size["tokens"] >= limit["tokens"]
-
-
-def truncate_middle(text, limit=RESULT_CHARS):
-    if len(text) <= limit:
-        return text
-    half = (limit - 20) // 2
-    return text[:half] + f"\n[... {len(text) - 2 * half} characters omitted ...]\n" + text[-half:]
 
 
 def units(events):
@@ -114,20 +138,18 @@ def units(events):
 
 def _result_text(event, overlay):
     payload = event["payload"]
-    if payload.get("bounded_summary") is True or payload.get("bounded_arguments") is True:
-        body=overlay.get(event["seq"]) if overlay else None
-        body=body if body is not None else payload.get("content","")
-        if len(body.encode("utf-8"))<=8192:
-            return body
-        return '{"error":"too_large","hint":"Request fewer call summaries."}'
-    if event["kind"] == "tool_result_ref":
-        return f"[stored result {payload.get('blob_id')}, {payload.get('bytes')} bytes] " + str(payload.get("head", ""))[:REF_HEAD_CHARS]
     live = overlay.get(event["seq"]) if overlay else None
     if live is not None:
-        return truncate_middle(live)
+        return live
+    reread = payload.get("reread")
+    recovery = (" Re-read through Core (current permissions apply): " + json.dumps(reread, ensure_ascii=False, sort_keys=True)
+                if reread else "")
+    if event["kind"] == "tool_result_ref":
+        return (f"[stored result {payload.get('blob_id')}, {payload.get('bytes')} bytes] "
+                + str(payload.get("head", ""))[:REF_HEAD_CHARS] + recovery)
     if payload.get("receipt"):
-        return payload["receipt"]
-    return truncate_middle(payload.get("content", ""))
+        return payload["receipt"] + recovery
+    return payload.get("content", "")
 
 
 def render_unit(unit, overlay=None):

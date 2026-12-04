@@ -170,7 +170,7 @@ async def test_large_result_evicted_to_blob(harness):
     stored = harness.store.blob(ref["payload"]["blob_id"])
     assert json.loads(stored) == big and ref["payload"]["bytes"] > 8192
     tool_msg = harness.fake.bodies("complete")[1]["messages"][-1]
-    assert tool_msg["content"].startswith("[stored result ")
+    assert json.loads(tool_msg["content"]) == big
 
 
 async def test_small_result_kept_inline(harness):
