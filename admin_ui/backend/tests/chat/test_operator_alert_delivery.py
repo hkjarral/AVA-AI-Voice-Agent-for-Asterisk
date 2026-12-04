@@ -12,6 +12,25 @@ from .installations import source
 from .test_call_feed_settings import link, site
 
 
+@pytest.fixture(params=[False, True], ids=['away_from_digest', 'crosses_digest'])
+def digest_clock(monkeypatch, request):
+    """Own this lease test's civil time and exercise a genuinely separate due digest."""
+    from datetime import datetime, timezone
+    stamp = datetime(2026, 12, 4, 17, 58, 45, tzinfo=timezone.utc).timestamp() if request.param else datetime(2026, 12, 4, 12, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(chat_links, '_now', lambda: stamp)
+    monkeypatch.setattr(chat_subscriptions, '_zone', lambda: 'UTC')
+    return request.param
+
+
+def remaining_digest(store, person, crosses_digest):
+    if not crosses_digest:
+        return {'items': []}
+    with store._connect() as db:
+        rows = db.execute("SELECT handle FROM chat_subscriptions WHERE link_id=? AND json_extract(event_spec,'$.kind')=?", (person.link_id, chat_call_feed.DIGEST_KIND)).fetchall()
+    assert len(rows) == 1
+    return {'items': [{'handle': rows[0]['handle'], 'state': 'due'}]}
+
+
 def record(kind, stamp, *, resolve=False):
     with alerts._db() as db:
         chat_alert_evaluator._tables(db)
@@ -277,7 +296,7 @@ async def test_actual_process_kill_after_committed_attempt_does_not_replay(
 
 @pytest.mark.asyncio
 async def test_whatsapp_holds_without_window_and_static_template_never_carries_alert(
-    site, monkeypatch
+    site, monkeypatch, digest_clock
 ):
     import json
 
@@ -299,6 +318,7 @@ async def test_whatsapp_holds_without_window_and_static_template_never_carries_a
     record("caller_waiting", clock[0] - 1)
     listing = await post("list")
     assert len(listing["items"]) == 1
+    notice_handle = listing["items"][0]["handle"]
     assert await post("claim", handle=listing["items"][0]["handle"]) == {
         "state": "held"
     }
@@ -326,16 +346,18 @@ async def test_whatsapp_holds_without_window_and_static_template_never_carries_a
         "state": "uncertain"
     }
     clock[0] += 61
-    assert await post("list") == {"items": []}
+    assert await post("list") == remaining_digest(store, person, digest_clock)
     chat_subscriptions.observe_customer(
         "synthetic-peer", clock[0], **source("whatsapp")
     )
     listing = await post("list")
-    claim = await post("claim", handle=listing["items"][0]["handle"])
+    expected_handles = [notice_handle] + [item['handle'] for item in remaining_digest(store, person, digest_clock)['items']]
+    assert sorted(item['handle'] for item in listing['items']) == sorted(expected_handles)
+    claim = await post("claim", handle=notice_handle)
     attempt = await post("attempt", receipt=claim["receipt"])
     assert attempt["mode"] == "text" and "Caller waiting" in attempt["text"]
     await post("finish", receipt=claim["receipt"], outcome="sent")
-    assert await post("list") == {"items": []}
+    assert await post("list") == remaining_digest(store, person, digest_clock)
 
 
 @pytest.mark.asyncio
@@ -429,8 +451,8 @@ async def test_operator_switch_contract_is_rechecked_after_claim(site, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_positive_native_hold_can_retry_but_uncertain_cannot(site, monkeypatch):
-    _, admin, _ = site
+async def test_positive_native_hold_can_retry_but_uncertain_cannot(site, monkeypatch, digest_clock):
+    store, admin, _ = site
     person = link(admin, "telegram", "owner")
     clock = [int(chat_call_feed.settings(person).started_at) + 5]
     monkeypatch.setattr(chat_subscriptions, "_now", lambda: clock[0])
@@ -448,7 +470,7 @@ async def test_positive_native_hold_can_retry_but_uncertain_cannot(site, monkeyp
     )
     await exchange("finish", receipt=claim["receipt"], outcome="uncertain")
     clock[0] += 61
-    assert await exchange("list") == {"items": []}
+    assert await exchange("list") == remaining_digest(store, person, digest_clock)
 
 
 @pytest.mark.asyncio

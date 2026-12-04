@@ -5,7 +5,7 @@ import pytest
 
 from assistant.dispatcher import ToolError, call_tool
 from assistant.tools import catalog as tools
-from conftest import ADMIN, VIEWER
+from .conftest import ADMIN, VIEWER
 
 RESOURCES = ('calls.stats', 'calls.by_agent', 'calls.by_provider', 'calls.latency')
 
@@ -163,7 +163,7 @@ async def test_paged_aggregate_content_filters_keep_existing_grant_requirement(a
 
 @pytest.mark.asyncio
 async def test_provider_error_rows_remain_redacted_across_pages(aggregate_sources):
-    from conftest import SECRET, NUMBERS
+    from .conftest import SECRET, NUMBERS
     for row in aggregate_sources['calls.by_provider']['full_agents']:
         row['last_error'] = f'caller {NUMBERS[0]} key {SECRET}'
     cursor = None

@@ -5,7 +5,7 @@ import pytest
 
 from assistant.dispatcher import ToolError, call_tool, _size
 from assistant.tools import catalog as tools
-from conftest import ADMIN
+from .conftest import ADMIN
 
 
 async def read(resource, params=None, actor=ADMIN):
@@ -124,7 +124,7 @@ async def test_untrusted_too_large_metadata_is_not_forwarded(site, monkeypatch, 
 async def test_only_fixed_remedy_survives_and_only_for_overview(site, monkeypatch):
     from dataclasses import replace
     from assistant import registry
-    from conftest import SECRET
+    from .conftest import SECRET
     registry.load_tools()
     fixed = {'resource': 'home.overview', 'admin_location': '/',
              'hint': 'Complete overview exceeds the reply limit. Open Home in Admin.'}
@@ -144,7 +144,7 @@ async def test_only_fixed_remedy_survives_and_only_for_overview(site, monkeypatc
 async def test_home_read_keeps_fresh_authority_and_group_boundary(home_rows, monkeypatch, resource):
     from dataclasses import replace
     from services import chat_authority
-    from conftest import VIEWER
+    from .conftest import VIEWER
     actor = chat_authority.ChatPrincipal('service', 'gateway', 'gateway', frozenset({'calls.read','config.read'}),
         False, VIEWER, channel='telegram', external_id='fixture', audience='direct')
     current = [actor]

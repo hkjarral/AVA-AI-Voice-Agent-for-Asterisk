@@ -6,7 +6,7 @@ import pytest
 
 import catalog
 from assistant.dispatcher import ToolError, call_tool, call_tool_envelope
-from conftest import ADMIN, NUMBERS, PROMPT, SECRET, VIEWER
+from .conftest import ADMIN, NUMBERS, PROMPT, SECRET, VIEWER
 
 PARAMS = {"calls.stages": {"call_id": "call-a"}, "calls.compare": {"call_id": "call-a"},
           "agents.detail": {"slug": "desk"}, "changes.detail": {"rev": 1}}

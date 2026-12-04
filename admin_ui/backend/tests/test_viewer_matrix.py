@@ -27,6 +27,7 @@ def test_mounted_routes_with_session_bearer_phone_and_chat_identities(tmp_path):
     assert report.get("engine_phone_routes") == ["POST /internal/call-ava/revoke", "POST /internal/call-ava/tools/{name}", "POST /internal/call-ava/verify"]
     assert report.get("chat_routes") == ["POST /internal/chat/control", "POST /internal/chat/deliveries", "POST /internal/chat/live-calls", "POST /internal/chat/message", "POST /internal/chat/proposal-decision", "POST /internal/chat/redeem"]
     assert report.get("agent_cancel_route") == "POST /internal/agent/cancel_pending"
+    assert report.get("agent_intent_route") == "POST /internal/agent/intent"
     assert report.get("viewer_agent_export") == "/api/agents/row_fixture/export"
     assert result.returncode == 0
     print("Mounted route matrix", json.dumps(report["counts"], sort_keys=True))
@@ -237,13 +238,14 @@ async def exercise(root, report):
     from services.agent_boundary import AgentVerifier
     agent_key=AgentKey()
     app.state.agent_verifier=AgentVerifier(agent_key.write(root/'matrix-agent.json'))
-    cancel_path='/internal/agent/cancel_pending'
-    assert reviewed['POST',cancel_path]=='service(agent)'
-    headers=agent_key.headers(cancel_path,body)
-    labels.clear()
-    status,_=await _request(bridge,cancel_path,method='POST',form=body,extra_headers=headers)
-    assert status==418 and labels==[routes[cancel_path,'POST'].endpoint]
-    report['agent_cancel_route']='POST '+cancel_path
+    for label,path in (('agent_cancel_route','/internal/agent/cancel_pending'),
+                       ('agent_intent_route','/internal/agent/intent')):
+        assert reviewed['POST',path]=='service(agent)'
+        headers=agent_key.headers(path,body)
+        labels.clear()
+        status,_=await _request(bridge,path,method='POST',form=body,extra_headers=headers)
+        assert status==418 and labels==[routes[path,'POST'].endpoint]
+        report[label]='POST '+path
 
     for method, path, rule in matrix:
         route = routes[path, method]

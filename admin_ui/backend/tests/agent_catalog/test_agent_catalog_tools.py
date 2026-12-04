@@ -8,7 +8,7 @@ from assistant.dispatcher import ToolError, _size, call_tool, call_tool_envelope
 from assistant.registry import AGENT_TOOLS, tool_schemas
 from assistant.testing import FakePrincipal
 from assistant.tools import catalog as catalog_tools
-from conftest import ADMIN, VIEWER
+from .conftest import ADMIN, VIEWER
 
 
 def _group(audience, *caps):

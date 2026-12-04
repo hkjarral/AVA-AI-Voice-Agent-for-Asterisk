@@ -2,7 +2,7 @@ import json
 import pytest
 from pydantic import ValidationError
 from assistant.dispatcher import call_tool
-from conftest import ADMIN, VIEWER
+from .conftest import ADMIN, VIEWER
 
 @pytest.mark.asyncio
 async def test_recent_summaries_are_small_projected_real_store(site):

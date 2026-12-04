@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import pytest
 
 from assistant.dispatcher import call_tool
-from conftest import ADMIN, NOW
+from .conftest import ADMIN, NOW
 from services import business_profile, chat_intro
 
 

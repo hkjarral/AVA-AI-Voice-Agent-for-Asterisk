@@ -213,6 +213,7 @@
     "POST /internal/agent/bootstrap",
     "POST /internal/agent/cancel_pending",
     "POST /internal/agent/complete",
+    "POST /internal/agent/intent",
     "POST /internal/agent/context",
     "POST /internal/agent/health",
     "POST /internal/agent/investigation",

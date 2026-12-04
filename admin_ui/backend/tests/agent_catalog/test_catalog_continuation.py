@@ -3,7 +3,7 @@ import pytest
 
 from assistant.dispatcher import call_tool
 from assistant.tools import catalog as tools
-from conftest import ADMIN
+from .conftest import ADMIN
 
 
 async def pages(resource, params=None, *, maximum=100):
@@ -130,7 +130,7 @@ async def test_invalid_or_cross_field_cursors_fail_closed(site, resource, params
 @pytest.mark.asyncio
 async def test_intrinsically_large_filter_label_remains_an_explicit_open_failure(site):
     from assistant.dispatcher import ToolError
-    from conftest import NOW
+    from .conftest import NOW
     from src.core.call_history import CallRecord
     value = '大' * 25000
     assert await site.save(CallRecord(call_id='large-label', start_time=NOW, end_time=NOW, provider_name=value, context_name='desk',
@@ -145,7 +145,7 @@ async def test_paged_call_rows_keep_existing_redaction_and_audience_limits(site,
     import json
     from types import SimpleNamespace
     from assistant.dispatcher import ToolError
-    from conftest import VIEWER, SECRET, NUMBERS
+    from .conftest import VIEWER, SECRET, NUMBERS
     monkeypatch.setattr(tools, '_DATA_BYTES', 900)
     params, rows = {'page_size': 2}, []
     for _ in range(10):

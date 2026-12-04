@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from assistant.dispatcher import call_tool
 from assistant.registry import REGISTRY, load_tools
 from assistant.tools import primitives
-from conftest import ADMIN, VIEWER
+from .conftest import ADMIN, VIEWER
 
 
 def _close(stamp, expected):

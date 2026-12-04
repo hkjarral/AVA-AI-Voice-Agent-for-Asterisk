@@ -8,7 +8,7 @@ import pytest
 
 from assistant.dispatcher import ToolError, call_tool, call_tool_envelope
 from assistant.tools import primitives
-from conftest import ADMIN, NOW, NUMBERS, SECRET, VIEWER
+from .conftest import ADMIN, NOW, NUMBERS, SECRET, VIEWER
 
 ALL = {"period": "all"}
 

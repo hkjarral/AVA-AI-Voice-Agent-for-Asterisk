@@ -56,6 +56,7 @@ NON_READ_CAPABILITIES = {
     ("POST", "/internal/agent/bootstrap"): "Admit the signed assistant container and return revocations; no account grant.",
     ("POST", "/internal/agent/health"): "Record the signed assistant container's heartbeat and turn states.",
     ("POST", "/internal/agent/context"): "Return context for a Core-admitted turn after re-resolving its sender.",
+    ("POST", "/internal/agent/intent"): "A signed agent requests one bounded Core-built classification from the admitted current operator request; Core persists the result without granting execution authority.",
     ("POST", "/internal/agent/complete"): "Forward one bounded model round for a Core-admitted turn.",
     ("POST", "/internal/agent/tool"): "Run one tool through the dispatcher and admission as the turn's sender.",
     ("POST", "/internal/agent/cancel_pending"): "A signed assistant container declines one pending card only as its freshly resolved owner; persist cancellation and terminal turn settlement without execution or an approval grant.",

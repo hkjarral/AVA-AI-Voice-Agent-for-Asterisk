@@ -6,7 +6,7 @@ import pytest
 
 from assistant.dispatcher import ToolError, call_tool, _size
 from assistant.tools import catalog as tools
-from conftest import ADMIN, VIEWER
+from .conftest import ADMIN, VIEWER
 
 RESOURCES = ('providers.health', 'providers.meta', 'providers.cost_estimate')
 
