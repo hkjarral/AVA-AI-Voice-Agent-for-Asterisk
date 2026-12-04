@@ -10,6 +10,8 @@ check_only=false
 json_check=false
 docker_build=false
 docker_args=(build)
+selected_project_directory=""
+selected_first_file=""
 if [ "${1:-}" = --docker-build ]; then
   docker_build=true
   shift
@@ -26,6 +28,11 @@ while [ "$#" -gt 0 ]; do
       ;;
     -f|--file|-p|--project-name|--env-file|--project-directory|--build-arg)
       option="$1"
+      if [ "$option" = --project-directory ]; then
+        selected_project_directory="${2:-}"
+      elif { [ "$option" = -f ] || [ "$option" = --file ]; } && [ -z "$selected_first_file" ]; then
+        selected_first_file="${2:-}"
+      fi
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then
         echo "ERR: $option requires a value" >&2
         exit 2
@@ -138,6 +145,35 @@ then
 fi
 if [ "$check_only" = true ]; then
   exit 0
+fi
+
+# Bind local image builds to the selected checkout. Unknown/older source stays
+# unavailable instead of inheriting unrelated environment or caller-directory IDs.
+if [ "$docker_build" = false ]; then
+  identity_directory="$selected_project_directory"
+  if [ -z "$identity_directory" ]; then
+    identity_file="$selected_first_file"
+    if [ -z "$identity_file" ] && [ -n "${COMPOSE_FILE:-}" ]; then
+      identity_file="${COMPOSE_FILE%%${COMPOSE_PATH_SEPARATOR:-:}*}"
+    fi
+    if [ -n "$identity_file" ]; then
+      identity_directory="$(dirname -- "$identity_file")"
+    else
+      identity_directory="$PWD"
+    fi
+  fi
+  export AAVA_BUILD_COMMIT=""
+  export AAVA_BUILD_VERSION=""
+  if identity_root="$(git -C "$identity_directory" rev-parse --show-toplevel 2>/dev/null)" &&
+     identity_sha="$(git -C "$identity_root" rev-parse HEAD 2>/dev/null)" &&
+     [[ "$identity_sha" =~ ^[0-9a-f]{40}$ ]] &&
+     [ -f "$identity_root/scripts/build_prepare8_identity.py" ]; then
+    identity_version="$(python3 "$identity_root/scripts/build_prepare8_identity.py" --root "$identity_root" --print-source-release 2>/dev/null || true)"
+    if [[ "$identity_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+      export AAVA_BUILD_COMMIT="$identity_sha"
+      export AAVA_BUILD_VERSION="$identity_version"
+    fi
+  fi
 fi
 
 explain_failure() {

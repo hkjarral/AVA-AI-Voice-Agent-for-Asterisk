@@ -61,6 +61,20 @@ COPY src/config_apply.py ./config_apply.py
 
 # The CLI embeds these same bytes; preparation has one set of report rules.
 COPY cli/internal/prepare8/report.py ./upgrade_prep_report.py
+COPY cli/internal/prepare8/readiness.py ./upgrade_prep_readiness.py
+COPY cli/internal/prepare8/record.py ./upgrade_prep_record.py
+COPY cli/internal/prepare8/receipt.py ./upgrade_prep_receipt_canonical.py
+COPY cli/internal/prepare8/receipt_binding.py ./receipt_binding.py
+ARG AAVA_BUILD_COMMIT=""
+ARG AAVA_BUILD_VERSION=""
+COPY scripts/build_prepare8_identity.py /tmp/build_prepare8_identity.py
+COPY scripts/ava-upgrade-backup.sh scripts/ava-restore-7x.sh /tmp/prepare8-source/scripts/
+COPY scripts/upgrade_recovery/backup.py scripts/upgrade_recovery/restore.py scripts/upgrade_recovery/common.py scripts/upgrade_recovery/images.py scripts/upgrade_recovery/volumes.py scripts/upgrade_recovery/host_command.py scripts/upgrade_recovery/backup_receipt.py /tmp/prepare8-source/scripts/upgrade_recovery/
+RUN python /tmp/build_prepare8_identity.py --root /tmp/prepare8-source \
+    --release "$AAVA_BUILD_VERSION" --source-commit "$AAVA_BUILD_COMMIT" \
+    --output /app/upgrade_prep_tool_identity.json --allow-unavailable \
+    && rm -rf /tmp/prepare8-source /tmp/build_prepare8_identity.py
+
 COPY cli/internal/updatepreflight/probe.py /usr/local/lib/aava-update-preflight.py
 
 # Copy built frontend assets to backend's static directory

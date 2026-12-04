@@ -58,6 +58,7 @@ jobs:
 
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
           echo "publish_latest=${PUBLISH_LATEST}" >> "$GITHUB_OUTPUT"
 
@@ -128,6 +129,9 @@ jobs:
           context: .
           file: ./admin_ui/Dockerfile
           push: true
+          build-args: |
+            AAVA_BUILD_VERSION=${{ steps.meta.outputs.version }}
+            AAVA_BUILD_COMMIT=${{ steps.meta.outputs.source_sha }}
           tags: ${{ steps.meta.outputs.admin_ui_tags }}
 
       - name: Build and push updater
@@ -138,4 +142,5 @@ jobs:
           push: true
           build-args: |
             AAVA_CLI_VERSION=${{ steps.meta.outputs.version }}
+            AAVA_SOURCE_SHA=${{ steps.meta.outputs.source_sha }}
           tags: ${{ steps.meta.outputs.updater_tags }}

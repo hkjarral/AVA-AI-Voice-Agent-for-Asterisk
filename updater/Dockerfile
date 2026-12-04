@@ -8,6 +8,18 @@
 #
 # The container does NOT run as part of normal docker-compose services.
 
+# Generate the same immutable recovery closure embedded by normal CLI builds.
+FROM python:3.11-slim-bookworm AS prepare-identity
+ARG AAVA_CLI_VERSION=dev
+ARG AAVA_SOURCE_SHA=unknown
+WORKDIR /source
+COPY scripts/build_prepare8_identity.py scripts/build_prepare8_identity.py
+COPY scripts/ava-upgrade-backup.sh scripts/ava-restore-7x.sh scripts/
+COPY scripts/upgrade_recovery/backup.py scripts/upgrade_recovery/restore.py scripts/upgrade_recovery/common.py scripts/upgrade_recovery/images.py scripts/upgrade_recovery/volumes.py scripts/upgrade_recovery/host_command.py scripts/upgrade_recovery/backup_receipt.py scripts/upgrade_recovery/
+RUN python3 scripts/build_prepare8_identity.py --root /source \
+    --release "$AAVA_CLI_VERSION" --source-commit "$AAVA_SOURCE_SHA" \
+    --output /tool-identity.json --allow-unavailable
+
 FROM golang:1.22-bookworm AS agent-builder
 
 WORKDIR /src/cli
@@ -16,12 +28,19 @@ COPY cli/go.mod cli/go.sum ./
 RUN go mod download
 
 COPY cli/ ./
+COPY --from=prepare-identity /tool-identity.json ./internal/prepare8/tool-identity.json
 ARG AAVA_CLI_VERSION=dev
 RUN CGO_ENABLED=0 go build \
     -ldflags="-X main.version=${AAVA_CLI_VERSION}" \
     -o /out/agent ./cmd/agent
 
 FROM debian:bookworm-slim
+
+# These labels describe the same ARG compiled into the agent binary above.
+ARG AAVA_CLI_VERSION=dev
+ARG AAVA_SOURCE_SHA=unknown
+LABEL org.ava.cli.version="${AAVA_CLI_VERSION}" \
+      org.opencontainers.image.revision="${AAVA_SOURCE_SHA}"
 
 ENV DEBIAN_FRONTEND=noninteractive
 

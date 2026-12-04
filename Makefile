@@ -436,8 +436,13 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "5.0
 BUILD_TIME := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)
 
+# Build inputs are explicit; an unqualified development version stays unavailable.
+AAVA_BUILD_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
+cli-prepare-identity:
+	@python3 scripts/build_prepare8_identity.py --release "$(VERSION)" --source-commit "$(AAVA_BUILD_COMMIT)" --output cli/internal/prepare8/tool-identity.json --allow-unavailable
+
 ## cli-build: Build agent CLI for current platform
-cli-build:
+cli-build: cli-prepare-identity
 	@echo "Building agent CLI (version: $(VERSION))..."
 	@mkdir -p bin
 	@cd cli && CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o ../bin/agent ./cmd/agent
@@ -445,7 +450,7 @@ cli-build:
 	@./bin/agent version
 
 ## cli-build-all: Build agent CLI for all platforms
-cli-build-all:
+cli-build-all: cli-prepare-identity
 	@echo "Building agent CLI for all platforms (version: $(VERSION))..."
 	@mkdir -p bin
 	@echo "Building Linux AMD64 (static binary)..."
@@ -488,8 +493,13 @@ cli-clean:
 	@rm -rf bin/agent*
 	@echo "✅ Cleaned"
 
+## recovery-bundle: Package the complete source-bound backup/restore toolset
+recovery-bundle:
+	@mkdir -p bin
+	@python3 scripts/build_prepare8_identity.py --release "$(VERSION)" --source-commit "$(AAVA_BUILD_COMMIT)" --output bin/tool-identity.json --bundle-output "bin/ava-recovery-tools-$(VERSION).tar.gz"
+
 ## cli-release: Build all binaries and create checksums (for releases)
-cli-release: cli-build-all cli-checksums
+cli-release: cli-build-all cli-checksums recovery-bundle
 	@echo ""
 	@echo "🎉 Release build complete (version: $(VERSION))"
 	@echo ""
@@ -513,3 +523,5 @@ help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 .PHONY: build up down logs logs-all ps deploy deploy-safe deploy-force deploy-full deploy-no-cache server-logs server-logs-snapshot server-status server-clear-logs server-health test-local test-integration test-ari test-externalmedia verify-deployment verify-remote-sync verify-server-commit verify-config monitor-externalmedia monitor-externalmedia-once monitor-up monitor-down monitor-logs monitor-status cli-build cli-build-all cli-checksums cli-test cli-install cli-clean cli-release help
+
+.PHONY: cli-prepare-identity recovery-bundle

@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Release builds package the complete backup and restore tool bundle with a source-bound identity descriptor and checksum. Supported source builds provide matching preparation metadata through the Compose build wrapper.
+
 - Preparation checks read bounded backup completion records through the qualified installation mount, preserving unavailable results for stale records or unsupported ownership. The backup contents remain private.
 
 - Preparation validates versioned target-release requirements and stores bounded, expiring records with current configuration and backup identity checks. Repeated requests retain their original record, and unsafe or changing record files are refused.
