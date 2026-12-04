@@ -86,3 +86,31 @@ def test_older_native_host_path_remains_available_with_positive_measurement(monk
     monkeypatch.setattr(p, "check_spool", lambda project: spool.append(project))
     assert p.run("/install", ["ai_engine", "admin_ui"]) == measured
     assert spool == ["/install"]
+
+
+@pytest.mark.parametrize("labels,mounts", [
+    ({}, [{"Source": "/install", "Destination": "/app/project"}]),
+    ({"com.docker.compose.service": "admin_ui"}, [{"Source": "/other", "Destination": "/app/project"}]),
+    ({"com.docker.compose.service": "admin_ui"}, [{"Source": "/install", "Destination": "/other"}]),
+])
+def test_web_helper_requires_matching_admin_label_and_checkout_mount(monkeypatch, labels, mounts):
+    container = {"Config": {"Labels": labels}, "Mounts": mounts, "Image": "sha256:" + "a" * 64}
+    monkeypatch.setattr(p, "command", lambda *a, **kw: json.dumps([container]))
+    with pytest.raises(p.Refusal, match="Cannot bind preflight.*normal host CLI update"):
+        p.measure_web({"ServerVersion": "24.0.9"}, "/install")
+
+
+def test_web_admin_image_identity_refusal_has_operator_next_step(monkeypatch):
+    container = {"Config": {"Labels": {"com.docker.compose.service": "admin_ui"}},
+                 "Mounts": [{"Source": "/install", "Destination": "/app/project"}], "Image": "unknown"}
+    monkeypatch.setattr(p, "command", lambda *a, **kw: json.dumps([container]))
+    with pytest.raises(p.Refusal, match="Check Docker access on Home.*normal host CLI update"):
+        p.measure_web({"ServerVersion": "24.0.9"}, "/install")
+
+
+def test_unsupported_external_snapshotter_refusal_has_operator_next_step(monkeypatch):
+    monkeypatch.setattr(p, "command", lambda *a, **kw: json.dumps({
+        "Driver": "overlay2", "Containerd": {"Address": "/run/containerd/containerd.sock"}}))
+    monkeypatch.setattr(p, "check_builder", lambda: None)
+    with pytest.raises(p.Refusal, match="administrator verify the snapshotter and driver configuration, then retry"):
+        p.run("/install", [])

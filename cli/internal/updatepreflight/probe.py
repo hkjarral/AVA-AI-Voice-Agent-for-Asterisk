@@ -487,7 +487,7 @@ def measure_web(info, project):
         )
     image = container["Image"]
     if not image.startswith("sha256:") or len(image) != 71:
-        raise Refusal("Cannot verify the installed Admin image identity.")
+        raise Refusal("Cannot verify the installed Admin image identity. Check Docker access on Home, then retry; or run the normal host CLI update.")
     for path in (project, info["DockerRootDir"]):
         if not path.startswith("/") or "," in path or "\n" in path:
             raise Refusal(
@@ -1018,7 +1018,7 @@ def check_storage_shape(info):
             "Update preflight: this Docker storage driver is not covered by the planning allowance. Verify build and snapshot capacity on the actual storage backend before using the normal host recovery procedure."
         )
     if external_containerd(info) and (info.get("Driver") != "overlayfs" or ["driver-type", "io.containerd.snapshotter.v1"] not in info.get("DriverStatus", [])):
-        raise Refusal("Update preflight: external containerd snapshotter/driver identity is unsupported or unknown; no update started.")
+        raise Refusal("Update preflight: external containerd snapshotter/driver identity is unsupported or unknown. Have the Docker host administrator verify the snapshotter and driver configuration, then retry. No update started.")
 
 
 

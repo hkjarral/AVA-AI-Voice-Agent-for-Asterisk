@@ -4624,9 +4624,9 @@ def _ensure_updater_image_for_sha(
             except Exception:
                 pass
 
-            from services.update_preflight import check as check_update_preflight
-            check_update_preflight(host_project_root)
-
+            # Updates measure resources at API admission, before any helper pull/build.
+            # This builder also serves restarts and Local AI rebuilds, whose supported
+            # hosts must not inherit the Web update-only Docker/storage requirements.
             build_root = os.getenv("PROJECT_ROOT", "/app/project")
             build_context = build_root
             cleanup_context: Optional[str] = None
@@ -6039,7 +6039,7 @@ async def updates_rollback(body: UpdateRollbackRequest):
             if await _update_docker_io(local_ai_exists) or "local_ai_server" in (src_job.get("pre_update_running_services") or []):
                 rollback_services.append("local_ai_server")
         except Exception as error:
-            raise HTTPException(409, "Cannot verify the rollback image set. Check the Docker connection on Home, then retry.") from error
+            raise HTTPException(409, "Cannot verify the previous version's images. Check the Docker connection on Home, then retry.") from error
     await asyncio.to_thread(check_update_preflight, host_root, rollback_services)
 
     job_id = uuid.uuid4().hex

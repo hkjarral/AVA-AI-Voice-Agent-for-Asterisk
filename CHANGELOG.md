@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Service restarts and Local AI rebuilds can prepare their helper image without inheriting update-only resource requirements. Updates still check resources before pulling or building the helper.
+- Backup completion records require the existing preparation directory, preventing a failed group-writer attempt from leaving an inaccessible shared directory.
+
 - Web update previews measure the selected host resource policy without reserving a job, and update/rollback submissions measure again before launch. Unsupported Docker versions, unknown storage layouts, insufficient capacity and unsafe ownership fail before work starts; the packaged probe remains available independently of the checkout.
 
 - A Kokoro model loaded from the local model folder now uses the GPU when CUDA is available, with a logged CPU fallback if GPU placement fails (for example, insufficient VRAM). `KPipeline` only chooses a device when it builds the model itself, so the locally loaded `KModel` stayed on the CPU even on GPU builds, adding seconds of TTS latency per sentence.

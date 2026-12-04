@@ -71,28 +71,46 @@ async def test_run_exact_refusal_before_reservation_or_image_build(monkeypatch):
     image.assert_not_called()
 
 
-def test_updater_bootstrap_refuses_before_build_or_context_materialization(monkeypatch):
-    class Images:
-        def get(self, tag):
-            raise RuntimeError("uncached")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["restart", "local_ai_rebuild"])
+async def test_non_update_operations_build_uncached_helper_without_update_policy(monkeypatch, tmp_path, operation):
+    from unittest.mock import AsyncMock, MagicMock
+    from api import local_ai
 
-    monkeypatch.setattr(
-        system.docker, "from_env", lambda: SimpleNamespace(images=Images())
-    )
-
-    def refuse(*a):
-        raise HTTPException(409, "available 1; required 2")
-
-    monkeypatch.setattr(update_preflight, "check", refuse)
-    build = Mock()
-    archive = Mock()
+    client = MagicMock()
+    client.images.get.side_effect = RuntimeError("uncached")
+    helper = MagicMock()
+    helper.wait.return_value = {"StatusCode": 0}
+    helper.logs.return_value = b"built"
+    client.containers.run.return_value = helper
+    previous = MagicMock(id="old", status="running")
+    previous.attrs = {"Config": {"Image": "engine:previous", "Env": []}}
+    previous.image.tag.return_value = True
+    replacement = MagicMock(id="new", status="running")
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(system.docker, "from_env", lambda: client)
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))
+    monkeypatch.setattr(system, "_docker_sock_host_path_from_admin_ui_container", lambda: "/sock")
+    monkeypatch.setattr(system, "_current_project_head_sha", lambda: "a" * 40)
+    monkeypatch.setattr(system, "_find_compose_service_container", Mock(side_effect=[previous, replacement, replacement]))
+    policy = Mock(side_effect=HTTPException(409, "Docker 20.10; update refused"))
+    monkeypatch.setattr(update_preflight, "check", policy)
+    build = Mock(return_value=(0, "built"))
     monkeypatch.setattr(system, "_run_docker_with_updater_status", build)
-    monkeypatch.setattr(system, "_materialize_git_archive_context", archive)
-    with pytest.raises(HTTPException) as e:
-        system._ensure_updater_image_for_sha("/install", "updater:test")
-    assert e.value.status_code == 409
-    build.assert_not_called()
-    archive.assert_not_called()
+    if operation == "restart":
+        result = await system._recreate_via_compose("ai_engine", health_check=False)
+        assert result["status"] == "success"
+    else:
+        monkeypatch.setattr(local_ai, "_read_env_values", lambda *a: {})
+        monkeypatch.setattr(local_ai, "_update_env_file", lambda *a: None)
+        monkeypatch.setattr(local_ai, "_disk_build_preflight", lambda *a, **kw: (True, None))
+        monkeypatch.setattr(system, "_recreate_via_compose", AsyncMock())
+        result = await local_ai.rebuild_local_ai_server(local_ai.RebuildRequest(include_faster_whisper=True))
+        assert result.success, result.message
+        system._recreate_via_compose.assert_awaited_once_with("local_ai_server")
+    build.assert_called_once()
+    policy.assert_not_called()
+
 
 
 def test_packaged_policy_exists_independently_of_checkout():
@@ -197,4 +215,66 @@ async def test_rollback_rechecks_saved_exact_build_set_before_new_job(monkeypatc
     with pytest.raises(HTTPException, match="synthetic capacity refusal"):
         await system.updates_rollback(system.UpdateRollbackRequest(from_job_id=source))
     assert checks == [None, expected]
+    marker.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ref", ["main", "v7.7.6"])
+async def test_preview_refuses_before_uncached_helper_pull_or_build(monkeypatch, ref):
+    """Update admission covers both helper sources without restricting shared builders."""
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: "/install")
+    monkeypatch.setattr(update_preflight, "preview", Mock(side_effect=HTTPException(
+        409, "This preview predicts that the update would be refused. Docker 20.10 is installed.")))
+    image = Mock()
+    runner = Mock()
+    monkeypatch.setattr(system, "_ensure_updater_image_for_ref", image)
+    monkeypatch.setattr(system, "_run_updater_ephemeral", runner)
+    with pytest.raises(HTTPException, match="update would be refused"):
+        await system.updates_plan(ref=ref)
+    runner.assert_not_called()
+    image.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["mount", "label", "other", "docker_error"])
+async def test_rollback_local_ai_identity_and_docker_error_fail_closed(monkeypatch, tmp_path, identity):
+    from unittest.mock import MagicMock
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))
+    monkeypatch.setattr(system, "_docker_sock_host_path_from_admin_ui_container", lambda: "/sock")
+    monkeypatch.setattr(system, "_current_project_head_sha", lambda: "a" * 40)
+    client = MagicMock()
+    attrs = {"Mounts": [], "Config": {"Labels": {}}}
+    if identity == "mount":
+        attrs["Mounts"] = [{"Source": str(tmp_path)}]
+    if identity == "label":
+        attrs["Config"]["Labels"]["com.docker.compose.project.working_dir"] = str(tmp_path)
+    if identity == "docker_error":
+        client.containers.list.side_effect = RuntimeError("Docker unavailable")
+    else:
+        client.containers.list.return_value = [SimpleNamespace(attrs=attrs)]
+    monkeypatch.setattr(system.docker, "from_env", lambda **kw: client)
+    jobs = tmp_path / ".agent/updates/jobs"
+    jobs.mkdir(parents=True)
+    source = "b" * 32
+    (jobs / (source + ".json")).write_text(json.dumps({"job_id": source}))
+    checks = []
+    def check(root, services=None):
+        checks.append(services)
+        if services is not None:
+            raise HTTPException(409, "synthetic capacity refusal")
+    monkeypatch.setattr(update_preflight, "check", check)
+    marker = Mock()
+    monkeypatch.setattr(system, "_write_update_job_marker", marker)
+    with pytest.raises(HTTPException) as failure:
+        await system.updates_rollback(system.UpdateRollbackRequest(from_job_id=source))
+    assert failure.value.status_code == 409
+    if identity == "docker_error":
+        assert "previous version's images" in failure.value.detail
+        assert "Check the Docker connection on Home" in failure.value.detail
+        assert checks == [None]
+    else:
+        expected = ["ai_engine"] + (["local_ai_server"] if identity in {"mount", "label"} else [])
+        assert checks == [None, expected]
+    client.close.assert_called_once()
     marker.assert_not_called()

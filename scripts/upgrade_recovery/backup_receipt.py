@@ -293,7 +293,8 @@ def publish(install, value, *, data_witness):
         _require(info.st_dev == device and not info.st_mode & 0o002
                  and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) ==
                      (data_witness["uid"], data_witness["gid"], data_witness["mode"]))
-        prep = _directory(data, "upgrade-prep", info.st_uid, info.st_gid, device, create=True)
+        # Preparation owns this shared parent; the backup tool must not create it.
+        prep = _directory(data, "upgrade-prep", info.st_uid, info.st_gid, device)
         fds.append(prep)
         records = _directory(prep, "backup-receipts", os.geteuid(), os.getegid(), device, create=True, exact=True)
         fds.append(records)

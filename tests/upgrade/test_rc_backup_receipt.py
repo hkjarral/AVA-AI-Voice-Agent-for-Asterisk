@@ -118,7 +118,7 @@ def sample_receipt(root):
 def test_receipt_modes_ignore_umask_without_changing_private_backup(tmp_path, mask):
     module = receipt_module()
     root = tmp_path / "install"
-    (root / "data").mkdir(parents=True)
+    (root / "data/upgrade-prep").mkdir(parents=True)
     private = tmp_path / "private-copy"
     private.mkdir(mode=0o700)
     protected = private / "private"
@@ -163,6 +163,7 @@ def test_standard_shared_ancestor_permissions_remain_unchanged(tmp_path, shared)
     if shared == "upgrade-prep": parent = parent / shared
     parent.mkdir(parents=True)
     parent.chmod(0o2775)
+    (root / "data/upgrade-prep").mkdir(exist_ok=True)
     before = (parent.stat().st_ino, parent.stat().st_mode, parent.stat().st_uid, parent.stat().st_gid)
     path = _publish(module, root, sample_receipt(root))
     assert before == (parent.stat().st_ino, parent.stat().st_mode, parent.stat().st_uid, parent.stat().st_gid)
@@ -174,7 +175,7 @@ def test_standard_shared_ancestor_permissions_remain_unchanged(tmp_path, shared)
 def test_receipt_shape_bounds_and_success_claims_are_closed(tmp_path, change):
     module = receipt_module()
     root = tmp_path / "install"
-    (root / "data").mkdir(parents=True)
+    (root / "data/upgrade-prep").mkdir(parents=True)
     payload = sample_receipt(root)
     if change == "unknown": payload["unexpected"] = "synthetic"
     elif change == "large": payload["backup_path"] = "/" + "x" * 16384
@@ -206,6 +207,7 @@ def test_tool_identity_binds_both_launchers_and_complete_executing_closure(tmp_p
 def test_real_success_publishes_closed_nonsecret_receipt_from_actual_saved_proof(tmp_path, monkeypatch):
     module = receipt_module()
     install = installation(tmp_path)
+    (install / "data/upgrade-prep").mkdir()
     runtime = Runtime(install)
     tool = sample_receipt(install)["tool"]
     monkeypatch.setattr(module, "load_tool_identity", lambda _: tool)
@@ -253,7 +255,7 @@ def test_configuration_generation_changes_only_for_relevant_files_and_absence(tm
 def test_partial_publication_removes_only_its_new_record(tmp_path, monkeypatch):
     module = receipt_module()
     root = tmp_path / "install"
-    (root / "data").mkdir(parents=True)
+    (root / "data/upgrade-prep").mkdir(parents=True)
     original = module.os.write
     calls = []
     def broken(fd, raw):
@@ -269,7 +271,7 @@ def test_partial_publication_removes_only_its_new_record(tmp_path, monkeypatch):
 def test_interrupted_publication_removes_its_partial_record(tmp_path, monkeypatch):
     module = receipt_module()
     root = tmp_path / "install"
-    (root / "data").mkdir(parents=True)
+    (root / "data/upgrade-prep").mkdir(parents=True)
     def interrupt(fd, raw):
         raise KeyboardInterrupt
     monkeypatch.setattr(module.os, "write", interrupt)
@@ -281,7 +283,7 @@ def test_interrupted_publication_removes_its_partial_record(tmp_path, monkeypatc
 def test_finalization_failure_cleans_only_fresh_file_and_preserves_backup(tmp_path, monkeypatch, stage):
     module = receipt_module()
     root = tmp_path / "install"
-    (root / "data").mkdir(parents=True)
+    (root / "data/upgrade-prep").mkdir(parents=True)
     private = tmp_path / "private-copy"
     private.mkdir(mode=0o700)
     (private / "keep").write_bytes(b"synthetic private copy")
@@ -335,6 +337,7 @@ def test_shared_ancestor_replacement_does_not_redirect_or_certify_publication(tm
     if ancestor == "upgrade-prep": parent = parent / ancestor
     parent.mkdir(parents=True)
     parent.chmod(0o2775)
+    (root / "data/upgrade-prep").mkdir(exist_ok=True)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep").write_bytes(b"synthetic existing file")
@@ -435,3 +438,32 @@ def test_actual_runtime_uid_proof_uses_fixed_proc_and_rechecks_selection(tmp_pat
     else:
         assert runtime.receipt_issuer(plan)["reader_namespace_uid"] == 1000
         assert len(reads) == 3 and calls[-1] == ("info", "--format", "{{json .}}")
+
+
+@pytest.mark.parametrize("group_writer", [False, True])
+def test_missing_prepare_parent_is_never_created(tmp_path, monkeypatch, group_writer):
+    module = receipt_module()
+    root = tmp_path / "install"
+    (root / "data").mkdir(parents=True)
+    (root / "data").chmod(0o2775)
+    original = module._directory
+    chowns = []
+    if group_writer:
+        # Model a data-group writer that cannot chown a new ancestor to the
+        # shared data owner's UID. The missing parent must stay absent.
+        def directory(parent, name, uid, gid, device, **options):
+            if name == "upgrade-prep":
+                uid = os.geteuid() + 1
+            return original(parent, name, uid, gid, device, **options)
+        def denied(*args):
+            chowns.append(args)
+            raise PermissionError("synthetic group writer cannot chown")
+        monkeypatch.setattr(module, "_directory", directory)
+        monkeypatch.setattr(module.os, "fchown", denied)
+    before = (root / "data").stat()
+    with pytest.raises(module.Unavailable, match="Backup completion record is unavailable"):
+        _publish(module, root, sample_receipt(root))
+    assert not (root / "data/upgrade-prep").exists()
+    after = (root / "data").stat()
+    assert (after.st_ino, after.st_mode, after.st_uid, after.st_gid) == (before.st_ino, before.st_mode, before.st_uid, before.st_gid)
+    assert not chowns
