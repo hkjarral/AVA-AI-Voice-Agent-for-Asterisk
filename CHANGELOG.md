@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Call History transcript search finds non-English text and phrases containing quotes, and no longer matches stored field names such as `role` or `content`. Existing records need no migration.
+
 ## [7.7.6] - 2026-12-05
 
 7.7.6 is the stepping stone to AVA 8.0. Every 7.x server reaches 8.0 by updating
