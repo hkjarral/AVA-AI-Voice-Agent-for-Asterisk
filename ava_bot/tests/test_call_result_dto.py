@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Elastic-2.0
 import pytest
 from ava_bot.channels import action_result
 
