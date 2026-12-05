@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan` also emits `"warnings": []` instead of omitting the key, so the preview shape is explicit on clean hosts.
+- Prepare for 8.0 no longer leaves Agents and settings, active calls and backup at "Not observed" on slower or busy hosts, or at "Not checked (input changed)" when a run does finish. The observation child now has an 8 s budget instead of 2 s, the engine listener check parses each configuration file once with the C loader instead of three times, a read-only SQLite open as root that only re-owns `agents.db-wal` is no longer treated as a changed input, and an incomplete child logs a bounded tail of its stderr at WARNING so the cause is visible. `agent prepare-8` shares the SQLite fix. (#947)
 
 ## [7.7.6] - 2026-12-05
 

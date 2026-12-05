@@ -201,6 +201,56 @@ async def test_parent_timeout_reaps_child_and_releases_admission(tmp_path,monkey
 
 
 @pytest.mark.asyncio
+async def test_slow_child_phase_beyond_two_seconds_still_returns_observations(tmp_path,monkeypatch,caplog):
+    import asyncio
+    import logging
+    import time
+    from services import upgrade_prep
+    database=project(tmp_path);spawn=asyncio.create_subprocess_exec
+    # The delay runs inside the child's own collection, after its alarm is armed.
+    prefix=('import sys,time;sys.path.insert(0,sys.argv[1])\n'
+            'from services import upgrade_prep_collection as collection\n'
+            'original=collection._Sources.__init__\n'
+            'def slow(self,root):time.sleep(2.2);original(self,root)\n'
+            'collection._Sources.__init__=slow\n')
+    async def slowed(*argv,**kwargs):
+        actual=list(argv);actual[4]=prefix+actual[4]
+        return await spawn(*actual,**kwargs)
+    monkeypatch.setattr(upgrade_prep.asyncio,'create_subprocess_exec',slowed)
+    started=time.monotonic()
+    with caplog.at_level(logging.INFO,logger=upgrade_prep.__name__):
+        result=await upgrade_prep.read_configuration_observation(tmp_path,database,checked_at=STAMP)
+    assert time.monotonic()-started>=2.2
+    assert result['reason']=='config_agents_compatible'
+    assert 'prepare8_result=child_incomplete' not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('size',[3,12000])
+async def test_incomplete_child_logs_phase_codes_and_a_bounded_single_line_stderr_tail(tmp_path,monkeypatch,caplog,size):
+    import asyncio
+    import logging
+    from services import upgrade_prep
+    database=project(tmp_path);spawn=asyncio.create_subprocess_exec
+    failure='synthetic-child-failure-'+'x'*size
+    async def failing(*argv,**kwargs):
+        actual=list(argv)
+        actual[4]='import sys;sys.stderr.write("sources\\nTraceback (most recent call last):\\n  '+failure+'\\n");sys.exit(3)'
+        return await spawn(*actual,**kwargs)
+    monkeypatch.setattr(upgrade_prep.asyncio,'create_subprocess_exec',failing)
+    with caplog.at_level(logging.INFO,logger=upgrade_prep.__name__):
+        result=await upgrade_prep.read_configuration_observation(tmp_path,database,checked_at=STAMP)
+    assert result['reason']=='config_inputs_unavailable'
+    messages={record.getMessage():record.levelno for record in caplog.records if record.name==upgrade_prep.__name__}
+    assert messages['prepare8_phase=sources']==logging.INFO
+    assert messages['prepare8_result=child_incomplete']==logging.INFO
+    tail=next(message for message in messages if message.startswith('prepare8_child_stderr='))
+    assert messages[tail]==logging.WARNING and '\n' not in tail and 'sources' not in tail.split('=',1)[1].split(' | ')
+    assert len(tail)<=len('prepare8_child_stderr=')+2048 and tail.endswith(failure[-64:])
+    if size==3:assert tail=='prepare8_child_stderr=Traceback (most recent call last): |   '+failure
+
+
+@pytest.mark.asyncio
 async def test_repeated_cancellation_retains_shared_admission_until_child_reaped(tmp_path,monkeypatch):
     import asyncio
     from services import upgrade_prep
