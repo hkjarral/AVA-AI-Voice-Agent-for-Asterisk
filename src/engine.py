@@ -9475,6 +9475,7 @@ class Engine:
         r"|hours|open|opening|close|closed|closing|address|number|email|tell me|available)\b)",
         re.IGNORECASE,
     )
+    TRANSFER_RECOVERY_STOP_WAIT_SEC = 1.0  # after stopping a promise still playing at the deadline
     TRANSFER_RECOVERY_CLARIFICATION = "Sorry, who would you like me to put you through to?"
 
     @staticmethod
@@ -19539,11 +19540,25 @@ class Engine:
                                     clarification = recovery["clarify"]
                                     # Let the streamed promise finish first so the two don't overlap.
                                     done_by = time.monotonic() + len(response_text) * 0.08 + 3.0
-                                    while (
-                                        self.streaming_playback_manager.is_stream_active(call_id, stream_id)
-                                        and time.monotonic() < done_by
-                                    ):
+                                    playback = self.streaming_playback_manager
+                                    playing = playback.is_stream_active(call_id, stream_id)
+                                    while playing and time.monotonic() < done_by:
                                         await asyncio.sleep(0.05)
+                                        playing = playback.is_stream_active(call_id, stream_id)
+                                    if playing:
+                                        # Still playing at the deadline: stop it and confirm it ended before new audio.
+                                        await playback.stop_streaming_playback(call_id)
+                                        stopped_by = time.monotonic() + self.TRANSFER_RECOVERY_STOP_WAIT_SEC
+                                        while playing and time.monotonic() < stopped_by:
+                                            playing = playback.is_stream_active(call_id, stream_id)
+                                            if playing:
+                                                await asyncio.sleep(0.05)
+                                        if playing:
+                                            logger.warning(
+                                                "Transfer recovery clarification skipped: the promise is still playing",
+                                                call_id=call_id,
+                                            )
+                                            return
                                     if newer_input() or not self._pipeline_output_allowed(
                                         call_id, session, stage="transfer-recovery-clarify"
                                     ):

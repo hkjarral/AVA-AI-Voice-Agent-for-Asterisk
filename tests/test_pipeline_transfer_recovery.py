@@ -682,3 +682,49 @@ async def test_streamed_clarification_waits_for_the_promise_audio(monkeypatch):
         await asyncio.sleep(0.02)
     assert spoken_after == [4]  # spoken only once the stream reported it had finished
     await engine._cleanup_call("call-recovery")
+
+
+async def _clarify_with_playback_stuck(monkeypatch, stop_works):
+    """Playback still active when the wait's deadline passes: returns (calls to stop, speech, active when spoken)."""
+    llm = _StreamingPromiseOnlyLLM(None)
+    state = {"playing": True, "stops": 0}
+    spoken = []
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+
+    def is_active(call_id, stream_id=None):
+        return state["playing"]
+
+    async def stop(call_id, **kwargs):
+        state["stops"] += 1
+        if stop_works:
+            state["playing"] = False
+        return True
+
+    async def speak(call_id, pipeline, message, action):
+        spoken.append(state["playing"])
+        return True
+
+    monkeypatch.setattr(engine.streaming_playback_manager, "is_stream_active", is_active)
+    monkeypatch.setattr(engine.streaming_playback_manager, "stop_streaming_playback", stop)
+    monkeypatch.setattr(engine, "_speak_pipeline_transfer_announcement", speak)
+    monkeypatch.setattr(engine, "TRANSFER_RECOVERY_STOP_WAIT_SEC", 0.2)
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    for _ in range(300):  # the deadline is ~80 ms a character of the promise plus 3 s
+        if spoken or state["stops"]:
+            break
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.5)  # past the stop wait: anything still to be said has been said
+    await engine._cleanup_call("call-recovery")
+    return state["stops"], spoken, tool.calls
+
+
+@pytest.mark.asyncio
+async def test_promise_still_playing_at_the_deadline_is_stopped_before_clarifying(monkeypatch):
+    stops, spoken, calls = await _clarify_with_playback_stuck(monkeypatch, stop_works=True)
+    assert stops == 1 and spoken == [False] and calls == []  # stopped, confirmed ended, then clarified
+
+
+@pytest.mark.asyncio
+async def test_promise_that_will_not_stop_skips_the_clarification(monkeypatch):
+    stops, spoken, calls = await _clarify_with_playback_stuck(monkeypatch, stop_works=False)
+    assert stops == 1 and spoken == [] and calls == []  # never talks over the promise
