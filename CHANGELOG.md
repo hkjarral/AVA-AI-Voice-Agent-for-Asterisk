@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Optional structured transfer recovery for modular pipelines using the OpenAI-compatible Chat Completions LLM adapter, off by default (`tools.transfer.structured_recovery.enabled`). When a completed reply states a transfer to exactly one configured destination that the caller also named, without calling `blind_transfer`, the engine makes one non-streaming request that offers and requires only `blind_transfer`, and executes the result through the normal tool path only if it is exactly one call to that destination. Otherwise it says a short clarification and does not retry; late results are dropped. The adapter now reports `finish_reason` for streamed and non-streamed responses (#931).
+- Optional structured transfer recovery for modular pipelines using the OpenAI-compatible Chat Completions LLM adapter, off by default (`tools.transfer.structured_recovery.enabled`). Recovery requires an unconditional caller request to connect to the promised destination in the same sentence. One non-streaming request offers and requires only `blind_transfer`; exactly one valid call must resolve uniquely to that destination. Failure attempts a clarification without retrying, subject to confirmed playback ownership; history records it only after playback starts. Accepted interruptions invalidate recovery before STT finalizes or playback cleanup finishes. The adapter reports `finish_reason` for streamed and non-streamed responses (#931, #933).
 
 ### Fixed
 

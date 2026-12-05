@@ -1614,15 +1614,17 @@ A turn qualifies only when all of these hold:
   or a bare destination ("Sales please") isn't enough, and a refusal ("don't",
   "not", "avoid", "rather") or a question about the destination ("when is sales
   open?", "tell me the sales opening hours") never qualifies. The agent's
-  promise alone never authorises a transfer;
+  promise alone never authorises a transfer. Conditional or delayed requests
+  ("if someone is free", "once they are available", "tomorrow") do not qualify;
 - `blind_transfer` is allowed for the call.
 
 The engine then sends one non-streaming request that offers only `blind_transfer`
 and requires it (`tool_choice` naming the function). The result runs through the
 normal pipeline tool path, with its allowlist, deferred transfer and announcement
 handling, only if it is exactly one valid `blind_transfer` call whose destination is
-that same key or its description (not merely text containing it). The original reply is not repeated and the caller turn is not
-recorded twice.
+that same key or its description (not merely text containing it), and the argument
+matches no other configured destination. The original reply is not repeated and
+the caller turn is not recorded twice.
 
 Anything else fails closed: a refused or failed request, a timeout, no call, more
 than one call, or a different destination. The agent then says the short
@@ -1631,10 +1633,18 @@ otherwise), and nothing is retried. Providers that reject a named `tool_choice`
 take this path; the adapter's usual retry without tools is not used. A result
 that arrives after the caller spoke again, hung up, after cleanup began, or
 while another transfer or terminal action is pending is dropped without any
-speech; on the serial path the unspoken promise is dropped with it. A
+speech; on the serial path the unspoken promise is dropped with it. An accepted
+barge-in invalidates recovery immediately, including while playback is stopping
+and before STT produces a final transcript. A
 recovered transfer is also dropped if the caller speaks while the reply is
 still playing, before the transfer starts. On a streamed reply the
-clarification waits for the reply's audio to finish.
+clarification waits for the reply's audio to finish. If the bounded wait expires,
+the engine stops the promise and confirms the stop before starting clarification.
+An unconfirmed stop (including a remote WebSocket abort) skips clarification,
+even if the local stream has disappeared. New caller input or interruption during
+clarification synthesis/startup also suppresses it. Call History records a
+clarification only once playback actually starts; unconfirmed playback completion
+does not erase speech that already started.
 
 Logs: `Reply stated a transfer without a tool call; requesting a structured
 blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer

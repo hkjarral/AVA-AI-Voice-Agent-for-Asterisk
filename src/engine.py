@@ -20,7 +20,7 @@ from weakref import WeakValueDictionary
 from collections import deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable
+from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable
 
 # Simple audio capture system removed - not used in production
 
@@ -9471,7 +9471,8 @@ class Engine:
     )
     # ... and didn't refuse, cancel or only ask about it ("avoid transferring me", "when is Sales open?").
     _CALLER_TRANSFER_REFUSAL_RE = re.compile(
-        r"(?:n't|\b(?:not|no|never|stop|cancel|without|avoid|rather|instead|what|when|where|why|how|which"
+        r"(?:n't|\b(?:not|no|never|stop|cancel|without|avoid|rather|instead|if|unless|once|until|after|before"
+        r"|provided|assuming|tomorrow|later|what|when|where|why|how|which"
         r"|hours|open|opening|close|closed|closing|address|number|email|tell me|available)\b)",
         re.IGNORECASE,
     )
@@ -9580,8 +9581,12 @@ class Engine:
             return None
         if not isinstance(args, dict) or not isinstance(args.get("destination"), str):
             return None
-        argument = Engine._norm_destination_text(args["destination"]).removeprefix("the ")
-        if argument not in Engine._transfer_destination_names(transfer_cfg).get(destination, set()):
+        argument = Engine._norm_destination_text(args["destination"])
+        matches = [
+            key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
+            if argument in names or argument.removeprefix("the ") in names
+        ]
+        if matches != [destination]:
             return None
         return {
             "id": f"transfer-recovery-{uuid.uuid4().hex[:12]}",
@@ -14480,6 +14485,12 @@ class Engine:
                     action_id=session.pending_deferred_transfer.get("id"),
                 )
                 return
+            # Publish the accepted interruption before playback cleanup can
+            # yield. A pipeline recovery request may finish while stop/drain
+            # is still pending, before STT has a replacement transcript.
+            import time
+            session.last_barge_in_ts = time.time()
+            session.barge_in_count = int(getattr(session, "barge_in_count", 0) or 0) + 1
             local_provider_notified = False
             local_turn_interrupted = bool(
                 getattr(session, "tts_playing", False)
@@ -14606,11 +14617,8 @@ class Engine:
 
             # Reset candidate window and record observability.
             try:
-                import time
                 now = time.time()
                 session.barge_in_candidate_ms = 0
-                session.last_barge_in_ts = now
-                session.barge_in_count = int(getattr(session, "barge_in_count", 0) or 0) + 1
                 session.audio_diagnostics["barge_in_last_source"] = source
                 session.audio_diagnostics["barge_in_last_reason"] = reason
                 session.audio_diagnostics["barge_in_last_ts"] = float(session.last_barge_in_ts)
@@ -19177,9 +19185,14 @@ class Engine:
                 async def run_turn(transcript_text: str) -> None:
                     nonlocal conversation_history
                     turn_transcripts = caller_transcripts
+                    turn_interruptions = int(getattr(session, "barge_in_count", 0) or 0)
 
                     def newer_input() -> bool:
-                        return caller_transcripts != turn_transcripts or not transcript_queue.empty()
+                        return (
+                            caller_transcripts != turn_transcripts
+                            or not transcript_queue.empty()
+                            or int(getattr(session, "barge_in_count", 0) or 0) != turn_interruptions
+                        )
 
                     recovered = False
                     if not self._pipeline_output_allowed(
@@ -19547,7 +19560,12 @@ class Engine:
                                         playing = playback.is_stream_active(call_id, stream_id)
                                     if playing:
                                         # Still playing at the deadline: stop it and confirm it ended before new audio.
-                                        await playback.stop_streaming_playback(call_id)
+                                        if not await playback.stop_streaming_playback(call_id):
+                                            logger.warning(
+                                                "Transfer recovery clarification skipped: playback stop was not confirmed",
+                                                call_id=call_id,
+                                            )
+                                            return
                                         stopped_by = time.monotonic() + self.TRANSFER_RECOVERY_STOP_WAIT_SEC
                                         while playing and time.monotonic() < stopped_by:
                                             playing = playback.is_stream_active(call_id, stream_id)
@@ -19559,16 +19577,25 @@ class Engine:
                                                 call_id=call_id,
                                             )
                                             return
-                                    if newer_input() or not self._pipeline_output_allowed(
-                                        call_id, session, stage="transfer-recovery-clarify"
-                                    ):
+
+                                    def clarification_current() -> bool:
+                                        return not newer_input() and self._pipeline_output_allowed(
+                                            call_id, session, stage="transfer-recovery-clarify"
+                                        )
+
+                                    if not clarification_current():
                                         return
+
+                                    async def record_started_clarification() -> None:
+                                        conversation_history.append(_ts_msg("assistant", clarification))
+                                        session.conversation_history = list(conversation_history)
+                                        await self.session_store.upsert_call(session)
+
                                     await self._speak_pipeline_transfer_announcement(
-                                        call_id, pipeline, clarification, {}
+                                        call_id, pipeline, clarification, {},
+                                        owner_check=clarification_current,
+                                        on_playback_started=record_started_clarification,
                                     )
-                                    conversation_history.append(_ts_msg("assistant", clarification))
-                                    session.conversation_history = list(conversation_history)
-                                    await self.session_store.upsert_call(session)
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
@@ -24209,7 +24236,17 @@ class Engine:
         
         return result
 
-    async def _speak_pipeline_transfer_announcement(self, call_id, pipeline, message, action):
+    async def _speak_pipeline_transfer_announcement(
+        self, call_id, pipeline, message, action, *,
+        owner_check: Optional[Callable[[], bool]] = None,
+        on_playback_started: Optional[Callable[[], Awaitable[None]]] = None,
+    ):
+        """Play an announcement; return whether its end was confirmed.
+
+        Recovery clarification supplies a turn fence through synthesis and ARI
+        startup, and records speech only after playback actually starts. Deferred
+        transfers retain their existing handoff ownership and return contract.
+        """
         from src.core.transfer_handoff import Announcement
         handoff = action.get("handoff")
         state = None
@@ -24232,6 +24269,8 @@ class Engine:
 
         try:
             audio = await asyncio.wait_for(synthesize(), remaining()) if handoff else await synthesize()
+            if owner_check is not None and not owner_check():
+                return False
             if handoff:
                 latest = await self.session_store.get_by_call_id(call_id)
                 pending = getattr(latest, "pending_deferred_transfer", None)
@@ -24240,9 +24279,12 @@ class Engine:
                     return False
             if audio:
                 audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, audio)
-                startup = self.playback_manager.play_audio(call_id, audio, "pipeline-transfer")
+                playback_options = {"owner_check": owner_check} if owner_check is not None else {}
+                startup = self.playback_manager.play_audio(call_id, audio, "pipeline-transfer", **playback_options)
                 playback_id = await asyncio.wait_for(startup, remaining()) if handoff else await startup
                 if playback_id:
+                    if on_playback_started is not None:
+                        await on_playback_started()
                     if handoff:
                         latest = await self.session_store.get_by_call_id(call_id)
                         pending = getattr(latest, "pending_deferred_transfer", None)

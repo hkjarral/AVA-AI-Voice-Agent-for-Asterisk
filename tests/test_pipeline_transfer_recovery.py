@@ -117,6 +117,11 @@ NOT_A_REQUEST = [
     "I want sales",
     "I'd rather talk to sales later, not now",
     "Transfer me. Sales called me yesterday",  # the request and the destination are in different sentences
+    "Please transfer me to sales if someone is free",
+    "Connect me to sales unless they are busy",
+    "Once I finish this question, put me through to sales",
+    "Transfer me to sales after you take my details",
+    "Transfer me to sales tomorrow",
 ]
 
 
@@ -190,6 +195,20 @@ def test_accepts_exactly_one_valid_call_to_the_same_destination():
 )
 def test_rejects_anything_else(raw):
     assert Engine._validated_transfer_recovery_call(raw, "sales", TRANSFER) is None
+
+
+@pytest.mark.parametrize("other_key", ["regional-desk", "the-regional-desk"])
+def test_recovery_destination_alias_must_be_unique_across_the_inventory(other_key):
+    cfg = {**TRANSFER, "destinations": {
+        "sales": {"description": "Regional Desk"},
+        other_key: {"description": "Other team"},
+    }}
+    assert Engine._validated_transfer_recovery_call([_blind(other_key)], "sales", cfg) is None
+    if other_key == "regional-desk":
+        assert Engine._validated_transfer_recovery_call([_blind("Regional Desk")], "sales", cfg) is None
+    assert Engine._validated_transfer_recovery_call([_blind("sales")], "sales", cfg)["parameters"] == {
+        "destination": "sales"
+    }
 
 
 # ── The recovery step: finish status, fail closed, stale results ──
@@ -524,6 +543,7 @@ async def test_turn_recovers_an_affirmative_request(monkeypatch, caller):
         "Please tell me the Sales opening hours",
         "I need sales",
         "Sales please",
+        "Please transfer me to sales if someone is free",
     ],
 )
 async def test_turn_never_transfers_without_an_affirmative_request(monkeypatch, caller):
@@ -589,6 +609,12 @@ async def test_streamed_turn_executes_the_recovered_transfer_without_replaying_t
 async def test_streamed_turn_fails_closed_after_the_spoken_promise(monkeypatch):
     llm = _StreamingPromiseOnlyLLM(None)
     engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+    async def synth(call_id, text, options):
+        if text == Engine.TRANSFER_RECOVERY_CLARIFICATION:
+            yield b"\x7f" * 160
+    engine.pipeline_orchestrator.get_pipeline().tts_adapter = SimpleNamespace(synthesize=synth)
+    monkeypatch.setattr(engine.playback_manager, "play_audio", AsyncMock(return_value="clarification"))
+    monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", AsyncMock(return_value=True))
     await asyncio.wait_for(llm.done.wait(), timeout=2)
     for _ in range(100):
         if len([m for m in session.conversation_history if m["role"] == "assistant"]) == 2:
@@ -658,6 +684,69 @@ async def test_caller_speaking_during_the_playback_wait_drops_the_recovered_tran
     await engine._cleanup_call("call-recovery")
 
 
+class _HeldRecoveryLLM(_StreamingPromiseOnlyLLM):
+    def __init__(self, recovered, streaming):
+        super().__init__(recovered)
+        self.supports_streaming = streaming
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
+        self.recovery_requests.append((transcript, tool_name))
+        self.entered.set()
+        await self.release.wait()
+        self.done.set()
+        return self.recovered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("interrupt_at", ["recovery", "playback_wait"])
+async def test_accepted_barge_in_invalidates_recovery_before_stt_and_stop_finish(
+    monkeypatch, streaming, interrupt_at
+):
+    llm = _HeldRecoveryLLM([_blind("sales")], streaming)
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    stopping = asyncio.Event()
+    release_stop = asyncio.Event()
+    interrupted = None
+
+    async def slow_stop(*args, **kwargs):
+        stopping.set()
+        await release_stop.wait()
+        return True
+
+    try:
+        await asyncio.wait_for(llm.entered.wait(), timeout=2)
+        if interrupt_at == "playback_wait":
+            llm.release.set()
+            await asyncio.wait_for(llm.done.wait(), timeout=2)
+            await asyncio.sleep(0.05)
+        monkeypatch.setattr(engine.streaming_playback_manager, "stop_streaming_playback", slow_stop)
+        session.media_rx_confirmed = True
+        before = session.barge_in_count
+        interrupted = asyncio.create_task(engine._apply_barge_in_action(
+            session.call_id, source="talkdetect", reason="ChannelTalkingStarted"
+        ))
+        await asyncio.wait_for(stopping.wait(), timeout=2)
+        # Neither STT nor the slow playback stop has finished, but the caller's
+        # accepted interruption must already invalidate this recovery turn.
+        assert session.barge_in_count == before + 1
+        llm.release.set()
+        await asyncio.wait_for(llm.done.wait(), timeout=2)
+        await asyncio.sleep(len(SHORT_REPLY) * 0.08 + 0.2)
+        assert tool.calls == []
+        replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+        assert Engine.TRANSFER_RECOVERY_CLARIFICATION not in replies
+        if not streaming and interrupt_at == "recovery":
+            assert SHORT_REPLY not in replies
+    finally:
+        release_stop.set()
+        if interrupted:
+            await interrupted
+        await engine._cleanup_call(session.call_id)
+
+
 @pytest.mark.asyncio
 async def test_streamed_clarification_waits_for_the_promise_audio(monkeypatch):
     llm = _StreamingPromiseOnlyLLM(None)
@@ -669,8 +758,10 @@ async def test_streamed_clarification_waits_for_the_promise_audio(monkeypatch):
         polls.append(stream_id)
         return len(polls) <= 3
 
-    async def speak(call_id, pipeline, message, action):
+    async def speak(call_id, pipeline, message, action, *, owner_check=None, on_playback_started=None):
         spoken_after.append(len(polls))
+        if on_playback_started:
+            await on_playback_started()
         return True
 
     monkeypatch.setattr(engine.streaming_playback_manager, "is_stream_active", still_playing)
@@ -684,7 +775,7 @@ async def test_streamed_clarification_waits_for_the_promise_audio(monkeypatch):
     await engine._cleanup_call("call-recovery")
 
 
-async def _clarify_with_playback_stuck(monkeypatch, stop_works):
+async def _clarify_with_playback_stuck(monkeypatch, stop_works, stop_confirmed=True):
     """Playback still active when the wait's deadline passes: returns (calls to stop, speech, active when spoken)."""
     llm = _StreamingPromiseOnlyLLM(None)
     state = {"playing": True, "stops": 0}
@@ -698,10 +789,12 @@ async def _clarify_with_playback_stuck(monkeypatch, stop_works):
         state["stops"] += 1
         if stop_works:
             state["playing"] = False
-        return True
+        return stop_confirmed
 
-    async def speak(call_id, pipeline, message, action):
+    async def speak(call_id, pipeline, message, action, *, owner_check=None, on_playback_started=None):
         spoken.append(state["playing"])
+        if on_playback_started:
+            await on_playback_started()
         return True
 
     monkeypatch.setattr(engine.streaming_playback_manager, "is_stream_active", is_active)
@@ -728,3 +821,83 @@ async def test_promise_still_playing_at_the_deadline_is_stopped_before_clarifyin
 async def test_promise_that_will_not_stop_skips_the_clarification(monkeypatch):
     stops, spoken, calls = await _clarify_with_playback_stuck(monkeypatch, stop_works=False)
     assert stops == 1 and spoken == [] and calls == []  # never talks over the promise
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_remote_stop_skips_clarification_even_if_local_stream_is_gone(monkeypatch):
+    stops, spoken, calls = await _clarify_with_playback_stuck(
+        monkeypatch, stop_works=True, stop_confirmed=False
+    )
+    assert stops == 1 and spoken == [] and calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["empty", "start_failed", "started_undrained"])
+async def test_streamed_clarification_history_requires_playback_start(monkeypatch, outcome):
+    llm = _HeldRecoveryLLM(None, streaming=True)
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    synthesized = asyncio.Event()
+
+    async def synth(call_id, text, options):
+        if text == Engine.TRANSFER_RECOVERY_CLARIFICATION:
+            if outcome != "empty":
+                yield b"\x7f" * 160
+            synthesized.set()
+
+    start = AsyncMock(return_value="clarification" if outcome == "started_undrained" else None)
+    monkeypatch.setattr(engine.playback_manager, "play_audio", start)
+    monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", AsyncMock(return_value=False))
+    try:
+        await asyncio.wait_for(llm.entered.wait(), timeout=2)
+        engine.pipeline_orchestrator.get_pipeline().tts_adapter = SimpleNamespace(synthesize=synth)
+        llm.release.set()
+        await asyncio.wait_for(synthesized.wait(), timeout=2)
+        await asyncio.sleep(0.05)
+        replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+        assert (Engine.TRANSFER_RECOVERY_CLARIFICATION in replies) == (outcome == "started_undrained")
+        if outcome == "empty":
+            start.assert_not_awaited()
+        else:
+            assert start.await_args.kwargs["owner_check"]()
+        assert tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+async def test_caller_correction_during_clarification_synthesis_suppresses_playback_and_history(monkeypatch):
+    llm = _HeldRecoveryLLM(None, streaming=True)
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    synthesizing = asyncio.Event()
+    release_tts = asyncio.Event()
+    synthesized = asyncio.Event()
+
+    async def synth(call_id, text, options):
+        if text == Engine.TRANSFER_RECOVERY_CLARIFICATION:
+            synthesizing.set()
+            await release_tts.wait()
+            yield b"\x7f" * 160
+            synthesized.set()
+
+    start = AsyncMock(return_value="obsolete-clarification")
+    monkeypatch.setattr(engine.playback_manager, "play_audio", start)
+    try:
+        await asyncio.wait_for(llm.entered.wait(), timeout=2)
+        engine.pipeline_orchestrator.get_pipeline().tts_adapter = SimpleNamespace(synthesize=synth)
+        llm.release.set()
+        await asyncio.wait_for(synthesizing.wait(), timeout=2)
+        await _run_turn.stt.results.put("Don't transfer me")
+        for _ in range(100):
+            if not engine._pipeline_transcript_queues[session.call_id].empty():
+                break
+            await asyncio.sleep(0.01)
+        assert not engine._pipeline_transcript_queues[session.call_id].empty()
+        release_tts.set()
+        await asyncio.wait_for(synthesized.wait(), timeout=2)
+        await asyncio.sleep(0.05)
+        start.assert_not_awaited()
+        assert not any(m.get("content") == Engine.TRANSFER_RECOVERY_CLARIFICATION for m in session.conversation_history)
+        assert tool.calls == []
+    finally:
+        release_tts.set()
+        await engine._cleanup_call(session.call_id)
