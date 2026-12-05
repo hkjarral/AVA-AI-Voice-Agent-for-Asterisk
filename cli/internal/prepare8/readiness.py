@@ -19,6 +19,16 @@ def _version(value):
     return tuple(map(int, value.split('.')))
 
 
+def _runtime_version(value):
+    """Accept bounded vendor suffixes on observed Docker/Compose versions."""
+    if type(value) is not str:
+        raise ValueError('Invalid runtime version.')
+    match = re.fullmatch(r'((?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5}))(?:[-+~][A-Za-z0-9._+~-]{1,48})?', value)
+    if match is None:
+        raise ValueError('Invalid runtime version.')
+    return _version(match.group(1))
+
+
 def _unique(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -66,7 +76,8 @@ def parse_readiness(raw, *, target_commit, source_version, cli_version,
             return unknown
         floors = (minimum, _version(value['cli_min_version']),
                   _version(value['docker_min']), _version(value['compose_min']))
-        versions = tuple(_version(v) for v in (source_version, cli_version, docker_version, compose_version))
+        versions = (_version(source_version), _version(cli_version),
+                    _runtime_version(docker_version), _runtime_version(compose_version))
         ready = all(current >= floor for current, floor in zip(versions, floors))
         return dict(state='pass' if ready else 'fail',
                     reason='target_readiness_available' if ready else 'target_prerequisites_not_met',

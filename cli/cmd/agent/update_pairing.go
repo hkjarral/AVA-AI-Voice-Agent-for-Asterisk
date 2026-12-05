@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -13,7 +14,12 @@ var readComposeForPairingUpdate = func(root, rev string) (string, error) {
 	if !validUpdateSHA(rev) {
 		return "", fmt.Errorf("invalid update revision")
 	}
-	return runCmd("git", "-C", root, "show", rev+":docker-compose.yml")
+	// Git 1.8.3 on supported older hosts has no -C option. Keep cwd local
+	// to this command; changing the process directory would race other work.
+	command := exec.Command("git", "show", rev+":docker-compose.yml")
+	command.Dir = root
+	output, err := command.Output()
+	return strings.TrimSpace(string(output)), err
 }
 
 // Check the versioned Compose manifests, not the operator's arbitrary host paths.

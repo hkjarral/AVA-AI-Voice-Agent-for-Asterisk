@@ -25,10 +25,11 @@ import tempfile
 sys.dont_write_bytecode = True
 
 if __package__:
-    from . import common, host_command
+    from . import common, host_command, backup as backup_module
 else:
     import common
     import host_command
+    import backup as backup_module
 
 
 class Refused(Exception):
@@ -681,10 +682,15 @@ def _volume_plan(backup, m, runtime, current):
     return {"volumes": planned, "override": original, "spans": spans, "model": model}
 
 
-def _prepare_volumes(stage, plan, runtime, m, attempt):
+def _prepare_volumes(stage, plan, runtime, m, attempt, work=None, transaction=None):
     mapping = {}
     for volume in plan["volumes"]:
         name = "ava-recovery-" + attempt + "-" + volume["logical"]
+        # Journal intent before Docker can create anything, including a command
+        # interrupted after creation but before its response reaches us.
+        if transaction is not None:
+            transaction["new_volumes"].append(name)
+            _checkpoint(work, transaction, transaction["phase"])
         runtime.create_volume(name, volume["logical"], attempt)
         runtime.restore_volume(
             name,
@@ -807,6 +813,14 @@ class Runtime:
 
     def docker(self, *args):
         return self.run(["docker", "--host", self.host] + list(args))
+
+    def docker_json(self, *args):
+        return _json(self.docker(*args))
+
+    def check_other_writers(self, state):
+        backup_module.check_other_writers(self, dict(
+            state, volumes=[{"original_name": name} for name in state["volumes"]]
+        ))
 
     def compose(self, state, *args):
         binding = state["installation"]
@@ -1119,18 +1133,14 @@ class Runtime:
                 for mount in row.get("Mounts", [])
                 if mount.get("Type") == "volume"
             }
-            service["health_port"] = 15000
-            for value in row["Config"].get("Env") or []:
-                if value.startswith("HEALTH_BIND_PORT="):
-                    try:
-                        service["health_port"] = int(value.split("=", 1)[1])
-                    except ValueError:
-                        raise Refused("Engine health port is unverified.")
             services.append(service)
         optional = [
             dict(image_name=name, image_id=image)
             for name, image in common.compose_image_targets(manifest).items()
         ]
+        local_tags = set(self.docker(
+            "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"
+        ).decode().splitlines())
         for service in manifest["services"] + services + optional:
             name = service["image_name"]
             if name.startswith("sha256:") or "@sha256:" in name:
@@ -1141,6 +1151,9 @@ class Runtime:
                             "An immutable current reference does not match its running image."
                         )
                 continue
+            reference = name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+            if reference not in local_tags:
+                continue  # Saved images are loaded later; absent tags need no back-out.
             inspected = _json(self.docker("image", "inspect", name))[0]
             tags[name] = inspected["Id"]
         self._check_update_journal(install)
@@ -1233,35 +1246,43 @@ class Runtime:
                 + command
                 + "\n2. Run the restore dry run again."
             )
+        self.check_other_writers(state)
         return state
 
     def preflight(self, install, backup, manifest, current):
         # Preserve each allocation's existing reserve, but sum them when source
         # staging and Docker storage consume the same actual filesystem.
-        size = sum(
-            path.stat().st_size
-            for path in (backup / "install").rglob("*")
+        source = backup / "install"
+        entries = [
+            {"path": str(path.relative_to(source)), "type": "file", "size": path.stat().st_size}
+            for path in source.rglob("*")
             if path.is_file() and not path.is_symlink()
-        )
+        ]
+        size = sum(entry["size"] for entry in entries)
+        sqlite_bytes = common.sqlite_workspace_bytes(source, entries)
         image_size = (backup / "images.tar").stat().st_size
         root = current["info"].get("DockerRootDir")
         if not root or not Path(root).is_absolute():
             raise Refused("Docker storage is unverified.")
         volume_bytes = 0
+        largest_volume = 0
         if manifest.get("volumes"):
             helper = _json(
                 self.docker("image", "inspect", manifest["helper_image_id"])
             )[0]
             if helper["Id"] != manifest["helper_image_id"]:
                 raise Refused("Exact local volume helper image is unavailable.")
-            volume_bytes = sum(
+            sizes = [
                 _volume_inventory(backup / volume["archive"])["bytes"]
                 for volume in manifest["volumes"]
-            )
+            ]
+            volume_bytes = sum(sizes)
+            largest_volume = max(sizes)
         devices = {}
         for path, required in (
             (install.parent, size + 2 * 1024**3),
             (Path(root), image_size + volume_bytes + 2 * 1024**3),
+            (Path(tempfile.gettempdir()), max(sqlite_bytes, 2 * largest_volume)),
         ):
             info = os.stat(str(path))
             if not stat.S_ISDIR(info.st_mode):
@@ -1272,11 +1293,15 @@ class Runtime:
             devices[info.st_dev] = {
                 "required": previous["required"] + required,
                 "free": min(previous["free"], free),
+                "path": str(path),
             }
-        if any(device["free"] < device["required"] for device in devices.values()):
-            raise Refused(
-                "Insufficient free space for combined recovery storage on one filesystem. Expand storage; keep images, original volumes and backups."
-            )
+        for device in devices.values():
+            if device["free"] < device["required"]:
+                raise Refused(
+                    "Insufficient free space for combined recovery storage on filesystem at "
+                    + device["path"]
+                    + ". Expand storage; keep images, original volumes and backups."
+                )
         for service in manifest["services"]:
             if (
                 service["image_name"].startswith("sha256:")
@@ -1302,7 +1327,9 @@ class Runtime:
 
     def stop(self, state):
         current = self.snapshot(Path(state["installation"]["path"]), self.manifest)
-        selected = list(state["prior_running"])
+        if _state_binding(current) != _state_binding(state):
+            raise Refused("Installation changed during staging; no services were stopped. Run a new dry-run.")
+        selected = list(current["prior_running"])
         if self.active_calls(current) != 0:
             raise Refused(
                 "Current calls or provider sessions are active; no service may be stopped."
@@ -1322,6 +1349,7 @@ class Runtime:
                 for row in rows
             ):
                 raise Refused("Writers are not all positively stopped.")
+        self.check_other_writers(current)
 
     def stop_partial(self, state):
         """Fence only owned, reviewed containers after an incomplete restore.
@@ -1372,14 +1400,7 @@ class Runtime:
                 "name": name,
                 "container_id": row["Id"],
                 "running": row["State"].get("Running") is True,
-                "health_port": 15000,
             }
-            for value in row["Config"].get("Env") or []:
-                if value.startswith("HEALTH_BIND_PORT="):
-                    try:
-                        service["health_port"] = int(value.split("=", 1)[1])
-                    except ValueError:
-                        raise Refused("Partial engine health port is unverified.")
             services.append(service)
         engines = [service for service in services if service["name"] == "ai_engine"]
         if (
@@ -1602,6 +1623,47 @@ class Runtime:
         )
         if got != name:
             raise Refused("New recovery volume identity was not confirmed.")
+
+    def remove_volume(self, name, attempt):
+        existing = self.docker("volume", "ls", "--format", "{{.Name}}").decode().splitlines()
+        if name not in existing:
+            return  # An interrupted cleanup may already have removed it.
+        rows = _json(self.docker("volume", "inspect", name))
+        if (not isinstance(rows, list) or len(rows) != 1
+                or rows[0].get("Name") != name
+                or (rows[0].get("Labels") or {}).get("ava.recovery") != attempt):
+            raise Refused("Staged recovery volume ownership changed; no volume was removed.")
+        # Compose back-out only recreates the services that ran before this
+        # attempt. A saved-only service can therefore retain a stopped container
+        # referencing our volume. Remove that container only with positive
+        # attempt-volume, installation, service and saved-image ownership.
+        ids = self.docker("ps", "-aq", "--no-trunc", "--filter", "volume=" + name).decode().split()
+        if ids:
+            services = {service["name"]: service for service in self.manifest["services"]}
+            binding = self.manifest["installation"]
+            containers = _json(self.docker("inspect", *ids))
+            if not isinstance(containers, list) or len(containers) != len(ids):
+                raise Refused("Staged volume container references are unverified.")
+            for row in containers:
+                labels = row.get("Config", {}).get("Labels") or {}
+                service = services.get(labels.get("com.docker.compose.service"))
+                state = row.get("State") or {}
+                if (row.get("Id") not in ids or not service
+                        or labels.get("com.docker.compose.project") != binding["project"]
+                        or labels.get("com.docker.compose.project.working_dir") != binding["path"]
+                        or row.get("Image") != service["image_id"]
+                        or any(state.get(key) for key in ("Running", "Restarting", "Paused"))
+                        or not any(mount.get("Type") == "volume" and mount.get("Name") == name
+                                   for mount in row.get("Mounts") or [])):
+                    raise Refused("A staged volume is still referenced by an active or unverified container; no container was removed.")
+            for row in containers:
+                self.docker("rm", row["Id"])  # no force and no --volumes
+        # Never force volume removal: Docker also protects references created
+        # concurrently after the ownership check above.
+        try:
+            self.docker("volume", "rm", name)
+        except Exception as exc:
+            raise Refused("A staged recovery volume remains in use or could not be removed. Retain the private recovery record and retry back-out.") from exc
 
     @contextmanager
     def restore_helper_scope(self, name, image):
@@ -1835,6 +1897,17 @@ def _backout_directories(install, work, transaction):
     return actual, preserved
 
 
+def _cleanup_volumes(runtime, work, transaction):
+    attempt = work.name[len(".ava-restore-") :]
+    for name in transaction.get("new_volumes", []):
+        if not isinstance(name, str) or not re.fullmatch(
+            re.escape("ava-recovery-" + attempt + "-")
+            + r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", name
+        ):
+            raise Refused("Staged recovery volume ownership is unverified; retain the private recovery record.")
+        runtime.remove_volume(name, attempt)
+
+
 def _back_out(runtime, manifest, install, work, transaction, resume=False):
     current = dict(transaction["post_upgrade_binding"])
     post, failed = work / "post-upgrade", work / "failed-restored"
@@ -1842,6 +1915,7 @@ def _back_out(runtime, manifest, install, work, transaction, resume=False):
     if transaction["phase"] in {"prepared", "staged"}:
         if preserved is not None:
             raise Refused("Original installation identity changed before service stop.")
+        _cleanup_volumes(runtime, work, transaction)
         _checkpoint(work, transaction, "backed_out")
         return
     _checkpoint(work, transaction, "backing_out")
@@ -1879,6 +1953,7 @@ def _back_out(runtime, manifest, install, work, transaction, resume=False):
         runtime.tag(image, name)
     current["expected_tags"] = dict(current["tags"])
     runtime.verify(current, current["prior_running"])
+    _cleanup_volumes(runtime, work, transaction)
     _checkpoint(work, transaction, "backed_out")
 
 
@@ -2072,7 +2147,8 @@ def restore(
                     "Staged source/state did not preserve the verified backup."
                 )
             volume_mapping = _prepare_volumes(
-                stage, volume_plan, runtime, m, work.name[len(".ava-restore-") :]
+                stage, volume_plan, runtime, m, work.name[len(".ava-restore-") :],
+                work=work, transaction=transaction
             )
             if volume_mapping:
                 runtime.verify_volume_mapping(stage, m, volume_mapping)

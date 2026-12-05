@@ -847,6 +847,7 @@ import os
 import sqlite3
 import stat
 import sys
+import time
 import urllib.parse
 
 repo, rel, dest = sys.argv[1:4]
@@ -869,24 +870,43 @@ except FileNotFoundError:
     pass
 
 uri = "file:" + urllib.parse.quote(source, safe="/") + "?mode=ro"
-src = sqlite3.connect(uri, uri=True, timeout=30)
-try:
-    dst = sqlite3.connect(tmp)
-    try:
-        with dst:
-            src.backup(dst)
-    finally:
-        dst.close()
-finally:
-    src.close()
+deadline = time.monotonic() + 30
 
-os.replace(tmp, dest)
+def progress(*_):
+    if time.monotonic() >= deadline:
+        raise TimeoutError("SQLite snapshot deadline")
+
+try:
+    src = sqlite3.connect(uri, uri=True, timeout=30)
+    try:
+        dst = sqlite3.connect(tmp)
+        try:
+            dst.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            with dst:
+                src.backup(dst, pages=256, progress=progress, sleep=0.01)
+                progress()
+                dst.execute("PRAGMA journal_mode=DELETE")
+                progress()
+                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("invalid SQLite snapshot")
+                progress()
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    os.replace(tmp, dest)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    raise
 PY
   then
-    warn "skipping SQLite snapshot for ${rel}; checkout owner could not read it safely"
+    warn "SQLite snapshot failed for ${rel}; automatic recovery cannot continue without coherent preservation. Keep the installation unchanged and use the documented manual upgrade route or get maintainer help."
     rm -rf -- "${owner_tmp}"
     TEMP_SQLITE_DIR=""
-    return 0
+    return 1
   fi
 
   if [ -f "${owner_snapshot}" ]; then

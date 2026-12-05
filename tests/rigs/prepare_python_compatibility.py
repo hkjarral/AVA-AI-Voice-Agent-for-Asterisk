@@ -73,6 +73,21 @@ def main():
         finally:
             p.subprocess.run = original
 
+    def listener_checks():
+        report = load('compat_report', 'cli/internal/prepare8/report.py')
+        # Exercise the shipped placeholders, rather than only importing the
+        # module: Python 3.6 lacks str.isascii, reached on the first ${...}.
+        source = (ROOT/'config/ai-agent.yaml').read_text()
+        assert '${LOCAL_WS_URL' in source
+        expanded = report.expand_listener_yaml(source, ['LOCAL_WS_URL=ws://fixture:8765'])
+        assert '${LOCAL_WS_URL' not in expanded
+        assert 'ws://fixture:8765' in expanded
+        assert report.expand_listener_yaml('${PORT:-15000}', []) == '15000'
+        assert report.expand_listener_yaml('${PORT:=15001}', []) == '15001'
+        assert report.expand_listener_yaml('${PORT}', ['PORT=15002']) == '15002'
+        # Non-ASCII identifiers retain the engine's literal placeholder behavior.
+        assert report.expand_listener_yaml('${PÖRT:-15003}', []) == '${PÖRT:-15003}'
+
     def host_checks():
         h = load('compat_host', 'cli/internal/prepare8/host.py')
         def command(args, **kwargs):
@@ -146,7 +161,7 @@ def main():
                 r.os.scandir = original_scandir
                 r.os.supports_fd = supported
 
-    for name, function in [('preflight', probe_checks), ('host', host_checks), ('record', record_checks), ('receipt', receipt_checks)]:
+    for name, function in [('preflight', probe_checks), ('listener', listener_checks), ('host', host_checks), ('record', record_checks), ('receipt', receipt_checks)]:
         check(name, function)
     assert not failures, failures
 

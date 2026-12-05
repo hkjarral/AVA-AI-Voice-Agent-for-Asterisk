@@ -284,7 +284,8 @@ def resolve_target(root, selection, resolver):
 def tool_identity():
     """Read the release-generated descriptor packaged beside immutable Admin code."""
     try:
-        binding = canonical('receipt_binding')
+        from services import upgrade_prep_receipt
+        binding = upgrade_prep_receipt.canonical().binding
         raw = binding._read(Path('/app/upgrade_prep_tool_identity.json'), 16384)
         value = json.loads(raw, object_pairs_hook=binding._unique)
         binding._keys(value, ('schema_version', 'release', 'commit', 'modules_sha256'))
@@ -305,9 +306,10 @@ def prerequisite_versions(source_commit=None):
         try:
             value = subprocess.run(args, capture_output=True, timeout=3)
             text = value.stdout.decode().strip().lstrip('v')
-            if value.returncode == 0 and len(text) < 64 and re.fullmatch('[0-9]+\\.[0-9]+\\.[0-9]+', text):
+            if value.returncode == 0 and len(text) < 64:
+                canonical('readiness')._runtime_version(text)
                 result[key] = text
-        except (OSError, UnicodeError, subprocess.SubprocessError):
+        except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
             pass
     return result
 
@@ -571,5 +573,7 @@ async def replay_update(root, body):
              and job.get('target_commit') == binding['target_commit']
              and source in (binding['source_commit'], binding['target_commit']))
     if not valid:
-        raise HTTPException(409, 'This check has already been used. Check Recent Runs, then prepare again for a new update.')
+        # Only an exact retry can reuse old authority. A different submission
+        # still passes target-specific admission and the active-job reservation.
+        return None
     return job['job_id']

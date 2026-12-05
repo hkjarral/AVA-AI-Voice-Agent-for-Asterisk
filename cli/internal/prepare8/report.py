@@ -1517,7 +1517,7 @@ def expand_listener_yaml(text, environment):
             continue
         body = text[opening + 2:token.start()]
         name, separator, suffix = body.partition(':')
-        if name.isascii() and name.isidentifier() and (not separator or suffix and suffix[0] in '-='):
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) is not None and (not separator or suffix and suffix[0] in '-='):
             value = values.get(name)
             replacement = (value or suffix[1:]) if separator else (value if value is not None else text[opening:token.end()])
             fragment = text[copied:opening] + replacement

@@ -46,6 +46,15 @@ Whichever route you take, **do not delete, move or edit a database to get past t
 
 The separate full-backup and restore tools are **not** affected by this and work on Python 3.6: they copy your installation with the services stopped, so they never need the online backup support.
 
+If an existing Agents or Call History database cannot be snapshotted even with a
+capable interpreter, automatic recovery stops before installing the target CLI or
+running the update. A missing optional database is allowed; an unreadable, corrupt
+or failed snapshot is not treated as a backup. Keep the installation unchanged,
+retain the refusal and private recovery directory, and use the manual route above
+or [get maintainer help](../README.md#community-and-support). Do not delete a
+database or bypass preservation to get a broken installation running again.
+
+
 ## Follow an interrupted update
 
 If the browser loses its connection after submitting an update, open Recent Runs and follow that same job. Do not submit another update to discover whether the first one started. AVA keeps an unconfirmed reservation until it can establish what happened.
@@ -106,6 +115,14 @@ AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
 This is separate from the Web Rollback button and its smaller code/config backup. Use the **complete verified recovery-tool bundle associated with your full recovery copy**, outside the installed checkout; keep all seven `upgrade_recovery` modules beside the saved script. Do not guess a tag, use a single downloaded script, or substitute a partially updated checkout. If you do not have that verified toolset and copy, ask the maintainer before proceeding.
 
 In the original Docker user/context and a persistent SSH terminal, run the saved bundle's `scripts/ava-restore-7x.sh` with `--install` set to the confirmed installation and `--backup` set to the verified full copy. Start with `--dry-run`. Read every refusal and the exact source, images, services and newer-state preservation plan; do not add an override to get past an unreadable record. A successful preview is not a restore. Only after that plan is verified, the previous updater is proven stopped, and new calls are blocked may the operator repeat the same command with `--apply` and answer its real terminal confirmations. Use `--check-restored` afterward and check source, images, Agents, History, login and calls. A guard refusal requires maintainer assistance, not deletion of the saved job or locks.
+
+A refused or backed-out restore removes volumes created by that attempt only after
+verifying their ownership and that they are unused. Original volumes and active
+containers are preserved. If an attempt's volume is still referenced by an active
+or unverified container, cleanup stays pending: retain the private restore record
+and get maintainer help rather than deleting Docker resources or starting another
+restore. The recorded back-out can retry cleanup after the cause is resolved.
+
 
 ## Update file ownership
 

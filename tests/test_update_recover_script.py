@@ -937,7 +937,7 @@ def test_update_recover_preserves_state_before_overwrite_can_run() -> None:
     assert 'if [ "${LOCAL_CHANGES}" != "overwrite" ]; then' in script
     assert 'UNMERGED_COPIED="false"' in script
     assert "backup_sqlite_snapshot" in script
-    assert "src.backup(dst)" in script
+    assert "src.backup(dst, pages=256, progress=progress, sleep=0.01)" in script
     assert 'run_as_checkout_owner_home python3 - "${REPO}" "${rel}" "${owner_snapshot}"' in script
     assert 'python3 - "${owner_snapshot}" "${dest}"' in script
     assert "flags |= os.O_NOFOLLOW" in script
@@ -949,7 +949,7 @@ def test_update_recover_preserves_state_before_overwrite_can_run() -> None:
     assert "copy_pinned_source" not in script
     assert 'os.link(fd_path, target, follow_symlinks=True)' not in script
     assert 'sqlite3.connect(uri, uri=True, timeout=30)' in script
-    assert "skipping SQLite snapshot" in script
+    assert "automatic recovery cannot continue without coherent preservation" in script
     assert "data/operator/agents.db-wal" not in script
 
 
@@ -1473,3 +1473,107 @@ def test_online_snapshot_prerequisite_rejects_checkout_as_journal(tmp_path: Path
     assert result.returncode == 2
     assert 'Cannot safely rule out online SQLite snapshot inputs' in result.stderr
     assert 'Traceback' not in result.stderr
+
+
+def test_failed_existing_sqlite_snapshot_stops_before_update(tmp_path):
+    """Exercise the actual caller's failure branch, not just a return-code assertion."""
+    repo = tmp_path / "repo"
+    (repo / "data/operator").mkdir(parents=True)
+    (repo / "data/operator/agents.db").write_bytes(b"not a sqlite database")
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    marker = tmp_path / "update-was-run"
+    result = _run_bash_harness(f'''
+source "$SOURCE"
+REPO="{repo}"
+RECOVERY_DIR="{recovery}"
+TARGET_UID=$(id -u)
+TARGET_GID=$(id -g)
+check_online_sqlite_prerequisite() {{ :; }}
+chown() {{ :; }}
+chmod() {{ command chmod "$1" "$3"; }}
+git_repo() {{ :; }}
+git_repo_preserve_diff() {{ :; }}
+run_as_checkout_owner_home() {{ "$@"; }}
+backup_integration_state() {{ :; }}
+capture_preupdate_artifacts
+printf updated > "{marker}"
+''', tmp_path, check=False)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "failed to create coherent SQLite snapshot for data/operator/agents.db" in result.stderr
+    assert not marker.exists()
+    assert not (recovery / "pre-update-files/data/operator/agents.db").exists()
+
+
+def test_absent_optional_sqlite_snapshot_does_not_block_recovery(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    result = _run_bash_harness(f'''
+source "$SOURCE"
+REPO="{repo}"
+TARGET_UID=$(id -u)
+TARGET_GID=$(id -g)
+check_online_sqlite_prerequisite() {{ :; }}
+chown() {{ :; }}
+chmod() {{ command chmod "$1" "$3"; }}
+run_as_checkout_owner_home() {{ "$@"; }}
+backup_sqlite_snapshot data/operator/agents.db "{recovery}"
+''', tmp_path, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (recovery / "data/operator/agents.db").exists()
+
+
+def _main_sqlite_snapshot_python():
+    function = _script().split('backup_sqlite_snapshot() {', 1)[1]
+    return function.split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+
+
+def test_locked_sqlite_snapshot_deadline_never_publishes_partial_copy(tmp_path, monkeypatch):
+    """Real SQLITE_BUSY backup callback with an injected clock, without waiting 30s."""
+    import sqlite3
+    import sys
+    import time
+    import pytest
+
+    source = tmp_path / 'agents.db'
+    destination = tmp_path / 'snapshot.db'
+    locker = sqlite3.connect(source)
+    locker.execute('create table state(value text)')
+    locker.commit()
+    locker.execute('begin exclusive')
+    # The first monotonic call establishes the deadline; the real backup's
+    # SQLITE_BUSY progress callback observes expiry on its first iteration.
+    ticks = iter([0.0, 31.0])
+    monkeypatch.setattr(time, 'monotonic', lambda: next(ticks, 31.0))
+    monkeypatch.setattr(sys, 'argv', ['snapshot', str(tmp_path), source.name, str(destination)])
+    connect = sqlite3.connect
+    def immediate_busy(*args, **kwargs):
+        kwargs['timeout'] = 0
+        return connect(*args, **kwargs)
+    monkeypatch.setattr(sqlite3, 'connect', immediate_busy)
+    try:
+        with pytest.raises(TimeoutError, match='snapshot deadline'):
+            exec(compile(_main_sqlite_snapshot_python(), str(SCRIPT), 'exec'), {})
+    finally:
+        locker.rollback()
+        locker.close()
+    assert not destination.exists()
+    assert not destination.with_name(destination.name + '.tmp').exists()
+
+
+def test_sqlite_snapshot_validates_and_publishes_private_copy(tmp_path, monkeypatch):
+    import sqlite3
+    import sys
+    source = tmp_path / 'history.db'
+    destination = tmp_path / 'snapshot.db'
+    with sqlite3.connect(source) as db:
+        db.execute('create table state(value text)')
+        db.execute("insert into state values ('preserved')")
+    monkeypatch.setattr(sys, 'argv', ['snapshot', str(tmp_path), source.name, str(destination)])
+    exec(compile(_main_sqlite_snapshot_python(), str(SCRIPT), 'exec'), {})
+    with sqlite3.connect(destination) as db:
+        assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+        assert db.execute('select value from state').fetchone() == ('preserved',)
+    assert not destination.with_name(destination.name + '.tmp').exists()

@@ -729,3 +729,28 @@ def test_real_engine_change_keeps_readable_items_but_refuses_record(ready_instal
     assert result.status_code == 409
     assert not (ready['root']/'data/upgrade-prep/8.0.json').exists()
     ready['docker'].containers.create.assert_not_called()
+
+
+@pytest.mark.parametrize('old_status', ['failed', 'running'])
+def test_distinct_maintenance_update_after_major_preparation_keeps_reservation_authority(ready_installation, monkeypatch, old_status):
+    from services import upgrade_prep_gate as gate
+    from api import system
+    ready = ready_installation
+    _prepare(ready)
+    initial = ready['client'].post('/api/system/updates/run', headers=ready['headers'], json={'ref': 'main'})
+    assert initial.status_code == 200, initial.text
+    path = ready['root']/'.agent/updates/jobs'/(initial.json()['job_id']+'.json')
+    job = json.loads(path.read_text())
+    job['status'] = old_status
+    path.write_text(json.dumps(job))
+    original = gate.update_target
+    async def maintenance_target(root, ref):
+        target = await original(root, ref)
+        return dict(target, version='7.7.6', readiness_raw=None)
+    monkeypatch.setattr(gate, 'update_target', maintenance_target)
+    reply = ready['client'].post('/api/system/updates/run', headers=ready['headers'], json={'ref': 'release/7.7'})
+    if old_status == 'running':
+        assert reply.status_code == 409 and 'already running' in reply.text, reply.text
+    else:
+        assert reply.status_code == 200, reply.text
+        assert reply.json()['job_id'] != initial.json()['job_id']

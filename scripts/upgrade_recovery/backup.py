@@ -15,6 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import uuid
 
 sys.dont_write_bytecode = True
@@ -26,6 +27,7 @@ else:
     import volumes
     import backup_receipt
 
+_VOLUME_MAX_ENTRIES = volumes.MAX_ENTRIES
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}")
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _SELECTORS = (
@@ -381,20 +383,6 @@ class Runtime:
                 for value in dependencies
             ):
                 raise common.Refused("A service dependency is ambiguous.")
-            health = {}
-            if name == "ai_engine":
-                ports = [
-                    v.partition("=")[2]
-                    for v in row.get("Config", {}).get("Env", [])
-                    if v.startswith("HEALTH_BIND_PORT=")
-                ]
-                if (
-                    len(ports) > 1
-                    or ports
-                    and (not ports[0].isdigit() or not 1 <= int(ports[0]) <= 65535)
-                ):
-                    raise common.Refused("The engine health port is ambiguous.")
-                health = {"health_port": int(ports[0]) if ports else 15000}
             services.append(
                 dict(
                     {
@@ -406,7 +394,6 @@ class Runtime:
                     },
                     dependencies=sorted(dependencies),
                     namespace_dependencies=sorted(namespace_dependencies),
-                    **health,
                 )
             )
             inspect_mounts(self, install, row, volumes, host)
@@ -512,12 +499,19 @@ class Runtime:
             plan, config, containers, entries, image_rows
         )
         plan["source_bytes"] = sum(entry.get("size", 0) for entry in entries)
-        plan["required_bytes"] = (
-            2 * plan["source_bytes"]
-            + sum(row.get("Size", 0) for row in image_rows)
-            + 3 * sum(volume_sizes.values())
-            + 256 * 1024 * 1024
-        )
+        plan["storage_requirements"] = {
+            "source_copy_bytes": plan["source_bytes"],
+            "volume_archive_data_bytes": sum(volume_sizes.values()),
+            "image_archive_bytes": sum(row.get("Size", 0) for row in image_rows),
+            "source_metadata_reserve_bytes": len(entries) * 4096,
+            "volume_tar_metadata_reserve_bytes": len(plan["volumes"]) * _VOLUME_MAX_ENTRIES * 8192,
+            "safety_reserve_bytes": 256 * 1024 * 1024,
+        }
+        plan["required_bytes"] = sum(plan["storage_requirements"].values())
+        plan["temporary_bytes"] = max(
+            common.sqlite_workspace_bytes(install, entries),
+            2 * max(volume_sizes.values(), default=0),
+        ) + 256 * 1024 * 1024
         return plan
 
     def verify_identity(self, plan):
@@ -1202,6 +1196,11 @@ def preview(plan, target):
         "source_bytes": plan.get("source_bytes"),
         "verification_timing": "While AVA is stopped, each source and copied file is byte-hashed once; unchanged files reuse fd-bound metadata proofs. A fresh independent full-copy verification runs after services resume. Large models, image archives and volumes can take several minutes; total downtime depends on their size and storage speed.",
         "required_bytes": plan.get("required_bytes", 0),
+        "storage_requirements": plan.get("storage_requirements", {}),
+        "volume_metadata_reserve_notice": "Before stopping, volume entry counts are unknown. The destination reserve allows up to 100,000 entries per volume at 8,192 bytes each for tar/PAX metadata. This conservative bound can exceed actual metadata; actual inventory is checked again after stopping.",
+        "temporary_directory": tempfile.gettempdir(),
+        "temporary_required_bytes": plan.get("temporary_bytes", 0),
+        "temporary_reserve_notice": "Temporary space reserves the larger of one SQLite verification copy or twice the largest volume (full extraction plus a possible SQLite copy), plus a safety margin. Shared destination/temporary filesystems must hold both reserves.",
         "available_bytes": shutil.disk_usage(str(target.parent)).free,
         "backup": str(target),
         "next_step": "Block new calls in the PBX and let calls finish. Review this plan, then run with --apply interactively. AVA checks live call/session counts again immediately before stopping.",
@@ -1500,6 +1499,7 @@ def run(
     plan = runtime.observe(install)
     _check_interrupted_backup(install, plan, accept_interrupted_backup, runtime)
     common.validate_restore_contract(install, target, plan)
+    common.check_workspace_space(target.parent, plan.get("required_bytes", 0), plan.get("temporary_bytes", 0))
     if not apply:
         return preview(plan, target)
     print(json.dumps(preview(plan, target), indent=2, sort_keys=True))
@@ -1548,10 +1548,7 @@ def run(
         _check_interrupted_backup(install, plan, accept_interrupted_backup, runtime)
         common.validate_restore_contract(install, target, plan)
         required = plan.get("required_bytes", 0)
-        if shutil.disk_usage(str(target.parent)).free < required:
-            raise common.Refused(
-                "Recovery storage lacks space for the full copy, verification and original image set."
-            )
+        common.check_workspace_space(target.parent, required, plan.get("temporary_bytes", 0))
         runtime.assert_idle(plan)
         target.mkdir(mode=0o700)
         stopped = False

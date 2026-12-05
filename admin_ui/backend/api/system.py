@@ -5127,7 +5127,9 @@ def _update_plan_failure_detail(
     )
     if ownership_refusal:
         return ownership_refusal.group(1)
-    output = (updater_output or "Updater exited without an error message").strip()
+    # Child diagnostics can contain credentialed origin URLs or private config.
+    # Keep the fixed recovery guidance without reflecting source bytes.
+    output = _remote_query_failure(1, updater_output)[1]
     quoted_root = shlex.quote(host_root)
     quoted_ref = shlex.quote(ref)
     release_ref = (ref or "").strip()
@@ -5163,7 +5165,7 @@ def _update_plan_failure_detail(
             """if [ -f "$AAVA_CLI_SRC/repo/scripts/build_prepare8_identity.py" ] \
   && [ -f "$AAVA_CLI_SRC/repo/updater/Dockerfile" ] \
   && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "$AAVA_CLI_SRC/repo/updater/Dockerfile"; then
-  AAVA_CLI_SOURCE_SHA="$(git -C "$AAVA_CLI_SRC/repo" rev-parse --verify 'HEAD^{commit}')" \
+  AAVA_CLI_SOURCE_SHA="$(cd -- "$AAVA_CLI_SRC/repo" && git rev-parse --verify 'HEAD^{commit}')" \
     && AAVA_CLI_SOURCE_VERSION="$(python3 "$AAVA_CLI_SRC/repo/scripts/build_prepare8_identity.py" --root "$AAVA_CLI_SRC/repo" --print-source-release)" \
     && AAVA_CLI_PLATFORM="$(sudo docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
     && { [ "$AAVA_CLI_PLATFORM" = linux/amd64 ] || [ "$AAVA_CLI_PLATFORM" = linux/arm64 ]; } \

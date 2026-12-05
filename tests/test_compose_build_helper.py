@@ -133,6 +133,11 @@ def test_build_identity_uses_selected_project_not_caller_directory(tmp_path, doc
     for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Example", "-c", "user.email=example@example.invalid", "commit", "-qm", "fixture"]):
         subprocess.run(["git", "-C", str(selected), *args], check=True, capture_output=True)
     expected = subprocess.check_output(["git", "-C", str(selected), "rev-parse", "HEAD"], text=True).strip()
+    # Emulate the Git 1.8.3 command-line boundary after creating the fixture.
+    git = tmp_path / "git"
+    real_git = shutil.which("git")
+    git.write_text("#!/bin/sh\nfor arg do [ \"$arg\" != -C ] || exit 99; done\nexec " + real_git + " \"$@\"\n")
+    git.chmod(0o700)
     env.update(AAVA_BUILD_COMMIT="unrelated", AAVA_BUILD_VERSION="0.0.0")
     options = []
     if selection == "file":

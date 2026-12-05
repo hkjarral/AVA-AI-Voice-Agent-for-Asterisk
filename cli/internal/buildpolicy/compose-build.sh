@@ -164,8 +164,8 @@ if [ "$docker_build" = false ]; then
   fi
   export AAVA_BUILD_COMMIT=""
   export AAVA_BUILD_VERSION=""
-  if identity_root="$(git -C "$identity_directory" rev-parse --show-toplevel 2>/dev/null)" &&
-     identity_sha="$(git -C "$identity_root" rev-parse HEAD 2>/dev/null)" &&
+  if identity_root="$(cd -- "$identity_directory" && git rev-parse --show-toplevel 2>/dev/null)" &&
+     identity_sha="$(cd -- "$identity_root" && git rev-parse HEAD 2>/dev/null)" &&
      [[ "$identity_sha" =~ ^[0-9a-f]{40}$ ]] &&
      [ -f "$identity_root/scripts/build_prepare8_identity.py" ]; then
     identity_version="$(python3 "$identity_root/scripts/build_prepare8_identity.py" --root "$identity_root" --print-source-release 2>/dev/null || true)"

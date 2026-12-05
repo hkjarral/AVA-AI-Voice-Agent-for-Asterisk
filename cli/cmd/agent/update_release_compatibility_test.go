@@ -39,3 +39,24 @@ func TestLegacyReleaseComposeDoesNotRequirePairingVolumes(t *testing.T) {
 		t.Fatal("legacy Compose must not force an Admin rebuild for signing")
 	}
 }
+
+func TestPairingComposeReadSupportsLegacyGit(t *testing.T) {
+	root := t.TempDir()
+	bin := t.TempDir()
+	git := `#!/bin/sh
+for arg do [ "$arg" != -C ] || exit 99; done
+[ "$PWD" = "$EXPECTED_ROOT" ] || exit 98
+[ "$1" = show ] || exit 97
+[ "$2" = 1111111111111111111111111111111111111111:docker-compose.yml ] || exit 96
+printf 'services: {}\n'
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("EXPECTED_ROOT", root)
+	text, err := readComposeForPairingUpdate(root, "1111111111111111111111111111111111111111")
+	if err != nil || text != "services: {}" {
+		t.Fatalf("legacy Git compose read: %q %v", text, err)
+	}
+}

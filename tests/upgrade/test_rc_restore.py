@@ -827,6 +827,7 @@ def test_orchestrated_failure_uses_real_partial_cleanup_before_source_backout(ca
     "invalid",
     [
         None,
+        "missing_tag",
         "foreign_workdir",
         "foreign_config",
         "literal_namespace",
@@ -909,13 +910,18 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
         calls.append(args)
         if args[0] == "info":
             return json.dumps({"ID": "fixture-daemon", "OSType": "linux"}).encode()
-        if args[:2] == ("ps", "-aq"):
+        if args[:2] == ("ps", "-aq") or args == ("ps", "-a", "-q"):
             return "\n".join(row["Id"] for row in rows).encode()
         if args[0] == "ps":
             return b""
         if args[0] == "inspect":
             return json.dumps(rows).encode()
+        if args[:2] == ("image", "ls"):
+            if invalid == "missing_tag":
+                return b""
+            return b"fixture/engine:latest\nfixture/ai_engine:latest\nfixture/ava_bot:latest\n"
         if args[:2] == ("image", "inspect"):
+            assert invalid != "missing_tag", "absent mutable tags need no inspection"
             return json.dumps([{"Id": case[4]}]).encode()
         pytest.fail("Unexpected mutating gateway call " + repr(args))
 
@@ -941,7 +947,7 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
         ).encode()
 
     runtime.compose = compose
-    if invalid:
+    if invalid and invalid != "missing_tag":
         with pytest.raises(module.Refused) as refusal:
             runtime.snapshot(install, case[2])
         reason = str(refusal.value)
@@ -962,6 +968,8 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
     else:
         snapshot = runtime.snapshot(install, case[2])
         assert snapshot["prior_running"] == ["ai_engine", "ava_bot"]
+        if invalid == "missing_tag":
+            assert snapshot["tags"] == {}
     assert not any(call[0] in {"stop", "start", "rm"} for call in calls)
 
 

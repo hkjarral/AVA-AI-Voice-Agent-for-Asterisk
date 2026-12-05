@@ -107,7 +107,7 @@ def test_ephemeral_plan_keeps_success_json_clean_and_surfaces_failure_stderr(
 
 
 @pytest.mark.asyncio
-async def test_updates_plan_failure_returns_exact_error_and_cli_recovery(monkeypatch, tmp_path) -> None:
+async def test_updates_plan_failure_returns_fixed_error_and_cli_recovery(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))
     monkeypatch.setattr(
         system,
@@ -120,7 +120,8 @@ async def test_updates_plan_failure_returns_exact_error_and_cli_recovery(monkeyp
 
     detail = str(exc.value.detail)
     assert "Updater error:" in detail
-    assert "mkdir: cannot create directory '/root': Permission denied" in detail
+    assert "mkdir: cannot create directory" not in detail
+    assert "The update source could not be checked." in detail
     assert f"AAVA_REPO={tmp_path}" in detail
     assert "AGENT_VERSION=v7.4.0" in detail
     assert (
@@ -517,7 +518,7 @@ def test_update_plan_recovery_adds_docker_socket_gid_to_target_groups(tmp_path) 
     assert detail.index(target_groups) < detail.index(socket_gid) < detail.index(update)
 
 
-def test_update_plan_failure_preserves_long_stderr_and_explicit_flags(tmp_path) -> None:
+def test_update_plan_failure_omits_private_stderr_and_preserves_explicit_flags(tmp_path) -> None:
     updater_output = "root cause before long diagnostic\n" + ("x" * 5000) + "\nfinal error"
 
     detail = system._update_plan_failure_detail(
@@ -528,7 +529,9 @@ def test_update_plan_failure_preserves_long_stderr_and_explicit_flags(tmp_path) 
         updater_output=updater_output,
     )
 
-    assert updater_output in detail
+    assert updater_output not in detail
+    assert "root cause before long diagnostic" not in detail
+    assert "The update source could not be checked." in detail
     assert (
         "agent update --ref main --checkout=true --include-ui=false "
         "--local-changes=retain --self-update=false"

@@ -356,10 +356,43 @@ def verify_tree(root, entries):
         )
 
 
+def sqlite_workspace_bytes(root, entries):
+    """Largest private database verification copy, including its sidecars."""
+    sizes = {entry["path"]: entry.get("size", 0) for entry in entries}
+    largest = 0
+    for entry in entries:
+        if entry.get("type") != "file":
+            continue
+        path = Path(root) / entry["path"]
+        with path.open("rb") as stream:
+            if stream.read(16) != b"SQLite format 3\x00":
+                continue
+        largest = max(largest, sum(sizes.get(entry["path"] + suffix, 0)
+                                  for suffix in ("", "-wal", "-shm", "-journal")))
+    return largest
+
+
+def check_workspace_space(destination, destination_bytes, temporary_bytes):
+    """Reserve peak simultaneous writes on the filesystems that receive them."""
+    destination = Path(destination)
+    temporary = Path(tempfile.gettempdir())
+    same = destination.stat().st_dev == temporary.stat().st_dev
+    needs = [(destination, destination_bytes + (temporary_bytes if same else 0))]
+    if not same:
+        needs.append((temporary, temporary_bytes))
+    for path, required in needs:
+        if shutil.disk_usage(str(path)).free < required:
+            raise Refused("Recovery workspace filesystem at " + str(path) +
+                          " lacks free space (requires " + str(required) + " bytes).")
+
+
 def check_sqlite(root):
     """Validate private disposable copies so SQLite never changes the recovery files."""
     root = Path(root)
     checked = []
+    entries = [{"path": str(path.relative_to(root)), "type": "file", "size": path.stat().st_size}
+               for path in root.rglob("*") if not path.is_symlink() and path.is_file()]
+    check_workspace_space(root, 0, sqlite_workspace_bytes(root, entries) + 16 * 1024 * 1024)
     with tempfile.TemporaryDirectory(prefix="ava-sqlite-verify-") as temp:
         temp = Path(temp)
         for path in sorted(root.rglob("*")):
@@ -387,7 +420,7 @@ def check_sqlite(root):
                         )
                     shutil.copy2(str(sidecar), str(copied) + suffix)
             try:
-                with sqlite3.connect(str(copied)) as db:
+                with contextlib.closing(sqlite3.connect(str(copied))) as db:
                     result = db.execute("PRAGMA integrity_check").fetchall()
                     counts = {}
                     tables = {
@@ -409,6 +442,11 @@ def check_sqlite(root):
             if counts:
                 entry["counts"] = counts
             checked.append(entry)
+            # Each completed check releases its private copy before the next DB.
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                candidate = Path(str(copied) + suffix)
+                if candidate.exists():
+                    candidate.unlink()
     return checked
 
 
@@ -843,30 +881,56 @@ def engine_idle_counts(docker, services):
     keys = ("active_calls", "active_playbacks", "provider_sessions")
     if not engine["running"]:
         return dict.fromkeys(keys, 0)
-    port = engine.get("health_port", 15000)
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise Refused("The owning engine health port is unverified.")
-    code = """import json, urllib.request
+    code = """import contextlib, io, json, os, sys, urllib.request
+sys.path.insert(0, '/app')
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    from src.config import load_config
+    config = load_config()
+health = getattr(config, 'health', None)
+try:
+    host = os.environ.get('HEALTH_BIND_HOST', getattr(health, 'host', '127.0.0.1'))
+    port = int(os.environ.get('HEALTH_BIND_PORT', getattr(health, 'port', 15000)))
+except Exception:
+    host, port = '127.0.0.1', 15000
+# Wildcard bind addresses are reached through loopback in this exact namespace.
+if host == '0.0.0.0': host = '127.0.0.1'
+if host == '::': host = '::1'
+if ':' in host: host = '[' + host + ']'
+endpoint = 'http://' + host + ':' + str(port) + '/sessions/stats'
+# Default endpoint: http://127.0.0.1:15000/sessions/stats
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-with opener.open('http://127.0.0.1:PORT/sessions/stats', timeout=3) as response:
-    if response.status != 200:
+try:
+    with opener.open(endpoint, timeout=3) as response:
+        if response.status != 200:
+            raise ValueError('unknown')
+        raw = response.read(65537)
+    if len(raw) > 65536:
         raise ValueError('unknown')
-    raw = response.read(65537)
-if len(raw) > 65536:
-    raise ValueError('unknown')
-value = json.loads(raw)
-print(json.dumps({key:value.get(key) for key in ['active_calls','active_playbacks','provider_sessions']}))
-""".replace(":PORT/", ":" + str(port) + "/")
+    value = json.loads(raw)
+    print(json.dumps({key:value.get(key) for key in ['active_calls','active_playbacks','provider_sessions']}))
+except Exception:
+    print(json.dumps({'unavailable_endpoint': endpoint}))
+"""
     try:
-        raw = docker(
-            "exec", engine["container_id"], "python3", "-I", "-S", "-B", "-c", code
-        )
+        try:
+            raw = docker(
+                "exec", engine["container_id"], "python3", "-I", "-B", "-c", code
+            )
+        except Refused as exc:
+            raise Refused("The engine health endpoint configured by HEALTH_BIND_HOST/HEALTH_BIND_PORT or YAML health.host/health.port could not be checked; nothing may be stopped.") from exc
         if len(raw) > 65536:
             raise Refused("Current call/session counts are unknown.")
         values = json.loads(raw.decode("utf-8"))
+        if isinstance(values, dict) and "unavailable_endpoint" in values:
+            endpoint = values["unavailable_endpoint"]
+            if isinstance(endpoint, str) and re.fullmatch(
+                r"http://(?:[A-Za-z0-9_.-]{1,253}|\[[0-9A-Fa-f:]+\]):[0-9]{1,5}/sessions/stats", endpoint
+            ):
+                raise Refused("Engine health endpoint " + endpoint + " is unavailable; nothing may be stopped.")
+            raise Refused("The engine health endpoint is unverified; nothing may be stopped.")
         if (
             not isinstance(values, dict)
             or set(values) != set(keys)
@@ -877,9 +941,11 @@ print(json.dumps({key:value.get(key) for key in ['active_calls','active_playback
         ):
             raise Refused("Current call/session counts are unknown.")
         return values
+    except Refused:
+        raise
     except (OSError, ValueError, UnicodeError, KeyError, TypeError) as exc:
         raise Refused(
-            "Current call/session counts are unknown; nothing may be stopped."
+            "Current call/session counts are unknown; the engine health endpoint could not be checked; nothing may be stopped."
         ) from exc
 
 

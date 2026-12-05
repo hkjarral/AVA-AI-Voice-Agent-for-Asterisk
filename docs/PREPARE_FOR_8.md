@@ -186,6 +186,18 @@ The host full-backup and restore launchers support **Python 3.6 or newer** with 
    that the copy was verified but page verification is unavailable, keep that copy
    and the resumed services. Do not automatically repeat a successful backup.
 
+The preview checks both the backup destination and the temporary workspace chosen
+by `TMPDIR` (or the system default). Verification extracts one named volume at a
+time and makes private SQLite copies there; free space on a separate backup disk
+does not provide space on the temporary filesystem. A capacity refusal names the
+filesystem that needs room. Choose a private, writable temporary workspace with
+enough free space before retrying; do not delete the only recovery copy.
+
+The call guard uses the engine's configured health endpoint: environment overrides,
+then YAML `health.host`/`health.port`, then defaults. If that endpoint cannot be
+verified, the tool refuses before stopping services. Resolve the named endpoint
+problem and preview again; an unavailable check is not evidence of zero calls.
+
 Unsupported or unproved UID/mount layouts remain unverified. A record made by the
 same trusted operator UID says: **“This verification record is trusted from the
 server operator.”** This is an ownership boundary, not a cryptographic signature.

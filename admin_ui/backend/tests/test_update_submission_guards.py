@@ -79,8 +79,14 @@ async def test_normal_run_checks_real_plan_before_uuid_or_job(monkeypatch, tmp_p
         with pytest.raises(HTTPException) as failure:
             await system.updates_run(body)
         assert failure.value.status_code == 500
-        expected = "synthetic timeout" if outcome == "timeout" else "unrelated synthetic" if outcome == "ordinary-error" else "use host CLI recovery"
-        assert expected in str(failure.value.detail)
+        detail = str(failure.value.detail)
+        if outcome in {"timeout", "ordinary-error"}:
+            assert "The update source could not be checked." in detail
+            assert "synthetic timeout" not in detail
+            assert "unrelated synthetic" not in detail
+            assert "Recovery (run these commands in a host SSH shell):" in detail
+        else:
+            assert "use host CLI recovery" in detail
         allocated.assert_not_called()
         marker.assert_not_called()
         image.assert_not_called()
@@ -140,11 +146,15 @@ def test_ownership_plan_refusal_preserves_only_the_exact_guard_line(kind):
     'ERR: unrelated failure', 'prefix ' + OWNERSHIP_ERROR, OWNERSHIP_ERROR + ' extra',
     OWNERSHIP_ERROR.replace('Git metadata', 'tracked file'),
 ])
-def test_ordinary_plan_failure_keeps_existing_recovery_detail(output):
+def test_ordinary_plan_failure_keeps_recovery_guidance_without_raw_diagnostics(output):
     detail = system._update_plan_failure_detail(host_root='/synthetic/project', ref='v7.7.6',
         include_ui=True, checkout=False, updater_output=output)
     assert detail.startswith('Failed to compute update plan.')
-    assert output in detail
+    assert output not in detail
+    assert "The update source could not be checked." in detail
+    assert "Recovery (run these commands in a host SSH shell):" in detail
+    assert "AGENT_VERSION=v7.7.6" in detail
+    assert "--checkout=false --include-ui=true" in detail
 
 
 @pytest.mark.parametrize('other_action', ['update', 'rollback'])
