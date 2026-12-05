@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Deepgram Voice Agent: the default `think_model` is now `gpt-4o-mini` instead of `gpt-5.6-luna`, which failed on calls that use function tools (the upstream chat-completions endpoint rejects `reasoning_effort` together with `tools`). Existing configs that set `think_model` explicitly are unchanged; `gpt-5.6-luna` stays selectable.
+
 ### Fixed
 
 - Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan` also emits `"warnings": []` instead of omitting the key, so the preview shape is explicit on clean hosts.
