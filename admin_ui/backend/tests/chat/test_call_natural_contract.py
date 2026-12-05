@@ -23,24 +23,15 @@ def test_call_input_verbatim_is_explicit_and_defaults_to_natural():
     assert CallInput(number="007",message="Exact update",verbatim=True).verbatim
 
 
-def test_schema50_database_upgrades_real_edit_table_without_losing_pending_state(tmp_path,monkeypatch):
-    """Build with the actual integrated pre-change migrators, then open with 51."""
-    import subprocess
-    import types,sys
-    from services import accounts,chat_call_flow
-    def historical(path):
-        source=subprocess.check_output(["git","show","7a448588:"+path],text=True)
-        module=types.ModuleType("historical_"+path.rsplit("/",1)[-1].replace(".","_"))
-        monkeypatch.setitem(sys.modules,module.__name__,module)
-        exec(compile(source,path,"exec"),module.__dict__)
-        return module
-    old_accounts=historical("admin_ui/backend/services/accounts.py")
-    old_flow=historical("admin_ui/backend/services/chat_call_flow.py")
+def test_schema50_database_upgrades_real_edit_table_without_losing_pending_state(tmp_path):
+    """Upgrade a self-contained snapshot of the actual schema-50 DDL."""
+    import sqlite3
+    from pathlib import Path
+    from services import accounts
     path=tmp_path/"accounts.db"
-    with monkeypatch.context() as patch:
-        patch.setattr(chat_call_flow,"create_tables",old_flow.create_tables)
-        store=old_accounts.AccountStore(path)
-    with store.transaction() as db:
+    snapshot=Path(__file__).resolve().parents[1]/"fixtures"/"schema50-accounts.sql"
+    with sqlite3.connect(path) as db:
+        db.executescript(snapshot.read_text())
         assert db.execute("PRAGMA user_version").fetchone()[0]==50
         assert "field" not in {r[1] for r in db.execute("PRAGMA table_info(chat_call_edits)")}
         db.execute("INSERT INTO chat_call_edits(scope,job_id,version,digest,binding,expires) VALUES('scope','job',1,'digest','binding',9999999999)")

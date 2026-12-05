@@ -25,7 +25,7 @@ def approved(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTS_DB_PATH", str(agents))
     with sqlite3.connect(agents) as db:
         db.execute(
-            "CREATE TABLE agents(slug TEXT,is_active INTEGER,is_default INTEGER,email_enabled INTEGER,tools_json TEXT,tool_configs_json TEXT,extra_json TEXT)"
+            "CREATE TABLE agents(slug TEXT,is_active INTEGER,is_default INTEGER,email_enabled INTEGER,tools_json TEXT,tool_configs_json TEXT,extra_json TEXT,prompt TEXT)"
         )
         scope = {
             "transfer": {
@@ -38,8 +38,8 @@ def approved(tmp_path, monkeypatch):
             },
         }
         db.execute(
-            "INSERT INTO agents VALUES('outbound',1,0,0,?,?,?)",
-            (json.dumps(sorted(TOOLS)), json.dumps(scope), "{}"),
+            "INSERT INTO agents VALUES('outbound',1,0,0,?,?,?,?)",
+            (json.dumps(sorted(TOOLS)), json.dumps(scope), "{}", "Give the approved update."),
         )
     with sqlite3.connect(path) as db:
         controls.create_tables(db)
@@ -59,6 +59,7 @@ def approved(tmp_path, monkeypatch):
         prompt="Give the approved update.",
     )
     draft = jobs.create_draft("admin", "binding", "outbound", content)
+    assert draft["saved_prompt"] == 1
     row = jobs.authorize(
         draft["job_id"], "admin", "binding", draft["version"], draft["content_hash"]
     )
