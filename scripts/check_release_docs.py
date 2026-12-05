@@ -162,6 +162,13 @@ def main(*, release: bool = False, verify_published: bool = False) -> int:
     releases = [version for version, _ in headings]
     latest = releases[0]
     if release:
+        section = re.search(
+            r"^## \[" + re.escape(latest) + r"\][^\n]*\n(.*?)(?=^## |\Z)",
+            changelog, flags=re.MULTILINE | re.DOTALL,
+        )
+        if section is not None and pending(section[1]):
+            print("release-docs: the current CHANGELOG release section still contains pending facts", file=sys.stderr)
+            return 1
         notes = ROOT / "docs" / "releases" / f"v{latest}.md"
         if not notes.is_file():
             print("release-docs: current release notes are missing", file=sys.stderr)

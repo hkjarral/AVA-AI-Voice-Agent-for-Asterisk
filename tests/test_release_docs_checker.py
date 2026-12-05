@@ -225,6 +225,26 @@ def test_security_metadata_cannot_be_empty_or_a_known_placeholder(release_projec
     assert checker.main(release=True)==1
 
 
+def test_release_mode_rejects_placeholder_in_current_changelog_section(release_project):
+    checker = candidate_project(release_project, heading='2026-12-03')
+    path = checker.ROOT / 'CHANGELOG.md'
+    path.write_text(path.read_text().replace(
+        '## [7.7.6] - 2026-12-03\n',
+        '## [7.7.6] - 2026-12-03\n\nCandidate release head `<<TBD: release commit SHA>>`.\n', 1))
+    assert checker.main() == 0
+    assert checker.main(release=True) == 1
+    assert checker.main(verify_published=True) == 1
+
+
+def test_placeholder_in_an_older_changelog_section_does_not_block_publication(release_project):
+    checker = candidate_project(release_project, heading='2026-12-03')
+    path = checker.ROOT / 'CHANGELOG.md'
+    path.write_text(path.read_text().replace(
+        '## [7.6.9] - 2026-10-01\n',
+        '## [7.6.9] - 2026-10-01\n\n- Historical note `<<TBD: never filled>>`.\n', 1))
+    assert checker.main(release=True) == 0
+
+
 def test_first_hop_bootstrap_remains_release_pinned_without_old_cli_command(release_project):
     checker = candidate_project(release_project)
     installation = checker.ROOT / 'docs/INSTALLATION.md'
