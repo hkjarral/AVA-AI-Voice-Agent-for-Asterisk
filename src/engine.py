@@ -9469,6 +9469,11 @@ class Engine:
         r"(?:[\s,]+(?:right now|now|straight away|right away))*[.!]*\s*",
         re.IGNORECASE,
     )
+    _TRANSFER_POLITE_SENTENCE_RE = re.compile(
+        r"\s*(?:thanks|thank you|thanks for waiting|thank you for waiting|please|ok(?:ay)?|sure(?: thing)?"
+        r"|right|great|no problem|certainly|of course|alright)"
+        r"[,.!]*\s*", re.IGNORECASE,
+    )
     # Only a direct connection request authorizes recovery. Capture the whole
     # destination phrase so "get me the Sales report" cannot authorize Sales,
     # and do not accept a quoted/reported request embedded in other narration.
@@ -9490,18 +9495,24 @@ class Engine:
     )
     TRANSFER_RECOVERY_STOP_WAIT_SEC = 1.0  # after stopping a promise still playing at the deadline
     TRANSFER_RECOVERY_CLARIFICATION = "Sorry, who would you like me to put you through to?"
+    TRANSFER_RECOVERY_FAILED = "Sorry, I couldn't connect you. Would you like me to try again or help with something else?"
 
     @staticmethod
     def _transfer_promise_sentence(text: str) -> str:
-        """The first sentence of ``text`` that states a transfer is happening, or ''."""
-        for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").replace("\u2019", "'").strip()):
+        """A candidate commitment with only polite surrounding sentences, or ''."""
+        sentences = re.split(r"(?<=[.!?])\s+", str(text or "").replace("\u2019", "'").strip())
+        for index, sentence in enumerate(sentences):
             sentence = sentence.strip()
             if (
                 sentence
                 and not sentence.endswith("?")
                 and Engine._TRANSFER_PROMISE_RE.search(sentence)
-                and not Engine._TRANSFER_NOT_PROMISE_RE.search(sentence)
             ):
+                # Substantive surrounding text can qualify, report or retract
+                # the commitment. Keep this recovery gate conservative.
+                surrounding = sentences[:index] + sentences[index + 1:]
+                if any(s.strip() and not Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(s) for s in surrounding):
+                    return ""
                 return sentence
         return ""
 
@@ -9568,6 +9579,9 @@ class Engine:
         if not promise:
             return None
         commitment = Engine._TRANSFER_PROMISE_RE.search(promise)
+        prefix = promise[:commitment.start()].strip()
+        if prefix and not Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(prefix):
+            return None
         target = Engine._TRANSFER_PROMISE_TARGET_RE.fullmatch(promise[commitment.end():])
         if not target:
             return None
@@ -9576,17 +9590,26 @@ class Engine:
         promised = Engine._exact_transfer_destinations(target["destination"], transfer_cfg)
         if len(promised) != 1 or Engine._named_transfer_destinations(promise, transfer_cfg) != promised:
             return None
+        start, end = target.span("destination")
+        outside_destination = promise[:commitment.end() + start] + promise[commitment.end() + end:]
+        if Engine._TRANSFER_NOT_PROMISE_RE.search(outside_destination):
+            return None
         caller_text = str(caller_text or "").replace("\u2019", "'")
         asked = False
-        for sentence in re.split(r"(?<=[.!?])\s+", caller_text):
+        caller_sentences = re.split(r"(?<=[.!?])\s+", caller_text)
+        outside_requests = list(caller_sentences)
+        for index, sentence in enumerate(caller_sentences):
             request = Engine._CALLER_TRANSFER_REQUEST_RE.fullmatch(sentence)
             if request and Engine._exact_transfer_destinations(request["destination"], transfer_cfg) == promised:
+                if any(s.strip() and not Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(s) for s in caller_sentences[index + 1:]):
+                    return None
                 asked = True
-                break
+                start, end = request.span("destination")
+                outside_requests[index] = sentence[:start] + sentence[end:]
         if (
             not asked
             or Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised
-            or Engine._CALLER_TRANSFER_REFUSAL_RE.search(caller_text)
+            or Engine._CALLER_TRANSFER_REFUSAL_RE.search(" ".join(outside_requests))
         ):
             return None
         return promised[0]
@@ -9605,7 +9628,7 @@ class Engine:
             return None
         try:
             args = json.loads(call.get("arguments") or "")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return None
         if not isinstance(args, dict) or not isinstance(args.get("destination"), str):
             return None
@@ -11430,6 +11453,7 @@ class Engine:
             # While listening, TALK_DETECT is direct evidence that the caller is
             # present even though there is no playback to interrupt.
             if bool(getattr(session, "audio_capture_enabled", True)) and not bool(getattr(session, "tts_playing", False)):
+                session.pipeline_speech_generation += 1
                 await self._no_input_note_input_state(call_id, True, "asterisk:talk_detect")
                 return
 
@@ -11503,6 +11527,7 @@ class Engine:
                         protection_ms=post_guard_ms,
                     )
                 else:
+                    session.pipeline_speech_generation += 1
                     await self._no_input_note_input_state(
                         call_id, True, "asterisk:talk_detect"
                     )
@@ -13045,6 +13070,7 @@ class Engine:
                             except (TypeError, ValueError, IndexError):
                                 pcm16 = pcm_bytes
                         if pcm16:
+                            self._note_pipeline_input_audio(session, pcm16)
                             q.put_nowait(pcm16)
                         return
                     except asyncio.QueueFull:
@@ -13723,6 +13749,7 @@ class Engine:
                             except (TypeError, ValueError, IndexError):
                                 pcm16 = pcm_bytes
                         if pcm16:
+                            self._note_pipeline_input_audio(session, pcm16)
                             q.put_nowait(pcm16)
                         return
                     except asyncio.QueueFull:
@@ -15144,6 +15171,7 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
+                        self._note_pipeline_input_audio(session, pcm_16k)
                         q.put_nowait(pcm_16k)  # Canonical modular STT bus.
                         logger.debug("Transport audio routed to pipeline queue", call_id=caller_channel_id, source=source, bytes=len(pcm_16k))
                     except Exception as exc:
@@ -15420,6 +15448,7 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
+                        self._note_pipeline_input_audio(session, pcm_16k)
                         q.put_nowait(pcm_16k)
                         return
                     except asyncio.QueueFull:
@@ -18398,6 +18427,21 @@ class Engine:
                 text="I'm sorry, I couldn't complete that response. Could you ask again?"
             )
 
+    def _note_pipeline_input_audio(self, session: CallSession, pcm16: bytes) -> None:
+        """Fence recovery on accepted speech-energy audio before STT finalizes.
+
+        Called after transport/echo gating, before queueing to STT. Reuse the
+        configured pipeline barge-in energy threshold; silence must not void a
+        recovery just because streaming STT receives continuous PCM.
+        """
+        try:
+            cfg = getattr(self.config, "barge_in", None)
+            threshold = max(1, int(getattr(cfg, "pipeline_energy_threshold", 300)))
+            if pcm16 and audioop.rms(pcm16, 2) >= threshold:
+                session.pipeline_speech_generation += 1
+        except (TypeError, ValueError, audioop.error):
+            pass
+
     async def _ensure_pipeline_runner(self, session: CallSession, *, forced: bool = False) -> None:
         """Create per-call queue and start pipeline runner if not already started."""
         call_id = session.call_id
@@ -19210,18 +19254,20 @@ class Engine:
                     nonlocal conversation_history
                     turn_transcripts = caller_transcripts
                     turn_interruptions = int(getattr(session, "barge_in_count", 0) or 0)
+                    turn_speech = session.pipeline_speech_generation
 
                     def newer_input() -> bool:
                         return (
                             caller_transcripts != turn_transcripts
                             or not transcript_queue.empty()
                             or int(getattr(session, "barge_in_count", 0) or 0) != turn_interruptions
+                            or session.pipeline_speech_generation != turn_speech
                         )
 
-                    async def speak_recovery_clarification(clarification: str, *, record_caller: bool = False) -> None:
+                    async def speak_recovery_text(clarification: str, *, record_caller: bool = False) -> None:
                         def clarification_current() -> bool:
                             return not newer_input() and self._pipeline_output_allowed(
-                                call_id, session, stage="transfer-recovery-clarify"
+                                call_id, session, stage="transfer-recovery-speech"
                             )
 
                         if not clarification_current():
@@ -19626,7 +19672,7 @@ class Engine:
                                             )
                                             return
 
-                                    await speak_recovery_clarification(clarification)
+                                    await speak_recovery_text(clarification)
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
@@ -19717,7 +19763,7 @@ class Engine:
                             elif recovery and recovery.get("clarify"):
                                 # Use the same ownership/history fence as the streamed
                                 # path; the generic serial path records text before TTS.
-                                await speak_recovery_clarification(recovery["clarify"], record_caller=True)
+                                await speak_recovery_text(recovery["clarify"], record_caller=True)
                                 return
 
                     # Contexts are the source of truth for tool allowlisting: enforce at execution time too.
@@ -19863,6 +19909,14 @@ class Engine:
                         call_id, session, stage="pre-output"
                     ):
                         return
+
+                    if recovered and not _streaming_handled:
+                        # An unspoken recovered promise needs the same synthesis,
+                        # startup and history fence as recovery clarification.
+                        await speak_recovery_text(response_text, record_caller=True)
+                        _streaming_handled = True
+                        if newer_input():
+                            return
 
                     # Update conversation history (skip if streaming path already did this)
                     if not _streaming_handled:
@@ -20234,6 +20288,9 @@ class Engine:
                                     # Handle terminal transfers (blind + live-agent handoff).
                                     if canonical_tool in ("blind_transfer", "live_agent_transfer") and result.get("status") == "success":
                                         logger.info("Transfer successful, ending turn loop", tool=name, canonical_tool=canonical_tool)
+                                        return
+                                    if recovered and canonical_tool == "blind_transfer":
+                                        await speak_recovery_text(self.TRANSFER_RECOVERY_FAILED)
                                         return
                                     
                                     # Handle non-terminal tools (e.g., request_transcript)
@@ -20618,6 +20675,9 @@ class Engine:
                                             tool_call_id=function_call_id,
                                             exc_info=True,
                                         )
+                                if recovered and name == "blind_transfer":
+                                    await speak_recovery_text(self.TRANSFER_RECOVERY_FAILED)
+                                    return
 
                 async def maybe_respond(force: bool, from_flush: bool = False) -> None:
                     nonlocal pending_segments, flush_task

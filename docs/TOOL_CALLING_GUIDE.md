@@ -1611,6 +1611,12 @@ A turn qualifies only when all of these hold:
   verb. An incidental mention ("to a supervisor while Sales reviews your
   account") does not qualify, nor does a conditional promise ("to Sales if a
   representative is free");
+- only simple polite wording may surround the reply's direct commitment;
+  reported/quoted promises and substantive surrounding sentences make it
+  ambiguous for recovery. After the caller's request, only simple polite
+  followups such as "Thank you" are accepted. This prevents "Scratch that" or a withdrawn promise from
+  authorizing a transfer. Condition/refusal words inside an exact configured
+  destination (for example "After Hours") are destination names, not intent;
 - the caller's own utterance in that turn names the same destination and no
   other, and asks to be connected to it in the same sentence ("put me through
   to sales", "can I talk to sales", "transfer me to sales"). "Please", "I need"
@@ -1643,6 +1649,11 @@ while another transfer or terminal action is pending is dropped without any
 speech; on the serial path the unspoken promise is dropped with it. An accepted
 barge-in invalidates recovery immediately, including while playback is stopping
 and before STT produces a final transcript. A
+listening TALK_DETECT event or accepted caller PCM above the configured
+`barge_in.pipeline_energy_threshold` also invalidates recovery before STT
+finalizes. Existing transport/echo gating still applies; continuous silence
+does not invalidate it. The unspoken recovered serial promise uses the same
+startup/history fence as clarification. A
 recovered transfer is also dropped if the caller speaks while the reply is
 still playing, before the transfer starts. On a streamed reply the
 clarification waits for the reply's audio to finish. If the bounded wait expires,
@@ -1655,6 +1666,11 @@ clarification only once playback actually starts; unconfirmed playback completio
 does not erase speech that already started.
 Running turns started by the aggregation timer remain owned by the dialog
 worker; call cleanup cancels and awaits them before releasing the adapters.
+If the recovered `blind_transfer` itself returns failure or raises, the agent
+attempts a fixed caller-facing failure response without retrying. Routing
+diagnostics remain internal, and this response follows the same ownership and
+playback-start history rules. Excessively nested JSON arguments fail closed
+with the normal clarification.
 
 Logs: `Reply stated a transfer without a tool call; requesting a structured
 blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer

@@ -125,6 +125,7 @@ class CallSession:
     conversation_state: str = "greeting"  # greeting | listening | processing
     status: str = "initializing"
     last_transcript: Optional[str] = None
+    pipeline_speech_generation: int = 0  # accepted caller speech, including before STT finalizes
     last_agent_response: Optional[str] = None
     # Resolved caller-inactivity policy and runtime details. The policy is
     # captured per call so a hot reload affects new calls without mutating an
