@@ -302,7 +302,7 @@ func runUpdate() (retErr error) {
 			return errors.New("the reserved update target is unavailable locally")
 		}
 	} else {
-		targetSHA, err = gitRevParse(targetRev)
+		targetSHA, err = gitRevParseCommit(targetRev)
 		if err != nil {
 			return err
 		}
@@ -695,9 +695,9 @@ func runUpdatePlan(ctx *updateContext) error {
 		rev = updateRef
 	}
 	if frozen != "" {
-		rev = frozen + "^{commit}"
+		rev = frozen
 	}
-	newSHA, err := gitRevParse(rev)
+	newSHA, err := gitRevParseCommit(rev)
 	if err != nil {
 		return err
 	}
@@ -1720,6 +1720,16 @@ func gitShowTopLevel() (string, error) {
 
 func gitRevParse(ref string) (string, error) {
 	out, err := runGitCmd("rev-parse", ref)
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse %s failed: %w", ref, err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// gitRevParseCommit resolves ref to the commit it points at. Release tags are
+// annotated, so a plain rev-parse would name the tag object instead.
+func gitRevParseCommit(ref string) (string, error) {
+	out, err := runGitCmd("rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse %s failed: %w", ref, err)
 	}
