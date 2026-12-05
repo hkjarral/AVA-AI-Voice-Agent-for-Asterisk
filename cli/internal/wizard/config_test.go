@@ -287,3 +287,116 @@ func TestSaveYAMLClearsActivePipelineForFullAgent(t *testing.T) {
 		}
 	})
 }
+
+// saveEnv loads a project whose .env is content, applies edit, saves and returns the new .env.
+func saveEnv(t *testing.T, content string, edit func(*Config)) string {
+	t.Helper()
+	var saved []byte
+	withTempProject(t, "default_provider: local_hybrid\n", "", func() {
+		if err := os.WriteFile(".env", []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(cfg)
+		if err := cfg.SaveEnv(); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err = os.ReadFile(".env"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return string(saved)
+}
+
+func TestSaveEnvKeepsUneditedLines(t *testing.T) {
+	kept := `ASTERISK_ARI_USERNAME="synthetic"
+ASTERISK_ARI_PASSWORD="correct horse #7"
+ASTERISK_MEDIA_WS_PASSWORD='pa$word-x'
+OPENAI_API_KEY="synthetic-key" # note
+DEEPGRAM_API_KEY = synthetic
+GROQ_API_KEY="say \"hi\""
+`
+	got := saveEnv(t, "ASTERISK_HOST=127.0.0.1\n"+kept, func(c *Config) { c.AsteriskHost = "localhost" })
+	if want := "ASTERISK_HOST=localhost\n" + kept; got != want {
+		t.Errorf(".env =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestSaveEnvWritesTheLineInEffect(t *testing.T) {
+	cases := map[string]struct{ before, after string }{
+		"commented line before the active one": {
+			"#ASTERISK_ARI_PASSWORD=example\nASTERISK_ARI_PASSWORD=old\n",
+			"#ASTERISK_ARI_PASSWORD=example\nASTERISK_ARI_PASSWORD=new\n",
+		},
+		"repeated assignment": {
+			"ASTERISK_ARI_PASSWORD=older\nASTERISK_ARI_PASSWORD=old\n",
+			"ASTERISK_ARI_PASSWORD=older\nASTERISK_ARI_PASSWORD=new\n",
+		},
+		"only a commented template": {
+			"#ASTERISK_ARI_PASSWORD=example\nOTHER=1\n",
+			"ASTERISK_ARI_PASSWORD=new\nOTHER=1\n",
+		},
+		"absent": {
+			"OTHER=1\n",
+			"OTHER=1\nASTERISK_ARI_PASSWORD=new\n",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := saveEnv(t, tc.before, func(c *Config) { c.AsteriskPassword = "new" }); got != tc.after {
+				t.Errorf(".env = %q, want %q", got, tc.after)
+			}
+		})
+	}
+}
+
+// The encodings below are read back unchanged by python-dotenv and Docker Compose.
+func TestSaveEnvQuotesEditedValues(t *testing.T) {
+	cases := []struct{ value, encoded string }{
+		{`plain-Abc123`, `plain-Abc123`},
+		{`new pass #1`, `'new pass #1'`},
+		{`pa$word-x`, `'pa$word-x'`},
+		{`say "hi"`, `'say "hi"'`},
+		{`back\slash x`, `'back\slash x'`},
+		{`it's`, `"it's"`},
+		{`it's "q"`, `"it's \"q\""`},
+		{`two\\slashes`, `"two\\\\slashes"`},
+		{`it's $ecret`, `'it\'s $ecret'`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			got := saveEnv(t, "ASTERISK_ARI_PASSWORD=old\n", func(c *Config) { c.AsteriskPassword = tc.value })
+			if want := "ASTERISK_ARI_PASSWORD=" + tc.encoded + "\n"; got != want {
+				t.Fatalf(".env = %q, want %q", got, want)
+			}
+			var reread string
+			saveEnv(t, got, func(c *Config) { reread = c.AsteriskPassword })
+			if reread != tc.value {
+				t.Errorf("read back %q, want %q", reread, tc.value)
+			}
+		})
+	}
+}
+
+func TestSaveEnvRefusesValueItCannotQuote(t *testing.T) {
+	withTempProject(t, "default_provider: local_hybrid\n", "", func() {
+		before := "ASTERISK_HOST=127.0.0.1\nASTERISK_ARI_PASSWORD=old\n"
+		if err := os.WriteFile(".env", []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.AsteriskHost, cfg.AsteriskPassword = "localhost", `pa$word\`
+		if err := cfg.SaveEnv(); err == nil {
+			t.Error("SaveEnv accepted a value it cannot encode")
+		}
+		if got, err := os.ReadFile(".env"); err != nil || string(got) != before {
+			t.Errorf(".env = %q (%v), want it unchanged", got, err)
+		}
+	})
+}
