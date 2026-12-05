@@ -190,6 +190,8 @@ def editing_in(db,bound):
 
 
 def pending_edit(person,room):
+    if not chat_actions.direct(person):
+        return None
     from src.core import oneshot_jobs as jobs
     with chat_links._store().transaction() as db:
         create_tables(db)
@@ -204,6 +206,8 @@ def pending_edit(person,room):
 
 def keep_edit(person,room,native=None,proof=None):
     """Abort only the edit; the original approval and whole-call Cancel stay valid."""
+    if not chat_actions.direct(person):
+        return None
     from src.core import oneshot_jobs as jobs
     with chat_links._store().transaction() as db:
         create_tables(db)

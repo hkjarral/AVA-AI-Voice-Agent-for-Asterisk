@@ -108,3 +108,13 @@ def test_extra_instruction_refuses_redaction_markers(caller,marker):
     _,person=caller
     refused=chat_call_action.prepare(person,CallInput(number="007",message="Update",greeting="Hello",prompt="Also mention "+marker),room=person.external_id,operator_quotes={"inputs.number":"Call 007"})
     assert "redaction" in refused.text.lower()
+
+
+@pytest.mark.parametrize("helper_name",["pending_edit","keep_edit"])
+def test_plain_admin_conversation_has_no_native_call_edit_context(people,monkeypatch,helper_name):
+    from services import chat_call_flow,chat_links
+    _,(linked,_,_)=people
+    def forbidden():
+        pytest.fail("Plain Admin requests must not open native edit state")
+    monkeypatch.setattr(chat_links,"_store",forbidden)
+    assert getattr(chat_call_flow,helper_name)(linked.on_behalf_of,linked.external_id) is None
