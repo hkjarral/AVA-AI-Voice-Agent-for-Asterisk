@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.7.7] - 2026-12-05
+
+7.7.7 is a patch of 7.7.6 and replaces it as the stepping stone to AVA 8.0. It
+contains one change, merged on `release/7.7` (#941, closes #942). There is no data
+migration and no new service; the Compose layout is unchanged. See the
+[upgrade and migration notes](docs/MIGRATION.md#v776-to-v777) and the
+[validation matrix](docs/baselines/golden/v7.7.7-validation-matrix.md).
+
 ### Fixed
 
-- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan` also emits `"warnings": []` instead of omitting the key, so the preview shape is explicit on clean hosts.
+- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan` also emits `"warnings": []` instead of omitting the key, so the preview shape is explicit on clean hosts (#941).
 
 ## [7.7.6] - 2026-12-05
 

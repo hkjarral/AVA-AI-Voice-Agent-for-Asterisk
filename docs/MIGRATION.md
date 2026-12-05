@@ -5,6 +5,21 @@ This guide covers upgrading between releases of Asterisk AI Voice Agent.
 Read the release-specific compatibility and recovery notes before upgrading.
 The [Admin API changes](#upcoming-admin-api-changes) apply from v7.7.5.
 
+## v7.7.6 to v7.7.7
+
+Use the [7.7.7 upgrade procedure](INSTALLATION.md#upgrade-to-v777-existing-checkout).
+7.7.7 changes one thing: the Updates page no longer crashes after **Check updates**
+on servers whose storage check reports no warnings (7.7.6 showed "Cannot read
+properties of undefined (reading 'map')" and Prepare for 8.0 became unreachable).
+There is no data migration, no account change and no new service; the Compose
+layout, Agents, Call History and settings are unchanged. The supported major path
+is now **7.x → 7.7.7 → Prepare for 8.0 → 8.0**. Servers already on 7.7.6 update
+from the command line (`agent update --ref v7.7.7`) because the 7.7.6 page usually
+cannot start the update; servers on 7.7.5 or older follow the 7.7.6 section below
+with `v7.7.7` as the target. Known limits carried from 7.7.6 (the containerd
+first-hop capacity refusal and Prepare for 8.0 "Not observed" on slow hosts) are
+listed in the [release notes](releases/v7.7.7.md#known-limits).
+
 ## v7.7.5 to v7.7.6
 
 Use the [7.7.6 upgrade procedure](INSTALLATION.md#upgrade-to-v776-existing-checkout)

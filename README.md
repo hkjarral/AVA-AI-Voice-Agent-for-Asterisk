@@ -6,7 +6,7 @@
   <img alt="AVA Core — AI Voice Agent for Asterisk" src="assets/banner_light_mode.png?v=9" width="100%">
 </picture>
 
-[![Version](https://img.shields.io/badge/version-7.7.6-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
+[![Version](https://img.shields.io/badge/version-7.7.7-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
 [![CI](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Discord](https://dcbadge.limes.pink/api/server/ysg8fphxUe?style=plastic)](https://discord.gg/ysg8fphxUe)
@@ -37,17 +37,17 @@ Asterisk 18+ / FreePBX system with ARI enabled. Cloud configurations start with
 transports require newer Asterisk versions or additional modules.
 
 **Already running AVA?** Follow the
-[v7.7.6 upgrade guide](docs/INSTALLATION.md#upgrade-to-v776-existing-checkout)
-instead of cloning another installation. Planning for AVA 8.0? Update to 7.7.6 first, then run [Prepare for 8.0](docs/PREPARE_FOR_8.md).
+[v7.7.7 upgrade guide](docs/INSTALLATION.md#upgrade-to-v777-existing-checkout)
+instead of cloning another installation. Planning for AVA 8.0? Update to 7.7.7 first, then run [Prepare for 8.0](docs/PREPARE_FOR_8.md).
 
 On the AVA host:
 
-Use the commands below once v7.7.6 appears in GitHub Releases. Until then, use
+Use the commands below once v7.7.7 appears in GitHub Releases. Until then, use
 the guide from the latest published release. v7.7.1 and earlier checkouts use
 the [older-checkout recovery](docs/CLI_TOOLS_GUIDE.md#standalone-compose-and-older-helpers).
 
 ```bash
-git clone --branch v7.7.6 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
+git clone --branch v7.7.7 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
 cd AVA-AI-Voice-Agent-for-Asterisk
 sudo ./preflight.sh --apply-fixes
 ./install.sh --ui
@@ -114,7 +114,7 @@ supported backends, limits and live-call priority.
 
 Model availability, tools, latency, and transport support vary by configuration.
 Use the [compatibility matrix](docs/Transport-Mode-Compatibility.md) and
-[release validation evidence](docs/baselines/golden/v7.7.6-validation-matrix.md)
+[release validation evidence](docs/baselines/golden/v7.7.7-validation-matrix.md)
 rather than assuming every provider/transport combination is qualified.
 
 AudioSocket and ExternalMedia RTP are configuration-dependent; Media WebSocket
@@ -169,19 +169,23 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 
 <a id="-whats-new"></a>
 
-### v7.7.6 candidate highlights
+### v7.7.7 highlights
+
+- Fixes the 7.7.6 Updates page, which crashed after **Check updates** on servers whose storage check reported no warnings and took Prepare for 8.0 down with it. Nothing else changes; 7.7.7 replaces 7.7.6 as the stepping stone to AVA 8.0.
+
+### v7.7.6 highlights
 
 - Prepare for 8.0 on Updates, with seven checks and advisory backup verification.
 - Matching `agent prepare-8` checks and guarded major updates with current preparation.
 - Update-only preflight and ownership recovery, with the 7.x Compose layout retained.
 - Google greeting, OpenAI Semantic VAD/noise reduction and Local AI speech improvements.
 
-This is a release candidate. The owner’s installed upgrade and 37-call validation,
-security disposition and publication remain pending; see the validation matrix.
+7.7.6 was published on 2026-12-05 after 14 validated live calls; its validation
+matrix records what was and was not run.
 
 See the [changelog](CHANGELOG.md) for detailed changes and contributor credit,
 [GitHub Releases](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
-for artifacts, and [migration notes](docs/MIGRATION.md#v775-to-v776) before upgrading.
+for artifacts, and [migration notes](docs/MIGRATION.md#v776-to-v777) before upgrading.
 Earlier release notes remain in the changelog and versioned repository history.
 
 <a id="-contributing"></a>
