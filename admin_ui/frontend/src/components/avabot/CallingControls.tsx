@@ -110,7 +110,7 @@ export default function CallingControls(){
                 <SaveBar dirty={form.dirty} saving={form.saving} disabled={!value.settings.window_start||!value.settings.window_end||value.settings.window_start===value.settings.window_end} error={form.error} lastResult={form.lastResult} onSave={()=>void form.save()} onReset={form.reset}/>
             </section>
             <section aria-labelledby="calling-dnc" className="space-y-3">
-                <h3 id="calling-dnc" className={"flex items-center gap-1 "+sectionTitle}>Do-not-call list<HelpTooltip ariaLabel="About the do-not-call list" content="AVA checks this system list before it dials. Save or discard changes to the calling limits before editing the list."/></h3>
+                <h3 id="calling-dnc" className={"flex items-center gap-1 "+sectionTitle}>Do-not-call list<HelpTooltip ariaLabel="About the do-not-call list" content="AVA checks this system list before it dials. An outside-line prefix such as 9 makes a different do-not-call entry; include every dialling form you use. Save or discard changes to the calling limits before editing the list."/></h3>
                 <div className="flex items-center gap-1"><label>Phone number<TextInput aria-label="Phone number" className="ml-2" value={number} onChange={e=>setNumber(e.target.value)} disabled={dncBusy}/></label><HelpTooltip content="Enter the phone number to add to or remove from the system do-not-call list."/></div>
                 <div className="flex flex-wrap gap-2">
                     <Button disabled={!number||edited||form.saving||dncBusy} onClick={()=>void suppress(number)}>Add to do-not-call</Button>

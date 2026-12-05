@@ -50,8 +50,10 @@ def _history(attempt_id):
         return None
     # No contact/number search: the Asterisk primary channel is the attempt ID.
     with jobs._database() as db:
+        columns = {item[1] for item in db.execute("PRAGMA table_info(call_records)")}
+        diagnostic = "CASE WHEN length(diagnostics_snapshot)<=65536 THEN diagnostics_snapshot END" if "diagnostics_snapshot" in columns else "NULL"
         rows = db.execute(
-            """SELECT id,duration_seconds,outcome,
+            f"""SELECT id,duration_seconds,outcome,{diagnostic} AS diagnostics_snapshot,
             CASE WHEN length(conversation_history)<=524288 THEN conversation_history END AS conversation_history,
             CASE WHEN length(tool_calls)<=131072 THEN tool_calls END AS tool_calls
             FROM call_records WHERE call_id=? LIMIT 2""",
@@ -64,10 +66,6 @@ def _history(attempt_id):
             parsed = json.loads(row[key] or "[]")
             row[key] = parsed if isinstance(parsed, list) else []
         return row
-
-
-def _normal(text):
-    return " ".join(text.casefold().split()) if isinstance(text, str) else ""
 
 
 def _details(record_id):
@@ -86,6 +84,18 @@ def _expires_at_delivery(row, envelope):
             envelope["card"]["fields"][0],
             ["Privacy", "Private call details expired after seven days."],
         ]
+    fields = envelope["card"]["fields"]
+    # Telegram counts UTF-16 units, including both halves of emoji. Keep the
+    # complete factual card within the native text limit without splitting it.
+    def units():
+        return len("\n".join(f"{label}: {value}" for label, value in fields).encode("utf-16-le")) // 2
+    for label in ("AVA after greeting", "Last recipient response", "Tools actually used"):
+        if units() <= 3600:
+            break
+        for pair in fields:
+            if pair[0] == label:
+                while len(pair[1]) > 1 and units() > 3600:
+                    pair[1] = pair[1][:-1]
     return envelope
 
 
@@ -96,16 +106,7 @@ def result_card(job_id, actor):
         row = jobs.get(job_id)
         if not row or not _can_view(actor, row) or row["state"] not in _TERMINAL:
             return None
-        outcome = (
-            "Unknown"
-            if row["state"] == "dispatch_unknown"
-            else _OUTCOMES.get(
-                row["outcome"],
-                {"expired": "Expired", "cancelled": "Cancelled", "failed": "Failed"}.get(
-                    row["state"], "Unknown"
-                ),
-            )
-        )
+        outcome = "unknown" if row["state"] == "dispatch_unknown" else (row["outcome"] if row["outcome"] in _OUTCOMES else row["state"])
         fields = [["Recorded outcome", outcome]]
         envelope = {"kind": "card", "card": {"kind": "action_result", "fields": fields, "buttons": []}}
         if _now() >= row["created"] + jobs.PRIVATE_TTL or not row["content"]:
@@ -138,36 +139,45 @@ def result_card(job_id, actor):
             record = _history(row["attempt_id"])
         except (sqlite3.Error, ValueError, TypeError):
             record = None
+        answered = row.get("answered")
+        fields.append(["Answered", "Yes" if type(answered) in {int, float} and answered > 0 else "Unknown"])
+        fields.append(["Message spoken", "Not verified"])
+        fields.append(["PBX status", "Not recorded"])
         if not record:
-            fields.extend(
-                [
-                    ["Delivery", "Update delivery is unconfirmed. No matching call record is available."],
-                    ["Duration", "Not recorded"],
-                ]
-            )
+            fields.extend([["AVA after greeting", "No transcript recorded."], ["Duration", "Not recorded"]])
             return _expires_at_delivery(row, envelope)
-        if record["outcome"] in _RECORD_OUTCOMES:
+        try:
+            diagnostic = json.loads(record.get("diagnostics_snapshot") or "{}")
+            observation = diagnostic.get("stage_events", {}).get("hangup", {}) or {}
+            cause = observation.get("cause")
+            if observation.get("cause_source", observation.get("source")) == "asterisk" and isinstance(cause, str) and re.fullmatch(r"[0-9]{1,3}", cause):
+                fields.append(["PBX cause", cause])
+        except (ValueError, AttributeError, TypeError):
+            pass
+        recorded_outcome = record["outcome"]
+        if recorded_outcome in _RECORD_OUTCOMES:
             if row["state"] == "finished":
-                fields[0][1] = _RECORD_OUTCOMES[record["outcome"]]
+                fields[0][1] = recorded_outcome
             else:
-                fields.append(["Call record outcome", _RECORD_OUTCOMES[record["outcome"]]])
+                fields.append(["Call record outcome", recorded_outcome])
         transcript = record["conversation_history"]
-        assistant = " ".join(
-            _normal(turn.get("content"))
-            for turn in transcript
-            if isinstance(turn, dict) and turn.get("role") == "assistant"
-        )
-        approved = _normal(content["message"])
-        fields.append(
-            [
-                "Delivery",
-                (
-                    "Update delivered"
-                    if approved and approved in assistant
-                    else "Update delivery is unconfirmed by the assistant transcript."
-                ),
-            ]
-        )
+        turns = [turn["content"] for turn in transcript
+                 if isinstance(turn, dict) and turn.get("role") == "assistant"
+                 and isinstance(turn.get("content"), str) and turn["content"].strip()]
+        # The first AVA turn owns the greeting. Only remove an exact known prefix;
+        # otherwise omit that turn rather than guessing where a greeting ends.
+        after = turns[1:]
+        if turns and turns[0].startswith(content["greeting"]):
+            remainder = turns[0][len(content["greeting"]):].strip()
+            if remainder:
+                after = [remainder, *after]
+        excerpt = "\n".join(after)
+        if excerpt:
+            excerpt = redact_for(actor, {"transcript": excerpt}, source=excerpt)["transcript"]
+            excerpt = str(excerpt)[:700]
+        else:
+            excerpt = "No post-greeting AVA text recorded." if transcript else "No transcript recorded."
+        fields.append(["AVA after greeting", excerpt])
         duration = record["duration_seconds"]
         fields.append(
             [
@@ -199,9 +209,9 @@ def result_card(job_id, actor):
                 if isinstance(tool, dict) and isinstance(tool.get("name"), str)
             }
         )
-        fields.append(["Tools actually used", ", ".join(used[:16]) if used else "None recorded"])
+        fields.append(["Tools actually used", ", ".join(used[:16])[:300] if used else "None recorded"])
         details = _details(record["id"])
-        if details:
+        if details and len(details) <= 512:
             fields.append(["Call details", details])
         fields.append(["Answer evidence", "An answered record does not prove a person answered."])
         return _expires_at_delivery(row, envelope)

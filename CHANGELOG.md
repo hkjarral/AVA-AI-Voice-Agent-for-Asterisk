@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Chat-requested calls preserve the operator’s dialling prefix, leading zeros and plus, gather a complete greeting and message before review, and apply field-specific edits without losing the other approved details. Calls use the selected agent’s tools and proactively relay the approved message, with word-for-word delivery when requested. Result cards report recorded answer/outcome evidence and unverified message speech instead of inferring delivery from transcript text; missing summaries do not block results.
 - AVA Bot upgrades existing installations to the current turn and reply schema so requests, fallback replies and timeout recovery remain available after updating.
 - Ask AVA describes approval cards without assigning the approver and reports operator-model failure classes at INFO without request or credential data.
 - Admin UI pins a compatible telemetry dependency so fresh images can serve requests with default telemetry enabled.
