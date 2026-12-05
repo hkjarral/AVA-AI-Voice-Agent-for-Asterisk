@@ -7,36 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Optional structured transfer recovery for modular pipelines using the OpenAI-compatible Chat Completions LLM adapter, off by default (`tools.transfer.structured_recovery.enabled`). Recovery requires a direct, unconditional connection request whose complete destination phrase matches the unconditional promise's transfer target, rather than an incidental destination mention. One non-streaming request offers and requires only `blind_transfer`; exactly one valid call must resolve uniquely to that destination. Failure attempts a clarification without retrying, subject to confirmed playback ownership in both response modes; history records it only after playback starts. Accepted interruptions invalidate recovery before STT finalizes or playback cleanup finishes. Cleanup cancels and awaits running aggregation-flush turns before releasing their adapters. The adapter reports `finish_reason` for streamed and non-streamed responses (#931, #933).
-
-### Fixed
-
-- Automatic transfer recovery now requires verified source-audio provenance and the guarded deferred dialplan path. Unsupported STT results retain ordinary dialogue. Recovery preserves original tool-entry presence, validates function-call response types/shapes, requires confirmed serial promise playback, and retains caller-input ownership through the final routing claim. Unicode route qualifiers are preserved (#933).
-- Structured transfer recovery rejects retracted requests/promises, preserves destination names such as "After Hours", and invalidates on accepted listening speech before STT finalizes. Recovered serial promises use playback ownership/history fences; malformed nested arguments clarify safely, and failed recovered transfers speak a fixed failure response without exposing routing diagnostics or retrying (#933).
-- Recovery rejects script recitations, keeps the queued transcript's speech snapshot through aggregation, and ignores protected post-TTS echo without changing STT delivery. Recovered tools wait for actual promise stream completion or confirmed stop. Recovery synthesis/startup has an independent eight-second deadline (#933).
-- Kokoro with a local model folder now uses `voices/<voice>.pt` from that folder when it exists. Previously the bare voice name made `KPipeline` download the voice from HuggingFace in every new container, so on a slow or offline link the first greeting after a rebuild timed out (#930).
-- Prepare completion loads the receipt binding from the packaged Admin layout; host preparation expands configuration placeholders on Python 3.6, and update pairing/build identity checks support older Git.
-- Automatic recovery stops when an existing database snapshot fails instead of proceeding without preserved data. Full-backup and restore checks honor configured engine health endpoints and retain safe endpoint diagnostics on refusal, account for temporary verification storage, and clean up owned staging volumes after a refused restore.
-
-### Changed
-
-- CI, Regression Hardening and Trivy workflows now also run on `release/*` branches and on pull requests into them; the Trivy job fails on a CRITICAL vulnerability that has a fix available (SARIF uploads are unchanged); a manual **Verify Published Release** workflow runs `check_release_docs.py --verify-published`; and `--release` rejects placeholders left in the current `CHANGELOG.md` release section.
-
-## [7.7.6] - Unreleased
+## [7.7.6] - 2026-12-05
 
 7.7.6 is the stepping stone to AVA 8.0. Every 7.x server reaches 8.0 by updating
 to 7.7.6 first, running **Prepare for 8.0**, and then updating to 8.0 once it is
-published. Candidate release head `<<TBD: release commit SHA>>`,
-covering main through #932 (#905, #907, #908, #910, #916, #917, #918, #919, #923,
-#924, #927, #928, #929 and #932) plus the 8.0 preparation work. There is no data
+published. Released from verified main `8bcf8dd2`, covering 18 merged PRs after
+v7.7.5 (#905, #907, #908, #910, #916, #917, #918, #919, #923, #924, #927, #928,
+#929, #930, #932, #933, #937 and #940) plus the 8.0 preparation work. There is no data
 migration and no new service; the Compose layout is unchanged from 7.7.5. See the
 [upgrade and migration notes](docs/MIGRATION.md#v775-to-v776),
 [Prepare for 8.0](docs/PREPARE_FOR_8.md) and
 [validation matrix](docs/baselines/golden/v7.7.6-validation-matrix.md).
 
-Candidate status: the installed upgrade, complete 37-call run, new-candidate Admin scan confirmation, tag-time security disposition and publication remain pending. Automated checks do not replace those gates.
+Validation: 14 live calls on `8bcf8dd2` (seven providers and pipelines, each on AudioSocket and ExternalMedia) passed; the remaining matrix rows were not run for this release and are disclosed in the [release notes](docs/releases/v7.7.6.md). The 7.7.5 → 7.7.6 Updates-page hop on the FreePBX 17 box is recorded after the tag.
 
 ### Added
 
@@ -50,6 +33,7 @@ Candidate status: the installed upgrade, complete 37-call run, new-candidate Adm
 - Conversation completion destinations for `hangup_call.next_step`, with global and per-Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers. Existing calls keep the farewell-and-hangup default (#905).
 - OpenAI Realtime full-agent providers support opt-in Semantic VAD with eagerness, and input noise reduction with optional strength, in the Admin UI, save validation and runtime. Server VAD defaults and other providers are unchanged (#927).
 - MCP servers can opt in to `share_error_text: true` to append server-provided error text to the generic `message` for an `isError` result, letting the LLM act on reasons such as "ask the caller for their name first". The appended text is normalized and trimmed to 300 characters. The default message is unchanged; raw nested `result` content can still reach the model with sharing disabled, so this setting is not a privacy boundary (#932).
+- Optional structured transfer recovery for modular pipelines using the OpenAI-compatible Chat Completions LLM adapter, off by default (`tools.transfer.structured_recovery.enabled`). Recovery requires a direct, unconditional connection request whose complete destination phrase matches the unconditional promise's transfer target, rather than an incidental destination mention. One non-streaming request offers and requires only `blind_transfer`; exactly one valid call must resolve uniquely to that destination. Failure attempts a clarification without retrying, subject to confirmed playback ownership in both response modes; history records it only after playback starts. Accepted interruptions invalidate recovery before STT finalizes or playback cleanup finishes. Cleanup cancels and awaits running aggregation-flush turns before releasing their adapters. The adapter reports `finish_reason` for streamed and non-streamed responses (#931, #933).
 
 ### Changed
 
@@ -61,6 +45,7 @@ Candidate status: the installed upgrade, complete 37-call run, new-candidate Adm
 - `PATCH /api/agents/{slug}` rejects fields the Agent schema does not define with HTTP 422 and saves nothing; the Admin UI is unaffected, but API clients that echo a whole Agent record must drop read-only fields (#916).
 - OpenAI Realtime no longer offers the unsupported Push to Talk option (#927).
 - CI prepares Go modules on cold runners, resolves the complete cross-stack test dependencies, and uses portable test fixtures.
+- CI, Regression Hardening and Trivy workflows now also run on `release/*` branches and on pull requests into them; the Trivy job fails on a CRITICAL vulnerability that has a fix available (SARIF uploads are unchanged); a manual **Verify Published Release** workflow runs `check_release_docs.py --verify-published`; and `--release` rejects placeholders left in the current `CHANGELOG.md` release section.
 
 ### Fixed
 
@@ -91,6 +76,12 @@ Candidate status: the installed upgrade, complete 37-call run, new-candidate Adm
 - An update whose browser connection was lost keeps its saved intent; Recent Runs shows whether it is running, stopped or unconfirmed instead of allowing a second update.
 - Command-line preparation reads the Agents database used by the running installation, checks the fetched update target, and leaves a failed-job result after a known admission refusal so a fresh attempt can proceed.
 - Update and rollback launches keep normal Docker timeouts after a short readiness check, and saving job records no longer slows the Admin UI.
+- Automatic transfer recovery now requires verified source-audio provenance and the guarded deferred dialplan path. Unsupported STT results retain ordinary dialogue. Recovery preserves original tool-entry presence, validates function-call response types/shapes, requires confirmed serial promise playback, and retains caller-input ownership through the final routing claim. Unicode route qualifiers are preserved (#933).
+- Structured transfer recovery rejects retracted requests/promises, preserves destination names such as "After Hours", and invalidates on accepted listening speech before STT finalizes. Recovered serial promises use playback ownership/history fences; malformed nested arguments clarify safely, and failed recovered transfers speak a fixed failure response without exposing routing diagnostics or retrying (#933).
+- Recovery rejects script recitations, keeps the queued transcript's speech snapshot through aggregation, and ignores protected post-TTS echo without changing STT delivery. Recovered tools wait for actual promise stream completion or confirmed stop. Recovery synthesis/startup has an independent eight-second deadline (#933).
+- Kokoro with a local model folder now uses `voices/<voice>.pt` from that folder when it exists. Previously the bare voice name made `KPipeline` download the voice from HuggingFace in every new container, so on a slow or offline link the first greeting after a rebuild timed out (#930).
+- Prepare completion loads the receipt binding from the packaged Admin layout; host preparation expands configuration placeholders on Python 3.6, and update pairing/build identity checks support older Git.
+- Automatic recovery stops when an existing database snapshot fails instead of proceeding without preserved data. Full-backup and restore checks honor configured engine health endpoints and retain safe endpoint diagnostics on refusal, account for temporary verification storage, and clean up owned staging volumes after a refused restore.
 
 ### Security
 

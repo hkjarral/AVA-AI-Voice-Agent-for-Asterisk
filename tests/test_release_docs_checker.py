@@ -1,5 +1,6 @@
 """Prepublication recovery placeholders never weaken published-release checks."""
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -207,6 +208,8 @@ def test_actual_candidate_notes_transition_allows_pending_explanatory_prose(rele
     notes = notes.replace('<<TBD: release date>>', '2026-12-03')
     notes = notes.replace('<<TBD: reviewed source commit SHA>>', 'c'*40)
     notes = notes.replace('<<TBD: v7.7.6 security disposition>>', 'Assessment complete; see the approved release security record.')
+    # Once the real notes are dated, align them with the fixture's heading date.
+    notes = re.sub(r'^- Release date: .*$', '- Release date: 2026-12-03', notes, flags=re.MULTILINE)
     assert 'allowed to remain\npending after the pre-publication check' in notes
     checker = candidate_project(release_project, heading='2026-12-03', notes=notes)
     assert checker.main(release=True) == 0
