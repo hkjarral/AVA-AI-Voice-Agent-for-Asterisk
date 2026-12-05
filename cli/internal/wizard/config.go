@@ -72,6 +72,9 @@ type Config struct {
 	// Pipelines maps each pipeline name to its adapter components.
 	Pipelines map[string]PipelineComponents
 
+	// loaded holds each .env value as read, so SaveEnv can tell what was edited.
+	loaded map[string]string
+
 	// File paths
 	EnvPath  string
 	YAMLPath string
@@ -311,10 +314,11 @@ func (c *Config) loadEnv() error {
 		}
 
 		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-
-		// Remove quotes if present
-		value = strings.Trim(value, "\"'")
+		value := unquoteEnvValue(strings.TrimSpace(parts[1]))
+		if c.loaded == nil {
+			c.loaded = make(map[string]string)
+		}
+		c.loaded[key] = value
 
 		switch key {
 		case "ASTERISK_HOST":
@@ -352,6 +356,39 @@ func (c *Config) loadEnv() error {
 	}
 
 	return scanner.Err()
+}
+
+// unquoteEnvValue removes the quotes around a .env value, reversing quoteEnvValue.
+func unquoteEnvValue(value string) string {
+	if len(value) >= 2 && value[0] == value[len(value)-1] {
+		inner := value[1 : len(value)-1]
+		switch value[0] {
+		case '"':
+			return strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(inner)
+		case '\'':
+			return strings.ReplaceAll(inner, `\'`, `'`)
+		}
+	}
+	return strings.Trim(value, "\"'")
+}
+
+// quoteEnvValue encodes a value so python-dotenv and Docker Compose read it back.
+// Single quotes are preferred: Compose expands $ inside double quotes, and
+// install.sh drops backslash escapes when it rewrites a line.
+func quoteEnvValue(value string) (string, error) {
+	if !strings.ContainsAny(value, " \t#\"'$`\\") {
+		return value, nil
+	}
+	// The two parsers disagree on these inside single quotes.
+	backslashes := strings.Contains(value, `\\`) || strings.Contains(value, `\'`) || strings.HasSuffix(value, `\`)
+	switch {
+	case !strings.Contains(value, "$") && (backslashes || strings.Contains(value, "'")):
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`, nil
+	case backslashes:
+		return "", fmt.Errorf("this mix of $ and backslashes cannot be quoted safely; edit .env by hand")
+	default:
+		return "'" + strings.ReplaceAll(value, "'", `\'`) + "'", nil
+	}
 }
 
 // createEnvFromExample creates .env from .env.example
@@ -436,23 +473,35 @@ func (c *Config) SaveEnv() error {
 
 	// Apply updates
 	for key, value := range updates {
-		if value == "" {
-			continue // Skip empty values
+		// Skip empty values, and leave unedited lines exactly as written.
+		if value == "" || value == c.loaded[key] {
+			continue
+		}
+		encoded, err := quoteEnvValue(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
 		}
 
-		found := false
+		// The last assignment is the one in effect.
+		target := -1
 		for i, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, key+"=") || strings.HasPrefix(trimmed, "#"+key+"=") {
-				lines[i] = fmt.Sprintf("%s=%s", key, value)
-				found = true
-				break
+			name, _, found := strings.Cut(strings.TrimSpace(line), "=")
+			if found && strings.TrimSpace(name) == key {
+				target = i
+			}
+		}
+		// Otherwise take over the commented-out template line.
+		for i := 0; target < 0 && i < len(lines); i++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "#"+key+"=") {
+				target = i
 			}
 		}
 
-		if !found {
+		if target >= 0 {
+			lines[target] = key + "=" + encoded
+		} else {
 			// Append new key
-			lines = append(lines, fmt.Sprintf("%s=%s", key, value))
+			lines = append(lines, key+"="+encoded)
 		}
 	}
 
