@@ -114,7 +114,8 @@ def listener(sources, environment):
     if not have_host or not have_port:
         import yaml
         from services.upgrade_prep_inputs import _node_budget, _TooLarge as InputTooLarge
-        from services.yaml_syntax import _safe_load_no_duplicates
+        from services.yaml_syntax import _assert_no_duplicate_yaml_keys
+        loader_type = getattr(yaml,'CSafeLoader',yaml.SafeLoader) if getattr(yaml,'__with_libyaml__',False) else yaml.SafeLoader
         merged = {}
         for name in ('ai-agent.yaml','ai-agent.local.yaml'):
             raw = sources.read('config/'+name,1024*1024)
@@ -122,12 +123,17 @@ def listener(sources, environment):
                 if name=='ai-agent.yaml':raise Unavailable
                 continue
             text = _expanded_listener_yaml(raw.decode('utf-8'), environment)
+            # Parse each file once: compose, bound, refuse duplicates, then
+            # construct from the same node graph the strict parser inspected.
+            loader = loader_type(text)
             try:
-                node = yaml.compose(text,Loader=getattr(yaml,'CSafeLoader',yaml.SafeLoader))
+                node = loader.get_single_node()
                 if node is not None:_node_budget(node)
-                document = _safe_load_no_duplicates(text)
+                _assert_no_duplicate_yaml_keys(node)
+                document = None if node is None else loader.construct_document(node)
             except InputTooLarge:raise TooLarge from None
             except (yaml.YAMLError,RecursionError):raise Unavailable from None
+            finally:loader.dispose()
             if document is None:document={}
             if not isinstance(document,dict):raise Unavailable
             if 'health' in document:
@@ -208,8 +214,9 @@ class Observer:
                 or profile['kind']!='engine_profile' or profile['profile']!='admin_container_hostnet_v1'
                 or profile['custom_health_url_configured'] is not False
                 or type(profile['deadline_monotonic_ns']) is not int):raise Unavailable
+        from services.upgrade_prep import READ_BUDGET_SECONDS
         remaining = profile['deadline_monotonic_ns']-time.monotonic_ns()
-        if not 0<remaining<=2_000_000_000:raise Unavailable
+        if not 0<remaining<=int(READ_BUDGET_SECONDS*1e9):raise Unavailable
         endpoint=profile['docker_endpoint'];hint=profile['self_container_hint']
         if (not isinstance(endpoint,str) or not endpoint.startswith('unix:///')
                 or '?' in endpoint or '#' in endpoint or not _clean(endpoint[7:])

@@ -45,6 +45,7 @@ from tests.test_upgrade_prep_account_generation import users_source
 
 @pytest.fixture
 def installed(tmp_path):
+    from services.upgrade_prep import READ_BUDGET_SECONDS
     database=project(tmp_path);source=users_source(tmp_path)
     (tmp_path/'.env').write_text('HEALTH_API_TOKEN=example-health-token\n')
     (tmp_path/'docker-compose.yml').write_text('services: {}\n')
@@ -54,7 +55,7 @@ def installed(tmp_path):
         def log_message(self,*args):pass
         def do_GET(self):
             state['requests'].append((self.path,self.headers.get('Authorization')))
-            if state['hold'] is not None:state['hold'].wait(3)
+            if state['hold'] is not None:state['hold'].wait(READ_BUDGET_SECONDS+1)
             if state['mutate'] is not None:state['mutate']()
             body=state['body']
             if body is None:
@@ -306,6 +307,34 @@ async def test_actual_engine_method_and_native_yaml_merge_listener_parity(tmp_pa
     finally:sources.close()
 
 
+def test_listener_parses_each_configuration_file_once_and_still_refuses_duplicates(tmp_path,monkeypatch):
+    from services import yaml_syntax
+    from services.upgrade_prep_collection import _Sources
+    from services.upgrade_prep_engine import listener,Unavailable
+    (tmp_path/'config').mkdir();(tmp_path/'config/ai-agent.yaml').write_text('health:\n  port: 18000\n')
+    (tmp_path/'config/ai-agent.local.yaml').write_text('')
+    constructed=[]
+    for name in ('CSafeLoader','SafeLoader'):
+        original=getattr(yaml,name,None)
+        if original is None:continue
+        class Counting(original):
+            def __init__(self,stream):constructed.append(name);super().__init__(stream)
+        monkeypatch.setattr(yaml,name,Counting)
+    def second_parse(text):raise AssertionError('listener parsed a file twice')
+    monkeypatch.setattr(yaml_syntax,'_safe_load_no_duplicates',second_parse)
+    sources=_Sources(tmp_path)
+    try:
+        assert listener(sources,['HEALTH_BIND_HOST=0.0.0.0'])==18000
+        assert len(constructed)==2
+    finally:sources.close()
+    duplicate=tmp_path/'duplicate';(duplicate/'config').mkdir(parents=True)
+    (duplicate/'config/ai-agent.yaml').write_text('health:\n  port: 18000\nhealth:\n  port: 19000\n')
+    sources=_Sources(duplicate)
+    try:
+        with pytest.raises(Unavailable):listener(sources,['HEALTH_BIND_HOST=0.0.0.0'])
+    finally:sources.close()
+
+
 @pytest.mark.asyncio
 async def test_explicit_runtime_listener_override_does_not_fake_valid_configuration(installed):
     (installed['root']/'config/ai-agent.yaml').write_text('providers: [')
@@ -392,7 +421,7 @@ async def test_blocked_health_read_expires_whole_budget_and_releases_admission(i
     result = await upgrade_prep.read_installed_preparation_observations(
         installed['root'], installed['database'], installed['source'],
         engine_profile=installed['profile'], checked_at=STAMP)
-    assert time.monotonic() - started < 2.8
+    assert time.monotonic() - started < upgrade_prep.READ_BUDGET_SECONDS + .8
     assert result['observations']['active_calls']['reason'] == 'calls_unavailable'
     assert 'counts' not in result['observations']['active_calls']
     installed['hold'].set()
