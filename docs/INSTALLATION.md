@@ -771,6 +771,7 @@ Before you begin, ensure your system meets the following requirements:
 - **Docker**: Latest stable version of Docker and Docker Compose. Podman is community-supported (aliased as `docker`) but not officially tested.
 - **Git**: Required to clone the project repository.
 - **Network Access**: Your server must be able to make outbound connections to the internet for Docker image downloads and API access to AI providers.
+- **Storage on FreePBX 17**: FreePBX 17 keeps Docker's containerd image store on the `/var` volume, which is 19 GiB by default. Before installing, run `df -h /var` and make sure there is room for the service images and later updates (up to 25 GiB for an update with all services; 17 GiB with the default CPU Local AI profile). If it is too small, [grow the filesystem that holds /var/lib](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib) first.
 
 ### Prerequisite checks
 

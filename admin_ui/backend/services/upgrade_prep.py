@@ -14,7 +14,10 @@ import sys
 import threading
 import time
 
-READ_BUDGET_SECONDS = 2.0
+# The whole observation child (interpreter start, two YAML parses, Docker and
+# health reads, final bracket) must finish inside this budget. Slow or busy
+# hosts need well over 2 s; the request stays bounded by this single value.
+READ_BUDGET_SECONDS = 8.0
 MAX_METADATA_BYTES = 256 * 1024
 _READ_SLOT = threading.BoundedSemaphore(1)
 _LOG = logging.getLogger(__name__)
@@ -269,13 +272,18 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
             if process.stdin is not None:process.stdin.close()
             await _finish(asyncio.create_task(process.wait()))
             if process.stderr is not None:
-                diagnostic = await process.stderr.read(2049)
-                if len(diagnostic) <= 2048:
-                    for line in diagnostic.decode('ascii',errors='ignore').splitlines():
-                        if line in _DIAGNOSTIC_CODES:
-                            _LOG.info('prepare8_phase=%s', line)
+                diagnostic = await process.stderr.read(65536)
+                lines = diagnostic.decode('ascii',errors='ignore').splitlines()
+                for line in lines:
+                    if line in _DIAGNOSTIC_CODES:
+                        _LOG.info('prepare8_phase=%s', line)
                 if not complete:
                     _LOG.info('prepare8_result=child_incomplete')
+                    # Phase codes alone hide the cause. Keep a bounded tail of
+                    # the child's other stderr (tracebacks) on one line.
+                    detail = ' | '.join(line for line in lines if line and line not in _DIAGNOSTIC_CODES)
+                    if detail:
+                        _LOG.warning('prepare8_child_stderr=%s', detail[-2048:])
 
 
 async def _read_admitted_observations(project_root,database,checked_at,configured_source=None,aggregate=False,engine_profile=None,installed=False,receipt_context=None):

@@ -237,6 +237,42 @@ AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
 )
 ```
 
+### Prepare external storage before the first hop
+
+On Docker hosts with a separate containerd image store (Docker 28 and later, including FreePBX 17), the first hop can stop with "External containerd capacity is not verified" and ask you to run the storage probe. A 7.7.5 checkout does not contain `cli/internal/updatepreflight/probe.py`, so fetch it from the target release ref first:
+
+1. Set `AAVA_RECOVERY_REF` to the same verified 7.7.x release or RC tag, or `release/7.7`, that you use for the first hop. Do not use `v7.7.5` or `main`.
+2. Download the probe from that ref and run it as root from the AVA installation directory:
+
+   ```bash
+   AAVA_RECOVERY_REF='release/7.7'
+   AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
+   (
+     set -e
+     if ! [[ "$AAVA_RECOVERY_REF" =~ ^(release/7\.7|v7\.7\.([6-9]|[1-9][0-9]+)(-rc[.-]?[0-9]+)?)$ ]]; then
+       printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified 7.7.6 or later release or RC tag or release/7.7. Do not use v7.7.5 or main.' >&2
+       exit 2
+     fi
+     case "$AAVA_REPO" in
+       /REPLACE_*|'')
+         printf '%s\n' 'Replace AAVA_REPO with the confirmed absolute installation path.' >&2
+         exit 2 ;;
+       /*) ;;
+       *)
+         printf '%s\n' 'Replace AAVA_REPO with the confirmed absolute installation path.' >&2
+         exit 2 ;;
+     esac
+     AAVA_PROBE="$(mktemp)"
+     trap 'rm -f -- "$AAVA_PROBE"' EXIT
+     curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/$AAVA_RECOVERY_REF/cli/internal/updatepreflight/probe.py" -o "$AAVA_PROBE"
+     cd "$AAVA_REPO"
+     sudo python3 "$AAVA_PROBE" --prepare-external-storage
+   )
+   ```
+
+3. Read the output. `"ok": true` means the store was verified; retry the first hop. If it prints the same "not verified" refusal, the store is not on the same filesystem as `/var/lib` or this is not a native rootful Docker host; do not move the store, and [get upgrade help](../README.md#community-and-support). If the retried hop then refuses because the filesystem has too little space, follow [grow the filesystem that holds /var/lib](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib).
+4. Repeat this preparation after Docker or containerd restarts or storage mount changes, and again from the installed checkout before the 8.0 hop.
+
 ### Major hop: 8.x
 
 ```bash
