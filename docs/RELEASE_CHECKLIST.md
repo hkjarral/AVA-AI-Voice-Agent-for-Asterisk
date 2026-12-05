@@ -56,7 +56,9 @@ no carried-over live-call/testing waiver. Publication requires the gates below:
 - After successful tag builds, fill only the four GHCR index digests and two
   GitHub Actions tag-workflow URLs in the release notes’ single **Post-publication
   verification** section. Run `python3 scripts/check_release_docs.py --verify-published`
-  by hand: it requires final digest/URL formats and no pending publication facts.
+  by hand, or dispatch the **Verify Published Release** workflow against the branch
+  or commit that carries the filled-in notes: it requires final digest/URL formats
+  and no pending publication facts.
   Before then those six specifically named placeholders may remain; no other
   field, contributor identity or checksum-verification result is invented.
 

@@ -6,7 +6,7 @@ name: "Trivy"
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
     paths:
       - 'Dockerfile'
       - 'requirements.txt'
@@ -24,7 +24,7 @@ on:
       - 'local_ai_server/requirements*.txt'
       - '.github/workflows/trivy.yml'
   pull_request:
-    branches: [main]
+    branches: [main, 'release/*']
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'Dockerfile'
@@ -220,3 +220,69 @@ jobs:
           trivy-local-ai-server.sarif
           trivy-local-ai-server-full.sarif
         retention-days: 30
+
+    # Merge gate. The SARIF scans above keep exit-code 0 so the Security tab
+    # always receives the full CRITICAL/HIGH/MEDIUM inventory, unfixed findings
+    # included. These steps fail the job only for a CRITICAL vulnerability that
+    # already has a fixed version available.
+    - name: Gate ai-engine image on fixable CRITICAL vulnerabilities
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'ai-engine:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Gate local-ai-server image on fixable CRITICAL vulnerabilities
+      if: github.event_name != 'schedule'
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'local-ai-server:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Gate local-ai-server full image on fixable CRITICAL vulnerabilities
+      if: github.event_name == 'schedule'
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'local-ai-server-full:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '30m'
+
+    - name: Gate updater image on fixable CRITICAL vulnerabilities
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'updater:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Gate Admin image on fixable CRITICAL vulnerabilities
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'admin-ui:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'
