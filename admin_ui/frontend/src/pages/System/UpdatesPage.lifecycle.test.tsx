@@ -965,6 +965,21 @@ describe('storage preview and branch discoverability', () => {
     expect(within(capacity).getByText('Proof unavailable for this hop')).toBeInTheDocument();
     expect(axios.post).not.toHaveBeenCalled();
   });
+  it('renders the capacity table when the storage check reports no warnings', async () => {
+    loadPlan = async config => {
+      const reply: any = plan(config?.params.ref || 'v-fixture');
+      reply.data.plan.resource_preflight = {capacity:{components:[{name:'ai_engine',bytes:6*1024**3}],build_required_bytes:8*1024**3,backup_required_bytes:1024**3,external_verified:true,filesystems:[{kind:'docker',mount_point:'/var/lib/docker',available_bytes:40*1024**3,required_bytes:8*1024**3,backup_bytes:1024**3}]}};
+      return reply;
+    };
+    render(<UpdatesPage />);
+    await check();
+    const capacity = screen.getByRole('region', {name:'Update storage capacity'});
+    expect(within(capacity).getByText('/var/lib/docker')).toHaveProperty('tagName','CODE');
+    expect(within(capacity).getByText('40.0 GiB')).toBeInTheDocument();
+    expect(within(capacity).queryByRole('alert')).not.toBeInTheDocument();
+    expect(proceed()).toBeEnabled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
   it('separates maintenance branches while keeping development and automation refs selectable', async () => {
     loadBranches = async () => ({data:{branches:['main','release/7.7','dependabot/synthetic']}});
     render(<UpdatesPage />);

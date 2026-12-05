@@ -302,7 +302,7 @@ func runUpdate() (retErr error) {
 			return errors.New("the reserved update target is unavailable locally")
 		}
 	} else {
-		targetSHA, err = gitRevParse(targetRev)
+		targetSHA, err = gitRevParseCommit(targetRev)
 		if err != nil {
 			return err
 		}
@@ -629,10 +629,22 @@ func acquireUpdateLock(repoRoot string) (func(), error) {
 		_ = f.Close()
 		return nil, errors.New("another agent update or rollback is already running")
 	}
+	// A finishing run removes the file below; a lock taken on an entry that was
+	// unlinked between open and lock would not exclude the next acquirer.
+	held, heldErr := f.Stat()
+	current, currentErr := os.Stat(lockPath)
+	if heldErr != nil || currentErr != nil || !os.SameFile(held, current) {
+		unlockUpdateFile(f)
+		_ = f.Close()
+		return nil, errors.New("another agent update or rollback is already running")
+	}
 	_ = f.Truncate(0)
 	_, _ = f.Seek(0, 0)
 	_, _ = f.WriteString(fmt.Sprintf("pid=%d started_at=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339)))
 	return func() {
+		// Remove while still locked so no concurrent acquirer adopts the stale
+		// entry; a crashed run keeps the file for stale-lock reconciliation.
+		_ = os.Remove(lockPath)
 		unlockUpdateFile(f)
 		_ = f.Close()
 	}, nil
@@ -695,9 +707,9 @@ func runUpdatePlan(ctx *updateContext) error {
 		rev = updateRef
 	}
 	if frozen != "" {
-		rev = frozen + "^{commit}"
+		rev = frozen
 	}
-	newSHA, err := gitRevParse(rev)
+	newSHA, err := gitRevParseCommit(rev)
 	if err != nil {
 		return err
 	}
@@ -737,7 +749,7 @@ func runUpdatePlan(ctx *updateContext) error {
 		return retryErr
 	}
 
-	resources := &resourcePreflightReport{}
+	resources := &resourcePreflightReport{Warnings: []string{}}
 	if err := checkPlannedUpdateResources(ctx, resources); err != nil {
 		return fmt.Errorf("Update resource preview refused before checkout: %w", err)
 	}
@@ -1720,6 +1732,16 @@ func gitShowTopLevel() (string, error) {
 
 func gitRevParse(ref string) (string, error) {
 	out, err := runGitCmd("rev-parse", ref)
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse %s failed: %w", ref, err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// gitRevParseCommit resolves ref to the commit it points at. Release tags are
+// annotated, so a plain rev-parse would name the tag object instead.
+func gitRevParseCommit(ref string) (string, error) {
+	out, err := runGitCmd("rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse %s failed: %w", ref, err)
 	}

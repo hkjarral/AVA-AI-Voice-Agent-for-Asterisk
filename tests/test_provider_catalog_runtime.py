@@ -462,6 +462,12 @@ async def test_explicit_think_model_wins_over_historical_override():
     assert provider._last_settings_minimal["agent"]["think"]["provider"] == expected
 
 
+def test_deepgram_default_think_model_supports_function_tools():
+    from src.utils.provider_catalog import provider_default
+    assert provider_default("deepgram", "think_model") == "gpt-4o-mini"
+    assert DeepgramProviderConfig().think_model == "gpt-4o-mini"
+
+
 @pytest.mark.parametrize("model", ["gpt-5", "gpt-5.4-mini", "gpt-5.6-luna", "gpt-5.6-terra", "o3-mini"])
 def test_deepgram_reasoning_think_models_do_not_receive_legacy_temperature(model):
     from src.providers.deepgram import build_think_provider_block

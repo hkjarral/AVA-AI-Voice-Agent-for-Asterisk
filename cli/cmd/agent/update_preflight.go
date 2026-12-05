@@ -15,7 +15,7 @@ var checkUpdateResources = runUpdateResourcePreflight
 
 type resourcePreflightReport struct {
 	Capacity map[string]interface{} `json:"capacity,omitempty"`
-	Warnings []string               `json:"warnings,omitempty"`
+	Warnings []string               `json:"warnings"`
 }
 
 func runUpdateResourcePreflight(root string, services []string, sourceCommit, targetCommit string, preliminary bool, report *resourcePreflightReport) error {
@@ -39,6 +39,9 @@ func runUpdateResourcePreflight(root string, services []string, sourceCommit, ta
 	}
 	if err != nil || !result.OK {
 		return fmt.Errorf("%s", result.Detail)
+	}
+	if result.Measured.Warnings == nil {
+		result.Measured.Warnings = []string{}
 	}
 	if report != nil {
 		*report = result.Measured
