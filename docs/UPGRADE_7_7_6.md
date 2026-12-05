@@ -16,6 +16,36 @@ After completion, verify the exact source SHA and service images, run `agent ver
 
 The Dashboard reports the nearest Git tag. On an untagged `release/7.7` candidate it may still show `v7.7.5` after a successful update. Check the exact source SHA, successful update job and rebuilt/recreated services; the nearest-tag label alone does not establish what is running. It will report 7.7.6 after the tag is available locally.
 
+## Host Python for database preservation
+
+**Read this before a command-line update if your server runs CentOS 7 or Sangoma Linux 7.** On those systems the built-in `python3` is version 3.6. Recovery itself runs on 3.6, but it cannot take a safe copy of a database while the services are running, because the SQLite online backup support it needs is not in that version.
+
+If your installation has data to preserve — Agents, Call History or a connected Calendly — recovery stops **before it changes anything** and prints this:
+
+```text
+<what could not be preserved>; online snapshot prerequisites are unmet. Use a supported host Python with SQLite backup support (Python 3.7+, for example an administrator-managed SCL/IUS interpreter), or the documented manual upgrade route with coherent snapshots. Do not skip preservation.
+```
+
+The first part names what could not be preserved. The wording after it is exact, so you can search your saved output for `online snapshot prerequisites are unmet`.
+
+Nothing has been changed and nothing has been lost when you see this. It also appears when you use `--plan-only`, because the check runs before the plan is written.
+
+Check this first:
+
+1. On the server, run `python3 -V`.
+2. If it reports **3.7 or newer**, this section does not apply to you. Continue with your update.
+3. If it reports **3.6**, choose one of the two routes below.
+
+**Route A — ask an administrator for a newer interpreter.** Recovery must find a Python 3.7 or newer as `python3` when it runs. On these distributions an additional interpreter is installed alongside the system one (for example from SCL or IUS); **do not replace or remove the system `python3`**, because the PBX and the operating system's own tools depend on it. This project has not qualified recovery against a separately installed interpreter on these distributions, so ask for the exact steps for your server through [upgrade help](../README.md#community-and-support) rather than improvising them.
+
+**Route B — update from the Admin UI instead of the command line.** Follow [Upgrade to v7.7.6 (Existing Checkout)](INSTALLATION.md#upgrade-to-v776-existing-checkout) and use its **System → Updates** step, taking your own consistent copies of the configured databases first as described in [integration backup and rollback safety](INTEGRATION_BACKUPS.md). The web update does its work in a container and does not depend on the host `python3`, so this refusal does not apply to it.
+
+Two things to know before you choose this route. Its own host-CLI step sends you to the same target-versioned recovery bootstrap described above, so that step is not a way around the refusal — use the Updates page, not the command line. And web updates and rollback require Docker 23 or later; if this server has an older Docker, that limit applies instead and neither route is open to you, so ask for [upgrade help](../README.md#community-and-support) rather than improvising a path.
+
+Whichever route you take, **do not delete, move or edit a database to get past the refusal**, and do not skip preservation. The refusal is there because an unsafe copy of a live database can restore as corrupt data without telling you.
+
+The separate full-backup and restore tools are **not** affected by this and work on Python 3.6: they copy your installation with the services stopped, so they never need the online backup support.
+
 ## Follow an interrupted update
 
 If the browser loses its connection after submitting an update, open Recent Runs and follow that same job. Do not submit another update to discover whether the first one started. AVA keeps an unconfirmed reservation until it can establish what happened.
