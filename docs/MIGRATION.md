@@ -8,17 +8,33 @@ The [Admin API changes](#upcoming-admin-api-changes) apply from v7.7.5.
 ## v7.7.6 to v7.7.7
 
 Use the [7.7.7 upgrade procedure](INSTALLATION.md#upgrade-to-v777-existing-checkout).
-7.7.7 changes one thing: the Updates page no longer crashes after **Check updates**
-on servers whose storage check reports no warnings (7.7.6 showed "Cannot read
-properties of undefined (reading 'map')" and Prepare for 8.0 became unreachable).
+7.7.7 is the last 7.x release. It fixes what the 7.7.6 first hop exposed: the
+Updates page no longer crashes after **Check updates** on servers whose storage
+check reports no warnings (7.7.6 showed "Cannot read properties of undefined
+(reading 'map')" and Prepare for 8.0 became unreachable); the first hop to a 7.7.x
+tag on servers with the containerd image store (Docker 28 and later, FreePBX 17)
+now proceeds with a warning instead of stopping on "External containerd capacity
+is not verified"; a completed command-line update no longer leaves
+`.agent/updates/update.lock` behind; and Prepare for 8.0 gives its server
+observation eight seconds instead of two, so items 3 to 5 no longer report
+"Not observed" on slower hosts.
+
+One default changes: new Deepgram Voice Agent configurations use `gpt-4o-mini` as
+the Think model instead of `gpt-5.6-luna`, which failed on calls that use function
+tools. Configurations that already set `think_model` keep their value; nothing is
+rewritten. If your Deepgram Agent has no explicit `think_model` and you want to
+keep `gpt-5.6-luna`, set it on the provider form before updating.
+
 There is no data migration, no account change and no new service; the Compose
 layout, Agents, Call History and settings are unchanged. The supported major path
 is now **7.x → 7.7.7 → Prepare for 8.0 → 8.0**. Servers already on 7.7.6 update
 from the command line (`agent update --ref v7.7.7`) because the 7.7.6 page usually
 cannot start the update; servers on 7.7.5 or older follow the 7.7.6 section below
-with `v7.7.7` as the target. Known limits carried from 7.7.6 (the containerd
-first-hop capacity refusal and Prepare for 8.0 "Not observed" on slow hosts) are
-listed in the [release notes](releases/v7.7.7.md#known-limits).
+with `v7.7.7` as the target. If the storage check says the filesystem that holds
+`/var/lib` is too small, grow it as described in
+[troubleshooting](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib);
+do not move the containerd store. Remaining known limits are listed in the
+[release notes](releases/v7.7.7.md#known-limits).
 
 ## v7.7.5 to v7.7.6
 

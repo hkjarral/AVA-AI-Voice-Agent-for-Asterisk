@@ -66,10 +66,13 @@ For a historical upgrade to v7.7.4, use the
 
 ## Upgrade to v7.7.7 (Existing Checkout)
 
-7.7.7 is a patch of 7.7.6: it fixes the Updates page, which in 7.7.6 crashes after
-**Check updates** on servers whose storage check reports no warnings, and it changes
-nothing else. It replaces 7.7.6 as the stepping stone to AVA 8.0 and keeps the 7.x
-Compose layout, services, account format and data. Review the
+7.7.7 is the last 7.x release. It fixes the Updates page, which in 7.7.6 crashes
+after **Check updates** on servers whose storage check reports no warnings; the
+first hop from 7.7.5 on servers with the containerd image store; the leftover
+`update.lock` after a command-line update; and Prepare for 8.0 on slower hosts. New
+Deepgram Voice Agent configurations default to the `gpt-4o-mini` Think model
+(existing settings are unchanged). It replaces 7.7.6 as the stepping stone to AVA
+8.0 and keeps the 7.x Compose layout, services, account format and data. Review the
 [migration notes](MIGRATION.md#v776-to-v777) and the
 [release validation](baselines/golden/v7.7.7-validation-matrix.md).
 
@@ -102,9 +105,10 @@ target wherever `v7.7.6` is named: choose the 7.7.7 target on the Updates page, 
 set `AAVA_RECOVERY_REF=v7.7.7` in the
 [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#first-hop-776). The standalone
 recovery help pins `AAVA_RECOVERY_REF=v7.7.7`. Hosts with the containerd image store
-(Docker 28 and later, including FreePBX 17) still meet the first-hop capacity
-refusal described in the [7.7.6 release notes](releases/v7.7.6.md#known-limits);
-the same remedy applies.
+(Docker 28 and later, including FreePBX 17) now get a warning instead of the 7.7.6
+first-hop refusal; if the preview says the filesystem that holds `/var/lib` is too
+small, [grow it](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib)
+first.
 
 ## Upgrade to v7.7.6 (Existing Checkout)
 

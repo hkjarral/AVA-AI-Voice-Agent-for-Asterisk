@@ -17,7 +17,34 @@ checks and tag it only after the applicable release gates pass.
 
 ## Manual Golden Baselines (Must Pass Before Tagging)
 
-### v7.7.6 release gates
+### v7.7.7 release gates
+
+Use the [7.7.7 validation matrix](baselines/golden/v7.7.7-validation-matrix.md).
+7.7.7 is the last 7.x release: the Updates page crash (#942), the five 7.7.6
+first-hop findings (#943–#947), the Deepgram Think model default and one
+development-only dependency bump. Publication requires:
+
+- Exact candidate CI on `release/7.7` (CI, Regression Hardening, Trivy) and PR CI
+  on every merged fix, plus `python3 scripts/check_release_docs.py` in default and
+  `--release` modes on the release-preparation commit.
+- The 7.7.5 first hop re-run on the designated FreePBX 17 test box against the
+  exact head, through the documented CLI fallback with the `release/7.7` ref: the
+  unprepared external store must warn and proceed instead of refusing, the update
+  lock must be gone after completion, and the service health, data and Admin UI
+  must survive. Recorded in the matrix before the tag.
+- No live-call run is claimed for 7.7.7. The 7.7.6 live-call rows stand for the
+  code they exercised; the Deepgram default is covered by its catalog test. A
+  failed or missing call is never recorded as a pass.
+- The 7.7.6 → `v7.7.7` tag hop on the box and the browser check of the Updates
+  page after it are post-tag entries in the matrix, not pre-tag gates.
+- Security: the v7.7.6-only exception's review falls due at this tag. Settle the
+  v7.7.7-only carry-over explicitly in the matrix before publication and dispatch
+  the post-tag Trivy run on the `v7.7.7` ref.
+- Candidate documentation uses `## [7.7.7] - <date>` only once the owner supplies
+  the real date and the reviewed source SHA; the six post-publication facts are the
+  only placeholders allowed to remain, as for 7.7.6.
+
+### Historical v7.7.6 release gates
 
 Use the [7.7.6 validation matrix](baselines/golden/v7.7.6-validation-matrix.md).
 The candidate is not a completed owner validation. There is **no VM matrix** and

@@ -2,7 +2,7 @@
 
 ## User Documentation
 
-- **[v7.7.7 Migration](MIGRATION.md#v776-to-v777)** - Updates page hotfix, then the 7.7.6 preparation, update prerequisites, API compatibility and call changes
+- **[v7.7.7 Migration](MIGRATION.md#v776-to-v777)** - Last 7.x release: first-hop and Prepare for 8.0 fixes, the Deepgram Think model default, then the 7.7.6 preparation, update prerequisites, API compatibility and call changes
 - **[First Successful Call](FIRST_CALL.md)** - Wizard, PBX routing and operator confirmation
 - **[A2A Agent Tool](A2A-Agent-Tool.md)** - Optional per-Agent delegation and credential handling
 - **[Docker Build Checks](BUILD_TROUBLESHOOTING.md)** - Builder selection, scoped fallback and recovery
@@ -28,8 +28,8 @@
 - **[Provider Catalog Updates](Provider-Catalog-Updates.md)** - Model/voice defaults, role isolation, account prerequisites and acceptance limits
 - **[Agents](AGENTS.md)** - v7.4 Agent routing, dialplan selection, and per-Agent tool access
 - **[Prepare for 8.0](PREPARE_FOR_8.md)** - Seven checks, advisory backups and the supported major-upgrade path
-- **[v7.7.7 Validation Matrix](baselines/golden/v7.7.7-validation-matrix.md)** - Hotfix release evidence: automated checks, no live calls
-- **[v7.7.7 Release Notes](releases/v7.7.7.md)** - The Updates page fix and how to update
+- **[v7.7.7 Validation Matrix](baselines/golden/v7.7.7-validation-matrix.md)** - Release evidence: automated checks, the FreePBX 17 first-hop re-run, security disposition
+- **[v7.7.7 Release Notes](releases/v7.7.7.md)** - The first-hop, Prepare for 8.0 and Deepgram fixes and how to update
 - **[v7.7.6 Validation Matrix](baselines/golden/v7.7.6-validation-matrix.md)** - Release evidence, first-hop record and security disposition
 - **[v7.7.6 Release Notes](releases/v7.7.6.md)** - Changes, known limits and publication metadata
 - **[v7.7.5 Validation Matrix](baselines/golden/v7.7.5-validation-matrix.md)** - Historical release evidence and release-only waiver

@@ -171,7 +171,11 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 
 ### v7.7.7 highlights
 
-- Fixes the 7.7.6 Updates page, which crashed after **Check updates** on servers whose storage check reported no warnings and took Prepare for 8.0 down with it. Nothing else changes; 7.7.7 replaces 7.7.6 as the stepping stone to AVA 8.0.
+- Last 7.x release; replaces 7.7.6 as the stepping stone to AVA 8.0.
+- Fixes the 7.7.6 Updates page, which crashed after **Check updates** on servers whose storage check reported no warnings and took Prepare for 8.0 down with it.
+- First hop from 7.7.5 on servers with the containerd image store (Docker 28+, FreePBX 17): the 7.7.x target is accepted with a warning instead of a refusal, the refusal text and storage guides are followable, and a completed command-line update no longer leaves `update.lock` behind.
+- Prepare for 8.0 gives its server observation a realistic budget, so Agents and settings, active calls and backup are observed on slower hosts.
+- Deepgram Voice Agent: new configurations default to the `gpt-4o-mini` Think model, which works with function tools; existing settings are unchanged.
 
 ### v7.7.6 highlights
 

@@ -9,15 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [7.7.7] - 2026-12-05
 
-7.7.7 is a patch of 7.7.6 and replaces it as the stepping stone to AVA 8.0. It
-contains one change, merged on `release/7.7` (#941, closes #942). There is no data
-migration and no new service; the Compose layout is unchanged. See the
+7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.
+It fixes the defects found while taking a FreePBX 17 server through the 7.7.5 →
+7.7.6 first hop (#942, #943, #944, #945, #946, #947, merged on `release/7.7` as
+#941, #950, #951, #952), changes the Deepgram Voice Agent default Think model so
+function tools work out of the box (#953), and bumps one development-only
+dependency (#954). There is no data migration and no new service; the Compose
+layout is unchanged. See the
 [upgrade and migration notes](docs/MIGRATION.md#v776-to-v777) and the
 [validation matrix](docs/baselines/golden/v7.7.7-validation-matrix.md).
 
-### Fixed
-
-- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan --plan-json` also emits `resource_preflight.warnings` as `[]` instead of omitting the key, so the preview shape is explicit on clean hosts (#941).
 ### Changed
 
 - Deepgram Voice Agent: the default `think_model` is now `gpt-4o-mini` instead of `gpt-5.6-luna`, which failed on calls that use function tools (the upstream chat-completions endpoint rejects `reasoning_effort` together with `tools`). Existing configs that set `think_model` explicitly are unchanged; `gpt-5.6-luna` stays selectable.
@@ -25,7 +26,7 @@ migration and no new service; the Compose layout is unchanged. See the
 
 ### Fixed
 
-- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan` also emits `"warnings": []` instead of omitting the key, so the preview shape is explicit on clean hosts.
+- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan --plan-json` also emits `resource_preflight.warnings` as `[]` instead of omitting the key, so the preview shape is explicit on clean hosts (#941).
 - `agent update --ref vX.Y.Z` now resolves annotated release tags to the commit they point at before the storage preflight and the final summary, so the 7.x-to-7.7.6 first-hop exemption applies on containerd-image-store hosts and "Updated: a -> b" names the checked-out commit instead of the tag object. (#943)
 - `agent update` removes `.agent/updates/update.lock` when the run completes or fails, instead of leaving a file that names the finished process; a crashed run still leaves the lock for stale-lock reconciliation. (#946)
 - Prepare for 8.0 no longer leaves Agents and settings, active calls and backup at "Not observed" on slower or busy hosts, or at "Not checked (input changed)" when a run does finish. The observation child now has an 8 s budget instead of 2 s, the engine listener check parses each configuration file once with the C loader instead of three times, a read-only SQLite open as root that only re-owns `agents.db-wal` is no longer treated as a changed input, and an incomplete child logs a bounded tail of its stderr at WARNING so the cause is visible. `agent prepare-8` shares the SQLite fix. (#947)

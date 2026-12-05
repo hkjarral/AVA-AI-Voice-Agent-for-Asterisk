@@ -17,7 +17,7 @@ Try: “Read AVA.mdc. I want to [understand / build / fix / investigate] ___. He
 through the relevant steps and explain unfamiliar terms.”
 
 > Reviewed for v7.7.6 preparation against `release/7.7` candidate `a49a0fd4` on 2026-12-04.
-> Re-stamped for v7.7.7 (Updates page hotfix only, no other behavior change) against `release/7.7` `717cba02` on 2026-12-05.
+> Re-stamped for v7.7.7 (last 7.x release: first-hop, update-lock and Prepare for 8.0 fixes, Deepgram Think model default) against `release/7.7` `95d62f8e` on 2026-12-05.
 > Check the actual checkout and deployed revision before relying on any behavior.
 
 ## Assistant: Establish Context First
