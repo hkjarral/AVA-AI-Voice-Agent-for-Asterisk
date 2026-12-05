@@ -13,7 +13,7 @@ export interface ResourcePreflight {
         external_verified: boolean;
         allowance_scope?: string;
     };
-    warnings: string[];
+    warnings?: string[];
 }
 
 const capacityBytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
@@ -86,7 +86,7 @@ export function StorageCapacity({ value, label }: { value: ResourcePreflight; la
                     </p>
                 </>
             )}
-            {value.warnings.map((warning, index) => (
+            {(value.warnings ?? []).map((warning, index) => (
                 <pre key={index} className="whitespace-pre-wrap break-words font-mono text-xs">
                     {warning}
                 </pre>

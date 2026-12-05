@@ -737,7 +737,7 @@ func runUpdatePlan(ctx *updateContext) error {
 		return retryErr
 	}
 
-	resources := &resourcePreflightReport{}
+	resources := &resourcePreflightReport{Warnings: []string{}}
 	if err := checkPlannedUpdateResources(ctx, resources); err != nil {
 		return fmt.Errorf("Update resource preview refused before checkout: %w", err)
 	}
