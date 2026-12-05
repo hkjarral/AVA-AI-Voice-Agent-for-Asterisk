@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Prepare completion loads the receipt binding from the packaged Admin layout; host preparation expands configuration placeholders on Python 3.6, and update pairing/build identity checks support older Git.
-- Automatic recovery stops when an existing database snapshot fails instead of proceeding without preserved data. Full-backup and restore checks honor configured engine health endpoints, account for temporary verification storage, and clean up owned staging volumes after a refused restore.
+- Automatic recovery stops when an existing database snapshot fails instead of proceeding without preserved data. Full-backup and restore checks honor configured engine health endpoints and retain safe endpoint diagnostics on refusal, account for temporary verification storage, and clean up owned staging volumes after a refused restore.
 
 ## [7.7.6] - Unreleased
 

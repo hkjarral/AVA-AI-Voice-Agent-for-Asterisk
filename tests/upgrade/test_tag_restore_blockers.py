@@ -212,3 +212,39 @@ def test_cleanup_saved_only_container_references_without_forcing(case, active, f
     else:
         runtime.remove_volume(volume, 'attempt')
         assert not references and events[-1] == ('volume', 'rm', volume)
+
+
+def test_restore_active_calls_preserves_configured_unavailable_endpoint(case):
+    module = load()
+    runtime = module.Runtime(case[2])
+    endpoint = 'http://127.0.0.1:15001/sessions/stats'
+    runtime.docker = lambda *args: json.dumps({'unavailable_endpoint': endpoint}).encode()
+    state = {'services': [{'name': 'ai_engine', 'running': True, 'container_id': 'owned'}]}
+    with pytest.raises(module.Refused) as error:
+        runtime.active_calls(state)
+    assert endpoint in str(error.value)
+    assert 'nothing may be stopped' in str(error.value)
+
+
+def test_restore_active_calls_classifies_docker_refusal_without_child_output(case):
+    module = load()
+    runtime = module.Runtime(case[2])
+    def docker(*args):
+        raise module.Refused('SYNTHETIC_SECRET child command error')
+    runtime.docker = docker
+    state = {'services': [{'name': 'ai_engine', 'running': True, 'container_id': 'owned'}]}
+    with pytest.raises(module.Refused) as error:
+        runtime.active_calls(state)
+    detail = str(error.value)
+    assert 'SYNTHETIC_SECRET' not in detail
+    assert 'HEALTH_BIND_HOST/HEALTH_BIND_PORT' in detail
+    assert 'health.host/health.port' in detail
+    assert 'no service may be stopped' in detail
+
+
+def test_restore_active_calls_accepts_known_zero_counts(case):
+    module = load()
+    runtime = module.Runtime(case[2])
+    runtime.docker = lambda *args: json.dumps(dict(active_calls=0, active_playbacks=0, provider_sessions=0)).encode()
+    state = {'services': [{'name': 'ai_engine', 'running': True, 'container_id': 'owned'}]}
+    assert runtime.active_calls(state) == 0

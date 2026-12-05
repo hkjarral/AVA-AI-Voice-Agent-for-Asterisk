@@ -1320,10 +1320,18 @@ class Runtime:
             return max(
                 common.engine_idle_counts(self.docker, state["services"]).values()
             )
+        except common.Refused as exc:
+            # The shared probe validates endpoint text and emits only fixed,
+            # operator-safe reasons. Preserve that configuration guidance.
+            raise Refused(str(exc)) from None
         except Exception:
+            # This gateway raises restore.Refused rather than common.Refused;
+            # never copy arbitrary Docker/child diagnostics into the response.
             raise Refused(
-                "Current engine call/session counts are unknown; no service may be stopped."
-            )
+                "Current engine call/session counts are unknown; the health endpoint "
+                "configured by HEALTH_BIND_HOST/HEALTH_BIND_PORT or YAML "
+                "health.host/health.port could not be checked; no service may be stopped."
+            ) from None
 
     def stop(self, state):
         current = self.snapshot(Path(state["installation"]["path"]), self.manifest)
