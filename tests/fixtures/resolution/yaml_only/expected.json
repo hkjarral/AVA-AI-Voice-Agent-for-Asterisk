@@ -1,0 +1,122 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "reception",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "reception",
+    "agent": "reception",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "RECEPTION",
+    "agent": "reception",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "reception",
+    "agent": "reception",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "supply_room",
+    "agent": "supply_room",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "09757fe6c68dc14e9d1ea39bc80adfb14a05d98f0f7be9c6070ee58e1e26715b",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "context:supply_room"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "SUPPLY-ROOM",
+    "agent": "supply_room",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "09757fe6c68dc14e9d1ea39bc80adfb14a05d98f0f7be9c6070ee58e1e26715b",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "context:supply_room"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "supply_room",
+    "agent": "supply_room",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "09757fe6c68dc14e9d1ea39bc80adfb14a05d98f0f7be9c6070ee58e1e26715b",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "context:supply_room"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "venue_desk",
+    "agent": "venue_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the venue desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "context:venue_desk",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "VENUE-DESK",
+    "agent": "venue_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the venue desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "context:venue_desk",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "venue_desk",
+    "agent": "venue_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the venue desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "context:venue_desk",
+    "prompt_source": "llm_defaults"
+  }
+]

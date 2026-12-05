@@ -1,0 +1,110 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "ticket_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": "Welcome to ticket collection.",
+    "prompt_sha256": "3e7c0098435554fdad630c7aded802d04c3fddfbd1a46fb05be23f122a070dd1",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "coat_room",
+    "agent": "coat_room",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello from the coat room.",
+    "prompt_sha256": "a752341ec8635c420fc47139a97c67dbe318760e51fa1915eb87e4f72c24823b",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Coat Room",
+    "agent": "coat_room",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello from the coat room.",
+    "prompt_sha256": "a752341ec8635c420fc47139a97c67dbe318760e51fa1915eb87e4f72c24823b",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "COAT-ROOM",
+    "agent": "coat_room",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello from the coat room.",
+    "prompt_sha256": "a752341ec8635c420fc47139a97c67dbe318760e51fa1915eb87e4f72c24823b",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Coat Room",
+    "agent": "coat_room",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello from the coat room.",
+    "prompt_sha256": "a752341ec8635c420fc47139a97c67dbe318760e51fa1915eb87e4f72c24823b",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "ticket_desk",
+    "agent": "ticket_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to ticket collection.",
+    "prompt_sha256": "3e7c0098435554fdad630c7aded802d04c3fddfbd1a46fb05be23f122a070dd1",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Ticket Desk",
+    "agent": "ticket_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to ticket collection.",
+    "prompt_sha256": "3e7c0098435554fdad630c7aded802d04c3fddfbd1a46fb05be23f122a070dd1",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "TICKET-DESK",
+    "agent": "ticket_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to ticket collection.",
+    "prompt_sha256": "3e7c0098435554fdad630c7aded802d04c3fddfbd1a46fb05be23f122a070dd1",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Ticket Desk",
+    "agent": "ticket_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to ticket collection.",
+    "prompt_sha256": "3e7c0098435554fdad630c7aded802d04c3fddfbd1a46fb05be23f122a070dd1",
+    "greeting_source": "agent",
+    "prompt_source": "agent"
+  }
+]

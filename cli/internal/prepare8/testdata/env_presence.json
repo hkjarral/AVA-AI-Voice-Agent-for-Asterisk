@@ -1,0 +1,105 @@
+[
+  [
+    "KEY=",
+    {
+      "state": "empty"
+    }
+  ],
+  [
+    "KEY=\"\"",
+    {
+      "state": "empty"
+    }
+  ],
+  [
+    "KEY=''",
+    {
+      "state": "empty"
+    }
+  ],
+  [
+    "KEY=\" \"",
+    {
+      "state": "nonempty",
+      "nonblank": false
+    }
+  ],
+  [
+    "KEY=fixture",
+    {
+      "state": "nonempty",
+      "nonblank": true
+    }
+  ],
+  [
+    "KEY=\"fixture\"",
+    {
+      "state": "nonempty",
+      "nonblank": true
+    }
+  ],
+  [
+    "KEY='fixture'",
+    {
+      "state": "nonempty",
+      "nonblank": true
+    }
+  ],
+  [
+    "export KEY=fixture",
+    {
+      "state": "nonempty",
+      "nonblank": true
+    }
+  ],
+  [
+    "KEY",
+    {
+      "state": "unset"
+    }
+  ],
+  [
+    "# no binding",
+    {
+      "state": "unset"
+    }
+  ],
+  [
+    "KEY=first\nKEY=second",
+    {
+      "state": "unavailable"
+    }
+  ],
+  [
+    "KEY=${SOURCE}",
+    {
+      "state": "unavailable"
+    }
+  ],
+  [
+    "KEY=\"${SOURCE:-fallback}\"",
+    {
+      "state": "unavailable"
+    }
+  ],
+  [
+    "KEY=\"fixture\\n\"",
+    {
+      "state": "unavailable"
+    }
+  ],
+  [
+    "OTHER=one\nOTHER=two\nKEY=\"fixture\"",
+    {
+      "state": "nonempty",
+      "nonblank": true
+    }
+  ],
+  [
+    "\n\nexport KEY=\"fixture\"\n\n",
+    {
+      "state": "nonempty",
+      "nonblank": true
+    }
+  ]
+]

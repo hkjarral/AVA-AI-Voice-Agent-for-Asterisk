@@ -17,7 +17,7 @@ We do **not** target macOS/Windows as production hosts for Asterisk. Those are d
 
 | Platform | Tier | Status | Notes |
 |----------|------|--------|------|
-| **PBX Distro** `12.7.8-2306-1.sng7` | Tier 2 | ✅ Verified (project dev server) | Only fully verified end-to-end environment to date |
+| **PBX Distro** `12.7.8-2306-1.sng7` | Tier 2 | ✅ Verified (project dev server) | Runtime verified; host helpers retain Python 3.6 compatibility; online snapshots have separate prerequisites |
 | Ubuntu 22.04 | Tier 1 | ⏳ Pending | Add CI + community verification |
 | Ubuntu 24.04 | Tier 1 | ⏳ Pending | Add CI + community verification |
 | Debian 11/12 | Tier 2 | ⏳ Pending | Community verification requested |
@@ -31,6 +31,24 @@ We do **not** target macOS/Windows as production hosts for Asterisk. Those are d
 - Docker + Docker Compose v2
 - x86_64 Linux host (Tier 1/2). Docker Desktop/macOS/Windows and ARM hosts are Tier 3 best-effort for testing only.
 - Asterisk ARI reachable and credentials configured in `.env`
+
+## Update prerequisites
+
+Web update and rollback preflight require **Docker Engine 23 or later**, a
+qualified local storage layout, sufficient disk/memory/swap capacity and safe
+installation access. A supported 7.x runtime on older Docker can still run;
+ordinary service restarts and Local AI rebuilds do not inherit update-only
+policy. Upgrade Docker or follow the refusal’s guarded host-CLI instructions.
+Do not bypass a failed resource, source, ownership or active-call guard.
+
+The host full-backup and restore launchers support **Python 3.6 or newer** with a working standard-library `sqlite3` module, available as `python3` on the command path. They copy the installation with services stopped and do not require SQLite’s online backup API. The Web page does not inspect the host Python version; without a qualifying verification record, backup remains **Not observed**. Online integration snapshots during an update have a separate Python/SQLite prerequisite; see [integration backups](INTEGRATION_BACKUPS.md).
+
+Use Docker Compose v2 with the project’s supported `build --print`/Buildx
+`bake --allow/--load` capabilities. A future 8.0 release declares additional
+Docker/Compose and executing-updater CLI minimums in its target requirements.
+Missing or unsupported evidence leaves readiness unknown. Rootful/rootless UID
+and mount qualification is separate; synthetic tests do not prove every layout.
+See [preparation](PREPARE_FOR_8.md) and [build troubleshooting](BUILD_TROUBLESHOOTING.md).
 
 ## Tier 3 (Best-effort) Expectations
 

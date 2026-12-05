@@ -41,9 +41,10 @@ func withAIEngineRunningForActiveRouteRead(t *testing.T, running bool) {
 
 func withDockerActionState(t *testing.T, running string, existing map[string]bool) *[]string {
 	t.Helper()
+	withInjectedComposePolicy(t)
 	commands := []string{}
 	originalBuild := runComposeBuildForUpdate
-	runComposeBuildForUpdate = func(services []string) (string, error) {
+	runComposeBuildForUpdate = func(_ *composeTopology, services []string) (string, error) {
 		return runDockerCommandForUpdate("docker", append([]string{"compose", "build"}, services...)...)
 	}
 	originalRun := runDockerCommandForUpdate
@@ -187,6 +188,7 @@ func TestLocalAIStateDetectionUsesUpdateSeams(t *testing.T) {
 }
 
 func TestExistingComposeServicesFallsBackWithoutAllFlag(t *testing.T) {
+	withInjectedComposePolicy(t)
 	original := runDockerCommandForUpdate
 	commands := []string{}
 	runDockerCommandForUpdate = func(name string, args ...string) (string, error) {
@@ -442,4 +444,149 @@ func TestActiveAgentRouteReaderPrefersRunningEngineOverMissingHostDB(t *testing.
 			t.Fatalf("unexpected command args: %#v", cmd.Args)
 		}
 	}
+}
+
+func TestEngineTrustVolumeUpgradeReconcilesBothInstalledServices(t *testing.T) {
+	withLocalAIUpdateState(t, localAIUpdateState{selectionKnown: true, existingKnown: true})
+	commands := withDockerActionState(t, "ai_engine\nadmin_ui\n", map[string]bool{"ai_engine": true, "admin_ui": true})
+	withUpdateRebuildMode(t, rebuildAuto)
+	updateIncludeUI = false // explicit Admin exclusion or omitted Web API field
+	oldRead := readComposeForPairingUpdate
+	t.Cleanup(func() { readComposeForPairingUpdate = oldRead })
+	readComposeForPairingUpdate = func(root, rev string) (string, error) {
+		if rev == "before" {
+			return "services: {admin_ui: {}, ai_engine: {}}", nil
+		}
+		return "services: {admin_ui: {volumes: ['engine_trust:/var/lib/ava-engine-trust:rw']}, ai_engine: {volumes: ['engine_trust:/var/lib/ava-engine-trust:ro']}}", nil
+	}
+	ctx := &updateContext{repoRoot: t.TempDir(), oldSHA: "before", newSHA: "after", changedFiles: []string{"docker-compose.yml", "Dockerfile", "admin_ui/Dockerfile"}, servicesToRebuild: map[string]bool{}, servicesToRestart: map[string]bool{}, skippedServices: map[string]string{}}
+	if err := planDockerActions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !ctx.pairingTransition || !ctx.composeChanged || !ctx.servicesToRebuild["admin_ui"] || !ctx.servicesToRebuild["ai_engine"] {
+		t.Fatal("compose upgrade omitted a pairing service")
+	}
+	if err := applyDockerActions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !commandContainingSeen(*commands, "compose build", "admin_ui", "ai_engine") || !commandContainingSeen(*commands, "compose up", "admin_ui", "ai_engine") {
+		t.Fatalf("upgrade did not apply the paired services: %v", *commands)
+	}
+}
+
+func TestEngineTrustUpgradeRetryAndOrdinaryExclusion(t *testing.T) {
+	withLocalAIUpdateState(t, localAIUpdateState{selectionKnown: true, existingKnown: true})
+	withDockerActionState(t, "ai_engine\nadmin_ui\n", map[string]bool{"ai_engine": true, "admin_ui": true})
+	withUpdateRebuildMode(t, rebuildAuto)
+	updateIncludeUI = false
+	base, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	previousRead := readComposeForPairingUpdate
+	t.Cleanup(func() { readComposeForPairingUpdate = previousRead })
+	const trust = "services: {admin_ui: {volumes: ['engine_trust:/var/lib/ava-engine-trust:rw']}, ai_engine: {volumes: ['engine_trust:/var/lib/ava-engine-trust:ro']}}"
+	readComposeForPairingUpdate = func(_ string, sha string) (string, error) {
+		if sha == base {
+			return "services: {}", nil
+		}
+		return trust, nil
+	}
+	root := t.TempDir()
+	first := recoveryContext(root, base, target)
+	first.changedFiles = []string{"docker-compose.yml", "admin_ui/Dockerfile"}
+	updateRebuild = "none"
+	if err := planDockerActions(first); err == nil || !strings.Contains(err.Error(), "--rebuild=auto") {
+		t.Fatalf("unsafe crossing plan: %v", err)
+	}
+	if _, err := os.Stat(pendingDockerPath(root)); !os.IsNotExist(err) {
+		t.Fatal("the refused plan journaled state")
+	}
+	updateRebuild = "auto"
+	first = recoveryContext(root, base, target)
+	first.changedFiles = []string{"docker-compose.yml", "admin_ui/Dockerfile"}
+	if err := planDockerActions(first); err != nil {
+		t.Fatal(err)
+	}
+	first.runningBeforeUpdate = map[string]bool{"ai_engine": true, "admin_ui": true}
+	if err := os.MkdirAll(filepath.Dir(pendingDockerPath(root)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePendingDockerActions(first); err != nil {
+		t.Fatal(err)
+	}
+	retry := recoveryContext(root, target, target)
+	if err := planDockerActions(retry); err != nil {
+		t.Fatal(err)
+	}
+	if !retry.pairingTransition || !retry.servicesToRebuild["admin_ui"] || !retry.servicesToRebuild["ai_engine"] {
+		t.Fatal("same-HEAD retry lost the coordinated crossing upgrade")
+	}
+	if err := clearPendingDockerActions(root); err != nil {
+		t.Fatal(err)
+	}
+	ordinary := recoveryContext(root, target, strings.Repeat("c", 40))
+	ordinary.changedFiles = []string{"docker-compose.yml", "admin_ui/Dockerfile"}
+	if err := planDockerActions(ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if ordinary.pairingTransition || ordinary.servicesToRebuild["admin_ui"] || ordinary.includesAdmin() {
+		t.Fatal("ordinary update ignored the operator's Admin exclusion")
+	}
+}
+
+func TestLegacyPartialUpdateRecoversPairingAtSameCheckout(t *testing.T) {
+	withDockerActionState(t, "ai_engine\nadmin_ui\n", map[string]bool{"ai_engine": true, "admin_ui": true})
+	withLocalAIUpdateState(t, localAIUpdateState{selectionKnown: true, existingKnown: true})
+	withUpdateRebuildMode(t, rebuildAuto)
+	root := t.TempDir()
+	base, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	oldRead := readComposeForPairingUpdate
+	t.Cleanup(func() { readComposeForPairingUpdate = oldRead })
+	readComposeForPairingUpdate = func(_ string, sha string) (string, error) {
+		if sha == base {
+			return "services: {}", nil
+		}
+		if sha != target {
+			t.Fatalf("unexpected revision %s", sha)
+		}
+		return "services: {admin_ui: {volumes: ['engine_trust:/var/lib/ava-engine-trust:rw']}, ai_engine: {volumes: ['engine_trust:/var/lib/ava-engine-trust:ro']}}", nil
+	}
+	if err := os.MkdirAll(filepath.Dir(pendingDockerPath(root)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"version":1,"compose_changed":true,"base_sha":"` + base + `","target_sha":"` + target + `","rebuild":["ai_engine"],"running":["ai_engine","admin_ui"]}`
+	if err := os.WriteFile(pendingDockerPath(root), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	retry := recoveryContext(root, target, target)
+	if err := planDockerActions(retry); err != nil {
+		t.Fatal(err)
+	}
+	if !retry.servicesToRebuild["admin_ui"] || !retry.servicesToRebuild["ai_engine"] || !retry.pairingTransition {
+		t.Fatal("7.7.4 pending record must recover both installed services")
+	}
+}
+
+func TestComposeChangeExcludesBotFromMandatoryRecreation(t *testing.T) {
+	commands := withDockerActionState(t, "ai_engine\nava_bot\n", map[string]bool{"ai_engine": true, "ava_bot": true})
+	ctx := updateTestContext()
+	ctx.composeChanged = true
+	if err := applyDockerActions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if commandContainingSeen(*commands, "compose up", "ava_bot") || !commandContainingSeen(*commands, "compose up", "ai_engine") {
+		t.Fatalf("unexpected mandatory targets: %v", *commands)
+	}
+}
+
+// These tests exercise the existing service-selection/active-call state machine.
+// Topology authority has its own real-file and fake-Docker flow tests.
+func withInjectedComposePolicy(t *testing.T) {
+	t.Helper()
+	oldResolve, oldArgs := resolveComposeForUpdate, composeArgsForUpdate
+	resolveComposeForUpdate = func(string) (*composeTopology, error) { return &composeTopology{}, nil }
+	composeArgsForUpdate = func(_ *composeTopology, args ...string) ([]string, error) {
+		return append([]string{"compose"}, args...), nil
+	}
+	t.Cleanup(func() {
+		resolveComposeForUpdate, composeArgsForUpdate = oldResolve, oldArgs
+	})
 }

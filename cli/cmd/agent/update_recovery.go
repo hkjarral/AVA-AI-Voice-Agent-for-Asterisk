@@ -15,14 +15,17 @@ import (
 // Contains no config or credentials. Written under the existing update lock,
 // before checkout, and removed only after all Docker actions succeed.
 type pendingDockerActions struct {
-	Version        int      `json:"version"`
-	BaseSHA        string   `json:"base_sha"`
-	TargetSHA      string   `json:"target_sha"`
-	CheckoutSHA    string   `json:"checkout_sha,omitempty"`
-	Rebuild        []string `json:"rebuild"`
-	Restart        []string `json:"restart"`
-	ComposeChanged bool     `json:"compose_changed"`
-	Running        []string `json:"running"`
+	ActualSHA         string   `json:"actual_sha,omitempty"`
+	FinishCommand     string   `json:"finish_command,omitempty"`
+	Version           int      `json:"version"`
+	BaseSHA           string   `json:"base_sha"`
+	TargetSHA         string   `json:"target_sha"`
+	CheckoutSHA       string   `json:"checkout_sha,omitempty"`
+	Rebuild           []string `json:"rebuild"`
+	Restart           []string `json:"restart"`
+	ComposeChanged    bool     `json:"compose_changed"`
+	PairingTransition *bool    `json:"pairing_transition,omitempty"`
+	Running           []string `json:"running"`
 }
 
 func pendingDockerPath(repoRoot string) string {
@@ -60,6 +63,9 @@ func readPendingDockerActions(repoRoot string) (*pendingDockerActions, error) {
 	if pending.Version != 1 || !validUpdateSHA(pending.BaseSHA) || !validUpdateSHA(pending.TargetSHA) {
 		return nil, fmt.Errorf("invalid pending Docker state at %s; inspect host CLI recovery state", path)
 	}
+	if pending.ActualSHA != "" && !validUpdateSHA(pending.ActualSHA) {
+		return nil, fmt.Errorf("invalid actual revision in pending Docker state at %s", path)
+	}
 	if pending.CheckoutSHA != "" && !validUpdateSHA(pending.CheckoutSHA) {
 		return nil, fmt.Errorf("invalid checkout revision in pending Docker state at %s", path)
 	}
@@ -87,6 +93,13 @@ func validUpdateSHA(sha string) bool {
 func planDockerActions(ctx *updateContext) error {
 	// Explicit --rebuild=all applies even when HEAD already equals the target.
 	decideDockerActions(ctx)
+	if containsString(ctx.changedFiles, "docker-compose.yml") {
+		transition, err := detectPairingTransition(ctx.repoRoot, ctx.oldSHA, ctx.newSHA)
+		if err != nil {
+			return err
+		}
+		ctx.pairingTransition = transition
+	}
 	pending, err := readPendingDockerActions(ctx.repoRoot)
 	if err != nil {
 		return err
@@ -101,7 +114,17 @@ func planDockerActions(ctx *updateContext) error {
 		if rebuildMode(strings.ToLower(strings.TrimSpace(updateRebuild))) == rebuildNone && len(pending.Rebuild) > 0 {
 			return errors.New("pending Docker rebuilds cannot be completed with --rebuild=none; retry with --rebuild=auto or all")
 		}
-		if !updateIncludeUI && (containsString(pending.Rebuild, "admin_ui") || containsString(pending.Restart, "admin_ui")) {
+		if pending.PairingTransition != nil {
+			ctx.pairingTransition = ctx.pairingTransition || *pending.PairingTransition
+		} else if pending.ComposeChanged && !ctx.pairingTransition {
+			// 7.x recorded the Git revisions but did not distinguish the trust migration.
+			transition, err := detectPairingTransition(ctx.repoRoot, pending.BaseSHA, pending.TargetSHA)
+			if err != nil {
+				return err
+			}
+			ctx.pairingTransition = transition
+		}
+		if !ctx.includesAdmin() && (containsString(pending.Rebuild, "admin_ui") || containsString(pending.Restart, "admin_ui")) {
 			return errors.New("pending Admin UI actions require --include-ui=true to complete the interrupted update")
 		}
 		for _, service := range pending.Rebuild {
@@ -115,6 +138,13 @@ func planDockerActions(ctx *updateContext) error {
 		for _, service := range pending.Running {
 			ctx.runningBeforeUpdate[service] = true
 		}
+	}
+	if ctx.pairingTransition {
+		if rebuildMode(strings.ToLower(strings.TrimSpace(updateRebuild))) == rebuildNone {
+			return errors.New("engine signing requires rebuilding Admin and engine together; retry with --rebuild=auto")
+		}
+		ctx.servicesToRebuild["admin_ui"] = true
+		ctx.servicesToRebuild["ai_engine"] = true
 	}
 	for service := range ctx.servicesToRebuild {
 		delete(ctx.servicesToRestart, service)
@@ -134,14 +164,28 @@ func savePendingDockerActions(ctx *updateContext) error {
 		Version: 1, BaseSHA: ctx.oldSHA, TargetSHA: ctx.newSHA,
 		CheckoutSHA: ctx.checkoutSHA,
 		Rebuild:     sortedKeys(ctx.servicesToRebuild), Restart: sortedKeys(ctx.servicesToRestart),
-		ComposeChanged: ctx.composeChanged,
-		Running:        sortedKeys(ctx.runningBeforeUpdate),
+		ComposeChanged: ctx.composeChanged, PairingTransition: &ctx.pairingTransition,
+		Running: sortedKeys(ctx.runningBeforeUpdate),
 	}
+	if ctx.pendingDocker {
+		previous, err := readPendingDockerActions(ctx.repoRoot)
+		if err != nil {
+			return err
+		}
+		if previous != nil {
+			pending.BaseSHA = previous.BaseSHA
+			pending.CheckoutSHA = previous.CheckoutSHA
+		}
+	}
+	return writePendingDockerActions(ctx.repoRoot, pending)
+}
+
+func writePendingDockerActions(repoRoot string, pending pendingDockerActions) error {
 	data, err := json.MarshalIndent(pending, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := pendingDockerPath(ctx.repoRoot)
+	path := pendingDockerPath(repoRoot)
 	file, err := os.CreateTemp(filepath.Dir(path), ".pending-docker-*")
 	if err != nil {
 		return fmt.Errorf("cannot journal Docker actions before checkout: %w", err)
@@ -172,11 +216,11 @@ func captureRunningDockerServices(ctx *updateContext) error {
 		ctx.runningBeforeUpdate = map[string]bool{}
 	}
 	ctx.currentlyRunning = map[string]bool{}
-	out, err := runDockerCommandForUpdate("docker", "compose", "ps", "--services", "--status", "running")
+	out, err := ctx.composeCommand("ps", "--services", "--status", "running")
 	if err != nil {
 		// Without --all, this fallback also excludes stopped containers; it is
 		// not the defined-service inventory returned by `compose config --services`.
-		out, err = runDockerCommandForUpdate("docker", "compose", "ps", "--services")
+		out, err = ctx.composeCommand("ps", "--services")
 	}
 	if err != nil {
 		return fmt.Errorf("cannot snapshot running services; Docker actions were not applied: %w", err)
@@ -195,22 +239,99 @@ func clearPendingDockerActions(repoRoot string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("docker actions completed but pending state could not be removed: %w", err)
 	}
+	if err == nil {
+		return syncUpdateDirectory(filepath.Dir(pendingDockerPath(repoRoot)))
+	}
 	return nil
 }
 
 // The same script is shipped standalone for GUI rollback and called by install.
 // It is embedded so checking out an old target never replaces recovery policy.
-var runComposeBuildForUpdate = func(services []string) (string, error) {
-	args := append([]string{"-c", buildpolicy.Script, "aava-compose-build"}, services...)
-	return runCmd("bash", args...)
+var runComposeBuildForUpdate = func(bound *composeTopology, services []string) (string, error) {
+	args, err := bound.args()
+	if err != nil {
+		return "", err
+	}
+	buildArgs := append([]string{"-c", buildpolicy.Script, "aava-compose-build"}, args[1:]...)
+	buildArgs = append(buildArgs, services...)
+	return runCmd("bash", buildArgs...)
 }
 
-func buildDockerServices(services []string) error {
+func buildBoundDockerServices(ctx *updateContext, services []string) error {
 	if len(services) == 0 {
 		return nil
 	}
-	if _, err := runComposeBuildForUpdate(services); err != nil {
+	if _, err := runComposeBuildForUpdate(ctx.compose, services); err != nil {
 		return fmt.Errorf("compose build failed; pending Docker actions retained for retry: %w", err)
 	}
 	return nil
+}
+
+// Preserve single-branch and operator-specific fetch mappings; plan never calls this.
+func ensureTargetBranchMapping(remote, branch string) error {
+	mapping := "+refs/heads/" + branch + ":refs/remotes/" + remote + "/" + branch
+	key := "remote." + remote + ".fetch"
+	out, err := runGitCmd("config", "--get-all", key)
+	if err != nil && strings.TrimSpace(out) != "" {
+		return err
+	}
+	for _, existing := range strings.Split(out, "\n") {
+		if strings.TrimSpace(existing) == mapping {
+			return nil
+		}
+	}
+	if _, err := runGitCmd("config", "--add", key, mapping); err != nil {
+		return fmt.Errorf("cannot retain target branch fetch mapping: %w", err)
+	}
+	return nil
+}
+
+func quoteRecoveryShell(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func interruptedFinishCommand(ctx *updateContext, actual string) string {
+	// The source guard is read-only; the resolved SHA pins the target even if its
+	// branch moves. The updater still acquires its lock, checks local
+	// changes and active calls, and replays the saved Docker actions at the same SHA.
+	// Retain only the original checkout authorization: a failure before the
+	// switch still needs it to reach the reviewed branch on the guarded retry.
+	return "cd " + quoteRecoveryShell(ctx.repoRoot) + " && test \"$(git rev-parse HEAD)\" = " + quoteRecoveryShell(actual) + " && AAVA_UPDATE_RESOLVED_SHA=" + quoteRecoveryShell(ctx.newSHA) + " agent update --remote " + quoteRecoveryShell(updateRemote) + " --ref " + quoteRecoveryShell(updateRef) + " --checkout=" + fmt.Sprintf("%t", updateCheckout) + " --local-changes=abort --rebuild=auto --include-ui=true --self-update=false"
+}
+
+func recordActualUpdateSource(ctx *updateContext) error {
+	pending, err := readPendingDockerActions(ctx.repoRoot)
+	if err != nil || pending == nil {
+		return err
+	}
+	actual, err := gitRevParse("HEAD")
+	if err != nil {
+		return err
+	}
+	pending.ActualSHA = actual
+	pending.FinishCommand = interruptedFinishCommand(ctx, actual)
+	return writePendingDockerActions(ctx.repoRoot, *pending)
+}
+
+func describeInterruptedUpdate(ctx *updateContext, cause error) error {
+	if ctx == nil || !validUpdateSHA(ctx.oldSHA) || !validUpdateSHA(ctx.newSHA) {
+		return cause
+	}
+	actual, err := gitRevParse("HEAD")
+	if err != nil {
+		return cause
+	}
+	pending, readErr := readPendingDockerActions(ctx.repoRoot)
+	if actual == ctx.oldSHA && pending == nil {
+		return cause
+	}
+	if pending == nil {
+		return fmt.Errorf("%w; source before %s, source now %s; Docker actions have completed or no pending journal is available; inspect service health before retrying. Guarded finish command: %s", cause, ctx.oldSHA, actual, interruptedFinishCommand(ctx, actual))
+	}
+	persistErr := recordActualUpdateSource(ctx)
+	detail := fmt.Sprintf("source before %s, source now %s; Docker application may be incomplete. Remaining planned work (some may already have succeeded): rebuild %v; restart %v. After resolving the error, finish with: %s", ctx.oldSHA, actual, pending.Rebuild, pending.Restart, interruptedFinishCommand(ctx, actual))
+	if readErr != nil || persistErr != nil {
+		detail += fmt.Sprintf("; recovery journal could not be refreshed: %v", persistErr)
+	}
+	return fmt.Errorf("%w; %s", cause, detail)
 }

@@ -29,11 +29,14 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            admin_ui/backend/requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          python scripts/root_test_requirements.py > "$RUNNER_TEMP/ava-root-test-requirements.txt"
+          python -m pip install -r "$RUNNER_TEMP/ava-root-test-requirements.txt"
+          python -m pip check
 
       - name: Compile sources
         run: |
@@ -68,9 +71,21 @@ jobs:
         run: |
           python scripts/check_no_committed_secrets.py
 
+      - name: Setup Go for offline CLI fixture tests
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache-dependency-path: cli/go.sum
+
+      - name: Prepare declared Go modules for offline tests
+        working-directory: cli
+        run: |
+          go mod download
+          git diff --exit-code -- go.mod go.sum
+
       - name: Run tests with coverage
         env:
-          PYTHONPATH: ${{ github.workspace }}
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/admin_ui/backend
         run: |
           pytest -v \
             -k "not integration and not test_deepgram_stt_adapter_transcribes and not test_resolve_stream_targets and not test_output_rate_drift_adjusts_active_rate and not test_session_requests_g711_when_target_mulaw" \
@@ -224,8 +239,89 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Provision image-job build space
+        run: |
+          # This disposable image job does not use Android, .NET or Haskell.
+          # Keep Docker images/cache and the active runner toolchain intact.
+          df -h "$GITHUB_WORKSPACE"
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          available=$(df -B1 --output=avail "$GITHUB_WORKSPACE" | tail -n 1)
+          df -h "$GITHUB_WORKSPACE"
+          if [ "$available" -lt $((30 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::Image qualification needs at least 30 GiB free before builds."
+            exit 1
+          fi
+
+      - name: Qualify selected Local AI capacity profiles
+        run: python3 tests/rigs/update_capacity_profile.py
+
+      - name: Qualify host Python compatibility
+        run: |
+          for image in python:3.6.15-slim-buster python:3.7.17-slim-bullseye python:3.8.20-slim-bookworm; do
+            docker run --rm --network none --read-only \
+              -v "$GITHUB_WORKSPACE:/repo:ro" "$image" \
+              python -B /repo/tests/rigs/host_python_prerequisite.py
+            docker run --rm --network none --read-only --tmpfs /tmp \
+              -v "$GITHUB_WORKSPACE:/repo:ro" "$image" \
+              python -B /repo/tests/rigs/prepare_python_compatibility.py
+          done
+
       - name: Build ai-engine image
         run: docker build -t ai-engine:test .
+
+      - name: Build packaged Admin for preparation qualification
+        run: |
+          docker build -t admin-ui:prepare-test -f admin_ui/Dockerfile \
+            --build-arg AAVA_BUILD_COMMIT="${{ github.sha }}" \
+            --build-arg AAVA_BUILD_VERSION=7.7.6 .
+
+      - name: Qualify installed preparation observations on native Docker
+        run: |
+          if docker info --format '{{json .}}' | python3 -c 'import json,sys; a=(json.load(sys.stdin).get("Containerd") or {}).get("Address", ""); sys.exit(0 if a and not a.endswith("/docker/containerd/containerd.sock") else 1)'; then
+            sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage
+          fi
+          sudo python3 admin_ui/backend/tests/rigs/prepare8_packaged.py \
+            --admin-image admin-ui:prepare-test --engine-image ai-engine:test \
+            --output "$RUNNER_TEMP/prepare8-packaged.json"
+
+      - name: Qualify guarded ownership repair on disposable native Linux
+        run: sudo python3 tests/rigs/update_index_repair.py
+
+      - name: Build packaged updater for its job-result boundary
+        run: |
+          docker build -t updater:prepare-test -f updater/Dockerfile \
+            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION=7.7.6 .
+          docker image inspect updater:prepare-test --format '{{.Id}}'
+
+      - name: Qualify root-private result using the actual updater runtime
+        run: |
+          docker run --rm --pull=never --network=none --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+            -v "$GITHUB_WORKSPACE:/fixture:ro" --entrypoint python3 updater:prepare-test \
+            /fixture/admin_ui/backend/tests/rigs/update_interruption_result.py
+
+      - name: Qualify target recovery bootstrap and Admin build identity
+        run: |
+          sudo python3 tests/rigs/update_recover_identity.py \
+            --source-repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/update-recover-identity.json"
+
+      - name: Retain recovery build identity evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: update-recover-identity
+          path: |
+            ${{ runner.temp }}/update-recover-identity.json
+            ${{ runner.temp }}/update-recover-identity.log
+          if-no-files-found: warn
+
+      - name: Retain packaged preparation observation evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: prepare8-packaged
+          path: ${{ runner.temp }}/prepare8-packaged.json
+          if-no-files-found: warn
 
       # CI builds a minimal local-ai-server profile to keep PR checks fast and avoid
       # exceeding GitHub runner disk limits. Full local backends are built/released
@@ -302,7 +398,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache-dependency-path: cli/go.sum
 
       - name: Build all release platforms
@@ -312,6 +408,21 @@ jobs:
             GOOS="${target%/*}" GOARCH="${target#*/}" go build ./...
             echo "OK: $target"
           done
+
+      - name: Setup paired parser Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install paired parser dependency
+        run: |
+          python -m pip install --no-deps PyYAML==6.0.3 python-dotenv==1.2.4
+          python - <<'PYTHON'
+          import os
+          import sys
+          with open(os.environ['GITHUB_ENV'], 'a') as environment:
+              environment.write(f'AAVA_PREP_TEST_PYTHON={sys.executable}\n')
+          PYTHON
 
       - name: Run CLI tests
         working-directory: cli

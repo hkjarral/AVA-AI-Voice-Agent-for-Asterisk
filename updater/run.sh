@@ -203,14 +203,44 @@ BACKUP_DIR_REL=".agent/update-backups/${JOB_ID}"
 
 now_iso() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 
+# Pin the selection in the parent shell. Check the live labels and files again
+# before every operation, including after checking out the historical source.
+bind_compose_selection() {
+  local selected arg
+  selected="$("${BUILTIN_AGENT}" update-compose-args --project-root "${PROJECT_ROOT}")" || return 1
+  selected="$(jq -ce --arg root "${PROJECT_ROOT}" '
+    select(type == "array" and length >= 7 and
+           .[0:4] == ["compose","--project-directory",$root,"-p"] and .[5] == "-f" and
+           all(.[]; type == "string" and length > 0 and (explode | all(. >= 32))))' <<<"${selected}")" || return 1
+  if [ -n "${compose_selection:-}" ] && [ "${compose_selection}" != "${selected}" ]; then
+    echo "ERR: the installation’s Compose selection changed; inspect the current stack before trying again" >&2
+    return 1
+  fi
+  compose_selection="${selected}"
+  compose_args=()
+  while IFS= read -r arg; do compose_args+=("${arg}"); done < <(jq -r '.[]' <<<"${selected}")
+}
+
+compose_selection_sha() {
+  printf '%s' "${compose_selection}" | sha256sum | cut -d' ' -f1
+}
+
+bound_compose() {
+  bind_compose_selection || return 1
+  docker "${compose_args[@]}" "$@"
+}
+
+bound_compose_build() {
+  bind_compose_selection || return 1
+  "${COMPOSE_BUILD_HELPER}" "${compose_args[@]:1}" "$@"
+}
+
 compose_existing_services() {
-  docker compose ps --services --all 2>/dev/null \
-    || docker compose ps --services 2>/dev/null
+  bound_compose ps --services --all
 }
 
 compose_running_services() {
-  docker compose ps --services --status running 2>/dev/null \
-    || docker compose ps --services 2>/dev/null
+  bound_compose ps --services --status running
 }
 
 ensure_dirs() {
@@ -237,6 +267,33 @@ prune_job_logs() {
   done
 }
 
+# Coordinate startup with the Web reservation/cancellation lease. Keep it until
+# this runner exits; a delayed restart must inspect cancellation before writes.
+guard_cancelled_job() {
+  local state_file="${JOBS_DIR}/${JOB_ID}.json"
+  if [ -f "${state_file}" ]; then
+    local state
+    if ! state="$(jq -er '.status | strings' "${state_file}")"; then
+      echo "ERR: cannot verify this job record; refusing runner restart" >&2
+      return 2
+    fi
+    if [ "${state}" = "cancelled" ]; then
+      echo "ERR: this update job was cancelled. 1. Open System → Updates → Recent Runs. 2. Review the earlier update that saved your backup, or preview a new update." >&2
+      return 2
+    fi
+  fi
+}
+
+acquire_job_control() {
+  local lease="${UPDATES_DIR}/control.lock"
+  if [ ! -e "${lease}" ]; then
+    (umask 0007; set -o noclobber; : > "${lease}") 2>/dev/null || true
+  fi
+  exec 201<"${lease}"
+  flock -x 201
+  guard_cancelled_job
+}
+
 acquire_update_lock() {
   exec 200>"${UPDATES_DIR}/update.lock"
   if ! flock -n 200; then
@@ -256,7 +313,7 @@ is_truthy() {
 query_ai_engine_active_calls() {
   # -i is required because the probe script is supplied on stdin. Without it,
   # python receives an empty program and exits successfully with no count.
-  docker exec -i ai_engine python3 - <<'PY'
+  docker exec -i "$1" python3 - <<'PY'
 import json
 import os
 import sys
@@ -312,25 +369,28 @@ guard_rollback_active_calls() {
     return 0
   fi
 
-  local running
-  if ! running="$(compose_running_services)"; then
-    echo "ERR: cannot inspect engine running state before rollback" >&2
+  local engine state project
+  if ! engine="$(bound_compose ps --all -q ai_engine)" || ! [[ "${engine}" =~ ^[a-f0-9]{64}$ ]]; then
+    if [ "${local_ai_changes}" = true ]; then
+      echo "ERR: cannot verify remote active calls on an inference-only host; drain every remote engine before using the explicit active-call override" >&2
+    else
+      echo "ERR: cannot identify exactly one AI Engine for this installation; check the Compose project and running services before rollback" >&2
+    fi
     return 1
   fi
-  if ! grep -Fxq ai_engine <<<"${running}"; then
-    if [ "${local_ai_changes}" = "true" ]; then
-      local existing
-      if ! existing="$(compose_existing_services)" || ! grep -Fxq ai_engine <<<"${existing}"; then
-        echo "ERR: cannot verify remote active calls on an inference-only host; drain every remote engine, then explicitly set AAVA_UPDATE_FORCE_ACTIVE_CALLS=true" >&2
-        return 1
-      fi
-    fi
-    return 0
+  project="${compose_args[4]}"
+  state="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.State.Running}} {{.State.Paused}} {{.State.Restarting}} {{.State.Pid}}' "${engine}")" || return 1
+  case "${state}" in
+    "${project} ai_engine exited false false false 0"|"${project} ai_engine created false false false 0") return 0 ;;
+  esac
+  if ! [[ "${state}" =~ ^"${project}"[[:space:]]ai_engine[[:space:]]running[[:space:]]true[[:space:]]false[[:space:]]false[[:space:]][1-9][0-9]*$ ]]; then
+    echo "ERR: cannot verify the selected AI Engine's ownership or runtime state; inspect it before retrying rollback" >&2
+    return 1
   fi
 
   local output rc
   set +e
-  output="$(query_ai_engine_active_calls 2>&1)"
+  output="$(query_ai_engine_active_calls "${engine}" 2>&1)"
   rc=$?
   set -e
 
@@ -388,23 +448,53 @@ sync_agent_cli() {
     ver="$(git -c safe.directory="${PROJECT_ROOT}" describe --tags --always --dirty 2>/dev/null || echo "dev")"
     bt="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
+    local artifact_build=false
     set +e
-    docker run --rm \
-      --user "$(id -u):$(id -g)" \
-      -v "${PROJECT_ROOT}:/src" \
-      -w /src/cli \
-      -e HOME=/tmp \
-      -e GOCACHE=/tmp/go-build \
-      -e GOMODCACHE=/tmp/go-mod \
-      -e AAVA_CLI_VERSION="${ver}" \
-      -e AAVA_BUILD_TIME="${bt}" \
-      golang:1.22-bookworm \
-      bash -c "go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags \"-X main.version='\$AAVA_CLI_VERSION' -X main.buildTime='\$AAVA_BUILD_TIME'\" -o /src/.agent/bin/agent ./cmd/agent"
-    rc=$?
+    if [ -f "${PROJECT_ROOT}/scripts/build_prepare8_identity.py" ] \
+      && [ -f "${PROJECT_ROOT}/updater/Dockerfile" ] \
+      && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "${PROJECT_ROOT}/updater/Dockerfile"; then
+      # Build/export the reviewed identity-producing stage; never rewrite source assets.
+      artifact_build=true
+      local artifact_dir source_commit cli_version build_platform
+      artifact_dir="$(mktemp -d "${TMPDIR:-/tmp}/aava-cli-artifact.XXXXXXXX")"
+      rc=$?
+      if [ "${rc}" -eq 0 ]; then
+        cli_version="$(python3 "${PROJECT_ROOT}/scripts/build_prepare8_identity.py" --root "${PROJECT_ROOT}" --print-source-release)" \
+          && source_commit="$(git -c safe.directory="${PROJECT_ROOT}" rev-parse --verify 'HEAD^{commit}')" \
+          && build_platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+          && [[ "${build_platform}" = linux/amd64 || "${build_platform}" = linux/arm64 ]] \
+          && "${COMPOSE_BUILD_HELPER}" --docker-build --platform "${build_platform}" \
+            --target cli-artifact --output "type=local,dest=${artifact_dir}" \
+            --build-arg "AAVA_CLI_VERSION=${cli_version}" \
+            --build-arg "AAVA_SOURCE_SHA=${source_commit}" \
+            -f "${PROJECT_ROOT}/updater/Dockerfile" "${PROJECT_ROOT}" \
+          && [ -f "${artifact_dir}/agent" ] && [ ! -L "${artifact_dir}/agent" ] \
+          && install -m 0755 "${artifact_dir}/agent" "${AGENT_BIN}"
+        rc=$?
+        rm -rf -- "${artifact_dir}"
+      fi
+    else
+      # Historical targets lack the identity stage; keep their existing build path.
+      docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        -v "${PROJECT_ROOT}:/src" \
+        -w /src/cli \
+        -e HOME=/tmp \
+        -e GOCACHE=/tmp/go-build \
+        -e GOMODCACHE=/tmp/go-mod \
+        -e AAVA_CLI_VERSION="${ver}" \
+        -e AAVA_BUILD_TIME="${bt}" \
+        golang:1.26-bookworm \
+        bash -c "go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags \"-X main.version='\$AAVA_CLI_VERSION' -X main.buildTime='\$AAVA_BUILD_TIME'\" -o /src/.agent/bin/agent ./cmd/agent"
+      rc=$?
+    fi
     set -e
 
     if [ "${rc}" -ne 0 ]; then
       echo "WARN: failed to build agent CLI from updated source; keeping bundled agent binary" >&2
+      if [ "${artifact_build}" = true ]; then
+        echo "HINT: Verify Docker 23+ and local output support in the selected BuildKit builder, then retry the CLI build." >&2
+      fi
       if [ -x "${BUILTIN_AGENT}" ]; then
         cp -f "${BUILTIN_AGENT}" "${AGENT_BIN}" || true
         chmod +x "${AGENT_BIN}" || true
@@ -501,13 +591,79 @@ sync_agent_cli() {
   fi
 }
 
+read_update_interruption_facts() {
+  # Publish only bounded facts through the existing readable job result. The
+  # private journal and its command remain private to the checkout-owner CLI.
+  python3 - "${PROJECT_ROOT}" "${AAVA_UPDATE_RESOLVED_SHA:-}" <<'PY'
+import json, os, re, stat, subprocess, sys
+from pathlib import Path
+fds=[]
+def identity(s):
+    return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+def unique(rows):
+    result={}
+    for k,v in rows:
+        if k in result:raise ValueError
+        result[k]=v
+    return result
+try:
+    root,target=Path(sys.argv[1]),sys.argv[2]
+    if not root.is_absolute() or re.fullmatch('[a-f0-9]{40}',target) is None:raise ValueError
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);fds.append(fd)
+    edges=[]
+    for name in ('.agent','updates'):
+        before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        if not stat.S_ISDIR(before.st_mode) or before.st_mode&2:raise ValueError
+        child=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd);fds.append(child)
+        if identity(before)!=identity(os.fstat(child)):raise ValueError
+        edges.append((fd,name,child,before));fd=child
+    name='pending-docker.json';before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>16384 or before.st_uid!=os.geteuid() or before.st_mode&0o077:raise ValueError
+    file=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd);fds.append(file)
+    if identity(before)!=identity(os.fstat(file)):raise ValueError
+    value=json.loads(os.read(file,16385),object_pairs_hook=unique)
+    if type(value.get('version')) is not int or value['version']!=1 or value.get('target_sha')!=target:raise ValueError
+    if not isinstance(value.get('base_sha'),str) or re.fullmatch('[a-f0-9]{40}',value['base_sha']) is None:raise ValueError
+    known={value['base_sha'],target}
+    for key in ('checkout_sha','actual_sha'):
+        saved=value.get(key)
+        if saved not in (None,'') and (not isinstance(saved,str) or re.fullmatch('[a-f0-9]{40}',saved) is None):raise ValueError
+    if value.get('checkout_sha'):known.add(value['checkout_sha'])
+    pending={}
+    for key in ('rebuild','restart'):
+        rows=value.get(key)
+        if not isinstance(rows,list) or len(rows)>3 or any(type(x) is not str or x not in ('ai_engine','admin_ui','local_ai_server') for x in rows) or len(rows)!=len(set(rows)):raise ValueError
+        pending[key]=rows
+    env={k:v for k,v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_OPTIONAL_LOCKS='0',GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull)
+    head=subprocess.run(['git','-c','safe.directory='+str(root),'--git-dir='+str(root/'.git'),'--work-tree='+str(root),'rev-parse','--verify','HEAD'],capture_output=True,text=True,timeout=3,env=env)
+    actual=head.stdout.strip()
+    # A killed CLI cannot run its deferred actual_sha writer. Fresh bound HEAD
+    # is authoritative only at a revision already owned by this pending update.
+    if head.returncode or actual not in known:raise ValueError
+    if identity(before)!=identity(os.fstat(file)) or identity(before)!=identity(os.stat(name,dir_fd=fd,follow_symlinks=False)):raise ValueError
+    for parent,name,child,metadata in edges:
+        if identity(metadata)!=identity(os.fstat(child)) or identity(metadata)!=identity(os.stat(name,dir_fd=parent,follow_symlinks=False)):raise ValueError
+    if identity(os.fstat(fds[0]))!=identity(root.lstat()):raise ValueError
+    print(json.dumps(dict(schema_version=1,target_commit=target,source_before=value['base_sha'],source_after=actual,pending_docker=pending,journal_identity=[str(x) for x in identity(before)])))
+except Exception:
+    print('null')
+finally:
+    for fd in reversed(fds):os.close(fd)
+PY
+}
+
 write_job_state() {
   local status="$1" # running|success|failed
   local exit_code="${2:-}"
   local state_file="${JOBS_DIR}/${JOB_ID}.json"
 
-  local patch
+  local patch interruption_facts=null
+  if [ "${status}" = failed ] || [ "${status}" = validation_failed ]; then
+    interruption_facts="$(read_update_interruption_facts)" || interruption_facts=null
+  fi
   patch="$(jq -n \
+    --argjson interrupted_update_facts "${interruption_facts}" \
     --arg job_id "${JOB_ID}" \
     --arg status "${status}" \
     --arg started_at "${JOB_STARTED_AT:-}" \
@@ -517,6 +673,7 @@ write_job_state() {
     --arg log_path "${JOB_LOG_PATH:-}" \
     '{
       job_id: $job_id,
+      interrupted_update_facts: $interrupted_update_facts,
       status: $status,
       started_at: $started_at,
       finished_at: $finished_at,
@@ -544,10 +701,74 @@ run_plan() {
   exec "${AGENT_BIN}" update --self-update=false --plan --plan-json --remote="${REMOTE}" --ref="${REF}" --checkout="${CHECKOUT}" --include-ui="${INCLUDE_UI}" --local-changes="${LOCAL_CHANGES}"
 }
 
+# Check the recorded immutable commit, never merely a still-existing branch name.
+verify_rollback_source() {
+  local branch="$1" expected="$2" require_head="${3:-false}" actual head
+  rollback_refusal_text() {
+    local kind="$1" source_id="${ROLLBACK_FROM_JOB:-}"
+    if [ -r /usr/local/lib/aava-rollback-guidance.py ] \
+      && python3 /usr/local/lib/aava-rollback-guidance.py "${PROJECT_ROOT}" "${source_id}" "${kind}" 2>/dev/null; then
+      return 0
+    fi
+    if ! [[ "${source_id}" =~ ^[0-9a-f]{32}$ ]]; then source_id="shown in Updates"; fi
+    printf '%s\n' 'AVA cannot verify this backup version, so it will not restore it.' \
+      '1. Open Updates and use Rollback on the newest update if offered. If unavailable, do not choose an older backup.' \
+      "2. Keep this backup and contact support with job ID ${source_id}."
+  }
+  if ! [[ "${expected}" =~ ^[0-9a-f]{40}$ ]] \
+    || ! [[ "${branch}" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$ ]] \
+    || ! git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" check-ref-format "refs/heads/${branch}" >/dev/null 2>&1; then
+    rollback_refusal_text missing >&2
+    return 2
+  fi
+  actual="$(git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" rev-parse --verify "refs/heads/${branch}^{commit}" 2>/dev/null)" || actual=""
+  if ! [[ "${actual}" =~ ^[0-9a-f]{40}$ ]]; then
+    rollback_refusal_text unavailable >&2
+    return 2
+  fi
+  if [ "${actual}" != "${expected}" ]; then
+    rollback_refusal_text mismatch >&2
+    return 2
+  fi
+  if [ "${require_head}" = "true" ]; then
+    head="$(git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" rev-parse --verify HEAD 2>/dev/null)" || head=""
+    if [ "${head}" != "${expected}" ]; then
+      rollback_refusal_text head >&2
+      return 2
+    fi
+  fi
+}
+
+read_update_runtime_snapshot() {
+  python3 /usr/local/lib/aava-update-runtime-evidence.py "$1" "${PROJECT_ROOT}" "${compose_selection}" 2>/dev/null
+}
+
 run_update() {
   if [ -z "${JOB_ID}" ]; then
     echo "ERR: AAVA_UPDATE_JOB_ID is required for run mode" >&2
     exit 2
+  fi
+
+  acquire_job_control || exit 2
+  # Fence an explicitly approved failed-build retry before branches or job
+  # metadata are changed. The actual CLI repeats it under the runtime lock.
+  if [ -n "${AAVA_UPDATE_RETRY_BINDING:-}" ]; then
+    local retry_check_output
+    if retry_check_output="$("${BUILTIN_AGENT}" update-retry-check 2>&1)"; then
+      :
+    else
+      # The API already reserved this exact retry. A late refusal is terminal,
+      # not an abandoned starting job, and changes no branch/source/build.
+      JOB_STARTED_AT="$(jq -r '.started_at // empty' "${JOBS_DIR}/${JOB_ID}.json")"
+      JOB_FINISHED_AT="$(now_iso)"
+      JOB_LOG_PATH="${JOBS_DIR}/${JOB_ID}.log"
+      printf '%s\n' "${retry_check_output}" > "${JOB_LOG_PATH}"
+      write_job_state "failed" "2"
+      jq --arg reason "${retry_check_output:0:4000}" '. + {failed_stage:"retry_precheck",failure_reason:$reason}' \
+        "${JOBS_DIR}/${JOB_ID}.json" > "${JOBS_DIR}/${JOB_ID}.json.tmp" \
+        && mv "${JOBS_DIR}/${JOB_ID}.json.tmp" "${JOBS_DIR}/${JOB_ID}.json"
+      exit 2
+    fi
   fi
 
   JOB_STARTED_AT="$(now_iso)"
@@ -564,12 +785,16 @@ run_update() {
   fi
 
   pre_update_branch="aava-pre-update-${JOB_ID}"
-  git -c safe.directory="${PROJECT_ROOT}" branch -f "${pre_update_branch}" HEAD >/dev/null 2>&1 || true
+  if [ -z "${AAVA_UPDATE_RETRY_BINDING:-}" ]; then
+    git -c safe.directory="${PROJECT_ROOT}" branch -f "${pre_update_branch}" HEAD >/dev/null 2>&1 || true
+  fi
+  # Retry's fresh recovery anchor is created by Go only after its exact
+  # expected-state checks and active-call gate hold under the runtime lock.
 
   # Capture desired runtime state before the update can stop or remove a
   # container. Rollback must not infer this state from a partially updated
   # stack because a previously running optional service may then be absent.
-  if ! pre_update_running_services="$(compose_running_services)"; then
+  if ! bind_compose_selection || ! pre_update_running_services="$(compose_running_services)"; then
     echo "ERR: could not discover running Compose services before update" >&2
     JOB_FINISHED_AT="$(now_iso)"
     export JOB_FINISHED_AT
@@ -590,6 +815,7 @@ run_update() {
 
   # Merge metadata into job state so the UI can show an actionable summary even if logs are pruned.
   meta_patch="$(jq -n \
+    --arg pre_update_compose_sha256 "$(compose_selection_sha)" \
     --arg type "update" \
     --arg ref "${REF}" \
     --arg remote "${REMOTE}" \
@@ -611,6 +837,7 @@ run_update() {
       local_changes: $local_changes,
       backup_dir_rel: $backup_dir_rel,
       pre_update_branch: $pre_update_branch,
+      pre_update_compose_sha256: $pre_update_compose_sha256,
       pre_update_sha: (if ($pre_update_sha|length) == 0 then null else $pre_update_sha end),
       pre_update_ref: (if ($pre_update_ref|length) == 0 then null else $pre_update_ref end),
       pre_update_running_services: $pre_update_running_services,
@@ -623,6 +850,10 @@ run_update() {
   else
     echo "${meta_patch}" > "${state_file}"
   fi
+
+  # Only bounded fingerprints, immutable IDs and health words cross this boundary.
+  local before_build
+  before_build="$(read_update_runtime_snapshot before)" || before_build='{}'
 
   write_job_state "running" ""
 
@@ -648,14 +879,22 @@ run_update() {
     failure_status="failed"
     failure_stage="update"
     failure_reason="update command failed"
-    if grep -q "Check: FAIL" "${JOB_LOG_PATH}" 2>/dev/null; then
+    # Earlier warnings can be recovered. The CLI prints the terminal error last.
+    local terminal_error
+    terminal_error="$(tail -c 8192 "${JOB_LOG_PATH}" | awk 'NF { last=$0 } END { print last }')"
+    local build_failure=null runtime_failure=null
+    if [[ "${terminal_error}" == "Update resource check refused before checkout: "* ]]; then
+      failure_stage="resource_preflight"
+      failure_reason="${terminal_error#Update resource check refused before checkout: }"
+      failure_reason="${failure_reason:0:2000}"
+    elif grep -q "Check: FAIL" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_status="validation_failed"
       failure_stage="post_update_check"
       failure_reason="post-update agent check failed"
     elif grep -qi "cannot fast-forward" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_stage="diverged_branch"
       failure_reason="local branch diverged from target"
-    elif grep -qi "stash pop failed" "${JOB_LOG_PATH}" 2>/dev/null; then
+    elif [[ "${terminal_error}" == "stash pop failed and automatic recovery failed;"* ]]; then
       failure_stage="stash_conflict"
       failure_reason="local changes require manual stash conflict resolution"
     elif grep -qi "local-change policy\\|local changes.*--local-changes\\|re-run with --local-changes" "${JOB_LOG_PATH}" 2>/dev/null; then
@@ -664,14 +903,39 @@ run_update() {
     elif grep -qi "failed to parse.*ai-agent.*yaml\\|parse existing config/ai-agent.local.yaml" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_stage="config_parse_error"
       failure_reason="configuration YAML could not be parsed during migration"
+    elif [[ "${terminal_error}" == "docker compose up --build failed:"* ||
+            "${terminal_error}" == "docker compose build failed:"* ||
+            "${terminal_error}" == "compose build failed; pending Docker actions retained for retry:"* ]]; then
+      failure_stage="docker_failure"
+      build_failure="$(jq -cn --argjson before "${before_build}" --argjson plan "${plan_json:-null}" \
+        '[$before, ($plan.new_sha // null)]' | read_update_runtime_snapshot after)" || build_failure=null
+      failure_reason="An image build failed. Open the update log for the build error."
+      if grep -Eqi 'fatal error: Killed signal terminated program (cc1|cc1plus)' "${JOB_LOG_PATH}"; then
+        failure_reason="An image build failed because the compiler was killed. Check available memory and swap before retrying."
+      fi
     elif grep -qi "docker compose .*failed\\|failed to restart" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_stage="docker_failure"
       failure_reason="docker compose operation failed"
     fi
+    # Capture a separate post-start outcome. A compose error alone never proves
+    # that a new runtime started, and cannot grant failed-build Retry authority.
+    if [ "${failure_stage}" = "post_update_check" ] || { [ "${failure_stage}" = "docker_failure" ] && [ "${build_failure}" = null ]; }; then
+      runtime_failure="$(jq -cn --argjson before "${before_build}" --argjson plan "${plan_json:-null}" \
+        '[$before, ($plan.new_sha // null)]' | read_update_runtime_snapshot post-start)" || runtime_failure=null
+      if [ "$(jq -r '.state // "uncertain"' <<<"${runtime_failure:-null}")" = "started_unhealthy" ]; then
+        failure_stage="started_unhealthy"
+        failure_reason="New containers and images were observed, but a service was unhealthy. This is not a failed-build Retry."
+      else
+        failure_stage="runtime_uncertain"
+        failure_reason="AVA could not verify whether the replacement services started successfully. Inspect the update log and host before choosing recovery."
+      fi
+    fi
     failure_patch="$(jq -n \
+      --argjson build_failure "${build_failure:-null}" \
+      --argjson runtime_failure "${runtime_failure:-null}" \
       --arg failed_stage "${failure_stage}" \
       --arg failure_reason "${failure_reason}" \
-      '{failed_stage: $failed_stage, failure_reason: $failure_reason}')"
+      '{failed_stage: $failed_stage, failure_reason: $failure_reason} + (if $build_failure == null then {} else {build_failure: $build_failure} end) + (if $runtime_failure == null then {} else {runtime_failure: $runtime_failure} end)')"
     jq -s '.[0] * .[1]' "${JOBS_DIR}/${JOB_ID}.json" <(echo "${failure_patch}") > "${JOBS_DIR}/${JOB_ID}.json.tmp" \
       && mv "${JOBS_DIR}/${JOB_ID}.json.tmp" "${JOBS_DIR}/${JOB_ID}.json" 2>/dev/null || true
     write_job_state "${failure_status}" "${code}"
@@ -690,6 +954,8 @@ run_rollback() {
     echo "ERR: AAVA_UPDATE_ROLLBACK_FROM_JOB is required for rollback mode" >&2
     exit 2
   fi
+
+  acquire_job_control || exit 2
 
   JOB_STARTED_AT="$(now_iso)"
   export JOB_STARTED_AT
@@ -712,6 +978,7 @@ run_rollback() {
     exit 2
   fi
 
+  pre_sha="$(jq -r '.pre_update_sha // empty' "${src_state}" 2>/dev/null || true)"
   pre_branch="$(jq -r '.pre_update_branch // empty' "${src_state}" 2>/dev/null || true)"
   backup_rel="$(jq -r '.backup_dir_rel // empty' "${src_state}" 2>/dev/null || true)"
   src_include_ui="$(jq -r '.include_ui // empty' "${src_state}" 2>/dev/null || true)"
@@ -728,16 +995,29 @@ run_rollback() {
     exit 2
   fi
 
+  if ! verify_rollback_source "${pre_branch}" "${pre_sha}"; then
+    write_job_state "failed" "2"
+    exit 2
+  fi
+
   include_ui_effective="${src_include_ui}"
   if [ "${include_ui_effective}" != "true" ] && [ "${include_ui_effective}" != "false" ]; then
     include_ui_effective="${INCLUDE_UI}"
   fi
 
   rollback_default_rebuild=("ai_engine")
-  if ! rollback_existing_services="$(compose_existing_services)"; then
+  if ! bind_compose_selection || ! rollback_existing_services="$(compose_existing_services)"; then
     echo "ERR: could not discover existing Compose services before rollback" >&2
     write_job_state "failed" "2"
     prune_job_logs || true
+    exit 2
+  fi
+  # Older jobs predate the selector fingerprint. For those jobs the live
+  # label proof and active-call gate still apply before checkout and recreate.
+  if ! jq -e --arg selection "$(compose_selection_sha)" '
+      (has("pre_update_compose_sha256") | not) or .pre_update_compose_sha256 == $selection' "${src_state}" >/dev/null; then
+    echo "ERR: the current Compose selection differs from the source job; inspect the installation before rollback" >&2
+    write_job_state "failed" "2"
     exit 2
   fi
   if grep -Fxq "local_ai_server" <<<"${rollback_existing_services}" \
@@ -763,12 +1043,21 @@ run_rollback() {
       compose_changed: (.plan.compose_changed // false)
     }' "${src_state}" 2>/dev/null || jq -cn --argjson fallback_rebuild "${rollback_default_rebuild_json}" '{services_rebuild:$fallback_rebuild,services_restart:[],changed_file_count:null,compose_changed:false}')"
 
+  # Exact rollback set, before source/config restoration or job-state changes.
+  local rollback_preflight
+  if ! rollback_preflight="$("${BUILTIN_AGENT}" update-preflight --services "$(jq -r '.services_rebuild | join(",")' <<<"${plan_patch}")" 2>&1)"; then
+    printf '%s\n' "${rollback_preflight}" >&2
+    record_preflight_refusal "${rollback_preflight}"
+    exit 2
+  fi
+
   meta_patch="$(jq -n \
     --arg type "rollback" \
     --arg from_job_id "${ROLLBACK_FROM_JOB}" \
     --arg ref "${pre_branch}" \
     --arg backup_dir_rel "${backup_rel}" \
     --arg pre_update_branch "${pre_branch}" \
+    --arg pre_update_sha "${pre_sha}" \
     --arg include_ui "${include_ui_effective}" \
     --argjson pre_update_running_services "${pre_update_running_services_json}" \
     --argjson plan "${plan_patch}" \
@@ -778,6 +1067,7 @@ run_rollback() {
       ref: $ref,
       backup_dir_rel: $backup_dir_rel,
       pre_update_branch: $pre_update_branch,
+      pre_update_sha: $pre_update_sha,
       include_ui: ($include_ui == "true"),
       pre_update_running_services: $pre_update_running_services,
       plan: $plan
@@ -820,7 +1110,7 @@ run_rollback() {
     fi
     if [ "${include_ui_effective}" != "true" ]; then
       mapfile -t recovery_running_svcs < <(printf '%s\n' "${recovery_running_svcs[@]}" \
-        | awk 'NF && $0 != "admin_ui" && !seen[$0]++')
+        | awk 'NF && $0 != "ava_bot" && $0 != "admin_ui" && !seen[$0]++')
     else
       mapfile -t recovery_running_svcs < <(printf '%s\n' "${recovery_running_svcs[@]}" \
         | awk 'NF && !seen[$0]++')
@@ -861,6 +1151,8 @@ run_rollback() {
       guard_rollback_active_calls "${rollback_changes_local_ai}"
     fi
 
+    verify_rollback_source "${pre_branch}" "${pre_sha}"
+
     # Best-effort: preserve any current local changes before switching branches.
     if [ -n "$(git -c safe.directory="${PROJECT_ROOT}" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
       echo "==> Working tree is dirty; stashing changes (best-effort)" >&2
@@ -881,6 +1173,8 @@ run_rollback() {
       fi
     fi
     rm -f "${checkout_error}"
+
+    verify_rollback_source "${pre_branch}" "${pre_sha}" true
 
     if [ -f "${PROJECT_ROOT}/${backup_rel}/.env" ]; then
       cp -f "${PROJECT_ROOT}/${backup_rel}/.env" "${PROJECT_ROOT}/.env"
@@ -921,9 +1215,9 @@ run_rollback() {
         done
       done
       if [ "${include_ui_effective}" != "true" ]; then
-        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "admin_ui" && !seen[$0]++')
+        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && $0 != "admin_ui" && !seen[$0]++')
       else
-        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && !seen[$0]++')
+        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && !seen[$0]++')
       fi
       echo "==> Compose changed; will reconcile after image builds: ${targets[*]:-none}" >&2
     fi
@@ -975,12 +1269,12 @@ run_rollback() {
 
     if [ "${#build_only_services[@]}" -gt 0 ]; then
       echo "==> Rebuilding stopped service images without starting them: ${build_only_services[*]}" >&2
-      "${COMPOSE_BUILD_HELPER}" "${build_only_services[@]}"
+      bound_compose_build "${build_only_services[@]}"
     fi
 
     if [ "${#rebuild_services[@]}" -gt 0 ]; then
       echo "==> Rebuilding services: ${rebuild_services[*]}" >&2
-      "${COMPOSE_BUILD_HELPER}" "${rebuild_services[@]}"
+      bound_compose_build "${rebuild_services[@]}"
     fi
 
     # A long build can outlast the initial active-call check. Check again
@@ -988,19 +1282,22 @@ run_rollback() {
     if [ "${rollback_touches_calls}" = "true" ]; then
       guard_rollback_active_calls "${rollback_changes_local_ai}"
     fi
+    verify_rollback_source "${pre_branch}" "${pre_sha}" true
     if [ "${compose_changed}" = "true" ] && [ "${#targets[@]}" -gt 0 ]; then
-      docker compose up -d --remove-orphans --no-build --pull never "${targets[@]}"
+      bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"
     fi
     if [ "${#rebuild_services[@]}" -gt 0 ]; then
-      docker compose up -d --no-build --pull never "${rebuild_services[@]}"
+      bound_compose up -d --no-build --pull never "${rebuild_services[@]}"
     fi
 
     if [ "${#restart_services[@]}" -gt 0 ]; then
       echo "==> Restarting services: ${restart_services[*]}" >&2
       for svc in "${restart_services[@]}"; do
-        docker compose restart "${svc}" || docker compose up -d --no-build --pull never "${svc}"
+        bound_compose restart "${svc}" || bound_compose up -d --no-build --pull never "${svc}"
       done
     fi
+
+    verify_rollback_source "${pre_branch}" "${pre_sha}" true
 
     # Successful rollback supersedes forward-update intent. Archive rather
     # than replaying (or deleting) that journal after the old code is restored.
@@ -1018,6 +1315,11 @@ run_rollback() {
   if [ "${code}" -eq 0 ]; then
     # Keep logs on success so operators can review full output after the fact.
     sync_agent_cli || true
+    if ! verify_rollback_source "${pre_branch}" "${pre_sha}" true; then
+      code=2
+    fi
+  fi
+  if [ "${code}" -eq 0 ]; then
     write_job_state "success" "${code}"
   else
     write_job_state "failed" "${code}"
@@ -1027,9 +1329,51 @@ run_rollback() {
   exit "${code}"
 }
 
+record_preflight_refusal() {
+  local preflight_output="$1" preflight_state preflight_tmp
+  # Capacity can change after Web admission. Keep an already reserved job
+  # terminal without creating a job, checkout, build, or spool directory.
+  if [[ "${JOB_ID}" =~ ^[0-9a-f]{32}$ ]]; then
+    preflight_state="${JOBS_DIR}/${JOB_ID}.json"
+    if [ -f "${preflight_state}" ] && [ ! -L "${preflight_state}" ]; then
+      preflight_tmp="$(mktemp "${JOBS_DIR}/.preflight-${JOB_ID}.XXXXXX")" || preflight_tmp=""
+      if [ -n "${preflight_tmp}" ]; then
+        if jq --arg reason "${preflight_output:0:4000}" --arg ended "$(now_iso)" \
+          '. + {status:"failed",exit_code:2,failed_stage:"resource_preflight",failure_reason:$reason,finished_at:$ended}' \
+          "${preflight_state}" > "${preflight_tmp}"; then
+          # Match normal runner marker readability across the two writers;
+          # only this newly created temporary file changes mode.
+          chmod 0644 "${preflight_tmp}"
+          mv "${preflight_tmp}" "${preflight_state}"
+        else
+          rm -f -- "${preflight_tmp}"
+        fi
+      fi
+    fi
+  fi
+}
+
 main() {
-  ensure_dirs
   cd "${PROJECT_ROOT}"
+  if [ "${MODE}" != "plan" ]; then
+    local preflight_args=()
+    # Only the forward runner defers unavailable external proof until the CLI resolves the target.
+    # Rollback remains strict, and normal update always performs final preflight before mutation.
+    if [ "${MODE}" = "run" ]; then preflight_args+=(--internal-preliminary); fi
+    local preflight_output preflight_code
+    if preflight_output="$("${BUILTIN_AGENT}" update-preflight "${preflight_args[@]}" 2>&1)"; then
+      :
+    else
+      preflight_code=$?
+      printf '%s\n' "${preflight_output}" >&2
+      if [ -f "${JOBS_DIR}/${JOB_ID}.json" ]; then
+        acquire_job_control || exit 2
+        record_preflight_refusal "${preflight_output}"
+      fi
+      exit "${preflight_code}"
+    fi
+  fi
+  ensure_dirs
 
   case "${MODE}" in
     plan) run_plan ;;

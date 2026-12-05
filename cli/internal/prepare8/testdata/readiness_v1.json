@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "evidence_path": "updater/upgrade-readiness.json",
+  "migration_note_ids": {
+    "included": "account_migration_included",
+    "not_included": "account_migration_not_included"
+  },
+  "note_ids": ["account_migration_not_included"],
+  "example": {
+    "schema_version": 1,
+    "target_version": "8.0.0",
+    "min_source_version": "7.7.6",
+    "account_migration": {
+      "state": "not_included",
+      "note_id": "account_migration_not_included"
+    },
+    "cli_min_version": "7.7.6",
+    "docker_min": "23.0.0",
+    "compose_min": "2.20.0",
+    "notes": ["account_migration_not_included"]
+  }
+}

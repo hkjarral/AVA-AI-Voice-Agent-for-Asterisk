@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
 
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/adminapi"
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/check"
 	"github.com/spf13/cobra"
 )
@@ -27,7 +31,8 @@ var checkCmd = &cobra.Command{
 This is the recommended first step when troubleshooting. It prints a shareable report
 to stdout. Use --json for JSON-only output.
 
-Probes:
+With an Admin session, prints the shared connection checks and port table.
+Offline probes:
   - Docker + Compose
   - ai_engine container status, network mode, mounts
   - In-container checks via: docker exec ai_engine python -
@@ -35,7 +40,11 @@ Probes:
   - Transport compatibility + advertise host alignment
   - Best-effort internet/DNS reachability (no external containers)
 
-Exit codes:
+Admin report exit codes:
+  0 - No check failed (warnings and unknown observations are displayed)
+  2 - One or more checks failed
+
+Offline probe exit codes:
   0 - PASS (no warnings)
   1 - WARN (non-critical issues)
   2 - FAIL (critical issues)`,
@@ -59,6 +68,16 @@ Exit codes:
 			return nil
 		}
 
+		var client connectionClient
+		if admin, err := adminapi.FromEnvironment(); err == nil {
+			client = admin
+		}
+		if code, ok := printConnectionReport(cmd.Context(), client, os.Stdout, checkJSON); ok {
+			if code != 0 {
+				os.Exit(code)
+			}
+			return nil
+		}
 		runner := check.NewRunner(verbose, version, buildTime)
 		report, err := runner.Run()
 
@@ -148,4 +167,81 @@ func init() {
 	checkCmd.Flags().BoolVar(&checkLocal, "local", false, "check local_ai_server on this host (ws://127.0.0.1:8765)")
 	checkCmd.Flags().StringVar(&checkRemote, "remote", "", "check remote local_ai_server at IP address")
 	rootCmd.AddCommand(checkCmd)
+}
+
+type connectionRow struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+	Fix    string `json:"fix"`
+	Source string `json:"source"`
+}
+type connectionPort struct {
+	ID       string `json:"id"`
+	Purpose  string `json:"purpose"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+	EndPort  int    `json:"end_port,omitempty"`
+}
+type connectionReport struct {
+	Checks []connectionRow  `json:"checks"`
+	Ports  []connectionPort `json:"ports"`
+}
+type connectionClient interface {
+	DoJSON(context.Context, string, string, any, any) error
+}
+
+func (report connectionReport) exitCode() (int, bool) {
+	if len(report.Checks) == 0 || report.Ports == nil {
+		return 0, false
+	}
+	code := 0
+	for _, row := range report.Checks {
+		if row.ID == "" || row.Title == "" {
+			return 0, false
+		}
+		switch row.Status {
+		case "pass", "not_applicable", "warn", "unknown":
+		case "fail":
+			code = 2
+		default:
+			return 0, false
+		}
+	}
+	return code, true
+}
+
+func printConnectionReport(ctx context.Context, client connectionClient, writer io.Writer, asJSON bool) (int, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var report connectionReport
+	if client != nil && client.DoJSON(ctx, "GET", "/api/system/connection-check", nil, &report) == nil {
+		if code, valid := report.exitCode(); valid {
+			if asJSON {
+				_ = json.NewEncoder(writer).Encode(report)
+			} else {
+				fmt.Fprintln(writer, "Connection checks")
+				for _, row := range report.Checks {
+					fmt.Fprintf(writer, "%s  %s — %s (%s)\n", row.Status, row.Title, row.Detail, row.Source)
+					if row.Fix != "" {
+						fmt.Fprintln(writer, "  "+row.Fix)
+					}
+				}
+				fmt.Fprintln(writer, "Ports")
+				for _, port := range report.Ports {
+					value := fmt.Sprint(port.Port)
+					if port.EndPort > 0 && port.EndPort != port.Port {
+						value = fmt.Sprintf("%d–%d", port.Port, port.EndPort)
+					}
+					fmt.Fprintf(writer, "%s  %s  %s\n", port.Protocol, value, port.Purpose)
+				}
+			}
+			return code, true
+		}
+	}
+	if !asJSON {
+		fmt.Fprintln(writer, "Offline checks")
+	}
+	return 0, false
 }

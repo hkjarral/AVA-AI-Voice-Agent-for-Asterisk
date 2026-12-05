@@ -85,11 +85,23 @@ This document summarizes the utilities under `scripts/` and when to use them.
 - `scripts/update-recover.sh`
   - Host-side recovery for Admin UI update planner failures, stale updater images, mixed `.git`/`.agent` ownership, and local tracked source edits that need an explicit retain/overwrite/abort decision.
   - Captures diagnostics under `/var/tmp/aava-update-recovery-*`, tracked-change patches, conflicted-file copies when a previous merge is unresolved, and a best-effort config/data backup before update. The script may repair `.git` and Git-tracked path ownership before inspection; later ownership repair is bounded to `.agent`, and it does not recursively chown the whole checkout.
-  - Usage: `sudo bash scripts/update-recover.sh --repo /path/to/AVA-AI-Voice-Agent-for-Asterisk --ref v7.7.5 --include-ui`
-  - That example requires the published v7.7.5 tag/artifacts. Before publication,
+  - Usage: `sudo bash scripts/update-recover.sh --repo /path/to/AVA-AI-Voice-Agent-for-Asterisk --ref v7.7.6 --include-ui`
+  - That example requires the published v7.7.6 tag/artifacts. Before publication,
     stable installations should use the latest published guide. An explicitly
-    authorized pre-release evaluation may use `--ref main` after the chosen
-    main revision passes CI; never silently fall back to main.
+    authorized candidate evaluation may use `--ref release/7.7` after the chosen
+    exact maintenance-branch revision passes CI; never silently fall back to main.
+
+## Complete upgrade recovery tools
+
+Release builds provide `ava-recovery-tools-v7.7.6.tar.gz` and its `.sha256` file
+once the release is published. Keep both launchers, the seven modules under
+`scripts/upgrade_recovery/` and the root `tool-identity.json` together; a single
+script is not a complete toolset. The host backup tool writes a bounded completion
+record under `data/upgrade-prep/backup-receipts/` only after successful verification
+and exact service resumption. It does not create the shared `data/upgrade-prep`
+parent or loosen the private backup’s permissions. A verified copy can remain
+valid even if page-record publication is unavailable. See [Prepare for 8.0](../docs/PREPARE_FOR_8.md)
+and [supported restore](../docs/UPGRADE_7_7_6.md#supported-verified-restore).
 
 ## Admin UI URL and Catalog Maintenance
 

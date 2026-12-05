@@ -70,7 +70,7 @@ def test_update_recover_supports_release_and_branch_cli_bootstrap() -> None:
     assert "SHA256SUMS" in script
     assert "install_branch_cli()" in script
     assert "git clone --quiet --no-local --no-hardlinks --depth 1 --single-branch --branch" in script
-    assert "golang:1.22-bookworm" in script
+    assert "golang:1.26-bookworm" in script
     assert "AAVA_CLI_VERSION=${ref}" in script
     assert "--self-update=false" in script
     assert "pin_branch_cli_output" in script
@@ -232,9 +232,8 @@ def test_update_recover_branch_bootstrap_builds_selected_ref(tmp_path: Path) -> 
         "  printf 'module x\\n' >\"$dest/cli/go.mod\"\n"
         "  exit 0\n"
         "fi\n"
-        "if [ \"$1\" = -C ]; then\n"
-        "  repo=\"$2\"\n"
-        "  shift 2\n"
+        "if true; then\n"
+        "  repo=\"$PWD\"\n"
         "  case \"$1\" in\n"
         "    rev-parse) printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' ;;\n"
         "    fsck) exit 0 ;;\n"
@@ -318,12 +317,14 @@ install_branch_cli codex/update-recovery-script
     assert "--add http.https://example.invalid/.extraHeader" not in commands
     assert "--add credential.helper" not in commands
     assert "unsafe-helper" not in commands
-    assert "golang:1.22-bookworm" in commands
+    assert "golang:1.26-bookworm" in commands
     assert "AAVA_CLI_VERSION=codex/update-recovery-script" in commands
     assert "git ls-remote -- aava-recovery-origin:" in commands
     assert " clone --quiet --no-local --no-hardlinks --depth 1 --single-branch --branch codex/update-recovery-script" in commands
     assert " clone --quiet --no-local --no-hardlinks -- " in commands
-    assert "git -C " in commands
+    assert "git -C " not in commands
+    assert "git rev-parse --verify HEAD^{commit}" in commands
+    assert "git fsck --no-progress" in commands
     assert " archive --format=tar --output=" in commands
     assert "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa^{commit}" in commands
     assert ":/src:ro,Z" in commands
@@ -353,9 +354,9 @@ def test_update_recover_branch_bootstrap_does_not_hand_root_temp_to_owner() -> N
     assert 'git ls-remote -- "${clone_url}"' in install_branch
     assert 'git clone --quiet --no-local --no-hardlinks --depth 1 --single-branch --branch "${ref}" -- "${clone_url}" "${owner_clone}"' in install_branch
     assert 'git clone --quiet --no-local --no-hardlinks -- "${owner_clone}" "${verified_clone}"' in install_branch
-    assert 'actual_oid="$(git -C "${verified_clone}" rev-parse --verify HEAD^{commit})"' in install_branch
-    assert 'git -C "${verified_clone}" fsck --no-progress' in install_branch
-    assert 'git -C "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}"' in install_branch
+    assert 'actual_oid="$(git_at "${verified_clone}" rev-parse --verify HEAD^{commit})"' in install_branch
+    assert 'git_at "${verified_clone}" fsck --no-progress' in install_branch
+    assert 'git_at "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}"' in install_branch
     assert 'git -C "${owner_clone}" archive --format=tar --output="${source_tar}"' not in install_branch
     assert 'git -C "${owner_clone}" archive --format=tar --output="${source_tar}" HEAD' not in install_branch
     assert 'tar -C "${build_repo}" -xf "${source_tar}"' in install_branch
@@ -415,10 +416,19 @@ def test_update_recover_tracked_repair_preserves_runtime_parent_ownership(tmp_pa
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_chown_calls = []\n"
         "def _record_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    _chown_calls.append(os.fsdecode(name))\n"
-        "os.chown = _record_chown\n",
+        "os.fchown = lambda fd, uid, gid: _chown_calls.append(_fd_name(fd))\n",
         1,
     )
     instrumented_source += "\nprint(json.dumps(_chown_calls))\n"
@@ -483,15 +493,24 @@ def test_update_recover_grants_and_records_protected_root_access(tmp_path: Path)
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_chmod_calls = []\n"
-        "_real_chmod = os.chmod\n"
+        "_real_fchmod = os.fchmod\n"
         "def _ignore_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    return None\n"
-        "def _record_chmod(name, mode, *, dir_fd=None, follow_symlinks=True):\n"
-        "    _chmod_calls.append([os.fsdecode(name), mode])\n"
-        "    _real_chmod(name, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)\n"
-        "os.chown = _ignore_chown\n"
-        "os.chmod = _record_chmod\n",
+        "def _record_fchmod(fd, mode):\n"
+        "    _chmod_calls.append([_fd_name(fd), mode])\n"
+        "    _real_fchmod(fd, mode)\n"
+        "os.fchown = lambda fd, uid, gid: None\n"
+        "os.fchmod = _record_fchmod\n",
         1,
     )
     instrumented_source += "\nprint(json.dumps(_chmod_calls))\n"
@@ -539,15 +558,24 @@ def test_update_recover_respects_permission_class_precedence(tmp_path: Path) -> 
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_chmod_calls = []\n"
-        "_real_chmod = os.chmod\n"
+        "_real_fchmod = os.fchmod\n"
         "def _ignore_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    return None\n"
-        "def _record_chmod(name, mode, *, dir_fd=None, follow_symlinks=True):\n"
-        "    _chmod_calls.append([os.fsdecode(name), mode])\n"
-        "    _real_chmod(name, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)\n"
-        "os.chown = _ignore_chown\n"
-        "os.chmod = _record_chmod\n",
+        "def _record_fchmod(fd, mode):\n"
+        "    _chmod_calls.append([_fd_name(fd), mode])\n"
+        "    _real_fchmod(fd, mode)\n"
+        "os.fchown = lambda fd, uid, gid: None\n"
+        "os.fchmod = _record_fchmod\n",
         1,
     )
     instrumented_source += "\nprint(json.dumps(_chmod_calls))\n"
@@ -595,6 +623,15 @@ def test_update_recover_uses_acl_instead_of_world_access_for_foreign_protected_r
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_run_calls = []\n"
         "def _fake_which(name):\n"
         "    return '/usr/bin/' + name\n"
@@ -605,7 +642,7 @@ def test_update_recover_uses_acl_instead_of_world_access_for_foreign_protected_r
         "    return None\n"
         "def _ignore_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    return None\n"
-        "os.chown = _ignore_chown\n"
+        "os.fchown = lambda fd, uid, gid: None\n"
         "_real_exists = os.path.exists\n"
         "def _fake_exists(path):\n"
         "    if os.fsdecode(path).startswith('/proc/self/fd/'):\n"
@@ -717,7 +754,7 @@ def test_update_recover_preflights_runtime_dependencies() -> None:
     for command in ("bash", "git", "stat", "mktemp", "chown", "chmod", "install", "date", "awk", "sed", "tr", "tee", "cp"):
         assert f"need_cmd {command}" in main
     assert "need_python3" in main
-    assert "Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y python3" in script
+    assert "Python 3.6 or newer with the sqlite3 module" in script
     assert "need_cmd find" not in main
     assert "need_cmd sort" not in main
     assert "need_cmd xargs" not in main
@@ -730,6 +767,14 @@ def test_update_recover_hands_new_metadata_to_checkout_owner_with_no_repair(tmp_
     uid = os.getuid()
     gid = os.getgid()
 
+    private = repo / ".agent" / "update-backups" / "private-fixture"
+    private.parent.mkdir(parents=True)
+    private.write_text("private fixture")
+    private.chmod(0o600)
+    def private_state():
+        info=private.stat()
+        return (info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_mtime_ns,info.st_ctime_ns,private.read_bytes())
+    before = private_state()
     harness = f"""
 set -euo pipefail
 source "$SOURCE"
@@ -741,7 +786,8 @@ prepare_updater_state_dirs
 """
     _run_bash_harness(harness, tmp_path)
 
-    for path in (repo / ".agent", repo / ".agent" / "updates", repo / ".agent" / "update-backups"):
+    assert before == private_state()
+    for path in (repo / ".agent", repo / ".agent" / "updates", repo / ".agent" / "updates" / "jobs", repo / ".agent" / "update-backups"):
         st = path.stat()
         assert stat.S_IMODE(st.st_mode) == 0o750
         assert st.st_uid == uid
@@ -891,7 +937,7 @@ def test_update_recover_preserves_state_before_overwrite_can_run() -> None:
     assert 'if [ "${LOCAL_CHANGES}" != "overwrite" ]; then' in script
     assert 'UNMERGED_COPIED="false"' in script
     assert "backup_sqlite_snapshot" in script
-    assert "src.backup(dst)" in script
+    assert "src.backup(dst, pages=256, progress=progress, sleep=0.01)" in script
     assert 'run_as_checkout_owner_home python3 - "${REPO}" "${rel}" "${owner_snapshot}"' in script
     assert 'python3 - "${owner_snapshot}" "${dest}"' in script
     assert "flags |= os.O_NOFOLLOW" in script
@@ -903,7 +949,7 @@ def test_update_recover_preserves_state_before_overwrite_can_run() -> None:
     assert "copy_pinned_source" not in script
     assert 'os.link(fd_path, target, follow_symlinks=True)' not in script
     assert 'sqlite3.connect(uri, uri=True, timeout=30)' in script
-    assert "skipping SQLite snapshot" in script
+    assert "automatic recovery cannot continue without coherent preservation" in script
     assert "data/operator/agents.db-wal" not in script
 
 
@@ -1137,3 +1183,397 @@ validate_args
 
     assert result.returncode == 2
     assert "--stash-untracked requires --local-changes=retain" in result.stderr
+
+
+def test_recovery_help_requires_the_corrected_release_stage() -> None:
+    usage = _script().split("usage() {", 1)[1].split("\nOptions:", 1)[0]
+    assert "verified corrected 7.7.6 or 8.x release or RC tag" in usage
+    assert "AAVA_RECOVERY_REF=v7.7.6" in usage
+    assert "Do not use the v7.7.5 script or substitute main" in usage
+    assert "AAVA_RECOVERY_REF=v7.7.5" not in usage
+
+
+def test_source_fallback_requires_target_bootstrap_and_preserves_uncertain_job_guard():
+    guide = (ROOT / 'docs/UPGRADE_7_7_6.md').read_text()
+    fallback = guide.split('## Source 7.7.5 CLI fallback', 1)[1].split('### Before the 7.7.6 tag', 1)[0]
+    assert 'target-versioned' in fallback
+    assert 'on-disk 7.7.5' in fallback
+    assert 'agent update --ref release/7.7' not in fallback
+    assert 'first-hop-776' in fallback
+    assert 'unreadable-update-record' in fallback
+    assert 'qualified Admin preparation identity' in fallback
+    ui = (ROOT / 'admin_ui/frontend/src/pages/System/UpdatesPage.tsx').read_text()
+    section = ui.split('const Source775Fallback', 1)[1].split('const ROLLBACK_ELIGIBLE', 1)[0]
+    assert 'ownershipRecoveryTemplate' in section
+    assert 'agent update --ref release/7.7' not in section
+    assert 'target-versioned' in section
+
+
+def _recovery_admin_group_probe():
+    import ast
+    start=_script().index('prepare_updater_state_tree() {')
+    begin=_script().index("<<'PY'\n",start)+len("<<'PY'\n")
+    end=_script().index('\nPY\n}',begin)
+    tree=ast.parse(_script()[begin:end])
+    function=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='admin_writer_group')
+    namespace={}
+    exec('import os,json,subprocess,re,time,sys',namespace)
+    exec(compile(ast.Module(body=[function],type_ignores=[]),'<actual-recovery-group-probe>','exec'),namespace)
+    return namespace
+
+
+def test_update_recover_shares_only_bound_live_admin_checkout_group(monkeypatch):
+    from types import SimpleNamespace
+    namespace=_recovery_admin_group_probe()
+    row={'Id':'a'*64,'Image':'sha256:'+'b'*64,'RestartCount':0,'State':{'Running':True,'Paused':False,'Restarting':False,'Dead':False,'Pid':123,'StartedAt':'fixture'},
+        'Config':{'Labels':{'com.docker.compose.service':'admin_ui','com.docker.compose.project.working_dir':'/fixture'}},
+        'Mounts':[{'Type':'bind','Source':'/fixture','Destination':'/app/project','RW':True}]}
+    process={'uid':[1000]*4,'gid':[1000]*4,'groups':[1000,999],'uid_map':'0 0 4294967295','gid_map':'0 0 4294967295'}
+    calls=[]
+    def invoke(argv,**kwargs):
+        calls.append(argv);assert 0<kwargs['timeout']<=1.5
+        return SimpleNamespace(returncode=0,stdout=json.dumps(process if 'exec' in argv else [row]))
+    monkeypatch.setattr(namespace['subprocess'],'run',invoke)
+    assert namespace['admin_writer_group']('/fixture',1000)==1000
+    assert len(calls)==3 and 'admin_ui' in calls[0] and 'a'*64 in calls[1] and 'admin_ui' in calls[2]
+    for kind in ('wrong_group','foreign_root','stopped','root_process','remapped','nested_mount'):
+        other=json.loads(json.dumps(row));proc=json.loads(json.dumps(process))
+        if kind=='wrong_group':proc['gid']=[2000]*4;proc['groups']=[2000]
+        elif kind=='foreign_root':other['Mounts'][0]['Source']='/other'
+        elif kind=='stopped':other['State']['Running']=False
+        elif kind=='root_process':proc['uid']=[0]*4
+        elif kind=='remapped':proc['gid_map']='0 100000 65536'
+        else:other['Mounts'].append({'Destination':'/app/project/.agent'})
+        monkeypatch.setattr(namespace['subprocess'],'run',lambda argv,**kw:SimpleNamespace(returncode=0,stdout=json.dumps(proc if 'exec' in argv else [other])))
+        assert namespace['admin_writer_group']('/fixture',1000) is None
+
+
+def test_recovery_rig_content_reader_preserves_stale_index_and_detects_real_changes(tmp_path):
+    import importlib.util
+    import hashlib
+    spec=importlib.util.spec_from_file_location('recovery_identity_rig',ROOT/'tests/rigs/update_recover_identity.py')
+    rig=importlib.util.module_from_spec(spec);spec.loader.exec_module(rig)
+    def git(*args):
+        subprocess.run(['git','-C',str(tmp_path),*args],check=True,capture_output=True)
+    git('init','-q')
+    tracked=tmp_path/'tracked';tracked.write_text('fixture')
+    git('add','tracked');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Fixture')
+    index=tmp_path/'.git/index'
+    def identity():
+        info=index.stat()
+        return (hashlib.sha256(index.read_bytes()).hexdigest(),info.st_ino,info.st_uid,info.st_gid,info.st_mode)
+    before=identity()
+    tracked.chmod(0o664)  # Same tracked content/mode; stale stat cache.
+    os.utime(tracked,(946684800,946684800))  # Avoid same-clock-tick/racy-clean variance.
+    subprocess.run(['git','-C',str(tmp_path),'diff','--quiet','HEAD','--'],
+                   env={**os.environ,'GIT_OPTIONAL_LOCKS':'0'},check=True,capture_output=True)
+    assert identity()!=before,'Regression must expose quiet-diff index refresh'
+    before=identity();tracked.chmod(0o644)
+    os.utime(tracked,(946684801,946684801))
+    assert rig.checkout_contents_clean(tmp_path)
+    assert identity()==before
+    tracked.write_text('real content change')
+    assert not rig.checkout_contents_clean(tmp_path)
+    assert identity()==before
+
+
+def test_update_recover_writer_exec_failure_reports_fixed_errno(monkeypatch, capsys):
+    namespace = _recovery_admin_group_probe()
+    def unavailable(*args, **kwargs):
+        raise OSError(7, 'fixture detail must not be exposed')
+    monkeypatch.setattr(namespace['subprocess'], 'run', unavailable)
+    assert namespace['admin_writer_group']('/fixture', 1000) is None
+    assert capsys.readouterr().err == 'Web writer qualification: inspect_oserror_7\n'
+
+
+def test_update_recover_writer_mount_order_is_not_identity(monkeypatch):
+    from types import SimpleNamespace
+    namespace = _recovery_admin_group_probe()
+    row = {'Id':'a'*64,'Image':'sha256:'+'b'*64,'RestartCount':0,
+        'State':{'Running':True,'Paused':False,'Restarting':False,'Dead':False,'Pid':123,'StartedAt':'fixture'},
+        'Config':{'Labels':{'com.docker.compose.service':'admin_ui','com.docker.compose.project.working_dir':'/fixture'}},
+        'Mounts':[{'Type':'bind','Source':'/fixture','Destination':'/app/project','RW':True},
+                  {'Type':'bind','Source':'/fixture/data','Destination':'/app/data','RW':True}]}
+    process = {'uid':[1000]*4,'gid':[1000]*4,'groups':[1000],
+        'uid_map':'0 0 4294967295','gid_map':'0 0 4294967295'}
+    calls = []
+    def invoke(argv, **kwargs):
+        calls.append(argv)
+        if 'exec' in argv:
+            value = process
+        else:
+            row['Mounts'].reverse()
+            value = [row]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(value))
+    monkeypatch.setattr(namespace['subprocess'], 'run', invoke)
+    assert namespace['admin_writer_group']('/fixture',1000) == 1000
+    assert len(calls) == 3
+
+
+def test_update_recover_shared_group_output_is_named_numeric_and_escaped(capsys):
+    import ast
+    from types import SimpleNamespace
+    script = _script()
+    begin = script.index("<<'PY'\n", script.index('prepare_updater_state_tree() {')) + len("<<'PY'\n")
+    end = script.index('\nPY\n}', begin)
+    tree = ast.parse(script[begin:end])
+    output = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare) and ast.unparse(node.test) == 'shared_gid is not None')
+    namespace = {'shared_gid':1000, 'json':json,
+        'grp':SimpleNamespace(getgrgid=lambda gid:SimpleNamespace(gr_name='operators\n\x1b[31m'))}
+    exec(compile(ast.Module(body=[output],type_ignores=[]),'<actual-group-output>','exec'),namespace)
+    message = capsys.readouterr().out
+    assert '"operators\\n\\u001b[31m" (GID 1000)' in message
+    assert message.count('\n') == 1 and '\x1b' not in message
+    def missing(gid):
+        raise KeyError(gid)
+    namespace['grp'] = SimpleNamespace(getgrgid=missing)
+    exec(compile(ast.Module(body=[output],type_ignores=[]),'<actual-group-output>','exec'),namespace)
+    assert '(unresolved name) (GID 1000)' in capsys.readouterr().out
+    assert "0o3770 if child=='updates'" in script
+    assert '0o3770 if shared_gid is not None else 0o750' in script
+
+
+def test_update_recover_jobs_owner_is_only_the_verified_shared_admin():
+    import ast
+    script = _script()
+    begin = script.index("<<'PY'\n", script.index('prepare_updater_state_tree() {')) + len("<<'PY'\n")
+    end = script.index('\nPY\n}', begin)
+    tree = ast.parse(script[begin:end])
+    ownership = next(node for node in ast.walk(tree) if isinstance(node,ast.Call)
+        and ast.unparse(node.func)=='os.fchown' and ast.unparse(node.args[0])=='jobs_fd')
+    expression = compile(ast.Expression(ownership.args[1]),'<actual-jobs-owner>','eval')
+    assert eval(expression,{'shared_gid':1000,'uid':0}) == 1000
+    assert eval(expression,{'shared_gid':None,'uid':0}) == 0
+    assert eval(expression,{'shared_gid':None,'uid':1000}) == 1000
+
+
+def test_python_prerequisite_refuses_before_mutation(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.write_text("#!/bin/sh\nprintf '3.5.10\\n'\nexit 1\n")
+    python.chmod(0o755)
+    result = _run_bash_harness(
+        'source "$SOURCE"; need_python3; touch "' + str(tmp_path / "mutation") + '"',
+        tmp_path, check=False,
+    )
+    assert result.returncode == 2
+    assert "Python 3.5.10 detected" in result.stderr
+    assert "Python 3.6 or newer with the sqlite3 module" in result.stderr
+    assert not (tmp_path / "mutation").exists()
+
+
+def test_python_prerequisite_precedes_recovery_mutations() -> None:
+    main = _script().split("main() {", 1)[1]
+    assert main.index("need_python3") < main.index("detect_repo")
+    assert main.index("need_python3") < main.index("trap cleanup")
+
+
+def test_python_prerequisite_does_not_require_sqlite_backup(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.write_text(
+        '#!/usr/bin/python3\n'
+        'import sys, types\n'
+        'sys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\n'
+        'exec(sys.argv[-1])\n'
+    )
+    python.chmod(0o755)
+    result = _run_bash_harness('source "$SOURCE"; need_python3', tmp_path, check=False)
+    assert result.returncode == 0
+    assert "ERROR:" not in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_recovery_launchers_share_early_python_prerequisite() -> None:
+    script = _script()
+    guard = script.split("need_python3() {", 1)[1].split("\n}\n", 1)[0]
+    for name in ("ava-upgrade-backup.sh", "ava-restore-7x.sh"):
+        launcher = (ROOT / "scripts" / name).read_text()
+        actual = launcher.split("need_python3() {", 1)[1].split("\n}\n", 1)[0]
+        assert actual.replace("prerequisite_error ", "die ") == guard
+        assert launcher.index("\nneed_python3\n") < launcher.index("/upgrade_recovery")
+        assert "python3 -I -S -B" in launcher
+
+
+def test_python_prerequisite_broken_interpreter_refuses_cleanly(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.write_text('#!/bin/sh\nexit 126\n')
+    python.chmod(0o755)
+    result = _run_bash_harness('source "$SOURCE"; need_python3', tmp_path, check=False)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == (
+        "ERROR: Python unknown detected; recovery requires Python 3.6 or newer with "
+        "the sqlite3 module. Install a supported interpreter as python3, "
+        "then rerun recovery.\n"
+    )
+
+
+def test_recovery_host_git_does_not_require_dash_c(tmp_path: Path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake = fake_bin / "git"
+    fake.write_text('#!/bin/sh\n[ "$1" != "-C" ] || exit 99\nprintf "%s" "$PWD"\n')
+    fake.chmod(0o755)
+    result = _run_bash_harness('source "$SOURCE"; git_at "' + str(tmp_path) + '" rev-parse HEAD', tmp_path)
+    assert result.stdout == str(tmp_path.resolve())
+    assert "git -C" not in _script()
+
+
+def test_online_snapshot_prerequisite_is_scoped_and_before_state(tmp_path: Path):
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    python = fake_bin / 'python3'
+    python.write_text('#!/usr/bin/python3\nimport sys, types\nsys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\ncode = sys.argv[-2]\nsys.argv = [sys.argv[0], sys.argv[-1]]\nexec(code)\n')
+    python.chmod(0o755)
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    harness = 'source "$SOURCE"; REPO="' + str(repo) + '"; check_online_sqlite_prerequisite'
+    assert _run_bash_harness(harness, tmp_path, check=False).returncode == 0
+    database = repo / 'data/operator/agents.db'
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b'fixture')
+    before = database.stat()
+    result = _run_bash_harness(harness, tmp_path, check=False)
+    assert result.returncode == 2
+    assert 'online SQLite snapshot: data/operator/agents.db' in result.stderr
+    assert 'manual upgrade route with coherent snapshots' in result.stderr
+    assert database.stat().st_mtime_ns == before.st_mtime_ns
+    assert not (repo / '.agent').exists()
+    main = _script().split('main() {', 1)[1]
+    assert main.index('check_online_sqlite_prerequisite') < main.index('trap cleanup')
+
+
+def test_online_snapshot_prerequisite_observes_configured_journal(tmp_path: Path):
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    python = fake_bin / 'python3'
+    python.write_text('#!/usr/bin/python3\nimport sys, types\nsys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\ncode = sys.argv[-2]\nsys.argv = [sys.argv[0], sys.argv[-1]]\nexec(code)\n')
+    python.chmod(0o755)
+    (tmp_path / 'custom.db').write_bytes(b'fixture')
+    (tmp_path / '.env').write_text('CALENDLY_DB_PATH=/app/project/custom.db\n')
+    result = _run_bash_harness('source "$SOURCE"; REPO="' + str(tmp_path) + '"; check_online_sqlite_prerequisite', tmp_path, check=False)
+    assert result.returncode == 2
+    assert 'online SQLite snapshot: custom.db' in result.stderr
+
+
+def test_online_snapshot_prerequisite_rejects_checkout_as_journal(tmp_path: Path):
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    python = fake_bin / 'python3'
+    python.write_text('#!/usr/bin/python3\nimport sys, types\nsys.modules["sqlite3"] = types.SimpleNamespace(Connection=type("Connection", (), {}))\ncode = sys.argv[-2]\nsys.argv = [sys.argv[0], sys.argv[-1]]\nexec(code)\n')
+    python.chmod(0o755)
+    (tmp_path / '.env').write_text('CALENDLY_DB_PATH=.\n')
+    result = _run_bash_harness('source "$SOURCE"; REPO="' + str(tmp_path) + '"; check_online_sqlite_prerequisite', tmp_path, check=False)
+    assert result.returncode == 2
+    assert 'Cannot safely rule out online SQLite snapshot inputs' in result.stderr
+    assert 'Traceback' not in result.stderr
+
+
+def test_failed_existing_sqlite_snapshot_stops_before_update(tmp_path):
+    """Exercise the actual caller's failure branch, not just a return-code assertion."""
+    repo = tmp_path / "repo"
+    (repo / "data/operator").mkdir(parents=True)
+    (repo / "data/operator/agents.db").write_bytes(b"not a sqlite database")
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    marker = tmp_path / "update-was-run"
+    result = _run_bash_harness(f'''
+source "$SOURCE"
+REPO="{repo}"
+RECOVERY_DIR="{recovery}"
+TARGET_UID=$(id -u)
+TARGET_GID=$(id -g)
+check_online_sqlite_prerequisite() {{ :; }}
+chown() {{ :; }}
+chmod() {{ command chmod "$1" "$3"; }}
+git_repo() {{ :; }}
+git_repo_preserve_diff() {{ :; }}
+run_as_checkout_owner_home() {{ "$@"; }}
+backup_integration_state() {{ :; }}
+capture_preupdate_artifacts
+printf updated > "{marker}"
+''', tmp_path, check=False)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "failed to create coherent SQLite snapshot for data/operator/agents.db" in result.stderr
+    assert not marker.exists()
+    assert not (recovery / "pre-update-files/data/operator/agents.db").exists()
+
+
+def test_absent_optional_sqlite_snapshot_does_not_block_recovery(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    result = _run_bash_harness(f'''
+source "$SOURCE"
+REPO="{repo}"
+TARGET_UID=$(id -u)
+TARGET_GID=$(id -g)
+check_online_sqlite_prerequisite() {{ :; }}
+chown() {{ :; }}
+chmod() {{ command chmod "$1" "$3"; }}
+run_as_checkout_owner_home() {{ "$@"; }}
+backup_sqlite_snapshot data/operator/agents.db "{recovery}"
+''', tmp_path, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (recovery / "data/operator/agents.db").exists()
+
+
+def _main_sqlite_snapshot_python():
+    function = _script().split('backup_sqlite_snapshot() {', 1)[1]
+    return function.split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+
+
+def test_locked_sqlite_snapshot_deadline_never_publishes_partial_copy(tmp_path, monkeypatch):
+    """Real SQLITE_BUSY backup callback with an injected clock, without waiting 30s."""
+    import sqlite3
+    import sys
+    import time
+    import pytest
+
+    source = tmp_path / 'agents.db'
+    destination = tmp_path / 'snapshot.db'
+    locker = sqlite3.connect(source)
+    locker.execute('create table state(value text)')
+    locker.commit()
+    locker.execute('begin exclusive')
+    # The first monotonic call establishes the deadline; the real backup's
+    # SQLITE_BUSY progress callback observes expiry on its first iteration.
+    ticks = iter([0.0, 31.0])
+    monkeypatch.setattr(time, 'monotonic', lambda: next(ticks, 31.0))
+    monkeypatch.setattr(sys, 'argv', ['snapshot', str(tmp_path), source.name, str(destination)])
+    connect = sqlite3.connect
+    def immediate_busy(*args, **kwargs):
+        kwargs['timeout'] = 0
+        return connect(*args, **kwargs)
+    monkeypatch.setattr(sqlite3, 'connect', immediate_busy)
+    try:
+        with pytest.raises(TimeoutError, match='snapshot deadline'):
+            exec(compile(_main_sqlite_snapshot_python(), str(SCRIPT), 'exec'), {})
+    finally:
+        locker.rollback()
+        locker.close()
+    assert not destination.exists()
+    assert not destination.with_name(destination.name + '.tmp').exists()
+
+
+def test_sqlite_snapshot_validates_and_publishes_private_copy(tmp_path, monkeypatch):
+    import sqlite3
+    import sys
+    source = tmp_path / 'history.db'
+    destination = tmp_path / 'snapshot.db'
+    with sqlite3.connect(source) as db:
+        db.execute('create table state(value text)')
+        db.execute("insert into state values ('preserved')")
+    monkeypatch.setattr(sys, 'argv', ['snapshot', str(tmp_path), source.name, str(destination)])
+    exec(compile(_main_sqlite_snapshot_python(), str(SCRIPT), 'exec'), {})
+    with sqlite3.connect(destination) as db:
+        assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+        assert db.execute('select value from state').fetchone() == ('preserved',)
+    assert not destination.with_name(destination.name + '.tmp').exists()

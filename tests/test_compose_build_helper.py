@@ -18,7 +18,7 @@ def docker_fixture(tmp_path):
 import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["TEST_COMMANDS"], "a") as f:
-    f.write(json.dumps({"args": args, "builder": os.environ.get("BUILDX_BUILDER"), "context": os.environ.get("DOCKER_CONTEXT")}) + "\\n")
+    f.write(json.dumps({"args": args, "builder": os.environ.get("BUILDX_BUILDER"), "context": os.environ.get("DOCKER_CONTEXT"), "build_commit": os.environ.get("AAVA_BUILD_COMMIT"), "build_version": os.environ.get("AAVA_BUILD_VERSION")}) + "\\n")
 failure = os.environ.get("TEST_FAILURE", "none")
 if args[:2] == ["compose", "version"]: sys.exit(0)
 elif args[:2] == ["context", "show"]: print("synthetic-context")
@@ -118,3 +118,39 @@ def test_direct_updater_image_build_uses_same_builder(docker_fixture):
 def test_compose_build_requires_explicit_service_names(tmp_path):
     result = subprocess.run(["bash", str(RUNNER), "--push"], capture_output=True)
     assert result.returncode == 2
+
+
+@pytest.mark.parametrize("selection", ["file", "project-directory", "environment"])
+def test_build_identity_uses_selected_project_not_caller_directory(tmp_path, docker_fixture, selection):
+    import shutil
+    env, log = docker_fixture
+    selected = tmp_path / "selected"
+    (selected / "scripts").mkdir(parents=True)
+    (selected / "admin_ui/backend").mkdir(parents=True)
+    (selected / "admin_ui/backend/main.py").write_text('app = FastAPI(version="7.7.6")\n')
+    (selected / "docker-compose.yml").write_text('services: {}\n')
+    shutil.copyfile(ROOT / "scripts/build_prepare8_identity.py", selected / "scripts/build_prepare8_identity.py")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Example", "-c", "user.email=example@example.invalid", "commit", "-qm", "fixture"]):
+        subprocess.run(["git", "-C", str(selected), *args], check=True, capture_output=True)
+    expected = subprocess.check_output(["git", "-C", str(selected), "rev-parse", "HEAD"], text=True).strip()
+    # Emulate the Git 1.8.3 command-line boundary after creating the fixture.
+    git = tmp_path / "git"
+    real_git = shutil.which("git")
+    git.write_text("#!/bin/sh\nfor arg do [ \"$arg\" != -C ] || exit 99; done\nexec " + real_git + " \"$@\"\n")
+    git.chmod(0o700)
+    env.update(AAVA_BUILD_COMMIT="unrelated", AAVA_BUILD_VERSION="0.0.0")
+    options = []
+    if selection == "file":
+        options = ["-f", str(selected / "docker-compose.yml")]
+    elif selection == "project-directory":
+        options = ["--project-directory", str(selected)]
+    else:
+        env["COMPOSE_FILE"] = str(selected / "docker-compose.yml")
+    result = subprocess.run(["bash", str(RUNNER), *options, "admin_ui"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    builds = [call for call in calls if call['args'][0] == 'compose'
+              and 'build' in call['args'] and call['args'][-1] == 'admin_ui']
+    assert len(builds) == 1
+    assert builds[0]["build_commit"] == expected
+    assert builds[0]["build_version"] == "7.7.6"

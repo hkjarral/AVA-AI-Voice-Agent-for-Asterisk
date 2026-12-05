@@ -1,11 +1,17 @@
+import {StorageCapacity, type ResourcePreflight} from '../../components/upgradePrep/StorageCapacity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, RefreshCw, Play, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import axios from 'axios';
+import { PrepareFor8View } from '../../components/upgradePrep/PrepareFor8View';
+import { usePreparation } from '../../components/upgradePrep/usePreparation';
+import { backupWarning } from '../../components/upgradePrep/presentation';
 import { apiErrorMessage, describeApiError } from '../../utils/apiErrors';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { copyTextToClipboard, extractUpdateRecoveryCommands } from '../../utils/clipboard';
+import {ownershipRefusal, ownershipRecoveryTemplate} from '../../utils/updateOwnershipRecovery';
+import {UpdateOwnershipNotice} from '../../components/ui/UpdateOwnershipNotice';
 
 type UpdateAvailable = boolean | null;
 interface PlanQuery {
@@ -26,6 +32,12 @@ interface UpdatesStatus {
 }
 
 interface UpdatePlan {
+  resource_preflight?: ResourcePreflight;
+  planning_status?: string;
+  preparation_required?: boolean;
+  preparation_message?: string;
+  target_version?: string | null;
+  target_commit?: string | null;
   repo_root: string;
   remote: string;
   ref: string;
@@ -86,21 +98,41 @@ interface UpdaterImageStatus {
   finished_at?: string;
 }
 
-const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'stale']);
+const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'stale', 'cancelled']);
 const isTerminalUpdateStatus = (st?: string) => TERMINAL_UPDATE_STATUSES.has((st || '').toLowerCase());
 // Matches the backend's reservation/runner states; unknown history is not proof of a running job.
 const activeJobId = (value: unknown): string | null => {
   if (!value || typeof value !== 'object') return null;
   const job = value as Record<string, unknown>;
-  const status = typeof job.status === 'string' ? job.status.toLowerCase() : '';
-  return typeof job.job_id === 'string' && job.job_id.trim() && !job.stale &&
+  const recorded = typeof job.recorded_status === 'string' ? job.recorded_status.toLowerCase() : null;
+  const status = recorded ?? (typeof job.status === 'string' ? job.status.toLowerCase() : '');
+  return typeof job.job_id === 'string' && job.job_id.trim() && (recorded !== null || !job.stale) &&
     (status === 'starting' || status === 'running') ? job.job_id : null;
 };
 const isUncertainSubmission = (error: unknown) => {
   const { status } = describeApiError(error);
   return status === undefined || status === 409 || status >= 500;
 };
-const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale']);
+const isOwnershipRefusalResponse = (error: unknown) => {
+  const info = describeApiError(error);
+  return info.kind === 'http' && ownershipRefusal(info.detail);
+};
+const InterruptedUpdateGuidance = ({unreadable=false}:{unreadable?:boolean}) => unreadable ? <p>
+  AVA cannot automatically mark this record as stopped. Keep its JSON, logs, locks and backups unchanged. On the original server, follow the metadata-only checks with the same Docker user and context.{' '}
+  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#unreadable-update-record"
+    target="_blank" rel="noreferrer" className="text-primary underline">Check the unreadable record on the server</a>.
+</p> : <p>
+  Do not repeat this update while its state is unconfirmed. Check Docker access and follow the same job in Recent Runs. If it stays unconfirmed,{' '}
+  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update"
+    target="_blank" rel="noreferrer" className="text-primary underline">Follow interrupted update recovery</a>.
+</p>;
+const Source775Fallback = ({targetRef}: {targetRef?: string}) => targetRef === 'release/7.7' || /^v7\.7\.6(?:-rc[.-]?[0-9]+)?$/.test(targetRef || '') ? <aside className="mt-3 space-y-2 text-sm">
+  <p>Source 7.7.5 CLI fallback: fetch the target-versioned recovery script below. It installs the selected target CLI before updating with <code className="rounded bg-muted px-1 font-mono">--self-update=false</code>, so rebuilt Admin has its preparation identity. Do not use the on-disk 7.7.5 script or the old CLI alone.</p>
+  <p>Pause new calls, confirm the checkout path and owner, preserve local changes, and establish that no update is running or unconfirmed. Do not use this fallback to bypass an unreadable saved job; follow that job’s recovery guidance.</p>
+  <pre className="overflow-auto whitespace-pre-wrap rounded bg-muted p-3 font-mono text-xs">{ownershipRecoveryTemplate('7.7.6', targetRef)}</pre>
+  <a className="text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#source-775-cli-fallback">Source 7.7.5 CLI fallback prerequisites and exact steps</a>
+</aside> : null;
+const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale', 'cancelled']);
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
   Boolean(job?.pre_update_branch) &&
@@ -139,6 +171,10 @@ const UpdatesPage = () => {
   const [actionPending, setActionPending] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [submissionOwnershipRefusal,setSubmissionOwnershipRefusal] = useState(false);
+  const [submissionRecoveryRef,setSubmissionRecoveryRef] = useState<string | undefined>();
+  const [submissionUnconfirmed,setSubmissionUnconfirmed] = useState(false);
+  const [cancelError,setCancelError] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [localChangesPolicy, setLocalChangesPolicy] = useState<'retain' | 'overwrite' | 'abort' | ''>('');
   const [updaterImageStatus, setUpdaterImageStatus] = useState<UpdaterImageStatus | null>(null);
@@ -182,6 +218,10 @@ const UpdatesPage = () => {
     return selectedBranch;
   }, [targetMode, status, selectedBranch]);
 
+  const preparationSelection = useMemo(() => initialized && targetRef ? ({ mode: targetMode, ref: targetRef }) : null,
+    [initialized, targetMode, targetRef]);
+  const preparation = usePreparation(preparationSelection);
+
   const targetCheckout = useMemo(() => {
     // For release tags, avoid branch switching semantics. For main/branches, allow checkout.
     return targetMode !== 'stable';
@@ -193,14 +233,22 @@ const UpdatesPage = () => {
   }) : null, [initialized, targetRef, includeUI, targetCheckout, localChangesPolicy, checkVersion]);
   const activePlanQuery = useRef<PlanQuery | null>(null);
   const plan = planResult?.query === planQuery ? planResult.value : null;
+  const majorUpdate = Number((plan?.target_version || targetRef).replace(/^v/, '').split('.')[0]) >= 8;
+  const planUnavailable = plan?.planning_status === 'unavailable';
+  const preparationRequired = planUnavailable || majorUpdate && (preparation.status !== 'available' || !preparation.report?.can_record);
   const planError = planFailure?.query === planQuery ? planFailure.message : null;
   const planLoading = Boolean(planQuery && !plan && !planError);
   const jobView = useMemo(() => ({ id: jobId }), [jobId]);
   const activeJobView = useRef<typeof jobView | null>(null);
+  const jobOwnershipRefusal = Boolean(job) && ['failed','validation_failed'].includes(String(job.status).toLowerCase()) &&
+    !job.build_failure && !job.runtime_failure &&
+    (ownershipRefusal(job.failure_reason)||ownershipRefusal(logTail.trim().split(/\r?\n/).pop()));
+  const unfinishedJob = Boolean(job) && !['success','failed','validation_failed','cancelled'].includes(String(job.recorded_status ?? job.status).toLowerCase());
+  const unconfirmedJob = unfinishedJob && ['unknown','stopped'].includes(job?.runner_reconciliation?.state);
   const historyRef = useRef(history);
   const targetModeRef = useRef(targetMode);
-  const actionView = useMemo(() => ({ preview: planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls }),
-    [planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls]);
+  const actionView = useMemo(() => ({ preview: planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls, ownBackup: preparation.ownBackup }),
+    [planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls, preparation.ownBackup]);
   const activeActionView = useRef<typeof actionView | null>(null);
   useLayoutEffect(() => {
     activePlanQuery.current = planQuery;
@@ -244,9 +292,7 @@ const UpdatesPage = () => {
       const list = response.data.branches || [];
       setBranches(list);
       if (response.data.error) setBranchesError(response.data.error);
-      setSelectedBranch(current => list.includes(current) ? current :
-        localBranch && list.includes(localBranch) ? localBranch :
-          list.includes('main') ? 'main' : list[0] || 'main');
+      setSelectedBranch(current => current || localBranch || list[0] || 'main');
     } catch (error) {
       if (request.isCurrent()) {
         setBranchesError(apiErrorMessage(error, 'Failed to load branches'));
@@ -420,8 +466,52 @@ const UpdatesPage = () => {
     } finally { request.finish(); }
   };
 
+  const refreshObservedJob = async () => {
+    const owner=jobView;
+    if (!owner.id) return null;
+    const request=startRead('job');
+    if (!request) return null;
+    try {
+      const response=await axios.get<UpdateJobResponse>(`/api/system/updates/jobs/${owner.id}`,{params:{reconcile:true},signal:request.signal,timeout:15000});
+      if (!request.isCurrent()||activeJobView.current!==owner) return null;
+      setJob(response.data.job);setLogTail(response.data.log_tail||'');
+      return response.data.job;
+    } catch {
+      if (request.isCurrent()&&activeJobView.current===owner) setCancelError('AVA cannot confirm this update’s state. Refresh this job before taking another action.');
+      return null;
+    } finally {request.finish();}
+  };
+
+  const markUpdateStopped = async () => {
+    const owner=jobView;
+    if (actionLock.current||!owner.id) return;
+    actionLock.current=true;setActionPending(true);setCancelError(null);
+    const stillOwned=()=>mounted.current&&activeJobView.current===owner;
+    try {
+      const fresh=await refreshObservedJob();
+      if (!stillOwned()||fresh?.job_id!==owner.id||fresh?.runner_reconciliation?.state!=='stopped'||
+          fresh.runner_reconciliation.can_cancel!==true||!fresh.control_version) return;
+      const accepted=await confirm({title:'Mark this update as stopped?',
+        description:'Mark this update as stopped. AVA has checked that no updater is running. Your installation is not changed by this.',
+        confirmText:'Mark as stopped',variant:'default'});
+      if (!accepted||!stillOwned()) return;
+      const response=await axios.post<UpdateJobResponse>(`/api/system/updates/jobs/${owner.id}/cancel`,{expected_state:fresh.control_version});
+      if (!stillOwned()) return;
+      if (response.data.job?.job_id!==owner.id||response.data.job?.status!=='cancelled') throw new Error('No stopped state was confirmed. Refresh this job.');
+      setJob(response.data.job);setRunning(false);
+      setRecoveryNotice('This update is marked stopped. Its backups are kept. Review any recovery action separately.');
+      void fetchHistory();
+    } catch(error) {
+      if (stillOwned()) {
+        const detail=apiErrorMessage(error,'No stopped state was confirmed. Refresh this job.');
+        setCancelError(detail);
+        setJob((previous:Record<string,unknown>|null)=>previous?{...previous,runner_reconciliation:{state:'unknown',can_cancel:false,detail}}:previous);
+      }
+    } finally {actionLock.current=false;if(mounted.current)setActionPending(false);}
+  };
+
   const rollbackFromJob = async (sourceJob: any) => {
-    if (actionLock.current || running || !canRollbackJob(sourceJob)) return;
+    if (actionLock.current || running || unfinishedJob || !canRollbackJob(sourceJob)) return;
     actionLock.current = true;
     setActionPending(true);
     const owner = jobView;
@@ -446,14 +536,23 @@ const UpdatesPage = () => {
       setRunError(null);
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
+      setSubmissionRecoveryRef(undefined);
+      setSubmissionUnconfirmed(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/rollback', { from_job_id: fromJobId, force_active_calls: force });
       followJob(response.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      if (majorUpdate && describeApiError(error).status === 409 && stillOwned()) preparation.invalidate(error);
+      const ownershipResponse=submitted&&isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (submitted) {
         if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
-          setSubmissionError(`Rollback from ${fromJobId} failed: ${apiErrorMessage(error, 'Failed to start rollback')}`);
+          const unconfirmed=!ownershipResponse&&isUncertainSubmission(error)&&describeApiError(error).status!==409;
+          setSubmissionError(`Rollback from ${fromJobId} ${unconfirmed?'startup unconfirmed':'failed'}: ${apiErrorMessage(error, unconfirmed?'Startup receipt was not confirmed':'Failed to start rollback')}`);
+          setSubmissionOwnershipRefusal(ownershipResponse);
+          setSubmissionRecoveryRef(typeof sourceJob.ref==='string'?sourceJob.ref:undefined);
+          setSubmissionUnconfirmed(unconfirmed);
         }
       } else if (mounted.current && activeJobView.current === owner) {
         setRunError(apiErrorMessage(error, 'Failed to confirm rollback'));
@@ -501,8 +600,8 @@ const UpdatesPage = () => {
   };
 
   const runUpdate = async () => {
-    if (actionLock.current || running || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
-        (activeCallOverrideRequired && !forceActiveCalls)) return;
+    if (actionLock.current || preparationRequired || running || unfinishedJob || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
+        (activeCallOverrideRequired && (majorUpdate || !forceActiveCalls))) return;
     actionLock.current = true;
     setActionPending(true);
     const owner = actionView;
@@ -511,7 +610,7 @@ const UpdatesPage = () => {
     const payload = {
       include_ui: planQuery.includeUI, ref: planQuery.ref, checkout: planQuery.checkout,
       local_changes: localChangesPolicy || 'abort', update_cli_host: updateCliHost,
-      cli_install_path: cliInstallPath.trim() || null, force_active_calls: forceActiveCalls,
+      cli_install_path: cliInstallPath.trim() || null, force_active_calls: majorUpdate ? false : forceActiveCalls,
     };
     const rebuild = plan.services_rebuild?.join(', ') || 'none';
     const restart = plan.services_restart?.join(', ') || 'none';
@@ -524,20 +623,32 @@ const UpdatesPage = () => {
       setRunError(null);
       const accepted = await confirm({
         title: 'Proceed with Update?',
-        description: `Target: ${planQuery.ref}\nMode: ${targetMode === 'stable' ? 'stable release' : targetMode === 'main' ? 'main hotfixes' : 'advanced branch'}\nUpdate UI: ${includeUI ? 'yes' : 'no'}\nUpdate CLI: ${updateCliHost ? 'yes' : 'no'}\nLocal changes: ${localChangeText}\nWill rebuild: ${rebuild}\nWill restart: ${restart}\nSkipped services: ${skipped}\nFiles changed: ${plan.changed_file_count ?? 'unknown'}\nActive calls: ${typeof plan.active_calls === 'number' ? plan.active_calls : 'unknown'}${forceActiveCalls ? ' (override enabled)' : ''}\n\nServices may restart during update.`,
+        description: `Target: ${planQuery.ref}\nMode: ${targetMode === 'stable' ? 'stable release' : targetMode === 'main' ? 'main hotfixes' : 'advanced branch'}\nUpdate UI: ${includeUI ? 'yes' : 'no'}\nUpdate CLI: ${updateCliHost ? 'yes' : 'no'}\nLocal changes: ${localChangeText}\nWill rebuild: ${rebuild}\nWill restart: ${restart}\nSkipped services: ${skipped}\nFiles changed: ${plan.changed_file_count ?? 'unknown'}\nActive calls: ${typeof plan.active_calls === 'number' ? plan.active_calls : 'unknown'}${!majorUpdate && forceActiveCalls ? ' (override enabled)' : ''}${majorUpdate && preparation.report?.backup?.state !== 'verified' ? `\n\n${backupWarning}` : ''}\n\nServices may restart during update.`,
         confirmText: 'Start Update', variant: 'default',
       });
       if (!accepted || !stillOwned()) return;
+      if (majorUpdate) {
+        const saved = await preparation.save(plan.target_commit);
+        if (!saved || !stillOwned()) return;
+      }
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
+      setSubmissionRecoveryRef(undefined);
+      setSubmissionUnconfirmed(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/run', payload);
       followJob(response.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      const ownershipResponse=submitted&&isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (submitted) {
         if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
-          setSubmissionError(`Update to ${payload.ref} failed: ${apiErrorMessage(error, 'Failed to start update')}`);
+          const unconfirmed=!ownershipResponse&&isUncertainSubmission(error)&&describeApiError(error).status!==409;
+          setSubmissionError(`Update to ${payload.ref} ${unconfirmed?'startup unconfirmed':'failed'}: ${apiErrorMessage(error, unconfirmed?'Startup receipt was not confirmed':'Failed to start update')}`);
+          setSubmissionOwnershipRefusal(ownershipResponse);
+          setSubmissionRecoveryRef(payload.ref);
+          setSubmissionUnconfirmed(unconfirmed);
         }
       } else if (stillOwned()) {
         setRunError(apiErrorMessage(error, 'Failed to confirm update'));
@@ -602,8 +713,8 @@ const UpdatesPage = () => {
   }, [statusLoading, planLoading, running, fetchUpdaterImageStatus, cancelRead]);
 
   useEffect(() => {
-    if (!activeCallOverrideRequired && forceActiveCalls) setForceActiveCalls(false);
-  }, [activeCallOverrideRequired, forceActiveCalls]);
+    if ((majorUpdate || !activeCallOverrideRequired) && forceActiveCalls) setForceActiveCalls(false);
+  }, [majorUpdate, activeCallOverrideRequired, forceActiveCalls]);
 
   const renderUpdaterImageStatus = (section: 'status' | 'plan' | 'run') => {
     if (!updaterImageVisible) return null;
@@ -703,8 +814,8 @@ const UpdatesPage = () => {
 
         <div className="space-y-2">
           {statusError && <div className="text-sm text-destructive">{statusError}</div>}
-          {branchesError && <div className="text-sm text-muted-foreground">{branchesError}</div>}
-          {status && status.error && <div className="text-sm text-muted-foreground">{status.error}</div>}
+          {branchesError && <div className="text-sm text-muted-foreground"><code className="whitespace-pre-wrap font-mono text-xs">{branchesError}</code></div>}
+          {status && status.error && <div className="text-sm text-muted-foreground"><code className="whitespace-pre-wrap font-mono text-xs">{status.error}</code></div>}
           {renderUpdaterImageStatus('status')}
 
           <div className="flex items-center gap-2">
@@ -816,13 +927,15 @@ const UpdatesPage = () => {
                     value={selectedBranch}
                     onChange={(e) => setSelectedBranch(e.target.value)}
                     disabled={!initialized || !branches.length}
-                    className="w-full mt-1 px-3 py-2 rounded-md border border-border bg-background text-sm"
+                    className="w-full mt-1 px-3 py-2 rounded-md border border-border bg-background text-sm font-mono"
                   >
-                    {(branches.length ? branches : [selectedBranch]).map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
+                    {[
+                      {label: 'Recommended release branches', match: (branch: string) => /^release\//.test(branch)},
+                      {label: 'Development and automation branches', match: (branch: string) => !/^release\//.test(branch)},
+                    ].map(group => <optgroup key={group.label} label={group.label}>
+                      {Array.from(new Set([selectedBranch, ...branches])).filter(branch => branch && group.match(branch)).map(branch =>
+                        <option key={branch} value={branch}>{branch}</option>)}
+                    </optgroup>)}
                   </select>
                   {!branches.length && initialized && (
                     <div className="mt-1 text-xs text-muted-foreground">No branches returned.</div>
@@ -870,7 +983,7 @@ const UpdatesPage = () => {
             <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <div className="font-medium text-destructive">Update preview failed</div>
-                {planRecoveryCommands && (
+                {planRecoveryCommands && !ownershipRefusal(planError) && (
                   <button
                     type="button"
                     onClick={copyPlanErrorRecovery}
@@ -880,22 +993,23 @@ const UpdatesPage = () => {
                   </button>
                 )}
               </div>
-              <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">
-                {planError}
-              </pre>
-              <a
-                href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/INSTALLATION.md#update-planner-recovery-including-issue-518"
+              {ownershipRefusal(planError) ? <UpdateOwnershipNotice key={planQuery?.ref} targetRef={planQuery?.ref}/> :
+                <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">{planError}</pre>}
+              <Source775Fallback targetRef={planQuery?.ref} />
+              {!ownershipRefusal(planError) && <a
+                href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#source-775-cli-fallback"
                 target="_blank"
                 rel="noreferrer"
                 className="mt-2 inline-block text-xs text-primary hover:underline"
               >
                 Open the full upgrade recovery guide
-              </a>
+              </a>}
             </div>
           )}
           {renderUpdaterImageStatus('plan')}
 
-          {plan && (
+          {planUnavailable && <p role="status" className="text-sm text-muted-foreground">AVA 8.0 is not available yet.</p>}
+          {plan && !planUnavailable && (
             <div className="space-y-2 text-sm">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="p-3 border border-border rounded-lg">
@@ -923,10 +1037,11 @@ const UpdatesPage = () => {
                 {plan.compose_changed ? 'yes' : 'no'}
               </div>
 
+              {plan.resource_preflight && <StorageCapacity value={plan.resource_preflight} label="Update storage capacity" />}
               {plan.warnings?.length ? (
                 <div className="text-xs text-yellow-500">
                   {plan.warnings.map((w, i) => (
-                    <div key={i}>{w}</div>
+                    <pre key={i} className="whitespace-pre-wrap break-words font-mono">{w}</pre>
                   ))}
                 </div>
               ) : null}
@@ -992,12 +1107,12 @@ const UpdatesPage = () => {
                   <div className="font-medium">
                     {planHasActiveCalls ? `Active calls detected: ${plan.active_calls}` : 'Active-call status unavailable'}
                   </div>
-                  {!planHasActiveCalls && (
+                  {majorUpdate ? <p className="mt-1">Block new calls and wait for current calls to finish, then check again. Active-call protection cannot be overridden for the 8.0 upgrade.</p> : !planHasActiveCalls && (
                     <div className="mt-1 text-muted-foreground">
                       The updater could not verify whether calls are active. Explicitly allow the update to proceed.
                     </div>
                   )}
-                  <label className="mt-2 flex items-center gap-2">
+                  {!majorUpdate && <label className="mt-2 flex items-center gap-2">
                     <input
                       type="checkbox"
                       checked={forceActiveCalls}
@@ -1005,7 +1120,7 @@ const UpdatesPage = () => {
                       className="rounded border-border"
                     />
                     Allow update to restart services while call status is active or unknown
-                  </label>
+                  </label>}
                 </div>
               ) : null}
 
@@ -1031,6 +1146,14 @@ const UpdatesPage = () => {
         </div>
       </ConfigCard>
 
+      <PrepareFor8View report={preparation.report} status={statusLoading ? 'loading' : preparation.status} message={preparation.message}
+        saving={preparation.saving || actionPending} ownBackup={preparation.ownBackup}
+        onOwnBackupChange={preparation.setOwnBackup} onCheck={() => {
+          if (!preparationSelection) { void checkUpdates(); return; }
+          void preparation.check(); void fetchPlan();
+        }}
+        onFinish={() => { void preparation.save(); }} />
+
       <ConfigCard>
         <div className="flex items-center gap-2 mb-3">
           <Play className="w-5 h-5" />
@@ -1038,19 +1161,23 @@ const UpdatesPage = () => {
         </div>
 
         <div className="space-y-3">
-          {submissionError && <div role="alert" className="text-sm text-destructive">{submissionError}</div>}
+          {submissionError && <div role="alert" className="text-sm text-destructive">
+            {submissionOwnershipRefusal ? <UpdateOwnershipNotice key={submissionRecoveryRef} targetRef={submissionRecoveryRef}/> : submissionError}
+            {submissionUnconfirmed&&<InterruptedUpdateGuidance/>}
+            <Source775Fallback targetRef={submissionRecoveryRef || targetRef} />
+          </div>}
           {runError && <div className="text-sm text-destructive">{runError}</div>}
           {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
           {renderUpdaterImageStatus('run')}
           <div className="flex items-center gap-2">
             <button
               onClick={runUpdate}
-              disabled={actionPending || running || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && !forceActiveCalls)}
+              disabled={actionPending || preparation.saving || preparationRequired || running || unfinishedJob || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && (majorUpdate || !forceActiveCalls))}
               className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               title="Proceed"
             >
               <Play className="w-4 h-4" />
-              {running ? 'Update running…' : 'Proceed'}
+              {unconfirmedJob ? 'Update status unconfirmed' : running ? 'Update running…' : 'Proceed'}
             </button>
             {job && (
               <div className="text-sm text-muted-foreground">
@@ -1061,22 +1188,44 @@ const UpdatesPage = () => {
 
           {job && (
             <div className="flex items-center gap-2 text-sm">
-              {String(job.status || '').toLowerCase() === 'success' ? (
+              {unconfirmedJob ? (
+                <RefreshCw className="w-4 h-4 text-muted-foreground" />
+              ) : String(job.status || '').toLowerCase() === 'success' ? (
                 <CheckCircle2 className="w-4 h-4 text-primary" />
-              ) : ['failed', 'validation_failed', 'stale'].includes(String(job.status || '').toLowerCase()) ? (
+              ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(String(job.status || '').toLowerCase()) ? (
                 <XCircle className="w-4 h-4 text-destructive" />
               ) : (
-                <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground" />
+                <RefreshCw className={`w-4 h-4 text-muted-foreground${unconfirmedJob?'':' animate-spin'}`} />
               )}
-              <div className="font-medium capitalize">{String(job.status || 'running').replace(/_/g, ' ')}</div>
+              <div className="font-medium capitalize">{unconfirmedJob?'Status unconfirmed':String(job.status || 'running').replace(/_/g, ' ')}</div>
               {job.exit_code !== undefined && job.exit_code !== null && <div className="text-muted-foreground">exit={job.exit_code}</div>}
             </div>
           )}
 
-          {job?.failure_reason && (
+          {unfinishedJob && <section role="status" className="space-y-2 rounded-md border border-border p-3 text-sm">
+            <h3 className="font-medium">{!job?.runner_reconciliation?'Latest updater report':job.runner_reconciliation.state==='running'?'Update still in progress':job.runner_reconciliation.state==='stopped'?'Update status unconfirmed':'Cannot confirm update state'}</h3>
+            <p>{job?.runner_reconciliation?.detail||'Follow this saved job. Use the check below if you need a fresh runner observation.'}</p>
+            {unconfirmedJob&&<InterruptedUpdateGuidance unreadable={job?.record_unavailable===true}/>}
+            <button type="button" onClick={()=>{void refreshObservedJob();}} disabled={actionPending} className="rounded-md border border-border px-3 py-2 hover:bg-accent">Check update state again</button>
+            {job?.runner_reconciliation?.state==='stopped'&&job.runner_reconciliation.can_cancel===true&&job.control_version&&
+              <button type="button" onClick={markUpdateStopped} disabled={actionPending} className="ml-2 rounded-md border border-border px-3 py-2 hover:bg-accent">Mark this update as stopped</button>}
+            {cancelError&&<p role="alert" className="text-destructive">{cancelError}</p>}
+          </section>}
+
+          {jobOwnershipRefusal && <UpdateOwnershipNotice key={job?.job_id} targetRef={job?.ref}/>}
+          {job?.interrupted_update && <section role="alert" aria-label={job.interrupted_update.source_before === job.interrupted_update.source_after ? 'Update unfinished; source unchanged' : 'Source changed before update completion'} className="rounded-md border border-destructive/40 p-3 space-y-2 text-sm">
+            <h3 className="font-medium">{job.interrupted_update.source_before === job.interrupted_update.source_after ? 'Update unfinished; source unchanged' : 'Source changed; Docker application may be incomplete'}</h3>
+            <p>Source before: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.source_before}</code></p>
+            <p>Current source: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.source_after}</code></p>
+            <p>Remaining builds: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.pending_docker.rebuild.join(', ') || 'none'}</code>; restarts: <code className="rounded bg-muted px-1 font-mono">{job.interrupted_update.pending_docker.restart.join(', ') || 'none'}</code>.</p>
+            <p>Resolve the failure, pause new calls and verify this updater has stopped before finishing in the installation owner's SSH session and original Docker context. This command can build and restart services. Do not reset source or delete the pending work to hide the failure.</p>
+            <pre className="overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 font-mono text-xs">{job.interrupted_update.finish_command}</pre>
+            <a className="text-primary underline" href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update">Follow interrupted update recovery</a>
+          </section>}
+          {job?.failure_reason && !jobOwnershipRefusal && (
             <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
               <div className="font-medium text-destructive">{job.failed_stage ? String(job.failed_stage).replace(/_/g, ' ') : 'Failure reason'}</div>
-              <div className="mt-1 text-muted-foreground">{job.failure_reason}</div>
+              <pre className="mt-1 whitespace-pre-wrap break-words rounded bg-muted p-3 font-mono text-xs text-foreground">{job.failure_reason}</pre>
             </div>
           )}
 
@@ -1156,7 +1305,7 @@ const UpdatesPage = () => {
                           <span className="inline-flex items-center gap-1 text-primary">
                             <CheckCircle2 className="w-4 h-4" /> success
                           </span>
-                        ) : ['failed', 'validation_failed', 'stale'].includes(st) ? (
+                        ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(st) ? (
                           <span className="inline-flex items-center gap-1 text-destructive">
                             <XCircle className="w-4 h-4" /> {st.replace(/_/g, ' ')}
                           </span>
@@ -1171,6 +1320,10 @@ const UpdatesPage = () => {
                       <td className="px-3 py-2 font-mono text-xs">{restart || '-'}</td>
                       <td className="px-3 py-2 font-mono text-xs">{files !== '' ? String(files) : '-'}</td>
                       <td className="px-3 py-2">
+                        {isTerminalUpdateStatus(st) && h.job_id && h.job_id !== jobId && <button
+                          type="button" onClick={() => { if (!actionLock.current && !running) { setRunError(null); followJob(h.job_id, true); } }}
+                          disabled={actionPending || running} className="mr-2 rounded-md border border-border px-2 py-1 text-xs disabled:opacity-50"
+                        >View result</button>}
                         {activeJobId(h) && h.job_id !== jobId ? (
                           <button
                             onClick={() => {
