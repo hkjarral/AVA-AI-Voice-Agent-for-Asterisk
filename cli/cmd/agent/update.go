@@ -629,10 +629,22 @@ func acquireUpdateLock(repoRoot string) (func(), error) {
 		_ = f.Close()
 		return nil, errors.New("another agent update or rollback is already running")
 	}
+	// A finishing run removes the file below; a lock taken on an entry that was
+	// unlinked between open and lock would not exclude the next acquirer.
+	held, heldErr := f.Stat()
+	current, currentErr := os.Stat(lockPath)
+	if heldErr != nil || currentErr != nil || !os.SameFile(held, current) {
+		unlockUpdateFile(f)
+		_ = f.Close()
+		return nil, errors.New("another agent update or rollback is already running")
+	}
 	_ = f.Truncate(0)
 	_, _ = f.Seek(0, 0)
 	_, _ = f.WriteString(fmt.Sprintf("pid=%d started_at=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339)))
 	return func() {
+		// Remove while still locked so no concurrent acquirer adopts the stale
+		// entry; a crashed run keeps the file for stale-lock reconciliation.
+		_ = os.Remove(lockPath)
 		unlockUpdateFile(f)
 		_ = f.Close()
 	}, nil

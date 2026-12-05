@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan` also emits `"warnings": []` instead of omitting the key, so the preview shape is explicit on clean hosts.
 - `agent update --ref vX.Y.Z` now resolves annotated release tags to the commit they point at before the storage preflight and the final summary, so the 7.x-to-7.7.6 first-hop exemption applies on containerd-image-store hosts and "Updated: a -> b" names the checked-out commit instead of the tag object. (#943)
+- `agent update` removes `.agent/updates/update.lock` when the run completes or fails, instead of leaving a file that names the finished process; a crashed run still leaves the lock for stale-lock reconciliation. (#946)
 
 ## [7.7.6] - 2026-12-05
 
