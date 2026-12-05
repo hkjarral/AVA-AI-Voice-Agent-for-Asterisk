@@ -260,6 +260,10 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
         for relative in ('.agent/updates','.agent/updates/jobs'):
             assert ((install/relative).stat().st_mode & 0o7777)==0o3770
         lock=install/'.agent/updates/update.lock'
+        # A completed CLI run removes its lock. Seed a root-owned stand-in so the
+        # sticky-directory check below still probes a root CLI lock.
+        assert not lock.exists(),'Completed CLI update left update.lock behind'
+        lock.write_text('pid=0 started_at=fixture\n');lock.chmod(0o644)
         def lock_identity():
             info=lock.lstat()
             return (info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_mtime_ns,info.st_ctime_ns)
@@ -314,7 +318,8 @@ for name in ('fixture-stopped-runner-metadata.json','fixture-root-runner-metadat
         run('docker','exec','--user','1001:1000','admin_ui','python','-c',jobs_probe)
         assert sample.exists() and root_sample.exists()
         sample.unlink();root_sample.unlink()
-        facts.update(shared_directory_mode='03770',cross_writer_lock_unlink_refused=True,
+        facts.update(shared_directory_mode='03770',cli_lock_removed_after_completion=True,
+            cross_writer_lock_unlink_refused=True,
             root_lock_metadata_unchanged=True,verified_admin_jobs_owner_uid=1000,
             root_runner_metadata_replaced_by_real_admin_atomic_write=True,
             cross_writer_job_unlink_refused=True)
