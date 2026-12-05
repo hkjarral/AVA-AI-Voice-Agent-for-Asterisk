@@ -2,14 +2,27 @@
 import copy
 import json
 from datetime import datetime, timezone
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 import yaml
 
 from .test_apply import acknowledge, draft, people, signed, wire
+
+
+@pytest.fixture(autouse=True)
+def stable_proposal_id(monkeypatch):
+    from assistant import proposals
+
+    # These tests store proposal IDs in ordinary conversation text. Random UUID
+    # digit runs can pass a payment-card checksum and correctly prevent storage.
+    # Keep valid, unique deterministic IDs without changing the real guard.
+    ids = ("ab" * 12 + "".join(tail) for tail in product("abcdef", repeat=8))
+    monkeypatch.setattr(proposals, "uuid4", lambda: UUID(hex=next(ids)))
 
 
 def install_model(monkeypatch, reply):
