@@ -670,10 +670,14 @@ class _CallerSpeaksDuringRecovery(_PromiseOnlyLLM):
 @pytest.mark.asyncio
 async def test_caller_speaking_during_recovery_drops_the_transfer_and_the_unspoken_promise(monkeypatch):
     llm = _CallerSpeaksDuringRecovery([_blind("sales")])
-    # Short enough to wait for the aggregation flush, so the turn runs beside the dialog loop, which then
-    # takes the caller's next words off the queue while recovery is still out.
+    # Force the aggregation flush so the turn runs beside the dialog loop,
+    # which can dequeue the correction while recovery is still out.
     engine, session, tool = await _run_turn(monkeypatch, llm, "Get me sales")
+    engine.pipeline_orchestrator.get_pipeline().llm_options.update(
+        aggregation_min_words=99, aggregation_min_chars=999
+    )
     await asyncio.wait_for(llm.done.wait(), timeout=5)
+    assert engine._pipeline_transcript_queues[session.call_id].empty()
     await asyncio.sleep(2.5)
     assert tool.calls == []
     assert SHORT_REPLY not in [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
