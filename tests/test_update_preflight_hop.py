@@ -22,7 +22,7 @@ def versions(tmp_path):
     path = tmp_path / 'admin_ui/backend/main.py'
     path.parent.mkdir(parents=True)
     commits = {}
-    for version in ['7.7.5', '7.7.6', '8.0.0']:
+    for version in ['7.7.5', '7.7.6', '7.7.7', '7.7.12', '8.0.0']:
         path.write_text(f'app = FastAPI(version="{version}")\n')
         git(tmp_path, 'add', '.')
         git(tmp_path, 'commit', '-qm', version)
@@ -31,8 +31,11 @@ def versions(tmp_path):
     return tmp_path, commits
 
 
-@pytest.mark.parametrize('source,target,expected', [('7.7.5','7.7.6',True),('7.7.5','8.0.0',False),('7.7.6','7.7.6',False)])
-def test_hop_requires_actual_current_source_and_exact_target(versions, source, target, expected):
+@pytest.mark.parametrize('source,target,expected', [
+    ('7.7.5','7.7.6',True),('7.7.5','7.7.7',True),('7.7.5','7.7.12',True),
+    ('7.7.5','7.7.5',False),('7.7.5','8.0.0',False),('7.7.6','7.7.6',False),
+])
+def test_hop_requires_actual_current_source_and_stepping_stone_target(versions, source, target, expected):
     root, commits = versions
     assert p.stepping_stone_hop(str(root), commits[source], commits[target]) is expected
     assert p.stepping_stone_hop(str(root), commits['7.7.5'], 'release/7.7') is False
@@ -60,7 +63,9 @@ def test_external_low_space_never_becomes_warning():
     with pytest.raises(p.Refusal, match='/var') as failure:
         p.assess(p.requirements(['ai_engine','admin_ui','local_ai_server']), measured)
     assert '25 GiB' in str(failure.value)
-    assert 'relocat' in str(failure.value)
+    assert 'relocat' not in str(failure.value)
+    assert 'Grow the filesystem that holds /var/lib' in str(failure.value)
+    assert 'Do not move a live store' in str(failure.value)
 
 
 def test_budget_components_and_shared_backup_are_explicit():
@@ -73,7 +78,7 @@ def test_budget_components_and_shared_backup_are_explicit():
     assert report['filesystems'][-1]['required_bytes']==12*p.G
 
 
-@pytest.mark.parametrize('target,preliminary,allowed', [('7.7.6',False,True),('8.0.0',False,False),(None,False,False),(None,True,True)])
+@pytest.mark.parametrize('target,preliminary,allowed', [('7.7.6',False,True),('7.7.7',False,True),('8.0.0',False,False),(None,False,False),(None,True,True)])
 def test_unavailable_proof_is_hop_bound_and_measurements_survive(versions, monkeypatch, target, preliminary, allowed):
     root, commits=versions
     monkeypatch.setenv('AAVA_PREFLIGHT_WEB','1')
@@ -93,7 +98,7 @@ def test_unavailable_proof_is_hop_bound_and_measurements_survive(versions, monke
         assert result['warnings'] and result['capacity']['external_verified'] is False
         assert ('preliminary' in result['warnings'][0]) is preliminary
     else:
-        with pytest.raises(p.ExternalEvidenceUnavailable,match='sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage'):
+        with pytest.raises(p.ExternalEvidenceUnavailable,match='fetch `cli/internal/updatepreflight/probe.py` from the target release ref.*--prepare-external-storage'):
             p.run(*args)
     assert observed==[allowed]
     assert p._allow_unverified_external.get() is False

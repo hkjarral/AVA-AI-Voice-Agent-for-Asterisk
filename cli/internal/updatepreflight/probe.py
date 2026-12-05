@@ -96,7 +96,9 @@ def stepping_stone_hop(project, source_commit=None, target_commit=None):
             if len(found) != 1 or not isinstance(found[0], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", found[0]):
                 return False
             versions.append(found[0])
-        return versions[0].split(".")[0] == "7" and versions[1] == "7.7.6"
+        # Any 7.7.x stepping stone from 7.7.6 on qualifies; 8.x never does.
+        target = [int(part) for part in versions[1].split(".")]
+        return versions[0].split(".")[0] == "7" and target[0] == 7 and target[1] == 7 and target[2] >= 6
     except (OSError, ValueError, SyntaxError, RecursionError, subprocess.SubprocessError):
         return False
 
@@ -328,9 +330,10 @@ def assess(required, measured):
         if available < need:
             raise Refusal(
                 f"Update preflight: external containerd filesystem {next((x.get('mount_point', str(device)) for x in external if x['device'] == device), str(device))} has {available // G} GiB available; "
-                f"this update needs {(need + G - 1) // G} GiB there. Expand that verified store filesystem "
-                "or plan relocation of the containerd store to a sufficiently large filesystem, then repeat preflight. "
-                "See docs/BUILD_TROUBLESHOOTING.md. DockerRootDir free space does not establish containerd capacity; "
+                f"this update needs {(need + G - 1) // G} GiB there. Grow the filesystem that holds /var/lib "
+                "(on FreePBX 17 this is the /var logical volume, which also holds the containerd store), then repeat preflight. "
+                "Do not move a live store. See docs/BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib. "
+                "DockerRootDir free space does not establish containerd capacity; "
                 "no build or update started."
             )
     if required["local_ai"]:
@@ -872,9 +875,11 @@ def external_containerd(info):
 
 def external_refusal():
     return ExternalEvidenceUnavailable(
-        "External containerd capacity is not verified. On the native Linux Docker host, "
-        "from the AVA installation directory run `sudo python3 cli/internal/updatepreflight/probe.py "
-        "--prepare-external-storage` (root required), then retry. Reprepare after Docker "
+        "External containerd capacity is not verified. On the native Linux Docker host, first fetch "
+        "`cli/internal/updatepreflight/probe.py` from the target release ref (a 7.7.5 checkout does not "
+        "contain it), then from the AVA installation directory run `sudo python3 <downloaded probe.py> "
+        "--prepare-external-storage` (root required) and retry. See "
+        "docs/UPGRADE_7_7_6.md#prepare-external-storage-before-the-first-hop. Reprepare after Docker "
         "or containerd restarts or storage mount changes. No update/build started; "
         "do not substitute an operator-supplied store path."
     )
@@ -1346,7 +1351,7 @@ def _run(project, services, preliminary=False):
         measured["warnings"] = [
             "External containerd capacity is not verified. Capacity is unknown, not sufficient. " +
             ("This preliminary check does not authorize an update; the resolved target must pass final preflight before backup or checkout."
-             if preliminary else "This verified 7.x to 7.7.6 hop may proceed. Before the 8.0 hop, from the AVA installation directory run `sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage` as root; repeat after Docker/containerd restart or mount changes.")]
+             if preliminary else "This verified 7.x to 7.7.x hop may proceed. Before the 8.0 hop, from the AVA installation directory run `sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage` as root; repeat after Docker/containerd restart or mount changes.")]
     local_project = os.environ.get("PROJECT_ROOT", project) if web else project
     selection = installed_build_selection(project) if services == ["installed"] or "local_ai_server" in services else None
     if services == ["installed"]:
