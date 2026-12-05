@@ -236,6 +236,16 @@ def test_release_mode_rejects_placeholder_in_current_changelog_section(release_p
     assert checker.main(verify_published=True) == 1
 
 
+@pytest.mark.parametrize('fence', ['```markdown\n## Example heading\n```\n', '~~~\n## Example heading\n~~~\n'])
+def test_fenced_example_heading_does_not_end_the_current_changelog_section(release_project, fence):
+    checker = candidate_project(release_project, heading='2026-12-03')
+    path = checker.ROOT / 'CHANGELOG.md'
+    path.write_text(path.read_text().replace(
+        '## [7.7.6] - 2026-12-03\n',
+        '## [7.7.6] - 2026-12-03\n\n' + fence + '\nCandidate release head `<<TBD: release commit SHA>>`.\n', 1))
+    assert checker.main(release=True) == 1
+
+
 def test_placeholder_in_an_older_changelog_section_does_not_block_publication(release_project):
     checker = candidate_project(release_project, heading='2026-12-03')
     path = checker.ROOT / 'CHANGELOG.md'

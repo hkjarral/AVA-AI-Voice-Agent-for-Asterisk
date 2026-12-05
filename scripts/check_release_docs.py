@@ -49,6 +49,28 @@ def unreleased_has_content(changelog: str) -> bool:
     return content
 
 
+def release_section(changelog: str, version: str) -> str:
+    """Return the body of one release's section; a heading inside a code fence never ends it."""
+    lines: list[str] = []
+    active = False
+    fence: tuple[str, int] | None = None
+    for line in changelog.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1] and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = (marker[1][0], len(marker[1]))
+        elif line.startswith("## "):
+            if active:
+                break
+            active = re.match(r"^## \[" + re.escape(version) + r"\]", line) is not None
+            continue
+        if active:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def recovery_help_ref_ok(script: str, latest: str, has_unreleased: bool) -> bool:
     """Require one actual help assignment, not a pin hidden in a source comment."""
     help_blocks = re.findall(r"^usage\(\) \{\n[ \t]*cat <<'USAGE'\n(.*?)^USAGE[ \t]*$", script,
@@ -162,11 +184,7 @@ def main(*, release: bool = False, verify_published: bool = False) -> int:
     releases = [version for version, _ in headings]
     latest = releases[0]
     if release:
-        section = re.search(
-            r"^## \[" + re.escape(latest) + r"\][^\n]*\n(.*?)(?=^## |\Z)",
-            changelog, flags=re.MULTILINE | re.DOTALL,
-        )
-        if section is not None and pending(section[1]):
+        if pending(release_section(changelog, latest)):
             print("release-docs: the current CHANGELOG release section still contains pending facts", file=sys.stderr)
             return 1
         notes = ROOT / "docs" / "releases" / f"v{latest}.md"
