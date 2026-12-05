@@ -747,10 +747,12 @@ class EvolutionChannel(ManagedChannel):
 
     async def _publish_card(self, room, card):
         if card.kind == "call_edit_fields":
-            if {b.action for b in card.buttons} != {"call_edit_number","call_edit_greeting","call_edit_message","call_edit_prompt"}:
+            if {b.action for b in card.buttons} not in ({"call_edit_number","call_edit_greeting","call_edit_message","call_edit_prompt","call_edit_keep"},{"call_edit_keep"}) or len(card.buttons) not in (1,5):
                 raise ValueError("invalid_call_edit_fields")
             self._peer.choices.pop(room, None)
-            return await super().send_text(room, "\n".join(f"{label}: {value}" for label,value in card.fields) + "\nReply directly with Number, Greeting, Message or Prompt.")
+            instruction = ("Reply directly with Number, Greeting, Message, Extra instruction or Keep current wording."
+                           if len(card.buttons)>1 else "Reply directly with Keep current wording to leave the card unchanged.")
+            return await super().send_text(room, "\n".join(f"{label}: {value}" for label,value in card.fields) + "\n" + instruction)
         if card.kind == "call_review_page":
             if {button.action for button in card.buttons}!={"call_page_next","call_page_retry"}:
                 raise ValueError("invalid_call_review_page")

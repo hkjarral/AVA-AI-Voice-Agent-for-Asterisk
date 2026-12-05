@@ -225,3 +225,15 @@ def test_style_from_context_follows_the_authority_rules():
 def test_style_replaces_the_plain_text_line():
     assert view.PLAIN_LINE not in view.system_text({"character": "C", "style": "Chat style."})
     assert view.PLAIN_LINE in view.system_text({"character": "C"})  # An older Core without style.
+
+
+def test_core_projected_outbound_context_keeps_redaction_and_canonical_edit_reference():
+    # Core's actual projection is tested separately in its own package. This DTO
+    # fixture keeps the optional Bot tests independent of Core imports.
+    from ava_bot.harness.view import system_text
+    context={"outbound_request":{"operator_messages":["Change the greeting"],
+        "pending_call_edit":{"job_id":"a"*32,"version":2,"content_hash":"b"*64,"field":"greeting",
+            "content":{"prompt":"Use password=[REDACTED] to authenticate","message":"Ready"}}}}
+    result=system_text(context)
+    assert 'synthetic-secret-4839' not in result
+    assert '[REDACTED]' in result and 'b'*64 in result and 'Change the greeting' in result

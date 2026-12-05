@@ -109,7 +109,7 @@ async def test_operator_button_list_only_after_core_negotiation(advertised):
 
 def test_typed_call_edit_chooser_has_exact_core_proofs():
     from ava_bot.runtime import _card
-    actions=('call_edit_number','call_edit_greeting','call_edit_message','call_edit_prompt')
+    actions=('call_edit_number','call_edit_greeting','call_edit_message','call_edit_prompt','call_edit_keep')
     obj={'kind':'call_edit_fields','fields':[['Edit','Choose a field']],
          'buttons':[{'label':action,'action':action,'item_id':ID,'version':2,'hash':HASH} for action in actions]}
     assert tuple(b.action for b in _card(obj).buttons)==actions
@@ -124,3 +124,29 @@ def test_details_is_a_bound_fourth_call_card_control():
          'buttons':[{'label':action,'action':action,'item_id':ID,'version':1,'hash':HASH}
                     for action in ('confirm','call_edit','cancel','call_details')]}
     assert len(_card(obj).buttons)==4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('word',['edit','cancel','extra instruction','keep current wording'])
+async def test_bare_edit_or_cancel_reaches_conversation_without_guessing_a_card(word):
+    core=Core();core.enabled=True
+    runtime=Runtime(core,make_channel=Channel,clock=lambda:100)
+    await runtime.refresh()
+    try:
+        before=len(core.calls)
+        await runtime.channel.handler(Message('11','11',None,word))
+        calls=core.calls[before:]
+        assert any(path==MESSAGE and body.get('text')==word for path,body in calls)
+        assert not any(path==DECIDE for path,_ in calls)
+    finally:
+        await runtime.close()
+
+
+def test_pending_field_prompt_accepts_only_keep_current_wording_control():
+    from ava_bot.runtime import _card
+    obj={'kind':'call_edit_fields','fields':[['Edit','Change greeting or keep current wording']],
+         'buttons':[{'label':'Keep current wording','action':'call_edit_keep','item_id':ID,'version':1,'hash':HASH}]}
+    assert _card(obj).buttons[0].action=='call_edit_keep'
+    obj['buttons'][0]['action']='confirm'
+    with pytest.raises(ValueError,match='invalid_call_edit_fields'):
+        _card(obj)

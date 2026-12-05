@@ -314,7 +314,7 @@ class ChatProof(BaseModel):
 
 class ChatDecision(Sender):
     implicit: bool = False
-    action: Literal["apply", "undo", "confirm", "cancel", "call_edit", "call_edit_number", "call_edit_greeting", "call_edit_message", "call_edit_prompt", "call_cancel", "call_refresh", "call_details", "call_page_next", "call_page_retry"]
+    action: Literal["apply", "undo", "confirm", "cancel", "call_edit", "call_edit_number", "call_edit_greeting", "call_edit_message", "call_edit_prompt", "call_edit_keep", "call_cancel", "call_refresh", "call_details", "call_page_next", "call_page_retry"]
     native: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     proof: ChatProof | None = None
 

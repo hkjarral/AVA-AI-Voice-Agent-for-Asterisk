@@ -77,3 +77,21 @@ def test_legacy_shared_runtime_collects_fragment_from_confirmed_operator_history
     import json
     builder=json.loads(wires[1]["messages"][1]["content"])
     assert builder["operator_messages"]==[initial["text"],"2765, greeting Hello"]
+
+
+@pytest.mark.parametrize('text',['Cancel','Keep current wording'])
+def test_exact_pending_edit_keep_command_is_core_scoped_before_model(call_card,signed,monkeypatch,text):
+    from services import chat_call_flow
+    from api import chat_gateway
+    _,owner,_,job,events,_,_=call_card
+    seen=[]
+    def keep(person,room,native=None):
+        seen.append((person.on_behalf_of.id,room,native))
+        return {'kind':'text','text':'Edit cancelled. The current call card is unchanged.'},None
+    async def forbidden(*args,**kwargs):
+        raise AssertionError('Core handles the fixed pending-edit keep command')
+    monkeypatch.setattr(chat_call_flow,'keep_edit',keep)
+    monkeypatch.setattr(chat_gateway,'ask',forbidden)
+    result=signed('/internal/chat/message',{**wire(owner),'text':text,'want_receipt':True}).json()
+    assert seen==[(owner.on_behalf_of.id,owner.external_id,None)]
+    assert 'card is unchanged' in result['text'] and not events and job['state']=='draft'

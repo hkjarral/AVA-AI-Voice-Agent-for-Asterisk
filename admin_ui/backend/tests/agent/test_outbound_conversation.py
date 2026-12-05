@@ -87,7 +87,6 @@ def test_signed_call_endpoint_verifies_quotes_against_operator_source(agent,monk
 def test_pending_call_context_redacts_prompt_credentials_before_model(agent,monkeypatch):
     from .test_agent_gateway import env
     from services import chat_call_flow
-    from ava_bot.harness.view import system_text
     post,turn,person,_=agent
     pending={'job_id':'a'*32,'version':1,'content_hash':'b'*64,'field':'prompt',
              'content':{'number':'2765','greeting':'Hello','message':'Ready',
@@ -97,7 +96,6 @@ def test_pending_call_context_redacts_prompt_credentials_before_model(agent,monk
     outbound=context['outbound_request']
     assert outbound['pending_call_edit']['content_hash']==pending['content_hash']
     assert 'synthetic-secret-4839' not in json.dumps(context)
-    assert 'synthetic-secret-4839' not in system_text(context)
     from assistant.runtime import _builder_messages
     builder=_builder_messages(person,('Change the prompt',),[],pending)
     assert 'synthetic-secret-4839' not in json.dumps(builder)

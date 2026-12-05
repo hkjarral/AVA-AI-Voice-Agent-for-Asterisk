@@ -19,7 +19,7 @@ def schema(actions):
         details.append(f"{action.name}: {action.title}. Inputs: {', '.join(shape.get('properties', {})) or 'none'}.")
     return {"type": "function", "function": {
         "name": "request_action",
-        "description": "Request one confirmation card from AVA. " + " ".join(details),
+        "description": "Request one confirmation card from AVA. " + " ".join(details) + (" For call.place, prompt or field=prompt means a per-call extra instruction of at most 600 characters appended to saved agent instructions; it never replaces them." if any(a.name == "call.place" for a in actions) else ""),
         "parameters": {"type": "object", "additionalProperties": False, "required": ["name", "inputs"],
                        "properties": {"name": {"type": "string", "enum": [a.name for a in actions]},
                                       "inputs": {"anyOf": list(shapes.values())},
