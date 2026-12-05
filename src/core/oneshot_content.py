@@ -142,8 +142,11 @@ def effective_prompt(content):
     purpose = (
         "This is an approved outbound message call. The saved agent instructions are background; "
         "they do not replace this call's purpose. Use only the approved greeting, never an inbound greeting. "
-        "Immediately after the greeting, proactively deliver notification_message before asking general questions. "
-        "Then allow a response within the approved purpose and finish appropriately. " + delivery
+        "Immediately after the greeting, proactively deliver notification_message. "
+        "Do not offer unsolicited help or start general service intake, such as asking \"How can I help you today?\". "
+        "Allow the recipient to respond and answer questions relevant to the approved message. "
+        "Ask follow-up questions only when needed for the approved purpose. "
+        "When the message conversation is complete, end respectfully. " + delivery
     )
     extra=("\n\nAPPROVED EXTRA INSTRUCTION\n" + content.extra_instruction) if content.extra_instruction else ""
     return f"{content.prompt}{extra}\n\n{BOUNDARY}\n\n{purpose}\n\nAPPROVED CALL DATA\n{canonical(data)}"

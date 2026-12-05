@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- AVA Bot verifies placed outbound calls against their complete history identity and keeps the conversation focused on the approved message without unsolicited service intake.
 - AVA Bot explains outbound call quotation keys and can repair a rejected quotation format from the supplied operator details before preparing an approval card.
 - AVA Bot binds delivered call-edit prompts to their chat message so field choices and Keep current wording controls work in chat.
 - Chat-requested calls preserve the operator’s dialling prefix, leading zeros and plus, gather a complete greeting and message before review, and apply field-specific edits without losing the other approved details. Optional extra instructions are bounded, shown for approval and appended to the saved agent instructions. Operators can leave editing while keeping the current wording. Calls use the selected agent’s permitted in-call tools and proactively relay the approved message, with word-for-word delivery when requested; automatic before/after-call hooks and Agent inline HTTP tools remain off. Older call drafts require fresh review. Result cards report recorded answer/outcome evidence and unverified message speech instead of inferring delivery from transcript text; missing summaries do not block results.

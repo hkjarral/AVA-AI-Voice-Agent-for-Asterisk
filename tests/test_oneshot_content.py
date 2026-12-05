@@ -186,3 +186,28 @@ def test_extra_instruction_preserves_saved_background_and_is_bounded():
         content.CallContent.model_validate(draft.model_dump()|{"extra_instruction":"x"*601})
     with pytest.raises(ValueError,match="Redaction"):
         content.CallContent.model_validate(draft.model_dump()|{"extra_instruction":"Use [IDENTITY_REDACTED]"})
+
+
+@pytest.mark.parametrize("verbatim", [False, True])
+def test_outbound_purpose_excludes_unsolicited_service_intake(verbatim):
+    draft = content.CallContent(
+        number="7",
+        recipient="A",
+        message="Your delivery arrives Tuesday. Does that work for you?",
+        greeting="Hello A.",
+        prompt="Saved receptionist background and tool instructions.",
+        extra_instruction="If asked, explain the delivery window is 9 AM to noon.",
+        verbatim=verbatim,
+    )
+    prompt = content.effective_prompt(draft)
+    assert "Do not offer unsolicited help or start general service intake" in prompt
+    assert '"How can I help you today?"' in prompt
+    assert "Allow the recipient to respond and answer questions relevant to the approved message" in prompt
+    assert "Ask follow-up questions only when needed for the approved purpose" in prompt
+    assert "When the message conversation is complete, end respectfully" in prompt
+    assert "before asking general questions" not in prompt
+    assert prompt.startswith(draft.prompt)
+    assert prompt.count(draft.extra_instruction) == 1
+    assert content.BOUNDARY in prompt
+    assert json.loads(prompt.split("APPROVED CALL DATA\n", 1)[1])["notification_message"] == draft.message
+    assert ("word for word" in prompt) is verbatim

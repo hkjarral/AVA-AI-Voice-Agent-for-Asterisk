@@ -230,8 +230,19 @@ def _call_seen(inputs, dispatch, read, result):
     if not call_id:
         return False if dispatch.get("outcome") in _CALL_FAILED else None
     rows = _items(result.get("sessions")) + _items(result.get("calls"))
-    if call_id in {r.get("call_id") or r.get("id") for r in rows if isinstance(r, dict)}:
-        return True
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        observed = row.get("call_id") or row.get("id")
+        if observed == call_id:
+            return True
+        # The engine persists history as caller_channel_id:conversation_id;
+        # one-shot caller channels use the bound 32-hex attempt ID. Only accept
+        # that complete identity shape from history, never an arbitrary prefix.
+        if (read == "list_calls" and isinstance(call_id, str) and isinstance(observed, str)
+                and re.fullmatch(r"[a-fA-F0-9]{32}", call_id)
+                and re.fullmatch(re.escape(call_id) + r":[a-fA-F0-9]{32}", observed)):
+            return True
     return False if dispatch.get("outcome") in _CALL_FAILED else None
 
 
