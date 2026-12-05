@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Deepgram Voice Agent: the default `think_model` is now `gpt-4o-mini` instead of `gpt-5.6-luna`, which failed on calls that use function tools (the upstream chat-completions endpoint rejects `reasoning_effort` together with `tools`). Existing configs that set `think_model` explicitly are unchanged; `gpt-5.6-luna` stays selectable.
 - Storage-capacity refusals and the troubleshooting, Prepare for 8.0 and installation guides no longer suggest relocating the containerd store, which the storage probe refuses. They now tell operators to grow the filesystem that holds `/var/lib` (the `/var` volume on FreePBX 17) and include a numbered online procedure (#945).
 
 ### Fixed
