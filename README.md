@@ -176,7 +176,7 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 - Update-only preflight and ownership recovery, with the 7.x Compose layout retained.
 - Google greeting, OpenAI Semantic VAD/noise reduction and Local AI speech improvements.
 
-This is a release candidate. The owner’s installed upgrade and 36-call validation,
+This is a release candidate. The owner’s installed upgrade and 37-call validation,
 security disposition and publication remain pending; see the validation matrix.
 
 See the [changelog](CHANGELOG.md) for detailed changes and contributor credit,

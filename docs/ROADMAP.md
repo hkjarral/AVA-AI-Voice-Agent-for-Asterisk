@@ -12,7 +12,7 @@ Asterisk AI Voice Agent (AAVA) aims to be the definitive open-source AI voice ag
 
 Seven preparation checks, advisory backup completion records, guarded major
 updates and `agent prepare-8`, with the existing 7.x data and Compose layout.
-The candidate includes reviewed main through #929. See [migration](MIGRATION.md#v775-to-v776),
+The candidate includes reviewed main through #932. See [migration](MIGRATION.md#v775-to-v776),
 [preparation](PREPARE_FOR_8.md) and [pending validation](baselines/golden/v7.7.6-validation-matrix.md).
 Installed upgrade/calls, the new security disposition and publication are pending.
 The currently published version remains v7.7.5 during candidate qualification.

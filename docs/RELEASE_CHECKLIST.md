@@ -34,8 +34,9 @@ no carried-over live-call/testing waiver. Publication requires the gates below:
   advisory missing/stale/own-backup behavior; verified host completion record;
   expired/changed preparation; target-unavailable copy; CLI/Web parity and safe
   interrupted-job recovery. The owner reviews the mounted page before tagging.
-- A full **36-call** exact-candidate run: 19 provider/transport matrix calls and
-  17 changed-path calls. Include #905/#907/#908/#910/#919/#927/#928/#929; OpenAI
+- A full **37-call** exact-candidate run: 19 provider/transport matrix calls and
+  18 changed-path calls. Include
+  #905/#907/#908/#910/#919/#927/#928/#929/#932; OpenAI
   Realtime must cover Semantic VAD and input noise reduction. Every row retains
   its result and revision; failures are not silently replaced by retries.
 - The box stays on 7.7.6. The later 8.0 hop is tested at the 8.0 release candidate,
@@ -292,4 +293,4 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 
 The candidate must cover the target-versioned CLI bootstrap from source 7.7.5, qualified Admin preparation identity, and additive `release/7.7` refspec recovery, native-host remote discovery, mount-specific capacity preview, verified insufficient capacity refusal, and truthful post-checkout source/image recovery. An untouched 7.7.5 Web page can need the [named CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback); target fixes do not establish an entirely Web first hop. In a healthy packaged installation, Prepare items 1–5 must pass while unavailable backup/8.0 remain not observed and Finish stays disabled. An untagged candidate can retain the Dashboard's nearest `v7.7.5` label.
 
-These remain qualification requirements until their candidate evidence is accepted. Automated tests do not establish box validation or the complete 36-call run. The all-service build allowance is 17 GiB for the qualified default CPU profile (2 base + 3 engine + 4 Admin + 8 Local AI), or 25 GiB with the 16 GiB Local AI allowance for GPU/custom/unknown profiles, plus backup space. Native AMD64 cold/cached-warm measurements inform these allowances; GPU and custom Local AI profiles remain unmeasured. See the [measurement method and limits](BUILD_TROUBLESHOOTING.md#update-storage-capacity).
+These remain qualification requirements until their candidate evidence is accepted. Automated tests do not establish box validation or the complete 37-call run. The all-service build allowance is 17 GiB for the qualified default CPU profile (2 base + 3 engine + 4 Admin + 8 Local AI), or 25 GiB with the 16 GiB Local AI allowance for GPU/custom/unknown profiles, plus backup space. Native AMD64 cold/cached-warm measurements inform these allowances; GPU and custom Local AI profiles remain unmeasured. See the [measurement method and limits](BUILD_TROUBLESHOOTING.md#update-storage-capacity).

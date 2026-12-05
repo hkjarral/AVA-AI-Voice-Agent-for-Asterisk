@@ -7,23 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- MCP servers can opt in to `share_error_text: true` to append server-provided error text to the generic `message` for an `isError` result, letting the LLM act on reasons such as "ask the caller for their name first". The appended text is normalized and trimmed to 300 characters. The default message is unchanged; raw nested `result` content can still reach the model with sharing disabled, so this setting is not a privacy boundary.
-
 ## [7.7.6] - Unreleased
 
 7.7.6 is the stepping stone to AVA 8.0. Every 7.x server reaches 8.0 by updating
 to 7.7.6 first, running **Prepare for 8.0**, and then updating to 8.0 once it is
 published. Candidate release head `<<TBD: release commit SHA>>`,
-covering main through #929 (#905, #907, #908, #910, #916, #917, #918, #919, #923,
-#924, #927, #928 and #929) plus the 8.0 preparation work. There is no data
+covering main through #932 (#905, #907, #908, #910, #916, #917, #918, #919, #923,
+#924, #927, #928, #929 and #932) plus the 8.0 preparation work. There is no data
 migration and no new service; the Compose layout is unchanged from 7.7.5. See the
 [upgrade and migration notes](docs/MIGRATION.md#v775-to-v776),
 [Prepare for 8.0](docs/PREPARE_FOR_8.md) and
 [validation matrix](docs/baselines/golden/v7.7.6-validation-matrix.md).
 
-Candidate status: the installed upgrade, complete 36-call run, new-candidate Admin scan confirmation, tag-time security disposition and publication remain pending. Automated checks do not replace those gates.
+Candidate status: the installed upgrade, complete 37-call run, new-candidate Admin scan confirmation, tag-time security disposition and publication remain pending. Automated checks do not replace those gates.
 
 ### Added
 
@@ -36,6 +32,7 @@ Candidate status: the installed upgrade, complete 36-call run, new-candidate Adm
 - Updates can mark an interrupted update as stopped after AVA verifies again that its runner is gone; this releases the reservation without stopping containers, restoring files or deleting the job or its backup.
 - Conversation completion destinations for `hangup_call.next_step`, with global and per-Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers. Existing calls keep the farewell-and-hangup default (#905).
 - OpenAI Realtime full-agent providers support opt-in Semantic VAD with eagerness, and input noise reduction with optional strength, in the Admin UI, save validation and runtime. Server VAD defaults and other providers are unchanged (#927).
+- MCP servers can opt in to `share_error_text: true` to append server-provided error text to the generic `message` for an `isError` result, letting the LLM act on reasons such as "ask the caller for their name first". The appended text is normalized and trimmed to 300 characters. The default message is unchanged; raw nested `result` content can still reach the model with sharing disabled, so this setting is not a privacy boundary (#932).
 
 ### Changed
 
