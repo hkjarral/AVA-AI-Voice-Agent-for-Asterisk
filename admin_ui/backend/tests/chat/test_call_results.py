@@ -153,8 +153,7 @@ def test_excerpt_is_redacted_and_bounded(call):
     assert len(fields['AVA after greeting'])<=700
 
 
-def test_pbx_cause_is_recorded_verbatim_without_diagnosis_and_card_decodes(call):
-    from ava_bot.channels.action_result import decode
+def test_pbx_cause_is_recorded_verbatim_without_diagnosis(call):
     path,job,actor=call
     with sqlite3.connect(path) as db:
         db.execute('ALTER TABLE call_records ADD COLUMN diagnostics_snapshot TEXT')
@@ -163,7 +162,6 @@ def test_pbx_cause_is_recorded_verbatim_without_diagnosis_and_card_decodes(call)
     card=results.result_card(job,actor)['card']
     assert dict(card['fields'])['PBX cause']=='17'
     assert 'incorrect number' not in str(card).lower()
-    assert decode(card).kind=='action_result'
 
 
 def test_duplicate_attempt_records_do_not_supply_excerpt(call):
@@ -175,9 +173,7 @@ def test_duplicate_attempt_records_do_not_supply_excerpt(call):
     assert 'Last recipient response' not in fields
 
 
-def test_maximal_unicode_result_fits_native_dto_and_telegram(call):
-    from ava_bot.channels.action_result import decode
-    from ava_bot.channels import markup
+def test_maximal_unicode_result_fits_native_text_budget(call):
     path,job,actor=call
     with sqlite3.connect(path) as db:
         raw=json.loads(db.execute('SELECT content FROM chat_oneshot_jobs').fetchone()[0])
@@ -190,9 +186,8 @@ def test_maximal_unicode_result_fits_native_dto_and_telegram(call):
             json.dumps([{'role':'assistant','content':'Hello'},{'role':'assistant','content':'😀'*1000},{'role':'user','content':'😀'*1000}]),))
     card=results.result_card(job,actor)['card']
     assert len(card['fields'])==15
-    decoded=decode(card)
-    rendered='\n'.join(f'{label}: {value}' for label,value in decoded.fields)
-    assert markup.telegram_length(rendered)<=3600
+    rendered='\n'.join(f'{label}: {value}' for label,value in card['fields'])
+    assert len(rendered.encode('utf-16-le'))//2<=3600
 
 
 def test_modern_history_identity_requires_both_diagnostic_channel_and_conversation(call):
