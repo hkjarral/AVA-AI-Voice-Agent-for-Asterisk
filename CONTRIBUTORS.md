@@ -20,14 +20,14 @@ Thanks to all the people who have contributed to the Asterisk AI Voice Agent!
 | <img src="https://github.com/Ai-chan-0411.png" width="50" alt="Ai-chan-0411"> | **[Ai-chan-0411](https://github.com/Ai-chan-0411)** (formerly aoi-dev-0411) | Code — Transcript Search, Provider Health Badges |
 | <img src="https://github.com/exaland.png" width="50" alt="exaland"> | **[exaland](https://github.com/exaland)** | Code — Outbound Recording `.ULAW` Compatibility |
 | <img src="https://github.com/YosefAdPro.png" width="50" alt="YosefAdPro"> | **[YosefAdPro](https://github.com/YosefAdPro)** | Code, Docs, Tests — v7 Agents API/OpenAPI |
-| <img src="https://github.com/cswilsnetex.png" width="50" alt="cswilsnetex"> | **[Chris Wilson (cswilsnetex)](https://github.com/cswilsnetex)** | Code — Google Live Key Handling, Admin UI Accessibility, Transfer Handoff Repeat Suppression ([#702](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/702)) |
+| <img src="https://github.com/cswilsnetex.png" width="50" alt="cswilsnetex"> | **[Chris Wilson (cswilsnetex)](https://github.com/cswilsnetex)** | Code — Google Live Key Handling, Admin UI Accessibility, Transfer Handoff Repeat Suppression ([#702](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/702)); Code, Tests — Agent `PATCH` validation for unknown fields ([#916](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/916)) and null `display_name`/`prompt` ([#917](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/917)), owner-only `agents.db` WAL/SHM sidecars ([#918](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/918)), caller-input suppression until greeting playback ([#919](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/919)); Reports — silent `PATCH` field drops ([#911](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/911)) and `agents.db` file mode for host-side backups ([#915](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/915)) |
 | <img src="https://github.com/Rea-PC08.png" width="50" alt="Rea-PC08"> | **[Rea-PC08](https://github.com/Rea-PC08)** | Code — Fish Audio TTS Provider, Realtime Streaming, Call History Filters |
 | <img src="https://github.com/arnavp27.png" width="50" alt="arnavp27"> | **[Arnav Patil (arnavp27)](https://github.com/arnavp27)** | Code, Tests — Admin UI Accessibility, Numeric Alignment, Shared Empty States ([#681](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/681), [#682](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/682), [#684](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/684)) |
 | <img src="https://github.com/alceops.png" width="50" alt="alceops"> | **[Alce (alceops)](https://github.com/alceops)** | Code — OpenAI Streaming Timeout Handling ([#373](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/373)) |
 | <img src="https://github.com/Genmin.png" width="50" alt="Genmin"> | **[Joey Roth (Genmin)](https://github.com/Genmin)** | Tests — OpenAI Realtime Tool-call State Machine ([#374](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/374)) |
 | <img src="https://img.shields.io/badge/contributor-Ivan%20Garcia-blue" alt="Ivan Garcia contributor badge"> | **Ivan Garcia** | Code — [Azure STT/TTS](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/3053c616) and [OpenAI GA Tool Responses](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/f30f7027), submitted by [@egorky](https://github.com/egorky) in [#261](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/261) and [#190](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/190). Commit-author credit; Ivan's own GitHub profile is not verified |
-| <img src="https://github.com/pi0n00r.png" width="50" alt="pi0n00r"> | **[pi0n00r](https://github.com/pi0n00r)** | Code, Tests — Authenticated Local AI Checks ([#597](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/597)), DTMF Privacy ([#694](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/694)), Whisper Finalization ([#695](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/695)), Streamable HTTP MCP ([#696](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/696)); proposals/reports — greeting readiness ([#752](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/752)), endpoint discovery ([#753](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/753)) |
-| <img src="https://github.com/MVECoder.png" width="50" alt="MVECoder"> | **[MVECoder](https://github.com/MVECoder)** | Reports, Investigation, Production Evidence — Cloud Startup Recovery ([#676](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/676), [#679](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/679)); Deferred Announcement Report ([#743](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/743)); Farewell/Transfer Recovery ([#675](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/675), [#735](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/735)) |
+| <img src="https://github.com/pi0n00r.png" width="50" alt="pi0n00r"> | **[pi0n00r](https://github.com/pi0n00r)** | Code, Tests — Authenticated Local AI Checks ([#597](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/597)), DTMF Privacy ([#694](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/694)), Whisper Finalization ([#695](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/695)), Streamable HTTP MCP ([#696](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/696)), deferred transfer status compatibility ([#908](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/908)); proposals/reports — greeting readiness ([#752](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/752)), endpoint discovery ([#753](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/753)) |
+| <img src="https://github.com/MVECoder.png" width="50" alt="MVECoder"> | **[MVECoder](https://github.com/MVECoder)** | Reports, Investigation, Production Evidence — Cloud Startup Recovery ([#676](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/676), [#679](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/679)); Deferred Announcement Report ([#743](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/743)); Farewell/Transfer Recovery ([#675](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/675), [#735](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/735)); Grok armed-blind-transfer handoff flush ([#909](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/909)), fixed in [#910](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/910) |
 | <img src="https://img.shields.io/badge/contributor-NC-blue" alt="NC contributor badge"> | **NC** | Code — [Linear Environment-reference Parser](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/06f039dcf293128fa55478cb4bbd584fadf8f131) in [@pi0n00r](https://github.com/pi0n00r)'s authenticated Local AI checks [#597](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/597), preserved as co-author in the [squash commit](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/8df4e07319031a3bb12a886f4e0772f9504db5a1). NC's own GitHub profile is not verified |
 | <img src="https://github.com/theluckystrike.png" width="50" alt="theluckystrike"> | **[Michael (theluckystrike)](https://github.com/theluckystrike)** | Code — Original Farewell Hangup Fix ([#735](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/735)) |
 | <img src="https://github.com/kevinrossen.png" width="50" alt="kevinrossen"> | **[Kevin Rossen (kevinrossen)](https://github.com/kevinrossen)** | Security Report, Original Renderer Patch, Co-author — HTTP Template Safety ([#739](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/739), [commit](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/d4de6ad0fd09d72ed8c0a27d76e4a67f3bdc32da)) |
@@ -40,9 +40,56 @@ Thanks to all the people who have contributed to the Asterisk AI Voice Agent!
 | <img src="https://github.com/lucivan212.png" width="50" alt="lucivan212"> | **[lucivan212](https://github.com/lucivan212)** | Proposal and Requirements — Call History recording access and authenticated downloads ([#767](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/767)); the broader reconciliation proposal remains follow-up |
 | <img src="https://github.com/comedianhhh.png" width="50" alt="comedianhhh"> | **[comedianhhh](https://github.com/comedianhhh)** | Code, Tests, Docs — SenseVoice STT ([#879](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/879)) |
 | <img src="https://github.com/LauraGPT.png" width="50" alt="LauraGPT"> | **[LauraGPT](https://github.com/LauraGPT)** | Proposal — SenseVoice STT ([#407](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/407)) |
+| <img src="https://github.com/olliemaller.png" width="50" alt="olliemaller"> | **[olliemaller](https://github.com/olliemaller)** | Code, Tests — Local AI TTS low-pass filtering before 8 kHz downsampling ([#928](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/928)), locally stored Kokoro models on the GPU ([#929](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/929)) |
+| <img src="https://github.com/Max-SVC.png" width="50" alt="Max-SVC"> | **[Max-SVC](https://github.com/Max-SVC)** | Proposal and Requirements — configurable post-farewell action for `hangup_call`, continuing in the dialplan or playing audio instead of hanging up ([#904](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/904)), implemented through [#905](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/905) |
+| <img src="https://github.com/mgmarino54-afk.png" width="50" alt="mgmarino54-afk"> | **[mgmarino54-afk](https://github.com/mgmarino54-afk)** | Proposal — OpenAI Realtime Semantic VAD ([#926](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/926)), implemented with input noise reduction through [#927](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/927) |
+| <img src="https://github.com/stickytick.png" width="50" alt="stickytick"> | **[stickytick](https://github.com/stickytick)** | Report — Google Live rejecting the MCP JSON Schema keywords `$schema` and `additionalProperties` ([#906](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/906)), fixed in [#907](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/907) |
 <!-- markdownlint-restore -->
 <!-- prettier-ignore-end -->
 <!-- ALL-CONTRIBUTORS-LIST:END -->
+
+### v7.7.6 contribution updates
+
+- **olliemaller:** first contributions — Local AI TTS low-pass filtering before
+  8 kHz downsampling ([#928](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/928))
+  and running a locally stored Kokoro model on the GPU with a CPU fallback
+  ([#929](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/929)),
+  both with tests. GPU placement and handset-quality validation remain pending in
+  the release matrix; that is a release gate, not a limit on the contribution.
+- **cswilsnetex:** four merged fixes with tests — Agent `PATCH` validation
+  ([#916](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/916),
+  [#917](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/917)),
+  owner-only `agents.db` WAL/SHM sidecars
+  ([#918](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/918)),
+  and caller-input suppression until greeting playback
+  ([#919](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/919));
+  also reported [#911](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/911)
+  and raised the `agents.db` file-mode question
+  ([#915](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/915))
+  that shaped the backup guidance.
+- **pi0n00r:** deferred transfer status compatibility with tests
+  ([#908](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/908)).
+- **Max-SVC:** original proposal and requirements for a configurable
+  post-farewell action for `hangup_call`
+  ([#904](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/904)),
+  implemented as conversation completion destinations through
+  [#905](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/905).
+- **mgmarino54-afk:** requested OpenAI Realtime Semantic VAD
+  ([#926](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/926)),
+  shipped with input noise reduction through
+  [#927](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/927).
+- **stickytick:** reported Google Live rejecting the MCP JSON Schema keywords
+  `$schema` and `additionalProperties`
+  ([#906](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/906)),
+  fixed in [#907](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/907).
+- **MVECoder:** reported caller speech flushing the handoff sentence during an
+  armed Grok blind transfer
+  ([#909](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/909)),
+  fixed in [#910](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/910).
+- **hkjarral:** six merged PRs' implementation and integration (#905, #907, #910,
+  #923, #924, #927), the shared 8.0 updater and **Prepare for 8.0** work, host
+  recovery and ownership repair, backup/export hardening, documentation and
+  release preparation.
 
 ### v7.7.5 contribution updates
 
