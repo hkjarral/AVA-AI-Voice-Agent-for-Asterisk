@@ -9474,6 +9474,10 @@ class Engine:
         r"|right|great|no problem|certainly|of course|alright)"
         r"[,.!]*\s*", re.IGNORECASE,
     )
+    _CALLER_GREETING_SENTENCE_RE = re.compile(
+        r"\s*(?:hi|hello|hey)(?:,?\s+(?:it's|this is|my name is)\s+"
+        r"[a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2})?[,.!]*\s*", re.IGNORECASE,
+    )
     # Only a direct connection request authorizes recovery. Capture the whole
     # destination phrase so "get me the Sales report" cannot authorize Sales,
     # and do not accept a quoted/reported request embedded in other narration.
@@ -9494,6 +9498,7 @@ class Engine:
         re.IGNORECASE,
     )
     TRANSFER_RECOVERY_STOP_WAIT_SEC = 1.0  # after stopping a promise still playing at the deadline
+    TRANSFER_RECOVERY_SPEECH_START_TIMEOUT_SEC = 8.0
     TRANSFER_RECOVERY_CLARIFICATION = "Sorry, who would you like me to put you through to?"
     TRANSFER_RECOVERY_FAILED = "Sorry, I couldn't connect you. Would you like me to try again or help with something else?"
 
@@ -9601,7 +9606,11 @@ class Engine:
         for index, sentence in enumerate(caller_sentences):
             request = Engine._CALLER_TRANSFER_REQUEST_RE.fullmatch(sentence)
             if request and Engine._exact_transfer_destinations(request["destination"], transfer_cfg) == promised:
-                if any(s.strip() and not Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(s) for s in caller_sentences[index + 1:]):
+                surrounding = caller_sentences[:index] + caller_sentences[index + 1:]
+                if any(s.strip() and not (
+                    Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(s)
+                    or Engine._CALLER_GREETING_SENTENCE_RE.fullmatch(s)
+                ) for s in surrounding):
                     return None
                 asked = True
                 start, end = request.span("destination")
@@ -18436,6 +18445,10 @@ class Engine:
         """
         try:
             cfg = getattr(self.config, "barge_in", None)
+            guard_ms = max(0, int(getattr(cfg, "post_tts_end_protection_ms", 0)))
+            ended = float(getattr(session, "tts_ended_ts", 0.0) or 0.0)
+            if guard_ms and ended and (time.time() - ended) * 1000 < guard_ms:
+                return
             threshold = max(1, int(getattr(cfg, "pipeline_energy_threshold", 300)))
             if pcm16 and audioop.rms(pcm16, 2) >= threshold:
                 session.pipeline_speech_generation += 1
@@ -19026,7 +19039,9 @@ class Engine:
 
             buffer_queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=200)
             # Reuse queue created by _ensure_pipeline_runner, or create if missing
-            transcript_queue: asyncio.Queue[Optional[str]] = self._pipeline_transcript_queues.get(call_id) or asyncio.Queue(maxsize=8)
+            # STT finals carry the speech epoch at queue time; legacy internal
+            # producers may still enqueue plain strings or the None sentinel.
+            transcript_queue: asyncio.Queue[Any] = self._pipeline_transcript_queues.get(call_id) or asyncio.Queue(maxsize=8)
             self._pipeline_transcript_queues[call_id] = transcript_queue
 
             use_streaming = bool(stt_options.get("streaming", True))
@@ -19091,6 +19106,7 @@ class Engine:
 
                 async def process_audio(audio_chunk: bytes) -> None:
                     transcript = ""
+                    speech_generation = session.pipeline_speech_generation
                     try:
                         transcript = await pipeline.stt_adapter.transcribe(
                             call_id,
@@ -19112,18 +19128,18 @@ class Engine:
                     except Exception:
                         pass
                     try:
-                        transcript_queue.put_nowait(transcript)
+                        transcript_queue.put_nowait((transcript, speech_generation))
                     except asyncio.QueueFull:
                         try:
                             dropped = transcript_queue.get_nowait()
                             logger.warning(
                                 "Pipeline transcript backlog full; dropping oldest transcript",
                                 call_id=call_id,
-                                dropped_preview=(dropped or "")[:80] if dropped else "",
+                                dropped_preview=str(dropped or "")[:80],
                             )
                         except asyncio.QueueEmpty:
                             pass
-                        await transcript_queue.put(transcript)
+                        await transcript_queue.put((transcript, speech_generation))
 
                 async def stt_worker() -> None:
                     local_buf = bytearray()
@@ -19203,7 +19219,7 @@ class Engine:
                             try:
                                 # Record time when a final transcript arrives
                                 self._last_transcript_ts[call_id] = time.time()
-                                transcript_queue.put_nowait(final)
+                                transcript_queue.put_nowait((final, session.pipeline_speech_generation))
                                 logger.debug(
                                     "Pipeline STT final enqueued for dialog",
                                     call_id=call_id,
@@ -19215,7 +19231,7 @@ class Engine:
                                     transcript_queue.get_nowait()
                                 except asyncio.QueueEmpty:
                                     pass
-                                await transcript_queue.put(final)
+                                await transcript_queue.put((final, session.pipeline_speech_generation))
                     except asyncio.CancelledError:
                         pass
                     except Exception:
@@ -19232,6 +19248,7 @@ class Engine:
 
             async def dialog_worker() -> None:
                 pending_segments: List[str] = []
+                pending_speech_generation = session.pipeline_speech_generation
                 caller_transcripts = 0  # every caller transcript taken from the queue; tells a turn it was superseded
                 flush_task: Optional[asyncio.Task] = None
                 running_flush_turns: set[asyncio.Task] = set()
@@ -19250,11 +19267,11 @@ class Engine:
                             flush_task.cancel()
                     flush_task = None
 
-                async def run_turn(transcript_text: str) -> None:
+                async def run_turn(transcript_text: str, queued_speech_generation: int) -> None:
                     nonlocal conversation_history
                     turn_transcripts = caller_transcripts
                     turn_interruptions = int(getattr(session, "barge_in_count", 0) or 0)
-                    turn_speech = session.pipeline_speech_generation
+                    turn_speech = queued_speech_generation
 
                     def newer_input() -> bool:
                         return (
@@ -19289,6 +19306,7 @@ class Engine:
                         )
 
                     recovered = False
+                    recovery_stream_drained = False
                     if not self._pipeline_output_allowed(
                         call_id, session, stage="turn-start"
                     ):
@@ -19639,22 +19657,27 @@ class Engine:
                                     ).pop(call_id, None),
                                     newer_input=newer_input,
                                 )
-                                if recovery and recovery.get("tool_call"):
-                                    # The reply was already spoken and recorded: execute without replaying it.
-                                    tool_calls = [recovery["tool_call"]]
-                                    recovered = True
-                                elif recovery and recovery.get("clarify"):
-                                    clarification = recovery["clarify"]
-                                    # Let the streamed promise finish first so the two don't overlap.
+                                if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
+                                    # Both dispatch and clarification must wait for
+                                    # the actual promise stream, not a text estimate.
                                     done_by = time.monotonic() + len(response_text) * 0.08 + 3.0
                                     playback = self.streaming_playback_manager
                                     playing = playback.is_stream_active(call_id, stream_id)
                                     while playing and time.monotonic() < done_by:
+                                        if newer_input():
+                                            return
                                         await asyncio.sleep(0.05)
                                         playing = playback.is_stream_active(call_id, stream_id)
                                     if playing:
                                         # Still playing at the deadline: stop it and confirm it ended before new audio.
-                                        if not await playback.stop_streaming_playback(call_id):
+                                        try:
+                                            stopped = await asyncio.wait_for(
+                                                playback.stop_streaming_playback(call_id),
+                                                self.TRANSFER_RECOVERY_STOP_WAIT_SEC,
+                                            )
+                                        except asyncio.TimeoutError:
+                                            stopped = False
+                                        if not stopped:
                                             logger.warning(
                                                 "Transfer recovery clarification skipped: playback stop was not confirmed",
                                                 call_id=call_id,
@@ -19671,8 +19694,14 @@ class Engine:
                                                 call_id=call_id,
                                             )
                                             return
+                                    recovery_stream_drained = True
 
-                                    await speak_recovery_text(clarification)
+                                if recovery and recovery.get("tool_call"):
+                                    # The reply was already spoken and recorded: execute without replaying it.
+                                    tool_calls = [recovery["tool_call"]]
+                                    recovered = True
+                                elif recovery and recovery.get("clarify"):
+                                    await speak_recovery_text(recovery["clarify"])
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
@@ -20127,7 +20156,7 @@ class Engine:
                                 await asyncio.sleep(len(response_text) * 0.08)
                             except Exception:
                                 pass
-                        elif _streaming_handled and response_text:
+                        elif _streaming_handled and response_text and not recovery_stream_drained:
                             try:
                                 # Streaming path played audio without setting playback_id;
                                 # estimate wait from response length so caller hears farewell
@@ -20718,6 +20747,8 @@ class Engine:
                                 words=words,
                             )
                             return
+                    speech_generation = pending_speech_generation
+                    pending_segments.clear()  # consume only this turn's segments
                     if from_flush:
                         flush_task = None
                         turn_task = asyncio.current_task()
@@ -20726,11 +20757,10 @@ class Engine:
                         await cancel_flush()
                         turn_task = None
                     try:
-                        await run_turn(aggregated)
+                        await run_turn(aggregated, speech_generation)
                     finally:
                         if turn_task is not None:
                             running_flush_turns.discard(turn_task)
-                    pending_segments.clear()
 
                 async def schedule_flush() -> None:
                     nonlocal flush_task
@@ -20751,6 +20781,10 @@ class Engine:
                         if transcript is None:
                             await maybe_respond(force=True)
                             break
+                        if isinstance(transcript, tuple):
+                            transcript, queued_speech_generation = transcript
+                        else:
+                            queued_speech_generation = session.pipeline_speech_generation
                         normalized = (transcript or "").strip()
                         if not normalized:
                             if pending_segments and flush_task is None:
@@ -20760,6 +20794,7 @@ class Engine:
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
                         await self._no_input_note_processing(call_id, True)
                         pending_segments.append(normalized)
+                        pending_speech_generation = queued_speech_generation
                         await maybe_respond(force=False)
                         if pending_segments:
                             await schedule_flush()
@@ -24363,10 +24398,16 @@ class Engine:
             self._transfer_handoffs[call_id] = state
 
         deadline = time.monotonic() + handoff["finish_timeout_sec"] if handoff else None
+        startup_deadline = deadline
+        if not handoff and owner_check is not None:
+            startup_deadline = time.monotonic() + self.TRANSFER_RECOVERY_SPEECH_START_TIMEOUT_SEC
         playback_id = None
 
         def remaining():
             return max(0.001, deadline - time.monotonic())
+
+        def startup_remaining():
+            return max(0.001, startup_deadline - time.monotonic())
 
         async def synthesize():
             audio = bytearray()
@@ -24376,7 +24417,7 @@ class Engine:
             return bytes(audio)
 
         try:
-            audio = await asyncio.wait_for(synthesize(), remaining()) if handoff else await synthesize()
+            audio = await asyncio.wait_for(synthesize(), startup_remaining()) if startup_deadline is not None else await synthesize()
             if owner_check is not None and not owner_check():
                 return False
             if handoff:
@@ -24389,7 +24430,7 @@ class Engine:
                 audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, audio)
                 playback_options = {"owner_check": owner_check} if owner_check is not None else {}
                 startup = self.playback_manager.play_audio(call_id, audio, "pipeline-transfer", **playback_options)
-                playback_id = await asyncio.wait_for(startup, remaining()) if handoff else await startup
+                playback_id = await asyncio.wait_for(startup, startup_remaining()) if startup_deadline is not None else await startup
                 if playback_id:
                     if on_playback_started is not None:
                         await on_playback_started()

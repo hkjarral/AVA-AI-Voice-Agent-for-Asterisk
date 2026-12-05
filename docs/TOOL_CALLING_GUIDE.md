@@ -1613,8 +1613,9 @@ A turn qualifies only when all of these hold:
   representative is free");
 - only simple polite wording may surround the reply's direct commitment;
   reported/quoted promises and substantive surrounding sentences make it
-  ambiguous for recovery. After the caller's request, only simple polite
-  followups such as "Thank you" are accepted. This prevents "Scratch that" or a withdrawn promise from
+  ambiguous for recovery. Around the caller's request, only simple polite
+  wording, greetings or a short self-introduction are accepted. This prevents
+  script recitations, "Scratch that" or a withdrawn promise from
   authorizing a transfer. Condition/refusal words inside an exact configured
   destination (for example "After Hours") are destination names, not intent;
 - the caller's own utterance in that turn names the same destination and no
@@ -1652,11 +1653,15 @@ and before STT produces a final transcript. A
 listening TALK_DETECT event or accepted caller PCM above the configured
 `barge_in.pipeline_energy_threshold` also invalidates recovery before STT
 finalizes. Existing transport/echo gating still applies; continuous silence
-does not invalidate it. The unspoken recovered serial promise uses the same
+does not invalidate it. Protected post-TTS echo is excluded from the speech
+counter without changing STT routing. The speech snapshot travels with the
+queued transcript and survives aggregation or an earlier turn's TTS wait, so
+speech received before this turn starts can still invalidate it.
+The unspoken recovered serial promise uses the same
 startup/history fence as clarification. A
 recovered transfer is also dropped if the caller speaks while the reply is
-still playing, before the transfer starts. On a streamed reply the
-clarification waits for the reply's audio to finish. If the bounded wait expires,
+still playing, before the transfer starts. Both recovered tool dispatch and
+clarification wait for the streamed reply's audio to finish. If the bounded wait expires,
 the engine stops the promise and confirms the stop before starting clarification.
 An unconfirmed stop (including a remote WebSocket abort) skips clarification,
 even if the local stream has disappeared. New caller input or interruption during
@@ -1666,6 +1671,9 @@ clarification only once playback actually starts; unconfirmed playback completio
 does not erase speech that already started.
 Running turns started by the aggregation timer remain owned by the dialog
 worker; call cleanup cancels and awaits them before releasing the adapters.
+Recovery speech has an eight-second synthesis/startup deadline independent of
+deferred transfer handoff deadlines. Stalled synthesis/startup releases the
+dialog worker without recording speech that never started.
 If the recovered `blind_transfer` itself returns failure or raises, the agent
 attempts a fixed caller-facing failure response without retrying. Routing
 diagnostics remain internal, and this response follows the same ownership and
