@@ -462,9 +462,19 @@ def _history_terminal(row):
                 <= fields
             ):
                 return None
+            identity = "call_id=?"
+            params = [row["attempt_id"]]
+            if "diagnostics_snapshot" in fields:
+                identity += """ OR CASE WHEN length(diagnostics_snapshot)<=65536 AND json_valid(diagnostics_snapshot)
+                    THEN json_extract(diagnostics_snapshot,'$.caller_channel_id')=?
+                     AND call_id=? || ':' || json_extract(diagnostics_snapshot,'$.conversation_id')
+                     AND length(json_extract(diagnostics_snapshot,'$.conversation_id'))=32
+                     AND json_extract(diagnostics_snapshot,'$.conversation_id') NOT GLOB '*[^0-9a-f]*'
+                    ELSE 0 END"""
+                params.extend([row["attempt_id"], row["attempt_id"]])
             records = db.execute(
-                "SELECT call_id,end_time,outcome,context_name,caller_number FROM call_records WHERE call_id=? LIMIT 2",
-                (row["attempt_id"],),
+                f"SELECT call_id,end_time,outcome,context_name,caller_number FROM call_records WHERE ({identity}) LIMIT 2",
+                params,
             ).fetchall()
         if len(records) != 1:
             return None

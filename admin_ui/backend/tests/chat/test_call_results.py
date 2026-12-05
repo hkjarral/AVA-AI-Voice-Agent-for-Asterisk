@@ -193,3 +193,33 @@ def test_maximal_unicode_result_fits_native_dto_and_telegram(call):
     decoded=decode(card)
     rendered='\n'.join(f'{label}: {value}' for label,value in decoded.fields)
     assert markup.telegram_length(rendered)<=3600
+
+
+def test_modern_history_identity_requires_both_diagnostic_channel_and_conversation(call):
+    path,job,actor=call
+    attempt='b'*32
+    conversation='c'*32
+    with sqlite3.connect(path) as db:
+        db.execute('ALTER TABLE call_records ADD COLUMN diagnostics_snapshot TEXT')
+        db.execute('UPDATE call_records SET call_id=?, diagnostics_snapshot=?,conversation_history=?',(
+            attempt+':'+conversation,json.dumps({'caller_channel_id':attempt,'conversation_id':conversation}),
+            json.dumps([{'role':'assistant','content':'Hello'},{'role':'assistant','content':'Actual modern excerpt'}]),))
+    assert dict(results.result_card(job,actor)['card']['fields'])['AVA after greeting']=='Actual modern excerpt'
+    for snapshot in ({'caller_channel_id':'d'*32,'conversation_id':conversation},
+                     {'caller_channel_id':attempt,'conversation_id':'d'*32},
+                     {'caller_channel_id':attempt}, {}):
+        with sqlite3.connect(path) as db:
+            db.execute('UPDATE call_records SET diagnostics_snapshot=?',(json.dumps(snapshot),))
+        assert dict(results.result_card(job,actor)['card']['fields'])['AVA after greeting']=='No transcript recorded.'
+
+
+def test_legacy_and_modern_duplicate_history_identity_fails_closed(call):
+    path,job,actor=call
+    attempt='b'*32
+    conversation='c'*32
+    with sqlite3.connect(path) as db:
+        db.execute('ALTER TABLE call_records ADD COLUMN diagnostics_snapshot TEXT')
+        db.execute('INSERT INTO call_records SELECT * FROM call_records')
+        db.execute('UPDATE call_records SET call_id=?,diagnostics_snapshot=? WHERE rowid=(SELECT max(rowid) FROM call_records)',
+                   (attempt+':'+conversation,json.dumps({'caller_channel_id':attempt,'conversation_id':conversation})))
+    assert dict(results.result_card(job,actor)['card']['fields'])['AVA after greeting']=='No transcript recorded.'

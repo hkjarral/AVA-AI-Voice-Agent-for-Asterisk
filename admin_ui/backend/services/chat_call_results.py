@@ -52,12 +52,22 @@ def _history(attempt_id):
     with jobs._database() as db:
         columns = {item[1] for item in db.execute("PRAGMA table_info(call_records)")}
         diagnostic = "CASE WHEN length(diagnostics_snapshot)<=65536 THEN diagnostics_snapshot END" if "diagnostics_snapshot" in columns else "NULL"
+        identity = "call_id=?"
+        params = [attempt_id]
+        if "diagnostics_snapshot" in columns:
+            identity += """ OR CASE WHEN length(diagnostics_snapshot)<=65536 AND json_valid(diagnostics_snapshot)
+                THEN json_extract(diagnostics_snapshot,'$.caller_channel_id')=?
+                 AND call_id=? || ':' || json_extract(diagnostics_snapshot,'$.conversation_id')
+                 AND length(json_extract(diagnostics_snapshot,'$.conversation_id'))=32
+                 AND json_extract(diagnostics_snapshot,'$.conversation_id') NOT GLOB '*[^0-9a-f]*'
+                ELSE 0 END"""
+            params.extend([attempt_id, attempt_id])
         rows = db.execute(
             f"""SELECT id,duration_seconds,outcome,{diagnostic} AS diagnostics_snapshot,
             CASE WHEN length(conversation_history)<=524288 THEN conversation_history END AS conversation_history,
             CASE WHEN length(tool_calls)<=131072 THEN tool_calls END AS tool_calls
-            FROM call_records WHERE call_id=? LIMIT 2""",
-            (attempt_id,),
+            FROM call_records WHERE ({identity}) LIMIT 2""",
+            params,
         ).fetchall()
         if len(rows) != 1:
             return None

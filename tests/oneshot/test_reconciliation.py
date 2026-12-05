@@ -170,3 +170,33 @@ async def test_private_ari_errors_never_log_payload_or_raw_response(monkeypatch)
     )
     assert secret not in str(result) and secret not in str(log.mock_calls)
     assert result["status"] == 400
+
+
+@pytest.mark.parametrize('channel,conversation,expected', [
+    (ATTEMPT,'c'*32,'completed'),
+    ('d'*32,'c'*32,None),
+    (ATTEMPT,'d'*32,None),
+])
+def test_modern_terminal_history_requires_exact_channel_and_conversation(tmp_path,monkeypatch,channel,conversation,expected):
+    import json
+    from src.core.oneshot_admission import _history_terminal
+    path=tmp_path/'history.db'
+    monkeypatch.setenv('CALL_HISTORY_DB_PATH',str(path))
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE call_records(call_id TEXT,end_time TEXT,outcome TEXT,context_name TEXT,caller_number TEXT,diagnostics_snapshot TEXT)')
+        db.execute('INSERT INTO call_records VALUES(?,?,?,?,?,?)',(
+            ATTEMPT+':'+'c'*32,datetime.now(timezone.utc).isoformat(),'completed','desk','+12025550123',
+            json.dumps({'caller_channel_id':channel,'conversation_id':conversation})))
+    assert _history_terminal(candidate(canonical_number='2025550123'))==expected
+
+
+def test_duplicate_legacy_and_modern_terminal_history_is_ambiguous(tmp_path,monkeypatch):
+    import json
+    from src.core.oneshot_admission import _history_terminal
+    path=tmp_path/'history.db'
+    monkeypatch.setenv('CALL_HISTORY_DB_PATH',str(path))
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE call_records(call_id TEXT,end_time TEXT,outcome TEXT,context_name TEXT,caller_number TEXT,diagnostics_snapshot TEXT)')
+        for call_id,snapshot in ((ATTEMPT,None),(ATTEMPT+':'+'c'*32,json.dumps({'caller_channel_id':ATTEMPT,'conversation_id':'c'*32}))):
+            db.execute('INSERT INTO call_records VALUES(?,?,?,?,?,?)',(call_id,datetime.now(timezone.utc).isoformat(),'completed','desk',BOUND['canonical_number'],snapshot))
+    assert _history_terminal(candidate()) is None
