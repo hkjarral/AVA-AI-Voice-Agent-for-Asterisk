@@ -98,6 +98,10 @@ func runBackupRecovery() (*fixSummary, error) {
 		return nil, fmt.Errorf("failed to switch to repo root: %w", err)
 	}
 
+	bound, err := resolveComposeForUpdate(repoRoot)
+	if err != nil {
+		return nil, err
+	}
 	summary := &fixSummary{repoRoot: repoRoot}
 
 	// Safety: snapshot current operator state before touching anything.
@@ -141,7 +145,7 @@ func runBackupRecovery() (*fixSummary, error) {
 		return summary, errors.New("no restorable backup files found")
 	}
 
-	if err := restartCoreServices(); err != nil {
+	if err := restartCoreServicesBound(bound); err != nil {
 		return summary, err
 	}
 	return summary, nil
@@ -506,18 +510,41 @@ func shouldRestoreBaseConfig() bool {
 }
 
 func restartCoreServices() error {
+	root, err := resolveRepoRootForFix()
+	if err != nil {
+		return err
+	}
+	bound, err := resolveComposeForUpdate(root)
+	if err != nil {
+		return err
+	}
+	return restartCoreServicesBound(bound)
+}
+
+func restartCoreServicesBound(bound *composeTopology) error {
+	// Restore may intentionally replace .env. Bind its new contents once.
+	if err := bound.bindFiles(); err != nil {
+		return err
+	}
+	command := func(args ...string) (string, error) {
+		flags, err := bound.args(args...)
+		if err != nil {
+			return "", err
+		}
+		return runCmd("docker", flags...)
+	}
 	if _, err := runCmd("docker", "compose", "version"); err != nil {
 		return fmt.Errorf("docker compose unavailable: %w", err)
 	}
 
-	if _, err := runCmd("docker", "compose", "up", "-d", "--no-build", "ai_engine", "admin_ui"); err == nil {
+	if _, err := command("up", "-d", "--no-build", "ai_engine", "admin_ui"); err == nil {
 		return nil
 	}
 
 	// Fallback path: restart each service and attempt up if restart fails.
 	for _, svc := range []string{"ai_engine", "admin_ui"} {
-		if _, err := runCmd("docker", "compose", "restart", svc); err != nil {
-			if _, err2 := runCmd("docker", "compose", "up", "-d", "--no-build", svc); err2 != nil {
+		if _, err := command("restart", svc); err != nil {
+			if _, err2 := command("up", "-d", "--no-build", svc); err2 != nil {
 				return fmt.Errorf("failed to restart %s (restart error: %v; up error: %w)", svc, err, err2)
 			}
 		}

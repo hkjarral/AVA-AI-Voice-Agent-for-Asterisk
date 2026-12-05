@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fatih/color"
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/adminapi"
 )
 
 var (
@@ -114,15 +115,28 @@ func (r *Runner) Run() error {
 		}
 	}
 
+	var stages *stageReport
+	if !r.collectOnly {
+		client, _ := adminapi.FromEnvironment()
+		stages = loadStages(r.ctx, client, r.callID)
+		if !r.jsonOutput && stages != nil {
+			stages.display(os.Stdout)
+		}
+	}
+
 	// Collect logs and data
 	logData, err := r.collectCallData()
 	if err != nil {
+		if r.jsonOutput && stages != nil {
+			_ = r.outputJSON(&RCAReport{CallID: r.callID, Stages: stages, Error: "could not collect ai_engine logs"})
+		}
 		return fmt.Errorf("failed to collect data: %w", err)
 	}
 	if strings.TrimSpace(logData) == "" {
 		if r.jsonOutput {
 			_ = r.outputJSON(&RCAReport{
 				CallID: r.callID,
+				Stages: stages,
 				Error:  "no ai_engine logs found for this call_id (enable info/debug logging, make a test call, and re-run)",
 			})
 			return fmt.Errorf("no logs found for call_id: %s", r.callID)
@@ -225,7 +239,9 @@ func (r *Runner) Run() error {
 	}
 
 	if r.jsonOutput {
-		return r.outputJSON(buildRCAReport(analysis, llmDiagnosis))
+		report := buildRCAReport(analysis, llmDiagnosis)
+		report.Stages = stages
+		return r.outputJSON(report)
 	}
 
 	// Human-readable output
@@ -278,6 +294,7 @@ func (r *Runner) Run() error {
 }
 
 type RCAReport struct {
+	Stages          *stageReport          `json:"call_stages,omitempty"`
 	CallID          string                `json:"call_id"`
 	Error           string                `json:"error,omitempty"`
 	Header          *RCAHeader            `json:"header,omitempty"`

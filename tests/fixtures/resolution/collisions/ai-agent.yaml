@@ -1,0 +1,21 @@
+config_version: 6
+asterisk:
+  app_name: fixture-routing
+audio_transport: audiosocket
+default_provider: desk_voice
+active_pipeline: null
+llm:
+  initial_greeting: Welcome to the demonstration switchboard.
+  prompt: Give concise directions to rooms in the demonstration building.
+providers:
+  desk_voice:
+    type: openai_realtime
+    enabled: true
+    greeting: Welcome to the demonstration reception desk.
+contexts:
+  front_desk:
+    provider: desk_voice
+    greeting: Archived context greeting for the front desk.
+  retired_desk:
+    provider: desk_voice
+    greeting: Archived greeting for the retired desk.

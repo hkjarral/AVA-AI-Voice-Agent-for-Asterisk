@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,12 +23,24 @@ func recoveryContext(root, base, target string) *updateContext {
 // run/plan entry points, rather than calling the planner in isolation.
 func initRecoveryUpdateRepo(t *testing.T) (string, string, string) {
 	t.Helper()
+	withInjectedComposePolicy(t)
+	oldPreflight := checkUpdateResources
+	checkUpdateResources = func(string, []string, string, string, bool, *resourcePreflightReport) error { return nil }
+	t.Cleanup(func() { checkUpdateResources = oldPreflight })
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX Docker CLI shim")
 	}
 	initDiscardLocalChangesRepo(t)
 	root, _ := os.Getwd()
 	runLocalGit(t, "branch", "-M", "main")
+	if err := os.MkdirAll(filepath.Join(root, "admin_ui", "backend"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "admin_ui", "backend", "main.py"), []byte("app = FastAPI(version=\"7.7.6\")\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "admin_ui/backend/main.py")
+	runLocalGit(t, "commit", "-m", "synthetic installed version")
 	base, _ := gitRevParse("HEAD")
 	if err := os.WriteFile("Dockerfile", []byte("FROM scratch\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -148,6 +161,54 @@ func TestUpdateRebuildAllAtSameCommit(t *testing.T) {
 	}
 	if !commandSeen(*commands, "docker compose up -d --no-build --pull never ai_engine") {
 		t.Fatalf("explicit rebuild-all ignored: %v", *commands)
+	}
+}
+
+func TestManualRecoveryRetainsOldPendingIntentForNewTarget(t *testing.T) {
+	root, base, manualTarget := initRecoveryUpdateRepo(t)
+	runLocalGit(t, "checkout", "--detach", manualTarget)
+	if err := os.MkdirAll("admin_ui", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("admin_ui/change", []byte("new target\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "admin_ui/change")
+	runLocalGit(t, "commit", "-m", "later UI change")
+	newTarget, _ := gitRevParse("HEAD")
+	runLocalGit(t, "checkout", "--detach", manualTarget)
+	// A manual recovery can complete the old target without consuming the CLI
+	// journal. A later preview must not silently erase that recovery evidence.
+	pending := recoveryContext(root, base, manualTarget)
+	pending.composeChanged, pending.pairingTransition = true, true
+	pending.runningBeforeUpdate = map[string]bool{}
+	for _, service := range []string{"ai_engine", "admin_ui", "local_ai_server"} {
+		pending.servicesToRebuild[service] = true
+		pending.runningBeforeUpdate[service] = true
+	}
+	if err := os.MkdirAll(filepath.Dir(pendingDockerPath(root)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePendingDockerActions(pending); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(pendingDockerPath(root))
+	preview := recoveryContext(root, manualTarget, newTarget)
+	preview.changedFiles = []string{"admin_ui/change"}
+	if err := planDockerActions(preview); err != nil {
+		t.Fatal(err)
+	}
+	if !preview.pendingDocker || !preview.composeChanged || !preview.pairingTransition {
+		t.Fatalf("lost historical pending intent: %#v", preview)
+	}
+	for _, service := range []string{"ai_engine", "admin_ui", "local_ai_server"} {
+		if !preview.servicesToRebuild[service] || !preview.runningBeforeUpdate[service] {
+			t.Fatalf("lost pending service %s", service)
+		}
+	}
+	after, _ := os.ReadFile(pendingDockerPath(root))
+	if string(before) != string(after) {
+		t.Fatal("preview consumed the old manual-recovery journal")
 	}
 }
 
@@ -286,7 +347,7 @@ func TestSharedBuildFailureRetainsStateAndDoesNotRecreate(t *testing.T) {
 	commands := withDockerActionState(t, "ai_engine\n", map[string]bool{})
 	ctx := recoveryContext(t.TempDir(), "", "")
 	ctx.servicesToRebuild["ai_engine"] = true
-	runComposeBuildForUpdate = func(services []string) (string, error) {
+	runComposeBuildForUpdate = func(_ *composeTopology, services []string) (string, error) {
 		if len(services) != 1 || services[0] != "ai_engine" {
 			t.Fatalf("scope widened: %v", services)
 		}
@@ -394,6 +455,10 @@ func TestPendingRecoveryAcceptsInterruptedBranchCheckout(t *testing.T) {
 }
 
 func TestComposeOnlyBuildChangesRebuildEligibleServices(t *testing.T) {
+	previousRead := readComposeForPairingUpdate
+	t.Cleanup(func() { readComposeForPairingUpdate = previousRead })
+	readComposeForPairingUpdate = func(_ string, _ string) (string, error) { return "services: {ai_engine: {}}", nil }
+
 	withUpdateRebuildMode(t, rebuildAuto)
 	withDockerActionState(t, "ai_engine\n", map[string]bool{})
 	withLocalAIUpdateState(t, localAIUpdateState{selectionKnown: true, existingKnown: true})
@@ -426,6 +491,7 @@ func TestHealthProbeRejectsMissingOrInvalidCounts(t *testing.T) {
 }
 
 func TestEngineStartingDuringBuildIsRecheckedBeforeRecovery(t *testing.T) {
+	withInjectedComposePolicy(t)
 	commands := withDockerActionState(t, "", map[string]bool{})
 	ctx := recoveryContext(t.TempDir(), "", "")
 	ctx.servicesToRebuild["ai_engine"] = true
@@ -484,5 +550,127 @@ func TestInferenceOnlyHostRequiresRemoteDrainForRuntimeChanges(t *testing.T) {
 	t.Setenv("AAVA_UPDATE_FORCE_ACTIVE_CALLS", "true")
 	if err := guardUpdateActiveCalls("recreate after verified drain", false, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTargetBranchMappingRetainsMainAndCustom(t *testing.T) {
+	_, _, target := initRecoveryUpdateRepo(t)
+	origin, _ := runGitCmd("remote", "get-url", "origin")
+	runLocalGit(t, "--git-dir="+strings.TrimSpace(origin), "branch", "release/7.7", target)
+	clone := filepath.Join(t.TempDir(), "single-branch")
+	runLocalGit(t, "clone", "--single-branch", "--branch", "main", strings.TrimSpace(origin), clone)
+	if err := os.Chdir(clone); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	runLocalGit(t, "config", "--add", "remote.origin.fetch", "+refs/heads/custom:refs/remotes/origin/custom")
+	runLocalGit(t, "fetch", "origin", "refs/heads/release/7.7:refs/remotes/origin/release/7.7")
+	if err := ensureTargetBranchMapping("origin", "release/7.7"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureTargetBranchMapping("origin", "release/7.7"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runGitCmd("config", "--get-all", "remote.origin.fetch")
+	if len(strings.Fields(out)) != 3 || !strings.Contains(out, "refs/heads/main:") || !strings.Contains(out, "refs/heads/custom:") {
+		t.Fatalf("lost mappings: %s", out)
+	}
+	if err := gitCheckoutPinned("release/7.7", "origin/release/7.7", target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPinnedCheckoutTrackingFailureIsWarning(t *testing.T) {
+	_, _, target := initRecoveryUpdateRepo(t)
+	if err := gitCheckoutPinned("release/7.7", "origin/nonexistent", target); err != nil {
+		t.Fatalf("tracking failure aborted checkout: %v", err)
+	}
+	head, _ := gitRevParse("HEAD")
+	if head != target {
+		t.Fatal(head)
+	}
+}
+
+func TestPostCheckoutFailurePersistsTruthfulRecovery(t *testing.T) {
+	root, base, target := initRecoveryUpdateRepo(t)
+	withDockerActionState(t, "ai_engine\n", map[string]bool{})
+	normal := runDockerCommandForUpdate
+	runDockerCommandForUpdate = func(name string, args ...string) (string, error) {
+		if strings.Join(args, " ") == "compose build ai_engine" {
+			return "", errors.New("injected build failure")
+		}
+		return normal(name, args...)
+	}
+	err := runUpdate()
+	if err == nil || !strings.Contains(err.Error(), "Docker application may be incomplete") || !strings.Contains(err.Error(), base) || !strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), "--self-update=false") {
+		t.Fatalf("untruthful error: %v", err)
+	}
+	pending, e := readPendingDockerActions(root)
+	if e != nil || pending == nil || pending.ActualSHA != target || pending.FinishCommand == "" {
+		t.Fatalf("missing durable recovery: %#v %v", pending, e)
+	}
+}
+
+func TestPreSwitchFailureFinishCommandRetainsAuthorizedCheckout(t *testing.T) {
+	root, base, target := initRecoveryUpdateRepo(t)
+	withDockerActionState(t, "ai_engine\n", map[string]bool{})
+	origin, _ := runGitCmd("remote", "get-url", "origin")
+	runLocalGit(t, "--git-dir="+strings.TrimSpace(origin), "branch", "release/7.7", target)
+	oldCheckout, oldIncludeUI := updateCheckout, updateIncludeUI
+	t.Cleanup(func() { updateCheckout, updateIncludeUI = oldCheckout, oldIncludeUI })
+	updateRef, updateCheckout = "release/7.7", true
+	fault := filepath.Join(root, ".git", "config.lock")
+	if err := os.WriteFile(fault, []byte("injected lock"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runUpdate(); err == nil {
+		t.Fatal("expected pre-switch mapping failure")
+	}
+	pending, err := readPendingDockerActions(root)
+	if err != nil || pending == nil || pending.ActualSHA != base {
+		t.Fatalf("missing pre-switch state: %#v %v", pending, err)
+	}
+	if !strings.Contains(pending.FinishCommand, "--checkout=true") {
+		t.Fatalf("finish cannot switch to reviewed branch: %s", pending.FinishCommand)
+	}
+	if err := os.Remove(fault); err != nil {
+		t.Fatal(err)
+	}
+	// Execute the emitted shell guard and capture its exact immutable target and
+	// argv, then dispatch to the same updater with the fixture Docker controls.
+	capture := filepath.Join(t.TempDir(), "args")
+	bin := t.TempDir()
+	shim := "#!/bin/sh\nprintf '%s\\n' \"$AAVA_UPDATE_RESOLVED_SHA\" \"$@\" > " + quoteRecoveryShell(capture) + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "agent"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("bash", "-c", pending.FinishCommand)
+	command.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("emitted command failed: %v %s", err, out)
+	}
+	raw, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(args) < 3 || args[0] != target || args[1] != "update" {
+		t.Fatalf("lost pinned identity/command: %q", args)
+	}
+	t.Setenv("AAVA_UPDATE_RESOLVED_SHA", args[0])
+	if err := updateCmd.ParseFlags(args[2:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := runUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	if head, _ := gitRevParse("HEAD"); head != target {
+		t.Fatal("finish failed to reach pinned target")
+	}
+	if branch, _ := gitCurrentBranch(); strings.TrimSpace(branch) != "release/7.7" {
+		t.Fatal("finish left original branch")
+	}
+	if pending, err := readPendingDockerActions(root); err != nil || pending != nil {
+		t.Fatalf("finish left pending work: %#v %v", pending, err)
 	}
 }

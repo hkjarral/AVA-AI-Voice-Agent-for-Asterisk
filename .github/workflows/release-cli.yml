@@ -21,11 +21,14 @@ jobs:
         with:
           fetch-depth: 0  # Fetch all history for git describe
           persist-credentials: false
+
+      - name: Verify final release documentation
+        run: python3 scripts/check_release_docs.py --release
       
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache: false
       
       - name: Download Go dependencies
@@ -58,6 +61,11 @@ jobs:
           chmod +x bin/agent-linux-amd64
           ./bin/agent-linux-amd64 version
       
+      - name: Package complete recovery tool bundle
+        env:
+          VERSION: ${{ steps.get_version.outputs.version }}
+        run: make recovery-bundle
+
       - name: Create release tarball
         run: |
           mkdir -p release
@@ -72,6 +80,8 @@ jobs:
           path: |
             bin/agent-*
             bin/SHA256SUMS
+            bin/ava-recovery-tools-*.tar.gz
+            bin/ava-recovery-tools-*.tar.gz.sha256
           retention-days: 30
       
       - name: Create GitHub Release
@@ -85,6 +95,8 @@ jobs:
             bin/agent-darwin-arm64
             bin/agent-windows-amd64.exe
             bin/SHA256SUMS
+            bin/ava-recovery-tools-*.tar.gz
+            bin/ava-recovery-tools-*.tar.gz.sha256
             asterisk-ai-agent-cli-${{ steps.get_version.outputs.version }}.tar.gz
           body: |
             ## Asterisk AI Voice Agent ${{ steps.get_version.outputs.version }}

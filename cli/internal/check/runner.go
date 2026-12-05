@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/composehint"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,7 @@ func (r *Runner) Run() (*Report, error) {
 	}
 	rep.Items = append(rep.Items, r.checkDockerDaemon())
 	rep.Items = append(rep.Items, r.checkCompose())
+	rep.Items = append(rep.Items, r.checkAdminState(), r.checkEnginePairing(), r.checkKnowledgeImport())
 
 	// Container must exist for docker-exec probes.
 	inspect, inspectItem := r.inspectContainer("ai_engine")
@@ -104,6 +106,44 @@ func (r *Runner) checkHost() Item {
 		Message: "Host context collected",
 		Details: fmt.Sprintf("hostname=%s\nkernel=%s", host, kernel),
 	}
+}
+
+func (r *Runner) checkAdminState() Item {
+	return r.checkAdminProbe("Private Admin state", "services.admin_state", "Admin private state is unavailable", "Check the Admin volume mount, appuser ownership and mode 0700.")
+}
+
+func (r *Runner) checkKnowledgeImport() Item {
+	item := r.checkAdminProbe("Knowledge file import", "services.knowledge_import_check", "Could not check whether Admin can safely import files.", "Open Knowledge to check again or choose New note to paste text.")
+	if item.Status == StatusFail {
+		// This optional feature must not block a call-serving installation or upgrade.
+		item.Status = StatusWarn
+	}
+	return item
+}
+
+func (r *Runner) checkEnginePairing() Item {
+	return r.checkAdminProbe("Engine pairing", "services.pairing_checks", "Engine pairing check failed", "Check the dedicated engine trust mounts and permissions. Open System → Docker to re-pair.")
+}
+
+func (r *Runner) checkAdminProbe(name, module, failed, remediation string) Item {
+	item := Item{Name: name}
+	inspect, _ := r.inspectOptionalContainer("admin_ui")
+	if inspect == nil || !inspect.State.Running {
+		item.Status, item.Message = StatusSkip, "Admin UI is unavailable for this check"
+		return item
+	}
+	output, err := exec.Command("docker", "exec", "-u", "appuser", "admin_ui", "python", "-m", module).CombinedOutput()
+	message := strings.TrimSpace(string(output))
+	if err == nil {
+		item.Status, item.Message = StatusPass, message
+	} else if strings.Contains(message, "No module named "+module) {
+		item.Status, item.Message = StatusSkip, "Check requires the 8.0 Admin image"
+	} else if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 2 {
+		item.Status, item.Message = StatusWarn, message
+	} else {
+		item.Status, item.Message, item.Remediation = StatusFail, failed, remediation
+	}
+	return item
 }
 
 func (r *Runner) checkDockerCLI() Item {
@@ -190,7 +230,7 @@ func (r *Runner) inspectContainer(name string) (*containerInspect, Item) {
 			Status:      StatusFail,
 			Message:     "not found (is docker compose up running?)",
 			Details:     strings.TrimSpace(string(out)),
-			Remediation: "Run: docker compose -p asterisk-ai-voice-agent up -d " + name,
+			Remediation: "Before starting this service, inspect its recorded installation selection: " + composehint.Inspection,
 		}
 	}
 	var arr []containerInspect
@@ -235,7 +275,7 @@ func (r *Runner) inspectOptionalContainer(name string) (*containerInspect, Item)
 			Status:      StatusWarn,
 			Message:     "not found (optional)",
 			Details:     strings.TrimSpace(string(out)),
-			Remediation: "Start it when needed: docker compose -p asterisk-ai-voice-agent up -d " + name,
+			Remediation: "This service is optional. Before starting it, inspect its recorded installation selection: " + composehint.Inspection,
 		}
 	}
 	var arr []containerInspect
@@ -249,7 +289,7 @@ func (r *Runner) inspectOptionalContainer(name string) (*containerInspect, Item)
 	if !ci.State.Running {
 		msg = "not running (optional)"
 		st = StatusWarn
-		remediation = "Start it when needed: docker compose -p asterisk-ai-voice-agent up -d " + name
+		remediation = "This service is optional. Before starting it, inspect its recorded installation selection: " + composehint.Inspection
 	}
 
 	health := ""

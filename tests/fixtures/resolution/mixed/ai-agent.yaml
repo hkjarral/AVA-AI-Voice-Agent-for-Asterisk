@@ -1,0 +1,31 @@
+config_version: 6
+asterisk:
+  app_name: fixture-routing
+audio_transport: audiosocket
+default_provider: desk_voice
+active_pipeline: null
+llm:
+  initial_greeting: Welcome to the demonstration switchboard.
+  prompt: Give concise directions to rooms in the demonstration building.
+providers:
+  desk_voice:
+    type: openai_realtime
+    enabled: true
+    greeting: Welcome to the exhibition.
+  guide_voice:
+    type: openai_realtime
+    enabled: true
+    greeting: Welcome to the guided tour.
+    instructions: Explain the rooms in tour order.
+  local_stt:
+    type: local
+  local_llm:
+    type: local
+  local_tts:
+    type: local
+contexts: {}
+pipelines:
+  offline_tour:
+    stt: local_stt
+    llm: local_llm
+    tts: local_tts

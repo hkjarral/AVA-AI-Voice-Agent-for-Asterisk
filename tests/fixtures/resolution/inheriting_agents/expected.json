@@ -1,0 +1,110 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "front_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "front_desk",
+    "agent": "front_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Front Desk",
+    "agent": "front_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "FRONT-DESK",
+    "agent": "front_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Front Desk",
+    "agent": "front_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "side_desk",
+    "agent": "side_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Side Desk",
+    "agent": "side_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "SIDE-DESK",
+    "agent": "side_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Side Desk",
+    "agent": "side_desk",
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Welcome to the staffed demonstration desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  }
+]

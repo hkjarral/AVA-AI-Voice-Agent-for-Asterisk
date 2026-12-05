@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "both_implicit_default",
+      "labels": [
+        null,
+        null
+      ],
+      "dotenv": true,
+      "accepted": true,
+      "selected": ".env"
+    },
+    {
+      "id": "implicit_then_explicit_default",
+      "labels": [
+        null,
+        ".env"
+      ],
+      "dotenv": true,
+      "accepted": true,
+      "selected": ".env"
+    },
+    {
+      "id": "explicit_then_implicit_default",
+      "labels": [
+        ".env",
+        null
+      ],
+      "dotenv": true,
+      "accepted": true,
+      "selected": ".env"
+    },
+    {
+      "id": "both_explicit_default",
+      "labels": [
+        ".env",
+        ".env"
+      ],
+      "dotenv": true,
+      "accepted": true,
+      "selected": ".env"
+    },
+    {
+      "id": "both_explicit_custom",
+      "labels": [
+        "operator.env",
+        "operator.env"
+      ],
+      "dotenv": false,
+      "accepted": true,
+      "selected": "operator.env"
+    },
+    {
+      "id": "implicit_default_vs_custom",
+      "labels": [
+        null,
+        "operator.env"
+      ],
+      "dotenv": true,
+      "accepted": false
+    },
+    {
+      "id": "explicit_default_vs_custom",
+      "labels": [
+        ".env",
+        "operator.env"
+      ],
+      "dotenv": true,
+      "accepted": false
+    },
+    {
+      "id": "both_implicit_without_default_file",
+      "labels": [
+        null,
+        null
+      ],
+      "dotenv": false,
+      "accepted": false
+    }
+  ]
+}
