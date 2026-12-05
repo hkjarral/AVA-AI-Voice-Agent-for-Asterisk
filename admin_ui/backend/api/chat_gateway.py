@@ -405,9 +405,6 @@ async def handle_message(payload):
             edited=await asyncio.to_thread(chat_call_flow.accept_edit,principal,body.delivery_room,body.text,body.reply_to) if body.want_receipt else None
         if not edited and body.want_receipt:
             edited=await asyncio.to_thread(chat_call_flow.review_existing,principal,body.delivery_room,body.text)
-        if not edited and body.want_receipt and not harness_prose:
-            from services.chat_call_request import fast_request
-            edited=await fast_request(principal,body.conversation_id,body.text,body.thread_ts)
         if edited:
             private_call = True
             card,decision=edited

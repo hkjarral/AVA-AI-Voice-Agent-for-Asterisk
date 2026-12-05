@@ -79,6 +79,7 @@ class Tool(IntentStep):
 
 
 class Action(IntentStep):
+    operator_quotes: dict[str, str] | None = None
     name: str = Field(min_length=1, max_length=128)
     inputs: dict
 
@@ -261,10 +262,17 @@ async def context(request: Request):
         WHERE investigation=? AND turn_id!=? LIMIT 1""", (turn.investigation, turn.turn_id))
     # Optional (L4): a new investigation starts with the chat's last exchanges, never stored as events.
     recent = [] if others else await asyncio.to_thread(chat_conversation.recent_exchanges, actor, turn.conversation)
+    from services import chat_call_flow
+    pending_call_edit = await asyncio.to_thread(chat_call_flow.pending_edit, actor, turn.room)
+    from assistant.redaction import redact_for
+    if pending_call_edit:
+        pending_call_edit = {**pending_call_edit, "content": redact_for(actor,pending_call_edit.get("content",{}))}
+    call_context = redact_for(actor, await asyncio.to_thread(agent_request_safety.call_words, actor, turn.room, turn.conversation))
     intent_state = (await asyncio.to_thread(agent_store.read, "SELECT declared_intent,intent_status FROM agent_turns WHERE turn_id=?", (turn.turn_id,)))[0]
     return {
         **({"carryover": carryover} if carryover else {}),
         **({"recent": recent} if recent else {}),
+        "outbound_request": {"operator_messages": list(call_context), "pending_call_edit": pending_call_edit},
         "rules": SAFETY + "\n\n" + RULES,
         "character": VOICE,
         # Optional (L5): the chat style; the kernel appends it after the authority rules.
@@ -402,7 +410,11 @@ async def classify_intent(request: Request):
         schemas = await asyncio.to_thread(_tools, actor, offered)
         allowed = sorted({a.name for a in offered} | {t['function']['name'] for t in schemas if t['function']['name'] in safety.PROPOSALS})
         rows = await asyncio.to_thread(agent_store.read, 'SELECT question FROM agent_turns WHERE turn_id=?', (turn.turn_id,))
-        messages = safety.classification_messages(rows[0][0], allowed)
+        question = rows[0][0]
+        from services import chat_call_flow
+        pending_edit = await asyncio.to_thread(chat_call_flow.pending_edit, actor, turn.room)
+        prior = await asyncio.to_thread(safety.call_words, actor, turn.room, turn.conversation)
+        messages = safety.classification_messages(question, allowed, call_context=prior, pending_edit=pending_edit)
         if messages is None:
             result = {'error': 'missing_operator_request'}
         else:
@@ -416,6 +428,8 @@ async def classify_intent(request: Request):
         # No SQLite transaction spans model inference. Cancellation cannot leave a late
         # action result free to replace the retry's read-safe decision.
         resolved_intent = await asyncio.shield(asyncio.to_thread(safety.finish_classification, turn, claim, intent, outcome=outcome))
+    await asyncio.to_thread(safety.remember_call, actor, turn.room, turn.conversation, turn.turn_id,
+                            question if 'question' in locals() else None, resolved_intent)
     return {"declared_intent": resolved_intent, "classified": True, "usage": result.get('usage', {}),
             **({"clarification": safety.CLARIFICATION} if outcome == "clarification" else {})}
 
@@ -607,13 +621,24 @@ async def action(request: Request):
         return {"error": "not_requested"}
     registered = chat_actions.ACTIONS.get(body.name)
     try:
-        inputs = registered.inputs.model_validate(body.inputs, strict=True, extra="forbid").model_dump(mode="json") \
+        inputs = registered.inputs.model_validate(body.inputs, strict=True, extra="forbid").model_dump(mode="json", exclude_unset=body.name == "call.place") \
             if registered else None
     except ValidationError:
         inputs = None
     if inputs is None:
         return {"error": "denied(bad_args)"}
-    offer, decision = await request_card(actor, turn.room, body.name, inputs, turn=turn)
+    quotes = None
+    if body.name == "call.place":
+        from assistant.draft_grounding import verified_quotes
+        from types import SimpleNamespace
+        rows = await asyncio.to_thread(agent_store.read, 'SELECT question FROM agent_turns WHERE turn_id=?', (turn.turn_id,))
+        words = await asyncio.to_thread(agent_request_safety.call_words, actor, turn.room, turn.conversation, rows[0][0])
+        quotes = await asyncio.to_thread(verified_quotes, "request_action",
+            {"name":body.name,"inputs":inputs,"operator_quotes":body.operator_quotes}, words,
+            directory=[], conversation=SimpleNamespace(actor=actor, room=turn.room))
+        if quotes is None:
+            return {"error":"denied(ungrounded_call)","answer_text":"Please supply the destination and message for this call again."}
+    offer, decision = await request_card(actor, turn.room, body.name, inputs, operator_quotes=quotes, turn=turn)
     await asyncio.to_thread(agent_audit.record, actor, "action", body.name, inputs,
                             decision.outcome if offer else f"deny:{decision.reason or 'unavailable'}", turn=turn)
     if not decision.allowed:
@@ -641,6 +666,8 @@ async def action(request: Request):
             return {'error':'denied(review_required)','answer_text':card.get('text',''),'terminal':True}
         from services.agent_response_words import refusal_sentence
         return {'error':'denied(approver_required)','answer_text':refusal_sentence('approver_required'),'terminal':True}
+    if body.name == "call.place":
+        await asyncio.to_thread(agent_request_safety.clear_call, actor, turn.room)
     ref = await asyncio.to_thread(_record_card, turn, proof, body.name, inputs)
     if proof is not None and ref is None:
         return _stale()

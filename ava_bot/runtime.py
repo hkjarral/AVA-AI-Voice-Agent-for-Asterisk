@@ -38,9 +38,9 @@ LIVE_POLL_SECONDS = 3  # Live call cards: ringing and answered one-liners arrive
 LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
 NO_ACCESS = "This chat has no access. Link your account in AVA or ask your administrator."
 LINK = re.compile(r"avl_[a-zA-Z0-9_-]{22}")
-CALL_CONTROLS={"call_edit","call_cancel","call_refresh","call_page_next","call_page_retry"}
+CALL_CONTROLS={"call_edit", "call_edit_number", "call_edit_greeting", "call_edit_message", "call_edit_prompt","call_cancel","call_refresh", "call_details","call_page_next","call_page_retry"}
 TYPED_REPLIES = {"apply": "apply", "approve": "apply", "undo": "undo", "confirm": "confirm",
-                 "approve and call": "confirm", "edit wording": "call_edit", "cancel": "call_cancel",
+                 "approve and call": "confirm", "edit wording": "call_edit", "edit": "call_edit", "number": "call_edit_number", "greeting": "call_edit_greeting", "message": "call_edit_message", "prompt": "call_edit_prompt", "details": "call_details", "cancel": "call_cancel",
                  "refresh": "call_refresh", "next page": "call_page_next", "send again": "call_page_retry"}
 HANDLE = re.compile(r"cc_[a-z]{24}")
 LANGUAGE = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8})*")
@@ -99,6 +99,7 @@ def _card(obj):
         "change_applied",
         "action_review",
         "call_review_page",
+        "call_edit_fields",
     }:
         raise ValueError("unknown_card")
     fields, buttons = obj["fields"], obj["buttons"]
@@ -117,14 +118,19 @@ def _card(obj):
         raise ValueError("invalid_card")
     mapped = tuple(Button(**button) for button in buttons)
     expected = {"proposal_review": "apply", "change_applied": "undo", "action_review": "confirm"}.get(obj["kind"])
-    call_card=(obj["kind"] == "action_review" and {b.action for b in mapped} in ({"confirm","call_edit","call_cancel"},{"confirm","call_edit","cancel"}))
-    if obj["kind"] == "call_review_page":
+    call_card=(obj["kind"] == "action_review" and {b.action for b in mapped} in ({"confirm","call_edit","call_cancel"},{"confirm","call_edit","cancel"},{"confirm","call_edit","call_cancel","call_details"},{"confirm","call_edit","cancel","call_details"}))
+    if obj["kind"] == "call_edit_fields":
+        if (len(mapped)!=4 or {b.action for b in mapped}!={"call_edit_number","call_edit_greeting","call_edit_message","call_edit_prompt"}
+                or len({(b.item_id,b.version,b.hash) for b in mapped})!=1
+                or any(not _decision_ref("confirm",b.item_id,b.version,b.hash) for b in mapped)):
+            raise ValueError("invalid_call_edit_fields")
+    elif obj["kind"] == "call_review_page":
         if (len(mapped)!=2 or {b.action for b in mapped}!={"call_page_next","call_page_retry"}
                 or len({(b.item_id,b.version,b.hash) for b in mapped})!=1
                 or any(not _decision_ref("confirm",b.item_id,b.version,b.hash) for b in mapped)):
             raise ValueError("invalid_call_review_page")
     elif call_card:
-        if len(mapped)!=3 or len({(b.item_id,b.version,b.hash) for b in mapped})!=1 or any(
+        if len(mapped) not in (3,4) or len({(b.item_id,b.version,b.hash) for b in mapped})!=1 or any(
                 not _decision_ref("confirm",b.item_id,b.version,b.hash) for b in mapped):
             raise ValueError("invalid_call_card")
     elif expected:
@@ -785,6 +791,8 @@ class ChannelSession:
         else:
             text = event.text.strip()
             action = TYPED_REPLIES.get(text.casefold())
+            if action in {"call_edit_number","call_edit_greeting","call_edit_message","call_edit_prompt","call_details"} and not event.reply_to:
+                action = None
             if (action in CALL_CONTROLS or text.casefold()=="approve and call") and not event.reply_to:
                 await self.reply(channel,event,UNAVAILABLE_CHANGE)
                 return
@@ -948,7 +956,7 @@ class ChannelSession:
             card = _card(result["card"])
             if card.kind in feed.KINDS and event.group is not None:
                 return
-            if card.kind in {"action_result","call_review_page"} and event.group is not None:
+            if card.kind in {"action_result","call_review_page","call_edit_fields"} and event.group is not None:
                 return
             if card.kind in {"proposal_review", "change_applied", "action_review"}:
                 if event.group is not None:

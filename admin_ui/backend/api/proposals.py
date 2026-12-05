@@ -314,7 +314,7 @@ class ChatProof(BaseModel):
 
 class ChatDecision(Sender):
     implicit: bool = False
-    action: Literal["apply", "undo", "confirm", "cancel", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"]
+    action: Literal["apply", "undo", "confirm", "cancel", "call_edit", "call_edit_number", "call_edit_greeting", "call_edit_message", "call_edit_prompt", "call_cancel", "call_refresh", "call_details", "call_page_next", "call_page_retry"]
     native: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     proof: ChatProof | None = None
 
@@ -379,7 +379,7 @@ def chat_decision(request: Request):
         turn=chat_approval.begin_turn(person,cmd.delivery_room)
         receipt=bot_control.issue_receipt(person,cmd.delivery_room,turn=turn,decision=decision,
                                          call_page=response.pop("_call_page",None))
-        if receipt and cmd.action=="call_edit":
+        if receipt and cmd.action in {"call_edit","call_edit_number","call_edit_greeting","call_edit_message","call_edit_prompt"}:
             chat_call_flow.bind_edit_receipt(person,cmd.delivery_room,receipt)
         return {**response,"receipt":receipt} if receipt else withheld()
     from services import agent_cancellation
@@ -388,6 +388,8 @@ def chat_decision(request: Request):
     cancellation=agent_cancellation.native_decision(person,cmd.delivery_room,action=cmd.action,native=cmd.native,
                                                    proof=cmd.proof.model_dump() if cmd.proof else None)
     if cancellation:
+        from services.agent_request_safety import clear_call
+        clear_call(person,cmd.delivery_room)
         receipt=bot_control.issue_receipt(person,cmd.delivery_room)
         return {"kind":"text","text":cancellation["text"],**({"receipt":receipt} if receipt else {})}
     if cmd.action=="cancel":

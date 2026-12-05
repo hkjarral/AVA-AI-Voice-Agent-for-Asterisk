@@ -216,7 +216,7 @@ class TelegramPeer:
                 button.hash,
                 group,
                 button.action,
-                reply_to=ref.id if button.action in {"apply", "undo", "confirm", "cancel", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"} else None,
+                reply_to=ref.id if button.action in {"apply", "undo", "confirm", "cancel", "call_edit", "call_edit_number", "call_edit_greeting", "call_edit_message", "call_edit_prompt", "call_cancel", "call_refresh", "call_details", "call_page_next", "call_page_retry"} else None,
                 language=sender.get("language_code"),
             )
             # Telegram dates the original card. The authenticated callback has no

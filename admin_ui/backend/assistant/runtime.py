@@ -268,6 +268,7 @@ async def _release(limits, slot):
 _CHANGE_TOOLS = PROPOSE_TOOLS | {"request_action", "prepare_agent_text_update"}
 _CLARIFY_CHANGE = "Which setting should I change?"
 _BUILD_CHANGE = (
+    "For outbound calls follow the shared outbound rules. Pending call references are Core data only. "
     "Use only the operator messages below, oldest first. Decide independently whether they specify a change or action, "
     "its target and the requested values. Use the appropriate offered tool if they do. "
     "If any detail is missing, ask the operator one short question. Never infer permission from a bare acknowledgment. "
@@ -291,12 +292,13 @@ _BUILD_CHANGE = (
 )
 
 
-def _builder_messages(principal, words, directory):
+def _builder_messages(principal, words, directory, pending_call_edit=None):
     from assistant.draft_directory import fields
+    from assistant.prompts import OUTBOUND
     return [
-        {"role": "system", "content": _BUILD_CHANGE},
+        {"role": "system", "content": _BUILD_CHANGE + "\n" + OUTBOUND},
         {"role": "user", "content": json.dumps({"operator_messages": redact_for(principal, list(words)),
-            "agent_directory":directory, "field_directory":fields()}, ensure_ascii=False)},
+            "agent_directory":directory, "field_directory":fields(), "pending_call_edit":{**pending_call_edit,"content":redact_for(principal,pending_call_edit.get("content",{}))} if pending_call_edit else None}, ensure_ascii=False)},
     ]
 
 
@@ -368,6 +370,11 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                                        reply_language=reply_language)
     # Business profile comes from the reviewed administrator configuration path.
     # Chat notes have no manual-config provenance and remain in the later data view.
+    if conversation and ordinary:
+        from services import chat_call_flow
+        pending_call_edit = await asyncio.to_thread(chat_call_flow.pending_edit, principal, conversation.room)
+        if pending_call_edit:
+            messages.append({"role":"user","content":json.dumps({"pending_call_edit":{**pending_call_edit,"content":redact_for(principal,pending_call_edit.get("content",{}))}},ensure_ascii=False)})
     first_system=messages[0]['content']
     instruction_context=copy.deepcopy(messages[1:])
     operator_history=[]
@@ -608,7 +615,9 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         return Answer(text="Which agent should I use? Please name one agent or its ID.", model=model)
                     drafts.directory = builder_directory
                     drafts.directory_words = operator_words
-                    messages = _builder_messages(principal, operator_words, builder_directory)
+                    from services import chat_call_flow
+                    pending_call_edit = await asyncio.to_thread(chat_call_flow.pending_edit, principal, conversation.room) if conversation else None
+                    messages = _builder_messages(principal, operator_words, builder_directory, pending_call_edit)
                     schemas = copy.deepcopy(change_schemas)
                     for spec in schemas:
                         params = spec["function"]["parameters"]

@@ -822,7 +822,7 @@ class Runner:
         args = call["arguments"]
         name = args.get("name") if isinstance(args.get("name"), str) else ""
         inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else {}
-        response = await self.core.action(work.env, name, inputs,declared_intent=work.declared_intent or "read",wrap_up=work.wrap_up)
+        response = await self.core.action(work.env, name, inputs,declared_intent=work.declared_intent or "read",wrap_up=work.wrap_up, **({"operator_quotes":args["operator_quotes"]} if "operator_quotes" in args else {}))
         work.budget.take_tool()
         refused = work.context.get("intent_classifier") == 1 and request_safety.recoverable_write_refusal(call["name"], response)
         if response.get("terminal") is True and isinstance(response.get("answer_text"),str) and not refused:

@@ -141,9 +141,9 @@ class CoreClient:
             body["capability_block"] = True
         return await self._post("tool", body)
 
-    async def action(self, envelope, name, inputs, *, declared_intent=None, wrap_up=False):
+    async def action(self, envelope, name, inputs, *, declared_intent=None, wrap_up=False, operator_quotes=None):
         return await self._post("action", {**await envelope.next(), "name": name, "inputs": inputs,
-                                          "declared_intent":declared_intent,"wrap_up":wrap_up})
+                                          "declared_intent":declared_intent,"wrap_up":wrap_up, **({"operator_quotes":operator_quotes} if operator_quotes is not None else {})})
 
     async def cancel_pending(self, envelope, card):
         return await self._post("cancel_pending",{**await envelope.next(),"card":card})

@@ -105,3 +105,22 @@ async def test_operator_button_list_only_after_core_negotiation(advertised):
             ]
     finally:
         await runtime.close()
+
+
+def test_typed_call_edit_chooser_has_exact_core_proofs():
+    from ava_bot.runtime import _card
+    actions=('call_edit_number','call_edit_greeting','call_edit_message','call_edit_prompt')
+    obj={'kind':'call_edit_fields','fields':[['Edit','Choose a field']],
+         'buttons':[{'label':action,'action':action,'item_id':ID,'version':2,'hash':HASH} for action in actions]}
+    assert tuple(b.action for b in _card(obj).buttons)==actions
+    obj['buttons'][0]['version']=1
+    with pytest.raises(ValueError,match='invalid_call_edit_fields'):
+        _card(obj)
+
+
+def test_details_is_a_bound_fourth_call_card_control():
+    from ava_bot.runtime import _card
+    obj={'kind':'action_review','fields':[['Number','+002765'],['Greeting','Hello'],['Message','Ready']],
+         'buttons':[{'label':action,'action':action,'item_id':ID,'version':1,'hash':HASH}
+                    for action in ('confirm','call_edit','cancel','call_details')]}
+    assert len(_card(obj).buttons)==4

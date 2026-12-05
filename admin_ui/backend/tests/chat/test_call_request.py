@@ -23,64 +23,57 @@ def test_grammar_does_not_infer_missing_destination_or_message():
         parse_request("call <tel:2765|9999> and say Hello")
 
 
-def test_signed_fast_numeric_request_does_not_need_a_model(call_card,signed,monkeypatch):
+@pytest.mark.parametrize("text", ["call 2765 and say Hello there", "Call Example Person and say Ready", "Call Alex at 15555550123 and say Ready"])
+def test_native_prose_uses_conversation_and_never_pilot_parser(call_card,signed,monkeypatch,text):
+    from services import chat_call_request
+    from api import chat_gateway
+    from assistant.runtime import Answer
+    _,owner,_,_,events,_,_=call_card
+    def forbidden(*args,**kwargs):
+        raise AssertionError("The retired pilot grammar must not handle conversational prose")
+    monkeypatch.setattr(chat_call_request,"fast_request",forbidden)
+    seen=[]
+    async def ask(person,question,**kwargs):
+        from services.chat_conversation import active
+        seen.append((question,active(person)))
+        return Answer(text="Which greeting should I use?")
+    monkeypatch.setattr(chat_gateway,"ask",ask)
+    result=signed("/internal/chat/message",{**wire(owner),"text":text,"want_receipt":True}).json()
+    # First-use handling may request the same text again; it must still never use pilot grammar.
+    if not seen:
+        from .test_apply import acknowledge
+        acknowledge(signed,wire(owner),result)
+        result=signed("/internal/chat/message",{**wire(owner),"text":text,"want_receipt":True}).json()
+    assert seen and seen[-1][0]==text and seen[-1][1] is not None
+    assert "Which greeting" in str(result) and not events
+
+
+def test_legacy_shared_runtime_collects_fragment_from_confirmed_operator_history(call_card,signed,monkeypatch):
+    from api import chat_gateway
+    from assistant.runtime import Answer,ModelInfo
     from services import chat_actions
-    _,owner,_,job,events,_,proof=call_card
-    requests=[]
-    monkeypatch.setattr(chat_actions,"request",lambda person,room,name,inputs,**kw: (requests.append((name,inputs)) or {"kind":"text","text":"Prepared fixture review."},None))
-    result=signed("/internal/chat/message",{**wire(owner),"text":"call 2765 and say Hello there","want_receipt":True}).json()
-    assert "Prepared fixture" in str(result) and requests==[("call.place",{"number":"2765","message":"Hello there"})]
-    assert not events
-
-
-@pytest.mark.parametrize("count",[0,1,2])
-def test_named_request_uses_only_scoped_find_contact_and_selected_choice(call_card,signed,monkeypatch,count):
-    from services import chat_actions,contact_candidates
-    from assistant import dispatcher
-    _,owner,_,job,events,_,proof=call_card
-    looked=[];requests=[]
-    async def find(person,name,args):
-        assert name=="find_contact" and args=={"name":"Example Person"}
-        lookup=contact_candidates.for_principal(person)
-        assert lookup and lookup.accepts(args["name"])
-        looked.append(name)
-        return lookup.publish([(f"Example Person {i}",f"1555123456{i}","2026-11-24","call_history") for i in range(count)],args["name"],10,count=count)
-    monkeypatch.setattr(dispatcher,"call_tool",find)
-    monkeypatch.setattr(chat_actions,"request",lambda person,room,name,inputs,**kw: (requests.append(inputs) or {"kind":"text","text":"Prepared named fixture review."},None))
-    result=signed("/internal/chat/message",{**wire(owner),"text":"call Example Person and say Hello there","want_receipt":True}).json()
-    assert looked==["find_contact"]
-    if count==0:
-        assert "number" in str(result).lower() and not requests
-    elif count==1:
-        assert requests[0]["number"]=="15551234560" and requests[0]["recipient"]=="Example Person 0"
-    else:
-        assert result["card"]["kind"]=="contact_candidates" and not requests
-        handle=result["card"]["buttons"][1]["item_id"]
-        selected=signed("/internal/chat/message",{**wire(owner),"text":"pick "+handle,"want_receipt":True}).json()
-        assert requests[0]["number"]=="15551234561" and "Prepared named" in str(selected)
-
-
-def test_explicit_named_number_takes_precedence_over_contact_lookup(call_card,signed,monkeypatch):
-    from services import chat_actions
-    from assistant import dispatcher
-    _,owner,_,_,_,_,_=call_card
-    requests=[]
-    async def forbidden(*args,**kwargs):
-        raise AssertionError("explicit phone number must not search contacts")
-    monkeypatch.setattr(dispatcher,"call_tool",forbidden)
-    monkeypatch.setattr(chat_actions,"request",lambda person,room,name,inputs,**kw:(requests.append(inputs) or {"kind":"text","text":"Prepared explicit destination."},None))
-    response=signed("/internal/chat/message",{**wire(owner),"text":"Call Alex at 15555550123 and say The synthetic package arrived.","want_receipt":True}).json()
-    assert "Prepared explicit" in str(response)
-    assert requests==[{"number":"15555550123","recipient":"Alex","message":"The synthetic package arrived."}]
-
-
-def test_call_request_never_enters_activity_text_even_when_capture_enabled(call_card,signed,monkeypatch):
-    from services import chat_actions
-    store,owner,_,_,_,_,_=call_card
-    with store.transaction() as db:
-        db.execute("INSERT OR REPLACE INTO assistant_activity_settings VALUES(1,1)")
-    monkeypatch.setattr(chat_actions,"request",lambda *args,**kwargs:({"kind":"text","text":"Prepared fixture review."},None))
-    signed("/internal/chat/message",{**wire(owner),"text":"call 2765 and say CALL_CONTENT_CANARY","want_receipt":True})
-    with store.transaction() as db:
-        rows=db.execute("SELECT * FROM assistant_actions WHERE kind='message'").fetchall()
-        assert rows and "2765" not in str([tuple(row) for row in rows]) and "CALL_CONTENT_CANARY" not in str([tuple(row) for row in rows])
+    from .test_actions_model import model
+    from .test_apply import acknowledge
+    _,owner,_,_,_,card,proof=call_card
+    original_ask=chat_gateway.ask
+    async def missing(person,question,**kwargs):
+        return Answer(text="What number and greeting should I use?",model=ModelInfo(provider="fixture",model="local-test"))
+    monkeypatch.setattr(chat_gateway,"ask",missing)
+    initial={**wire(owner),"text":"Please place a call and say Ready.","want_receipt":True}
+    response=signed("/internal/chat/message",initial).json()
+    acknowledge(signed,wire(owner),response)
+    if "stored" in response.get("text",""):
+        response=signed("/internal/chat/message",initial).json()
+        acknowledge(signed,wire(owner),response)
+    assert "What number" in response["text"]
+    monkeypatch.setattr(chat_gateway,"ask",original_ask)
+    values={"number":"2765","message":"Ready.","greeting":"Hello"}
+    wires=model(monkeypatch,{"name":"call.place","inputs":values})
+    captured=[]
+    monkeypatch.setattr(chat_actions,"request",lambda person,room,name,inputs,**kwargs:(captured.append(inputs) or card,proof))
+    result=signed("/internal/chat/message",{**wire(owner),"text":"2765, greeting Hello","want_receipt":True}).json()
+    assert result.get("kind")=="card",result
+    assert captured==[values]
+    import json
+    builder=json.loads(wires[1]["messages"][1]["content"])
+    assert builder["operator_messages"]==[initial["text"],"2765, greeting Hello"]

@@ -22,7 +22,8 @@ def schema(actions):
         "description": "Request one confirmation card from AVA. " + " ".join(details),
         "parameters": {"type": "object", "additionalProperties": False, "required": ["name", "inputs"],
                        "properties": {"name": {"type": "string", "enum": [a.name for a in actions]},
-                                      "inputs": {"anyOf": list(shapes.values())}}}
+                                      "inputs": {"anyOf": list(shapes.values())},
+                                      "operator_quotes": {"type":"object","additionalProperties":{"type":"string"},"description":"For call.place, exact operator source span for name and each supplied input leaf; pending edit references are Core context."}}}
     }}
 
 
@@ -59,7 +60,7 @@ async def prepare(conversation, actions, calls,*,declared_intent=None):
         inputs = action.inputs.model_validate(request.inputs, strict=True, extra="forbid")
     except ValidationError:
         return False
-    offer, _ = await request_card(conversation.actor, conversation.room, request.name, inputs.model_dump(mode="json"),
+    offer, _ = await request_card(conversation.actor, conversation.room, request.name, inputs.model_dump(mode="json", exclude_unset=request.name == "call.place"),
                                   operator_quotes=conversation.operator_quotes,declared_intent=declared_intent)
     if not offer:
         return False

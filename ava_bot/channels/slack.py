@@ -490,12 +490,12 @@ class SlackPeer:
         bound = self.buttons.get(token)
         if not bound:
             thread = msg.get('thread_ts')
-            if (action.get('action_id') in {'apply', 'undo', 'confirm', 'cancel', 'call_edit', 'call_cancel', 'call_refresh'}
+            if (action.get('action_id') in {'apply', 'undo', 'confirm', 'cancel', 'call_edit', 'call_edit_number', 'call_edit_greeting', 'call_edit_message', 'call_edit_prompt', 'call_cancel', 'call_refresh', 'call_details'}
                     and _id(room, 'D') and (thread is None or _ts(thread))):
                 return UnknownConfirmation(room, thread)
             return
         button = bound.button
-        if button.action not in {"pick_contact", "apply", "undo", "confirm", "cancel", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"} and (
+        if button.action not in {"pick_contact", "apply", "undo", "confirm", "cancel", "call_edit", "call_edit_number", "call_edit_greeting", "call_edit_message", "call_edit_prompt", "call_cancel", "call_refresh", "call_details", "call_page_next", "call_page_retry"} and (
             not _id(room, "D") or not feed.command_for(button)
         ):
             return
@@ -643,7 +643,7 @@ class SlackPeer:
                 raise ValueError("direct_action_required")
             text = "\n".join(f"{k}: {v}" for k, v in value.fields) or value.kind
             if len(value.buttons) > 24 or any(
-                (b.action not in {"pick_contact", "apply", "undo", "confirm", "cancel", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"} and
+                (b.action not in {"pick_contact", "apply", "undo", "confirm", "cancel", "call_edit", "call_edit_number", "call_edit_greeting", "call_edit_message", "call_edit_prompt", "call_cancel", "call_refresh", "call_details", "call_page_next", "call_page_retry"} and
                  (value.kind not in feed.KINDS or not _id(room, "D") or not feed.command_for(b)))
                 or not 0 < len(b.label) <= 75
                 for b in value.buttons

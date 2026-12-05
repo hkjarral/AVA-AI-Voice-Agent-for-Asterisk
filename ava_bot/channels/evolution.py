@@ -746,6 +746,11 @@ class EvolutionChannel(ManagedChannel):
             return await self._publish_card(room, card)
 
     async def _publish_card(self, room, card):
+        if card.kind == "call_edit_fields":
+            if {b.action for b in card.buttons} != {"call_edit_number","call_edit_greeting","call_edit_message","call_edit_prompt"}:
+                raise ValueError("invalid_call_edit_fields")
+            self._peer.choices.pop(room, None)
+            return await super().send_text(room, "\n".join(f"{label}: {value}" for label,value in card.fields) + "\nReply directly with Number, Greeting, Message or Prompt.")
         if card.kind == "call_review_page":
             if {button.action for button in card.buttons}!={"call_page_next","call_page_retry"}:
                 raise ValueError("invalid_call_review_page")
@@ -756,8 +761,8 @@ class EvolutionChannel(ManagedChannel):
         decision_actions = {"proposal_review": "apply", "change_applied": "undo", "action_review": "confirm"}
         if card.kind in decision_actions:
             action = decision_actions[card.kind]
-            call_card=(card.kind=="action_review" and len(card.buttons)==3
-                       and {button.action for button in card.buttons} in ({"confirm","call_edit","call_cancel"},{"confirm","call_edit","cancel"})
+            call_card=(card.kind=="action_review" and len(card.buttons) in (3,4)
+                       and {button.action for button in card.buttons} in ({"confirm","call_edit","call_cancel"},{"confirm","call_edit","cancel"},{"confirm","call_edit","call_cancel","call_details"},{"confirm","call_edit","cancel","call_details"})
                        and len({(button.item_id,button.version,button.hash) for button in card.buttons})==1)
             generic_cancel=(len(card.buttons)==2 and card.buttons[0].action==action and card.buttons[1].action=="cancel"
                             and len({(button.item_id,button.version,button.hash) for button in card.buttons})==1)
@@ -765,7 +770,7 @@ class EvolutionChannel(ManagedChannel):
                 raise ValueError("invalid_decision_card")
             self._peer.choices.pop(room, None)
             lines = [f"{label}: {value}" for label, value in card.fields]
-            lines.append('Reply directly to this message with "Approve and call", "Edit wording" or "Cancel". After confirmation expiry reply "Refresh".'
+            lines.append('Reply directly to this message with "Approve and call", "Edit", "Cancel" or "Details". After confirmation expiry reply "Refresh".'
                          if call_card else f'Reply directly to this message with "{action}". You can also ask AVA to decline this pending request.' if generic_cancel else f'Reply directly to this message with "{action}".')
             return await super().send_text(room, "\n".join(lines))
         if len(card.buttons) > 24 or any(

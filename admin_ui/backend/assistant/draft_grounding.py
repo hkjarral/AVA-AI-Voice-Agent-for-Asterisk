@@ -37,6 +37,11 @@ def _literal(quote,value):
     return isinstance(value,str) and bool(value) and bool(re.search(r"(?<!\w)" + re.escape(normalize(value)) + r"(?!\w)",normalize(quote)))
 
 
+def exact_message(quote, value):
+    """Verbatim delivery preserves bytes represented by the operator's Unicode text."""
+    return isinstance(quote,str) and isinstance(value,str) and bool(value) and value == quote
+
+
 def _candidate(tool_name,arguments):
     from assistant.tools.propose import CreateArgs,SettingArgs,UpdateArgs
     if tool_name == "prepare_agent_text_update":
@@ -53,6 +58,15 @@ def _candidate(tool_name,arguments):
         parsed=action.inputs.model_validate(request.inputs,strict=True,extra="forbid")
         values=parsed.model_dump(exclude_unset=True)
         semantic={"name"}
+        if request.name == "call.place":
+            # References come from Core, never the language model or operator text.
+            if values.get("field"):
+                values = {key:value for key,value in values.items() if key not in {"job_id","version","content_hash","field"}}
+            if not parsed.verbatim:
+                semantic.update({"inputs.message"})
+                if parsed.field in {"message","greeting","prompt"}:
+                    semantic.add("inputs.value")
+            semantic.update({"inputs.greeting","inputs.prompt","inputs.verbatim"})
         if request.name in {"engine.switch","engine.switch_back"}:
             semantic.update({"inputs.failing_engine","inputs.all_agents_on"})
         return (request,parsed),{"name":request.name,**(_leaves(values,"inputs") if values or request.name not in {"pbx.reload_dialplan","pbx.reload_pjsip"} else {})},semantic
@@ -88,6 +102,8 @@ def verified_quotes(tool_name,arguments,operator_messages,*,directory=None,conve
         # Only the current authenticated conversation can recognize Core's
         # canonical granted reference. Standalone callers remain strict.
         if (conversation is None
+                or not hasattr(conversation, "state")
+                or not callable(getattr(conversation, "operator_messages", None))
                 or not chat_memory.is_current(conversation.actor, conversation.room, conversation.state.epoch)
                 or conversation.operator_messages(words[-1]) != words):
             return None
@@ -98,6 +114,16 @@ def verified_quotes(tool_name,arguments,operator_messages,*,directory=None,conve
         return None
     try:
         parsed,operands,semantic=_candidate(tool_name,args)
+        if tool_name == "request_action" and parsed[0].name == "call.place" and parsed[1].field:
+            from services.chat_call_flow import pending_edit
+            if conversation is None:
+                return None
+            pending = pending_edit(conversation.actor, conversation.room)
+            edit = parsed[1]
+            if not pending or any(pending.get(key) != getattr(edit,key) for key in ("job_id","version","content_hash")):
+                return None
+            if pending.get("field") and pending["field"] != edit.field:
+                return None
         if set(quotes) != set(operands):
             return None
         for path,value in operands.items():
@@ -109,6 +135,11 @@ def verified_quotes(tool_name,arguments,operator_messages,*,directory=None,conve
                 return None
             # Fixed-schema enum meanings are interpreted by the isolated builder.
             # Live identities are verified separately, rather than as literals.
+            if (tool_name == "request_action" and parsed[0].name == "call.place" and parsed[1].verbatim
+                    and (path == "inputs.message" or path == "inputs.value" and parsed[1].field == "message")):
+                if not exact_message(quote,value) or not any(quote in message for message in sources):
+                    return None
+                continue
             if path in semantic or path == "slug" or path in {"inputs.slug","inputs.service"} or path.startswith("inputs.agents."):
                 continue
             if tool_name == "request_action" and parsed[0].name in {"pbx.channel_hangup", "pbx.queue_member_pause"} and path in {"inputs.channel", "inputs.queue", "inputs.member"}:
@@ -116,7 +147,7 @@ def verified_quotes(tool_name,arguments,operator_messages,*,directory=None,conve
                 if not exact_operand_quote(value, quote, words):
                     return None
                 continue
-            if tool_name == "request_action" and parsed[0].name == "call.place" and path == "inputs.number":
+            if tool_name == "request_action" and parsed[0].name == "call.place" and (path == "inputs.number" or path == "inputs.value" and parsed[1].field == "number"):
                 from services.chat_call_request import quoted_number
                 if not quoted_number(quote,value) or not any(quoted_number(message,value) for message in sources):
                     return None

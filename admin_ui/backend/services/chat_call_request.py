@@ -4,7 +4,6 @@ import asyncio
 import re
 import threading
 import time
-import unicodedata
 
 from src.core.oneshot_content import normalize_number
 
@@ -16,16 +15,16 @@ _TTL=300
 def quoted_number(quote, value):
     """Verify the operator supplied the exact digits and optional leading plus.
 
-    Call preparation applies the installation's dialing normalization only after
-    the builder's claim has been verified against the original request.
+    Only display separators are removed; leading plus and zeros are preserved.
+    This checks provenance, never supplies or normalizes a destination.
     """
     if not isinstance(quote, str) or not isinstance(value, str):
         return False
     separators = r"[(). -]"
     wanted = re.sub(separators, "", value.strip())
-    if not re.fullmatch(r"\+?[0-9]{1,15}", wanted):
+    if not re.fullmatch(r"\+?[0-9]{1,20}", wanted):
         return False
-    text = unicodedata.normalize("NFKC", quote)
+    text = quote
     spans = re.finditer(r"(?<![\w+])\+?[0-9](?:[0-9(). -]*[0-9])?(?![\w+])", text)
     return any(re.sub(separators, "", span.group()) == wanted for span in spans)
 

@@ -61,13 +61,16 @@ def test_signed_call_review_engine_admission_and_original_sender_result(people,s
     assert boot_current(person)
     message="The synthetic package arrived."
     identity=wire(person)
-    request={**identity,"text":f"Call Alex at 15555550123 and say {message}","want_receipt":True}
+    from .test_actions_model import model
+    wires=model(monkeypatch,{"name":"call.place","inputs":{"number":"15555550123","message":message,"greeting":"Hello Alex."}})
+    request={**identity,"text":f"Call Alex at 15555550123, greet them with Hello Alex. and say {message}","want_receipt":True}
     review=signed("/internal/chat/message",request).json()
     if review.get("kind")=="text" and "stored" in review.get("text",""):
         acknowledge(signed,identity,review)
         review=signed("/internal/chat/message",request).json()
     assert review.get("card",{}).get("kind")=="action_review",review
     assert "15555550123" in str(review) and message in str(review)
+    assert len(wires)==2 and all(any(t["function"]["name"]=="request_action" for t in wire["tools"]) for wire in wires)
     with sqlite3.connect(tmp_path/"history.db") as db:
         job_id,=db.execute("SELECT job_id FROM chat_oneshot_jobs").fetchone()
         assert db.execute("SELECT count(*) FROM chat_calling_usage").fetchone()[0]==0
@@ -154,5 +157,5 @@ asyncio.run(run())
         assert db.execute("SELECT sum(used) FROM chat_calling_usage").fetchone()[0]==1
     final=signed("/internal/chat/proposal-decision",decision)
     assert final.status_code==200,final.text
-    assert "Update delivered" in str(final.json()) and "Thank you." in str(final.json()),final.text
+    assert "Message spoken" in str(final.json()) and "not verified" in str(final.json()).lower(),final.text
     assert "15555550123" not in str(signed("/internal/chat/proposal-decision",{**wire(other),"native":native,"action":"confirm"}).json())
