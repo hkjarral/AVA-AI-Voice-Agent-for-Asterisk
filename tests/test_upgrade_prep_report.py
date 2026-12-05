@@ -321,6 +321,37 @@ def test_readonly_wal_open_may_create_sqlite_bookkeeping_but_never_business_data
     assert set(p.name for p in tmp_path.iterdir())<={'agents.db','agents.db-wal','agents.db-shm'}
 
 
+def test_wal_reown_without_frames_is_sqlite_scratch_not_a_changed_input(tmp_path):
+    import os
+    import time
+    path,writer=agent_database(tmp_path,[('first',1,1)],wal=True)
+    wal=Path(str(path)+'-wal');handles=[]
+    try:
+        before=report._family_witness(path,handles)
+        # A read-only open as root re-owns the WAL: only its ctime moves.
+        witnessed=wal.stat();time.sleep(.05);os.chown(wal,witnessed.st_uid,witnessed.st_gid)
+        after=wal.stat()
+        assert after.st_ctime_ns!=witnessed.st_ctime_ns
+        assert (after.st_size,after.st_mtime_ns)==(witnessed.st_size,witnessed.st_mtime_ns)
+        report._check_family(path,before,handles)
+    finally:
+        for fd in handles:os.close(fd)
+        writer.close()
+
+
+@pytest.mark.parametrize('wal',[True,False])
+def test_committed_rows_after_the_witness_remain_a_changed_input(tmp_path,wal):
+    import os
+    path,writer=agent_database(tmp_path,[('first',1,1)],wal=wal);handles=[]
+    try:
+        before=report._family_witness(path,handles)
+        writer.execute("INSERT INTO agents(id,slug,display_name,provider,prompt,is_active,is_default,created_at,updated_at) VALUES('second','second','private','local','secret',1,0,'x','x')");writer.commit()
+        with pytest.raises(report._ChangedInput):report._check_family(path,before,handles)
+    finally:
+        for fd in handles:os.close(fd)
+        writer.close()
+
+
 def test_census_child_fd_lifecycle_preserves_serving_process_sqlite_lock(tmp_path):
     import sqlite3
     import subprocess
