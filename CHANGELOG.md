@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `agent setup` now applies the audio transport and AudioSocket port you pick. It wrote them only to `.env`, while the engine reads YAML first. Setup now shows the values from YAML and saves a changed choice to `config/ai-agent.local.yaml`.
+
 ## [7.7.6] - 2026-12-05
 
 7.7.6 is the stepping stone to AVA 8.0. Every 7.x server reaches 8.0 by updating
