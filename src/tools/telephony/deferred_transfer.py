@@ -58,6 +58,9 @@ async def store_pending_deferred_transfer(
     session=None,
 ) -> tuple[str, Optional[Dict[str, Any]]]:
     session = session if session is not None else await context.get_session()
+    fence = getattr(context, "recovery_input_fence", None)
+    if fence is not None:
+        action["_recovery_fence"] = dict(fence)
     from src.tools.handoff_config import resolve_handoff, normalize_local_handoff_providers
     from src.config.provider_instances import provider_kind
     transfer = context.get_config_value("tools.transfer") or {}

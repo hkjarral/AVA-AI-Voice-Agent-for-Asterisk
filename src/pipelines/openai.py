@@ -562,8 +562,14 @@ class OpenAILLMAdapter(LLMComponent):
 
                     message = choices[0].get("message") or {}
                     content = message.get("content", "")
-                    tool_calls = message.get("tool_calls") or []
-                    metadata = {**(data.get("usage") or {}), "finish_reason": choices[0].get("finish_reason")}
+                    raw_tool_calls = message.get("tool_calls")
+                    tool_calls = raw_tool_calls or []
+                    metadata = {
+                        **(data.get("usage") or {}),
+                        "finish_reason": choices[0].get("finish_reason"),
+                    }
+                    if raw_tool_calls is not None and (not isinstance(raw_tool_calls, list) or raw_tool_calls):
+                        metadata["had_tool_calls"] = True
                     
                     # Log response
                     log_ctx = {
@@ -789,6 +795,8 @@ class OpenAILLMAdapter(LLMComponent):
                 )
 
         except asyncio.TimeoutError as e:
+            if _tool_call_accum:
+                self._finish_reason_by_call[call_id] = None
             logger.warning(
                 "OpenAI streaming timed out; falling back to serial path",
                 call_id=call_id,
@@ -796,6 +804,8 @@ class OpenAILLMAdapter(LLMComponent):
                 error=str(e),
             )
         except aiohttp.ClientError as e:
+            if _tool_call_accum:
+                self._finish_reason_by_call[call_id] = None
             logger.error("OpenAI streaming connection error", call_id=call_id, error=str(e))
 
     async def recover_tool_call(
@@ -835,14 +845,20 @@ class OpenAILLMAdapter(LLMComponent):
                         "Tool recovery request refused", call_id=call_id, status=response.status, body_preview=body[:128]
                     )
                     return None
-            choices = json.loads(body).get("choices") or [{}]
-            message = choices[0].get("message") or {}
-        except (asyncio.TimeoutError, aiohttp.ClientError, ValueError, AttributeError) as e:
+            data = json.loads(body)
+            choices = data.get("choices") if isinstance(data, dict) else None
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                return None
+            message = choices[0].get("message")
+            if not isinstance(message, dict):
+                return None
+        except (asyncio.TimeoutError, aiohttp.ClientError, ValueError, AttributeError, RecursionError) as e:
             logger.warning("Tool recovery request failed", call_id=call_id, error=str(e) or type(e).__name__)
             return None
         tool_calls = message.get("tool_calls") or []
         if not isinstance(tool_calls, list) or not all(
-            isinstance(tc, dict) and isinstance(tc.get("function"), dict) for tc in tool_calls
+            isinstance(tc, dict) and tc.get("type", "function") == "function"
+            and isinstance(tc.get("function"), dict) for tc in tool_calls
         ):
             return None  # one malformed entry voids the whole answer
         return [{"name": tc["function"].get("name"), "arguments": tc["function"].get("arguments")} for tc in tool_calls]

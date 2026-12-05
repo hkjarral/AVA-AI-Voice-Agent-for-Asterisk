@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Automatic transfer recovery now requires verified source-audio provenance and the guarded deferred dialplan path. Unsupported STT results retain ordinary dialogue. Recovery preserves original tool-entry presence, validates function-call response types/shapes, requires confirmed serial promise playback, and retains caller-input ownership through the final routing claim. Unicode route qualifiers are preserved (#933).
 - Structured transfer recovery rejects retracted requests/promises, preserves destination names such as "After Hours", and invalidates on accepted listening speech before STT finalizes. Recovered serial promises use playback ownership/history fences; malformed nested arguments clarify safely, and failed recovered transfers speak a fixed failure response without exposing routing diagnostics or retrying (#933).
 - Recovery rejects script recitations, keeps the queued transcript's speech snapshot through aggregation, and ignores protected post-TTS echo without changing STT delivery. Recovered tools wait for actual promise stream completion or confirmed stop. Recovery synthesis/startup has an independent eight-second deadline (#933).
 - Kokoro with a local model folder now uses `voices/<voice>.pt` from that folder when it exists. Previously the bare voice name made `KPipeline` download the voice from HuggingFace in every new container, so on a slow or offline link the first greeting after a rebuild timed out (#930).

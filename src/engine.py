@@ -11,6 +11,7 @@ import socket
 import struct
 import time
 import uuid
+import unicodedata
 import audioop
 import base64
 import json
@@ -20,7 +21,7 @@ from weakref import WeakValueDictionary
 from collections import deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable
+from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable, NamedTuple
 
 # Simple audio capture system removed - not used in production
 
@@ -179,6 +180,11 @@ class _PipelinePlaybackInterrupted(RuntimeError):
     """The caller interrupted a pipeline stream while its producer was backpressured."""
 
 
+class _PipelineAudioFrame(NamedTuple):
+    audio: bytes
+    speech_generation: Optional[int]
+
+
 class _PipelineUtteranceBuffer:
     """Bound speech uploads using canonical PCM16 frames, retaining short preroll."""
 
@@ -189,36 +195,70 @@ class _PipelineUtteranceBuffer:
         self.preroll = bytearray()
         self.audio = bytearray()
         self.speech_ms = self.quiet_ms = 0
+        self.pending_provenance = deque()
+        self.preroll_provenance = deque(maxlen=10)
+        self.audio_provenance_known = True
+        self.audio_speech_generation = None
+        self.flushed_speech_generation = None
+        self.completed_generations = []
 
-    def feed(self, audio):
+    def feed(self, audio, speech_generation=None):
         self.pending.extend(audio)
+        if audio:
+            self.pending_provenance.append([len(audio), speech_generation])
         ready = []
+        self.completed_generations = []
         # 20 ms, PCM16 mono at 16 kHz. Frame-sized energy avoids averaging
         # short speech away when the transport batches several frames.
         while len(self.pending) >= 640:
             frame = bytes(self.pending[:640])
             del self.pending[:640]
+            remaining = 640
+            frame_generation = None
+            frame_known = True
+            while remaining:
+                length, generation = self.pending_provenance[0]
+                take = min(length, remaining)
+                frame_known = frame_known and generation is not None
+                frame_generation = generation
+                remaining -= take
+                if take == length:
+                    self.pending_provenance.popleft()
+                else:
+                    self.pending_provenance[0][0] -= take
             speech = audioop.rms(frame, 2) >= self.threshold
             if not self.audio and not speech:
                 self.preroll.extend(frame)
                 del self.preroll[:-6400]  # 200 ms
+                self.preroll_provenance.append(frame_known)
                 continue
             if not self.audio:
                 self.audio.extend(self.preroll)
                 self.preroll.clear()
+                self.audio_provenance_known = all(self.preroll_provenance)
+                self.preroll_provenance.clear()
             self.audio.extend(frame)
+            self.audio_provenance_known = self.audio_provenance_known and frame_known
+            if speech:
+                # A silence-closing frame can straddle the first samples of a
+                # newer utterance. Do not let that newer epoch bless old speech.
+                self.audio_speech_generation = frame_generation
             self.speech_ms += 20 if speech else 0
             self.quiet_ms = 0 if speech else self.quiet_ms + 20
             if self.quiet_ms >= self.silence_ms or len(self.audio) >= 480000:  # 15 s
                 utterance = self.flush()
                 if utterance:
                     ready.append(utterance)
+                    self.completed_generations.append(self.flushed_speech_generation)
         return ready
 
     def flush(self):
         audio = bytes(self.audio) if self.speech_ms >= 120 else b""
+        self.flushed_speech_generation = self.audio_speech_generation if self.audio_provenance_known else None
         self.audio.clear()
         self.speech_ms = self.quiet_ms = 0
+        self.audio_speech_generation = None
+        self.audio_provenance_known = True
         return audio
 
 # Modular STT uses one canonical, headerless audio bus. Transport-specific
@@ -9483,9 +9523,10 @@ class Engine:
     # and do not accept a quoted/reported request embedded in other narration.
     _CALLER_TRANSFER_REQUEST_RE = re.compile(
         r"\s*(?:(?:hi|hello|hey|ok(?:ay)?|yes|sure)[,\s]+)*(?:please,?\s+)?"
-        r"(?:(?:can|could|would|will|may)\s+(?:you|i)\s+|i(?:'d| would)\s+like\s+to\s+"
-        r"|i\s+(?:want|need)\s+to\s+)?(?:please,?\s+)?"
-        r"(?:transfer me to|put me through to|connect me (?:to|with)|speak (?:to|with)|talk (?:to|with)|get me)\s+"
+        r"(?:(?:(?:can|could|would|will)\s+you\s+)?(?:please,?\s+)?"
+        r"(?:transfer me to|put me through to|connect me (?:to|with)|get me)"
+        r"|(?:(?:can|could|may)\s+i\s+|i(?:'d| would)\s+like\s+to\s+|i\s+(?:want|need)\s+to\s+)"
+        r"(?:please,?\s+)?(?:speak|talk)\s+(?:to|with))\s+"
         r"(?P<destination>.+?)(?:\s*(?:,\s*)?(?:please|thanks|thank you|now|right now|straight away|right away))*"
         r"[.!?]*\s*",
         re.IGNORECASE,
@@ -9534,7 +9575,10 @@ class Engine:
 
     @staticmethod
     def _norm_destination_text(value: Any) -> str:
-        return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).split())
+        text = unicodedata.normalize("NFC", str(value or "")).casefold()
+        return " ".join("".join(
+            c if unicodedata.category(c)[0] in "LNM" else " " for c in text
+        ).split())
 
     @staticmethod
     def _transfer_destination_names(transfer_cfg: Dict[str, Any]) -> Dict[str, set]:
@@ -9574,6 +9618,10 @@ class Engine:
         nor only asks about it. The assistant's promise alone never authorises a transfer.
         """
         if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
+            return None
+        if not transfer_cfg.get("defer_until_playback_complete", True):
+            return None
+        if str(transfer_cfg.get("deferred_strategy") or "drain_then_dial").strip().lower() != "drain_then_dial":
             return None
         recovery = transfer_cfg.get("structured_recovery")
         if not (isinstance(recovery, dict) and recovery.get("enabled")):
@@ -11594,7 +11642,8 @@ class Engine:
                                     tq = getattr(self, "_pipeline_transcript_queues", {}).get(call_id)
                                     if tq:
                                         try:
-                                            tq.put_nowait(transcript)
+                                            # Plain flush text has no verified audio provenance.
+                                            self._queue_pipeline_transcript(session, transcript, None)
                                         except asyncio.QueueFull:
                                             pass
                                     else:
@@ -13080,7 +13129,7 @@ class Engine:
                                 pcm16 = pcm_bytes
                         if pcm16:
                             self._note_pipeline_input_audio(session, pcm16)
-                            q.put_nowait(pcm16)
+                            q.put_nowait(self._pipeline_audio_item(session, pcm16))
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping AudioSocket frame", call_id=caller_channel_id)
@@ -13759,7 +13808,7 @@ class Engine:
                                 pcm16 = pcm_bytes
                         if pcm16:
                             self._note_pipeline_input_audio(session, pcm16)
-                            q.put_nowait(pcm16)
+                            q.put_nowait(self._pipeline_audio_item(session, pcm16))
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping AudioSocket frame", call_id=caller_channel_id)
@@ -15181,7 +15230,7 @@ class Engine:
                 if q:
                     try:
                         self._note_pipeline_input_audio(session, pcm_16k)
-                        q.put_nowait(pcm_16k)  # Canonical modular STT bus.
+                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
                         logger.debug("Transport audio routed to pipeline queue", call_id=caller_channel_id, source=source, bytes=len(pcm_16k))
                     except Exception as exc:
                         logger.warning("Pipeline queue full or unavailable", call_id=caller_channel_id, source=source, error=str(exc))
@@ -15458,7 +15507,7 @@ class Engine:
                 if q:
                     try:
                         self._note_pipeline_input_audio(session, pcm_16k)
-                        q.put_nowait(pcm_16k)
+                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping transport frame", call_id=caller_channel_id, source=source)
@@ -18455,6 +18504,27 @@ class Engine:
         except (TypeError, ValueError, audioop.error):
             pass
 
+    def _pipeline_audio_item(self, session: CallSession, pcm16: bytes):
+        transfer = (self._tool_config_for_session(session).get("tools") or {}).get("transfer") or {}
+        recovery = transfer.get("structured_recovery") if isinstance(transfer, dict) else None
+        if not isinstance(recovery, dict) or not recovery.get("enabled"):
+            return pcm16
+        # Only source frames of at most 20 ms prove an exact boundary for the
+        # utterance segmenter. Batched/residual/legacy audio remains dialogue
+        # input but cannot authorize an automatic recovery.
+        return _PipelineAudioFrame(pcm16, session.pipeline_speech_generation if len(pcm16) <= 640 and len(pcm16) % 2 == 0 else None)
+
+    def _queue_pipeline_transcript(self, session: CallSession, text: str, speech_generation: Optional[int]) -> None:
+        session.pipeline_transcript_generation += 1
+        item = (text, speech_generation, session.pipeline_transcript_generation)
+        queue = self._pipeline_transcript_queues.get(session.call_id)
+        if queue is None:
+            return
+        if queue.full():
+            queue.get_nowait()
+            logger.warning("Pipeline transcript backlog full; dropping oldest transcript", call_id=session.call_id)
+        queue.put_nowait(item)
+
     async def _ensure_pipeline_runner(self, session: CallSession, *, forced: bool = False) -> None:
         """Create per-call queue and start pipeline runner if not already started."""
         call_id = session.call_id
@@ -19037,7 +19107,7 @@ class Engine:
             if not inbound_queue:
                 return
 
-            buffer_queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=200)
+            buffer_queue: asyncio.Queue[Optional[_PipelineAudioFrame]] = asyncio.Queue(maxsize=200)
             # Reuse queue created by _ensure_pipeline_runner, or create if missing
             # STT finals carry the speech epoch at queue time; legacy internal
             # producers may still enqueue plain strings or the None sentinel.
@@ -19066,7 +19136,7 @@ class Engine:
                 except Exception:
                     logger.debug("Streaming STT info log failed", exc_info=True)
 
-            async def enqueue_buffer(item: Optional[bytes]) -> None:
+            async def enqueue_buffer(item: Optional[_PipelineAudioFrame]) -> None:
                 if item is None:
                     await buffer_queue.put(None)
                     return
@@ -19089,7 +19159,8 @@ class Engine:
                         if chunk is None:
                             await enqueue_buffer(None)
                             break
-                        await enqueue_buffer(chunk)
+                        item = chunk if isinstance(chunk, _PipelineAudioFrame) else _PipelineAudioFrame(chunk, None)
+                        await enqueue_buffer(item)
                 except asyncio.CancelledError:
                     pass
 
@@ -19104,9 +19175,8 @@ class Engine:
                                 energy_threshold=stt_options.get("segment_energy_threshold", 600),
                                 silence_ms=stt_options.get("segment_silence_ms", 600), max_utterance_ms=15000)
 
-                async def process_audio(audio_chunk: bytes) -> None:
+                async def process_audio(audio_chunk: bytes, speech_generation: Optional[int]) -> None:
                     transcript = ""
-                    speech_generation = session.pipeline_speech_generation
                     try:
                         transcript = await pipeline.stt_adapter.transcribe(
                             call_id,
@@ -19127,22 +19197,12 @@ class Engine:
                         self._last_transcript_ts[call_id] = time.time()
                     except Exception:
                         pass
-                    try:
-                        transcript_queue.put_nowait((transcript, speech_generation))
-                    except asyncio.QueueFull:
-                        try:
-                            dropped = transcript_queue.get_nowait()
-                            logger.warning(
-                                "Pipeline transcript backlog full; dropping oldest transcript",
-                                call_id=call_id,
-                                dropped_preview=str(dropped or "")[:80],
-                            )
-                        except asyncio.QueueEmpty:
-                            pass
-                        await transcript_queue.put((transcript, speech_generation))
+                    self._queue_pipeline_transcript(session, transcript, speech_generation)
 
                 async def stt_worker() -> None:
                     local_buf = bytearray()
+                    source_epoch = None
+                    provenance_known = True
                     utterances = _PipelineUtteranceBuffer(stt_options) if utterance_buffering else None
                     try:
                         while True:
@@ -19151,20 +19211,25 @@ class Engine:
                                 if utterances:
                                     final = utterances.flush()
                                     if final:
-                                        await process_audio(final)
+                                        await process_audio(final, utterances.flushed_speech_generation)
                                 if local_buf:
-                                    await process_audio(bytes(local_buf))
+                                    await process_audio(bytes(local_buf), source_epoch if provenance_known else None)
                                 await transcript_queue.put(None)
                                 break
+                            frame_known = frame.speech_generation is not None
+                            provenance_known = provenance_known and frame_known
+                            source_epoch = frame.speech_generation
                             if utterances:
-                                for utterance in utterances.feed(frame):
-                                    await process_audio(utterance)
+                                ready = utterances.feed(frame.audio, frame.speech_generation)
+                                for utterance, epoch in zip(ready, utterances.completed_generations):
+                                    await process_audio(utterance, epoch)
                                 continue
-                            local_buf.extend(frame)
+                            local_buf.extend(frame.audio)
                             if len(local_buf) < commit_bytes:
                                 continue
-                            await process_audio(bytes(local_buf))
+                            await process_audio(bytes(local_buf), source_epoch if provenance_known else None)
                             local_buf.clear()
+                            provenance_known = True
                     except asyncio.CancelledError:
                         pass
 
@@ -19191,7 +19256,7 @@ class Engine:
                                         )
                                     local_buf.clear()
                                 break
-                            local_buf.extend(frame)
+                            local_buf.extend(frame.audio)
                             if len(local_buf) < commit_bytes:
                                 continue
                             chunk = bytes(local_buf)
@@ -19219,7 +19284,9 @@ class Engine:
                             try:
                                 # Record time when a final transcript arrives
                                 self._last_transcript_ts[call_id] = time.time()
-                                transcript_queue.put_nowait((final, session.pipeline_speech_generation))
+                                # Plain streaming finals carry no source-audio
+                                # proof. Keep ordinary dialogue; do not recover.
+                                self._queue_pipeline_transcript(session, final, None)
                                 logger.debug(
                                     "Pipeline STT final enqueued for dialog",
                                     call_id=call_id,
@@ -19231,7 +19298,7 @@ class Engine:
                                     transcript_queue.get_nowait()
                                 except asyncio.QueueEmpty:
                                     pass
-                                await transcript_queue.put((final, session.pipeline_speech_generation))
+                                self._queue_pipeline_transcript(session, final, None)
                     except asyncio.CancelledError:
                         pass
                     except Exception:
@@ -19248,7 +19315,8 @@ class Engine:
 
             async def dialog_worker() -> None:
                 pending_segments: List[str] = []
-                pending_speech_generation = session.pipeline_speech_generation
+                pending_speech_generation = None
+                pending_transcript_generation = None
                 caller_transcripts = 0  # every caller transcript taken from the queue; tells a turn it was superseded
                 flush_task: Optional[asyncio.Task] = None
                 running_flush_turns: set[asyncio.Task] = set()
@@ -19267,7 +19335,7 @@ class Engine:
                             flush_task.cancel()
                     flush_task = None
 
-                async def run_turn(transcript_text: str, queued_speech_generation: int) -> None:
+                async def run_turn(transcript_text: str, queued_speech_generation: Optional[int], queued_transcript_generation: Optional[int]) -> None:
                     nonlocal conversation_history
                     turn_transcripts = caller_transcripts
                     turn_interruptions = int(getattr(session, "barge_in_count", 0) or 0)
@@ -19279,16 +19347,17 @@ class Engine:
                             or not transcript_queue.empty()
                             or int(getattr(session, "barge_in_count", 0) or 0) != turn_interruptions
                             or session.pipeline_speech_generation != turn_speech
+                            or queued_transcript_generation != session.pipeline_transcript_generation
                         )
 
-                    async def speak_recovery_text(clarification: str, *, record_caller: bool = False) -> None:
+                    async def speak_recovery_text(clarification: str, *, record_caller: bool = False) -> bool:
                         def clarification_current() -> bool:
                             return not newer_input() and self._pipeline_output_allowed(
                                 call_id, session, stage="transfer-recovery-speech"
                             )
 
                         if not clarification_current():
-                            return
+                            return False
                         if record_caller:
                             conversation_history.append(_ts_msg("user", transcript_text))
                             session.conversation_history = list(conversation_history)
@@ -19299,7 +19368,7 @@ class Engine:
                             session.conversation_history = list(conversation_history)
                             await self.session_store.upsert_call(session)
 
-                        await self._speak_pipeline_transfer_announcement(
+                        return await self._speak_pipeline_transfer_announcement(
                             call_id, pipeline, clarification, {},
                             owner_check=clarification_current,
                             on_playback_started=record_started_clarification,
@@ -19656,7 +19725,7 @@ class Engine:
                                         pipeline.llm_adapter, "_finish_reason_by_call", {}
                                     ).pop(call_id, None),
                                     newer_input=newer_input,
-                                )
+                                ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
                                 if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
                                     # Both dispatch and clarification must wait for
                                     # the actual promise stream, not a text estimate.
@@ -19780,9 +19849,10 @@ class Engine:
                                 context_for_llm=context_for_llm,
                                 llm_options=llm_options,
                                 response_text=response_text,
-                                finish_reason=(llm_result.metadata or {}).get("finish_reason"),
+                                finish_reason=(llm_result.metadata or {}).get("finish_reason")
+                                if not (llm_result.metadata or {}).get("had_tool_calls") else None,
                                 newer_input=newer_input,
-                            )
+                            ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
                             if recovery and recovery.get("stale"):
                                 # The promise was never spoken and a newer turn owns the call: say and record nothing.
                                 return
@@ -19942,7 +20012,8 @@ class Engine:
                     if recovered and not _streaming_handled:
                         # An unspoken recovered promise needs the same synthesis,
                         # startup and history fence as recovery clarification.
-                        await speak_recovery_text(response_text, record_caller=True)
+                        if not await speak_recovery_text(response_text, record_caller=True):
+                            return
                         _streaming_handled = True
                         if newer_input():
                             return
@@ -20193,6 +20264,11 @@ class Engine:
                             # Both streaming and serial paths persist this caller turn
                             # before tool execution, even when assistant text follows it.
                             user_input_recorded=True,
+                            recovery_input_fence={
+                                "pipeline_speech_generation": turn_speech,
+                                "pipeline_transcript_generation": queued_transcript_generation,
+                                "barge_in_count": turn_interruptions,
+                            } if recovered else None,
                         )
 
                         for tool_call in tool_calls:
@@ -20267,16 +20343,35 @@ class Engine:
                                         deferred_action = None
 
                                     if deferred_action:
+                                        if recovered and await self._cancel_stale_recovery_action(
+                                            call_id, session, deferred_action, fence=tool_ctx.recovery_input_fence
+                                        ):
+                                            return
                                         transfer_message = str(result.get("message") or "").strip()
                                         if transfer_message:
-                                            try:
+                                            async def record_handoff_started():
                                                 conversation_history.append(_ts_msg("assistant", transfer_message))
                                                 session.conversation_history = list(conversation_history)
                                                 await self.session_store.upsert_call(session)
-                                            except Exception:
-                                                logger.debug("Failed to record deferred transfer message", call_id=call_id, exc_info=True)
-
-                                            await self._speak_pipeline_transfer_announcement(call_id, pipeline, transfer_message, deferred_action)
+                                            if not recovered:
+                                                try:
+                                                    await record_handoff_started()
+                                                except Exception:
+                                                    logger.debug("Failed to record deferred transfer message", call_id=call_id, exc_info=True)
+                                            if recovered:
+                                                await self._speak_pipeline_transfer_announcement(
+                                                    call_id, pipeline, transfer_message, deferred_action,
+                                                    owner_check=lambda: not newer_input() and self._pipeline_output_allowed(
+                                                        call_id, session, stage="recovered-handoff"
+                                                    ),
+                                                    on_playback_started=record_handoff_started,
+                                                )
+                                            else:
+                                                await self._speak_pipeline_transfer_announcement(call_id, pipeline, transfer_message, deferred_action)
+                                        if recovered and await self._cancel_stale_recovery_action(
+                                            call_id, session, deferred_action, fence=tool_ctx.recovery_input_fence
+                                        ):
+                                            return
 
                                         if deferred_action.get("handoff"):
                                             pending = getattr(session, "pending_deferred_transfer", None)
@@ -20748,6 +20843,7 @@ class Engine:
                             )
                             return
                     speech_generation = pending_speech_generation
+                    transcript_generation = pending_transcript_generation
                     pending_segments.clear()  # consume only this turn's segments
                     if from_flush:
                         flush_task = None
@@ -20757,7 +20853,7 @@ class Engine:
                         await cancel_flush()
                         turn_task = None
                     try:
-                        await run_turn(aggregated, speech_generation)
+                        await run_turn(aggregated, speech_generation, transcript_generation)
                     finally:
                         if turn_task is not None:
                             running_flush_turns.discard(turn_task)
@@ -20782,9 +20878,13 @@ class Engine:
                             await maybe_respond(force=True)
                             break
                         if isinstance(transcript, tuple):
-                            transcript, queued_speech_generation = transcript
+                            if len(transcript) == 3:
+                                transcript, queued_speech_generation, queued_transcript_generation = transcript
+                            else:
+                                transcript, queued_speech_generation = transcript
+                                queued_transcript_generation = None
                         else:
-                            queued_speech_generation = session.pipeline_speech_generation
+                            queued_speech_generation = queued_transcript_generation = None
                         normalized = (transcript or "").strip()
                         if not normalized:
                             if pending_segments and flush_task is None:
@@ -20793,8 +20893,12 @@ class Engine:
                         caller_transcripts += 1
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
                         await self._no_input_note_processing(call_id, True)
+                        if not pending_segments:
+                            pending_speech_generation = queued_speech_generation
+                        elif pending_speech_generation is not None:
+                            pending_speech_generation = queued_speech_generation
+                        pending_transcript_generation = queued_transcript_generation
                         pending_segments.append(normalized)
-                        pending_speech_generation = queued_speech_generation
                         await maybe_respond(force=False)
                         if pending_segments:
                             await schedule_flush()
@@ -24419,6 +24523,8 @@ class Engine:
         try:
             audio = await asyncio.wait_for(synthesize(), startup_remaining()) if startup_deadline is not None else await synthesize()
             if owner_check is not None and not owner_check():
+                if state:
+                    state.cancel()
                 return False
             if handoff:
                 latest = await self.session_store.get_by_call_id(call_id)
@@ -24522,6 +24628,9 @@ class Engine:
         async def still_owned():
             latest = await self.session_store.get_by_call_id(call_id)
             pending = getattr(latest, "pending_deferred_transfer", None)
+            if latest and isinstance(pending, dict) and pending.get("id") == action_id:
+                if await self._cancel_stale_recovery_action(call_id, latest, pending):
+                    return False
             return bool(latest and not latest.cleanup_in_progress and not latest.cleanup_completed
                         and isinstance(pending, dict) and pending.get("id") == action_id)
         # A completion can race the adapter preparing its result. Allow one
@@ -24862,6 +24971,32 @@ class Engine:
                 state.cancel()
                 self._transfer_handoffs.pop(call_id, None)
 
+    async def _cancel_stale_recovery_action(self, call_id, session, action, *, fence=None) -> bool:
+        from src.core.models import recovery_input_matches
+        pending = getattr(session, "pending_deferred_transfer", None)
+        if fence is None:
+            fence = action.get("_recovery_fence")
+        if isinstance(pending, dict) and pending.get("id") == action.get("id"):
+            fence = pending.get("_recovery_fence", fence)
+        if fence is None:
+            return False
+        # Once shared ARI dispatch has claimed the leg, its existing accepted /
+        # rejected / indeterminate protocol owns rollback and cleanup.
+        if session.handoff_action_id or getattr(session, "transfer_active", False):
+            return False
+        if not isinstance(pending, dict) or pending.get("id") != action.get("id"):
+            return True
+        if recovery_input_matches(session, fence):
+            return False
+        cancelled = await self.session_store.cancel_deferred_transfer(session, pending["id"])
+        if cancelled:
+            state = getattr(self, "_transfer_handoffs", {}).get(call_id)
+            if state and state.action_id == pending["id"]:
+                state.cancel()
+                self._transfer_handoffs.pop(call_id, None)
+            logger.info("Recovered transfer cancelled by newer caller input", call_id=call_id)
+        return True
+
     async def _commit_pending_deferred_transfer_for_call_inner(
         self,
         call_id: str,
@@ -24900,6 +25035,8 @@ class Engine:
                     expected_action_id=expected_action_id,
                     latest_action_id=action_id,
                 )
+                return None
+            if await self._cancel_stale_recovery_action(call_id, session, action):
                 return None
             if action.get("_preparing"):
                 # This completion belongs to an earlier reply. The provider's
@@ -24957,6 +25094,8 @@ class Engine:
                 logger.debug("Deferred transfer local handoff skipped", call_id=call_id)
 
             drained = await self._wait_for_deferred_transfer_audio_drain(call_id)
+            if await self._cancel_stale_recovery_action(call_id, session, action):
+                return None
             if not drained:
                 return await self._abort_deferred_transfer_after_drain_timeout(
                     call_id,
@@ -24997,8 +25136,11 @@ class Engine:
                 config=self._tool_config_for_session(session),
                 tool_registry=self._tool_registry_for_session(session),
                 provider_name=provider_name,
+                recovery_input_fence=latest_action.get("_recovery_fence"),
             )
             result = await commit_pending_deferred_transfer(context)
+            if await self._cancel_stale_recovery_action(call_id, session, latest_action):
+                return None
             if result:
                 logger.info(
                     "Deferred transfer commit result",

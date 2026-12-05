@@ -1603,7 +1603,16 @@ tools:
 
 A turn qualifies only when all of these hold:
 
+- the transcript has verified source-audio provenance. Engine-tagged PCM frames
+  of at most 20 ms retain their speech generation through chunked STT buffering,
+  segmentation and queueing. Plain streaming STT finals, early-flush strings,
+  legacy input and larger unverified audio batches remain on ordinary dialogue
+  and normal tool handling; they do not authorize automatic recovery. Both
+  serial and streamed **LLM responses** are supported on verified STT input;
+- transfer deferral is enabled and `deferred_strategy` is `drain_then_dial`
+  (the default). Other transfer strategies retain ordinary tool handling;
 - the reply completed normally (`finish_reason: stop`) with no tool call;
+  malformed/dropped original tool entries also suppress recovery;
 - a sentence of the reply commits to a transfer now ("I'll put you through to
   sales", "Transferring you to sales"), not a question, offer, refusal,
   condition or report of an earlier attempt, and names exactly one configured
@@ -1630,6 +1639,9 @@ A turn qualifies only when all of these hold:
   configured key or description, with optional greeting/politeness wording.
   Embedded reports ("Yesterday I asked to speak to Sales") and information
   requests ("Get me the Sales report") remain ineligible;
+  "Will I speak to Sales?" and questions asking the agent to speak to Sales
+  are not requests to connect the caller. Configured Unicode destination names
+  and qualifiers are preserved during exact matching;
 - `blind_transfer` is allowed for the call.
 
 The engine then sends one non-streaming request that offers only `blind_transfer`
@@ -1658,7 +1670,9 @@ counter without changing STT routing. The speech snapshot travels with the
 queued transcript and survives aggregation or an earlier turn's TTS wait, so
 speech received before this turn starts can still invalidate it.
 The unspoken recovered serial promise uses the same
-startup/history fence as clarification. A
+startup/history fence as clarification and requires confirmed playback completion
+before dispatch; empty synthesis, failed startup or an unconfirmed end prevent
+the recovered transfer. Speech already started remains in history. A
 recovered transfer is also dropped if the caller speaks while the reply is
 still playing, before the transfer starts. Both recovered tool dispatch and
 clarification wait for the streamed reply's audio to finish. If the bounded wait expires,
@@ -1679,6 +1693,11 @@ attempts a fixed caller-facing failure response without retrying. Routing
 diagnostics remain internal, and this response follows the same ownership and
 playback-start history rules. Excessively nested JSON arguments fail closed
 with the normal clarification.
+The recovered action retains its speech, transcript and interruption fence
+through announcement and audio drain, then through the shared atomic handoff
+claim and final ownership check. New accepted input before dispatch retires the
+pending action. An already-submitted PBX handoff retains the existing
+accepted/rejected/indeterminate ownership protocol.
 
 Logs: `Reply stated a transfer without a tool call; requesting a structured
 blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer

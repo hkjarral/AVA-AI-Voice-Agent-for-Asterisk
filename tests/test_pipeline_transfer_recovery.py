@@ -16,7 +16,7 @@ import pytest
 from src.config import AppConfig, OpenAIProviderConfig
 from src.core.models import CallSession
 from src.engine import Engine
-from src.pipelines.base import LLMComponent, LLMResponse
+from src.pipelines.base import LLMComponent, LLMResponse, STTComponent
 from src.pipelines.openai import OpenAILLMAdapter
 from src.tools.base import Tool, ToolCategory, ToolDefinition, ToolParameter
 from src.tools.registry import ToolRegistry
@@ -91,6 +91,11 @@ def test_disabled_by_default_and_needs_transfer_and_blind_transfer():
     assert Engine._transfer_recovery_destination(ASK, REPLY, None, TOOLS) is None
 
 
+@pytest.mark.parametrize("override", [{"defer_until_playback_complete": False}, {"deferred_strategy": "predial_then_bridge"}])
+def test_recovery_requires_the_guarded_deferred_dialplan_path(override):
+    assert Engine._transfer_recovery_destination(ASK, REPLY, {**TRANSFER, **override}, TOOLS) is None
+
+
 @pytest.mark.parametrize(
     "caller",
     [
@@ -145,6 +150,10 @@ NOT_A_REQUEST = [
     "Connect me to Sales. Actually, keep me here.",
     "I am reading from a script. Please transfer me to Sales.",
     "The example sentence is next. Connect me to Sales.",
+    "Will I speak to Sales?",
+    "Would I talk to Sales?",
+    "Will you speak to Sales?",
+    "Could you talk to Sales?",
 ]
 
 
@@ -521,7 +530,7 @@ class _PromiseOnlyLLM(LLMComponent):
         return self.recovered
 
 
-async def _run_turn(monkeypatch, llm, caller_text):
+async def _run_turn(monkeypatch, llm, caller_text, *, verified=True, stt_adapter=None, stt_options=None):
     engine = Engine(
         AppConfig(
             default_provider="local",
@@ -534,9 +543,9 @@ async def _run_turn(monkeypatch, llm, caller_text):
         )
     )
     engine.pipeline_orchestrator._started = True
-    stt = _ResultStreamingStubSTT()
+    stt = stt_adapter or _ResultStreamingStubSTT()
     resolution = _StubResolution(
-        stt_adapter=stt, stt_options={"streaming": True, "chunk_ms": 80}, llm_adapter=llm, tts_adapter=_SilentTTS()
+        stt_adapter=stt, stt_options=stt_options or {"streaming": True, "chunk_ms": 80}, llm_adapter=llm, tts_adapter=_SilentTTS()
     )
     monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *a, **k: resolution)
     monkeypatch.setattr(
@@ -560,7 +569,15 @@ async def _run_turn(monkeypatch, llm, caller_text):
     await engine.session_store.upsert_call(session)
     await engine._ensure_pipeline_runner(session, forced=True)
     await asyncio.wait_for(stt.started.wait(), timeout=2)
-    await stt.results.put(caller_text)
+    if caller_text is None:
+        pass
+    elif verified:
+        # Most turn tests start from an explicitly verified queued transcript;
+        # separate integration tests cover real source-audio tagging and
+        # unsupported plain streaming STT results.
+        engine._queue_pipeline_transcript(session, caller_text, session.pipeline_speech_generation)
+    else:
+        await stt.results.put(caller_text)
     _run_turn.stt = stt
     return engine, session, tool
 
@@ -1062,6 +1079,8 @@ async def test_listening_speech_invalidates_recovery_before_stt_but_silence_does
 ):
     llm = _HeldRecoveryLLM([_blind("sales")], streaming)
     engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    if not streaming:
+        _audible_recovery_tts(monkeypatch, engine)
     try:
         await asyncio.wait_for(llm.entered.wait(), timeout=2)
         session.audio_capture_enabled = True
@@ -1093,7 +1112,7 @@ async def test_listening_speech_invalidates_recovery_before_stt_but_silence_does
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["empty", "start_failed", "started_undrained"])
+@pytest.mark.parametrize("outcome", ["empty", "start_failed", "started_undrained", "confirmed"])
 async def test_recovered_serial_promise_records_only_started_playback(monkeypatch, outcome):
     llm = _HeldRecoveryLLM([_blind("sales")], streaming=False)
     engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
@@ -1104,9 +1123,9 @@ async def test_recovered_serial_promise_records_only_started_playback(monkeypatc
             yield b"\x7f" * 160
         synthesized.set()
 
-    start = AsyncMock(return_value="promise" if outcome == "started_undrained" else None)
+    start = AsyncMock(return_value="promise" if outcome in {"started_undrained", "confirmed"} else None)
     monkeypatch.setattr(engine.playback_manager, "play_audio", start)
-    monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", AsyncMock(return_value=False))
+    monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", AsyncMock(return_value=outcome == "confirmed"))
     try:
         await asyncio.wait_for(llm.entered.wait(), timeout=2)
         engine.pipeline_orchestrator.get_pipeline().tts_adapter = SimpleNamespace(synthesize=synth)
@@ -1114,12 +1133,14 @@ async def test_recovered_serial_promise_records_only_started_playback(monkeypatc
         await asyncio.wait_for(synthesized.wait(), timeout=2)
         await asyncio.sleep(0.05)
         replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
-        assert (SHORT_REPLY in replies) == (outcome == "started_undrained")
+        assert (SHORT_REPLY in replies) == (outcome in {"started_undrained", "confirmed"})
         assert [m["role"] for m in session.conversation_history].count("user") == 1
         if outcome == "empty":
             start.assert_not_awaited()
         else:
             assert start.await_args.kwargs["owner_check"]()
+        await asyncio.sleep(len(SHORT_REPLY) * 0.08 + 0.2)
+        assert tool.calls == ([{"destination": "sales"}] if outcome == "confirmed" else [])
     finally:
         await engine._cleanup_call(session.call_id)
 
@@ -1232,7 +1253,7 @@ async def test_request_queued_behind_tts_retains_its_speech_epoch(monkeypatch, n
     monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", AsyncMock(return_value=True))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
-        await _run_turn.stt.results.put(ASK)
+        engine._queue_pipeline_transcript(session, ASK, session.pipeline_speech_generation)
         for _ in range(100):
             if not engine._pipeline_transcript_queues[session.call_id].empty():
                 break
@@ -1344,8 +1365,8 @@ async def test_recovery_speech_deadline_releases_the_dialog_without_unstarted_hi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop_confirmed", [False, True])
-async def test_recovered_tool_and_failure_speech_wait_for_confirmed_promise_stop(monkeypatch, stop_confirmed):
+@pytest.mark.parametrize("stop_confirmed,local_ends_after_stop", [(False, False), (False, True), (True, True)])
+async def test_recovered_tool_and_failure_speech_wait_for_confirmed_promise_stop(monkeypatch, stop_confirmed, local_ends_after_stop):
     llm = _HeldRecoveryLLM([_blind("sales")], streaming=True)
     engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
     _audible_recovery_tts(monkeypatch, engine)
@@ -1354,7 +1375,7 @@ async def test_recovered_tool_and_failure_speech_wait_for_confirmed_promise_stop
 
     async def stop(*args, **kwargs):
         nonlocal active
-        if stop_confirmed:
+        if local_ends_after_stop:
             active = False
         stopped.set()
         return stop_confirmed
@@ -1378,4 +1399,413 @@ async def test_recovered_tool_and_failure_speech_wait_for_confirmed_promise_stop
         heard_failure = any(m.get("content") == Engine.TRANSFER_RECOVERY_FAILED for m in session.conversation_history)
         assert heard_failure == stop_confirmed
     finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_unverified_streaming_stt_stays_on_ordinary_dialogue(monkeypatch, streaming):
+    llm = (_StreamingPromiseOnlyLLM if streaming else _PromiseOnlyLLM)([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK, verified=False)
+    try:
+        for _ in range(100):
+            if any(m.get("content") == SHORT_REPLY for m in session.conversation_history):
+                break
+            await asyncio.sleep(0.02)
+        assert any(m.get("content") == SHORT_REPLY for m in session.conversation_history)
+        assert llm.recovery_requests == [] and tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["legacy", "batched"])
+async def test_unverified_chunked_audio_is_dialogue_only(monkeypatch, source):
+    class Chunked(STTComponent):
+        supports_streaming = False
+
+        def __init__(self):
+            self.started = asyncio.Event()
+
+        async def open_call(self, *args, **kwargs):
+            self.started.set()
+
+        async def transcribe(self, *args, **kwargs):
+            return ASK
+
+    llm = _PromiseOnlyLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(
+        monkeypatch, llm, None, stt_adapter=Chunked(), stt_options={"streaming": False, "chunk_ms": 80}
+    )
+    try:
+        audio = b"\xd0\x07" * 1280
+        session.audio_capture_enabled = True
+        if source == "legacy":
+            engine._pipeline_queues[session.call_id].put_nowait(audio)
+        else:
+            await engine._on_transport_pcm(session.call_id, audio, 16000, source="test-transport")
+        for _ in range(100):
+            if llm.generated:
+                break
+            await asyncio.sleep(0.02)
+        assert llm.generated == 1
+        assert llm.recovery_requests == [] and tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+async def test_plain_early_flush_result_cannot_authorize_recovery(monkeypatch):
+    stt = _ResultStreamingStubSTT()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def flush(*args):
+        entered.set()
+        await release.wait()
+        return ASK
+
+    stt.flush_speech = flush
+    llm = _PromiseOnlyLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, None, stt_adapter=stt)
+    engine.pipeline_orchestrator.get_pipeline().options_summary = lambda: {"stt": {}}
+    try:
+        await engine._handle_channel_talking_finished({"channel": {"id": session.call_id}})
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        session.audio_capture_enabled = True
+        session.tts_playing = False
+        session.tts_ended_ts = 0
+        await engine._handle_channel_talking_started({"channel": {"id": session.call_id}})
+        release.set()
+        for _ in range(100):
+            if llm.generated:
+                break
+            await asyncio.sleep(0.02)
+        assert llm.generated == 1
+        assert llm.recovery_requests == [] and tool.calls == []
+    finally:
+        release.set()
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("buffered", [False, True])
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("newer_speech", [False, True])
+async def test_chunked_stt_uses_source_audio_epoch_through_backlog(monkeypatch, buffered, streaming, newer_speech):
+    class Chunked(STTComponent):
+        supports_streaming = False
+
+        def __init__(self):
+            self.started, self.entered, self.release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            self.calls = 0
+
+        async def open_call(self, *args, **kwargs):
+            self.started.set()
+
+        async def transcribe(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                self.entered.set()
+                await self.release.wait()
+                return ""
+            return ASK if self.calls == 2 else ""
+
+    stt = Chunked()
+    llm = (_StreamingPromiseOnlyLLM if streaming else _PromiseOnlyLLM)([_blind("sales")])
+    engine, session, tool = await _run_turn(
+        monkeypatch, llm, None, stt_adapter=stt,
+        stt_options={"streaming": False, "chunk_ms": 80, "utterance_buffering": buffered,
+                     "segment_silence_ms": 40, "segment_energy_threshold": 600},
+    )
+    session.audio_capture_enabled = True
+    _audible_recovery_tts(monkeypatch, engine)
+
+    async def send(audio):
+        await engine._on_transport_pcm(session.call_id, audio, 16000, source="test-transport")
+
+    async def utterance():
+        for _ in range(6 if buffered else 4):
+            await send(b"\xd0\x07" * 320)
+        if buffered:
+            for _ in range(2):
+                await send(bytes(640))
+
+    try:
+        await utterance()
+        await asyncio.wait_for(stt.entered.wait(), timeout=2)
+        await utterance()
+        if newer_speech:
+            await send(b"\xd0\x07" * 320)  # Stop has not produced an STT final.
+        stt.release.set()
+        await asyncio.wait_for(llm.done.wait(), timeout=3)
+        await asyncio.sleep(len(SHORT_REPLY) * 0.08 + 0.2)
+        assert tool.calls == ([] if newer_speech else [{"destination": "sales"}])
+    finally:
+        stt.release.set()
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", [{"choices": {"bad": {}}}, {"choices": [{"message": [1]}]}, {"choices": [1]}])
+async def test_malformed_recovery_response_shapes_return_none(shape):
+    adapter = _adapter(_FakeSession(json.dumps(shape).encode()))
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    assert await adapter.recover_tool_call("c", ASK, {}, {"tools": TOOLS}, "blind_transfer") is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_custom_recovery_type_is_rejected():
+    body = {"choices": [{"message": {"tool_calls": [{"type": "custom", "function": _blind("sales")}]}}]}
+    adapter = _adapter(_FakeSession(json.dumps(body).encode()))
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    assert await adapter.recover_tool_call("c", ASK, {}, {"tools": TOOLS}, "blind_transfer") is None
+
+
+@pytest.mark.asyncio
+async def test_dropped_serial_tool_entry_cannot_authorize_recovery(monkeypatch):
+    body = {"choices": [{"finish_reason": "stop", "message": {
+        "content": SHORT_REPLY, "tool_calls": [{"function": {"name": "blind_transfer", "arguments": "{"}}]
+    }}]}
+    adapter = _adapter(_FakeSession(json.dumps(body).encode()))
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    response = await adapter.generate("c", ASK, {}, {"tools": TOOLS})
+    assert response.tool_calls == [] and response.metadata["had_tool_calls"] is True
+
+    class OriginalToolEntry(_PromiseOnlyLLM):
+        async def generate(self, *args):
+            return response
+
+    llm = OriginalToolEntry([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    try:
+        await asyncio.sleep(0.1)
+        assert llm.recovery_requests == [] and tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+async def test_timeout_after_a_tool_delta_clears_recovery_finish_reason():
+    class TimeoutAfterTool(_SSEStream):
+        async def __anext__(self):
+            if not self._lines:
+                raise asyncio.TimeoutError("after finish")
+            return self._lines.pop(0)
+
+    stream = TimeoutAfterTool([{"choices": [{"finish_reason": "stop", "delta": {
+        "content": SHORT_REPLY, "tool_calls": [{"index": 0, "function": {"name": "blind_transfer", "arguments": "{"}}]
+    }}]}])
+    stream._lines.pop()  # no [DONE]; the connection times out after its tool delta
+    adapter = _adapter(_FakeStreamingSession(stream))
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    assert [chunk async for chunk in adapter.generate_stream("c", ASK, {}, {"tools": TOOLS})] == [SHORT_REPLY]
+    assert adapter._finish_reason_by_call["c"] is None
+    assert adapter._pending_tool_calls_by_call["c"] == []
+
+
+def test_unicode_qualifiers_remain_part_of_the_exact_destination():
+    cfg = {**TRANSFER, "destinations": {"tokyo-desk": {"description": "Sales – 東京"}}}
+    assert Engine._transfer_recovery_destination("Connect me to Sales", "I'll transfer you to Sales – 東京.", cfg, TOOLS) is None
+    assert Engine._transfer_recovery_destination("Connect me to Sales – 東京", "I'll transfer you to Sales – 東京.", cfg, TOOLS) == "tokyo-desk"
+    cfg["destinations"]["tokyo-desk"]["description"] = "東京"
+    assert Engine._validated_transfer_recovery_call([_blind("東京")], "tokyo-desk", cfg)
+
+
+def test_resampled_boundary_keeps_old_utterance_epoch_when_new_speech_closes_silence():
+    from src.engine import _PipelineUtteranceBuffer
+    segmenter = _PipelineUtteranceBuffer({"segment_silence_ms": 40})
+    voice = b"\xd0\x07" * 320
+    old_audio = voice[:-2] + voice * 5  # first 8→16 kHz resampler frame can be 638 bytes
+    assert segmenter.feed(voice[:-2], 1) == []
+    for epoch in range(2, 7):
+        assert segmenter.feed(voice, epoch) == []
+    assert segmenter.feed(bytes(640), 6) == []
+    assert segmenter.feed(bytes(640), 6) == []
+    ready = segmenter.feed(voice, 7)
+    assert ready == [old_audio + bytes(1280) + voice[:2]]
+    assert segmenter.completed_generations == [6]
+
+
+def _input_fence(session):
+    return {key: getattr(session, key) for key in (
+        "pipeline_speech_generation", "pipeline_transcript_generation", "barge_in_count"
+    )}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["pipeline_speech_generation", "pipeline_transcript_generation", "barge_in_count"])
+async def test_new_input_during_deferred_drain_retires_recovered_action(monkeypatch, key):
+    from tests.test_deferred_transfer_commit_audio_gate import _build_engine, _armed_session
+    engine = _build_engine()
+    session = await _armed_session(engine, "recovered-drain")
+    action = session.pending_deferred_transfer
+    action["_recovery_fence"] = _input_fence(session)
+    commit = AsyncMock(return_value={"status": "success"})
+
+    async def drain(call_id):
+        setattr(session, key, getattr(session, key) + 1)
+        return True
+
+    monkeypatch.setattr(engine, "_play_deferred_transfer_local_handoff", AsyncMock(return_value=False))
+    monkeypatch.setattr(engine, "_wait_for_deferred_transfer_audio_drain", drain)
+    monkeypatch.setattr("src.tools.telephony.deferred_transfer.commit_pending_deferred_transfer", commit)
+    assert await engine._commit_pending_deferred_transfer_for_call(
+        session.call_id, session, expected_action_id=action["id"]
+    ) is None
+    commit.assert_not_awaited()
+    assert session.pending_deferred_transfer is None and not getattr(session, "transfer_active", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["pipeline_speech_generation", "pipeline_transcript_generation", "barge_in_count"])
+@pytest.mark.parametrize("phase", ["validation", "claimed"])
+async def test_shared_handoff_claim_and_last_owner_check_enforce_recovery_fence(monkeypatch, key, phase):
+    from tests.test_deferred_transfer_commit_audio_gate import _build_engine, _armed_session
+    from src.tools.context import ToolExecutionContext
+    from src.tools.telephony.dialplan_handoff import continue_to_dialplan
+    engine = _build_engine()
+    session = await _armed_session(engine, "recovered-claim")
+    action = session.pending_deferred_transfer
+    fence = _input_fence(session)
+    action["_recovery_fence"] = fence
+    context = ToolExecutionContext(
+        call_id=session.call_id, caller_channel_id=session.caller_channel_id,
+        session_store=engine.session_store, ari_client=engine.ari_client,
+        expected_session=session, recovery_input_fence=fence,
+    )
+
+    async def validate(*args, **kwargs):
+        if phase == "validation":
+            setattr(session, key, getattr(session, key) + 1)
+        return True
+
+    async def before_dispatch():
+        if phase == "claimed":
+            setattr(session, key, getattr(session, key) + 1)
+
+    monkeypatch.setattr(engine.ari_client, "dialplan_target_exists", validate)
+    post = AsyncMock(return_value=True)
+    monkeypatch.setattr(engine.ari_client, "continue_in_dialplan", post)
+    result = await continue_to_dialplan(
+        context=context, target="6000", description="Sales", transfer_type="extension",
+        dialplan_context="from-internal", transfer_state="transferring",
+        expected_deferred_id=action["id"], before_dispatch=before_dispatch,
+    )
+    assert result.get("ownership_lost")
+    post.assert_not_awaited()
+    assert not getattr(session, "transfer_active", False) and not session.handoff_action_id
+
+
+@pytest.mark.asyncio
+async def test_recovery_fence_does_not_reverse_an_already_submitted_accepted_handoff(monkeypatch):
+    from tests.test_deferred_transfer_commit_audio_gate import _build_engine, _armed_session
+    from src.tools.context import ToolExecutionContext
+    from src.tools.telephony.dialplan_handoff import continue_to_dialplan
+    engine = _build_engine()
+    session = await _armed_session(engine, "recovered-submitted")
+    action = session.pending_deferred_transfer
+    action["_recovery_fence"] = _input_fence(session)
+    context = ToolExecutionContext(
+        call_id=session.call_id, caller_channel_id=session.caller_channel_id,
+        session_store=engine.session_store, ari_client=engine.ari_client,
+        expected_session=session, recovery_input_fence=action["_recovery_fence"],
+    )
+
+    async def accepted(*args, **kwargs):
+        session.pipeline_speech_generation += 1
+        return True
+
+    monkeypatch.setattr(engine.ari_client, "dialplan_target_exists", AsyncMock(return_value=True))
+    monkeypatch.setattr(engine.ari_client, "continue_in_dialplan", accepted)
+    result = await continue_to_dialplan(
+        context=context, target="6000", description="Sales", transfer_type="extension",
+        dialplan_context="from-internal", transfer_state="transferring", expected_deferred_id=action["id"],
+    )
+    assert result["status"] == "success" and session.transfer_active
+    assert not await engine._cancel_stale_recovery_action(session.call_id, session, action)
+
+
+@pytest.mark.asyncio
+async def test_unfenced_legacy_handoff_retains_existing_behavior(monkeypatch):
+    from tests.test_deferred_transfer_commit_audio_gate import _build_engine, _armed_session
+    from src.tools.context import ToolExecutionContext
+    from src.tools.telephony.dialplan_handoff import continue_to_dialplan
+    engine = _build_engine()
+    session = await _armed_session(engine, "ordinary-handoff")
+    context = ToolExecutionContext(
+        call_id=session.call_id, caller_channel_id=session.caller_channel_id,
+        session_store=engine.session_store, ari_client=engine.ari_client, expected_session=session,
+    )
+
+    async def validate(*args, **kwargs):
+        session.pipeline_speech_generation += 1
+        return True
+
+    post = AsyncMock(return_value=True)
+    monkeypatch.setattr(engine.ari_client, "dialplan_target_exists", validate)
+    monkeypatch.setattr(engine.ari_client, "continue_in_dialplan", post)
+    result = await continue_to_dialplan(
+        context=context, target="6000", description="Sales", transfer_type="extension",
+        dialplan_context="from-internal", transfer_state="transferring",
+        expected_deferred_id=session.pending_deferred_transfer["id"],
+    )
+    assert result["status"] == "success"
+    post.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_correction_during_recovered_handoff_announcement_cancels_pending_action(monkeypatch, streaming):
+    from src.tools.telephony.deferred_transfer import (
+        build_deferred_transfer_action, store_pending_deferred_transfer, build_deferred_transfer_result,
+    )
+    llm = _HeldRecoveryLLM([_blind("sales")], streaming)
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    entered, release = asyncio.Event(), asyncio.Event()
+    handoff_message = "Transferring you to Sales now."
+
+    async def arm(parameters, context):
+        tool.calls.append(parameters)
+        action = build_deferred_transfer_action(
+            source_tool="blind_transfer", commit_tool="blind_transfer", transfer_type="extension",
+            target="6000", description="Sales", destination_key="sales",
+        )
+        status, pending = await store_pending_deferred_transfer(context, action)
+        assert status == "armed" and pending["_recovery_fence"] == context.recovery_input_fence
+        return build_deferred_transfer_result(action=pending, message=handoff_message)
+
+    async def synth(call_id, text, options):
+        if text == handoff_message:
+            entered.set()
+            await release.wait()
+        yield b"\x7f" * 160
+
+    monkeypatch.setattr(tool, "execute", arm)
+    monkeypatch.setattr(engine.playback_manager, "play_audio", AsyncMock(return_value="heard"))
+    monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", AsyncMock(return_value=True))
+    commit = AsyncMock()
+    monkeypatch.setattr(engine, "_commit_pending_deferred_transfer_for_call", commit)
+    try:
+        await asyncio.wait_for(llm.entered.wait(), timeout=2)
+        engine.pipeline_orchestrator.get_pipeline().tts_adapter = SimpleNamespace(synthesize=synth)
+        llm.release.set()
+        await asyncio.wait_for(entered.wait(), timeout=4)
+        session.audio_capture_enabled = True
+        session.tts_playing = False
+        session.tts_ended_ts = 0
+        await engine._handle_channel_talking_started({"channel": {"id": session.call_id}})
+        release.set()
+        for _ in range(100):
+            if session.pending_deferred_transfer is None:
+                break
+            await asyncio.sleep(0.01)
+        assert session.pending_deferred_transfer is None
+        commit.assert_not_awaited()
+        assert not any(m.get("content") == handoff_message for m in session.conversation_history)
+    finally:
+        release.set()
         await engine._cleanup_call(session.call_id)
