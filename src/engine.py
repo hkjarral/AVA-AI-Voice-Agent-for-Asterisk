@@ -6302,8 +6302,8 @@ class Engine:
     def _apply_vicidial_tool_policy(session: CallSession, names: List[str]) -> List[str]:
         """Return the safe tool surface for a VICIdial-owned call."""
         if getattr(session, "oneshot_attempt_id", None):
-            from .core.oneshot_content import TOOLS
-            return [name for name in list(names or []) if name in TOOLS]
+            approved = set(getattr(session, "oneshot_tools", None) or [])
+            return [name for name in list(names or []) if name in approved]
         if getattr(session, "external_platform", None) != "vicidial":
             return list(names or [])
         unsupported = {
@@ -7280,6 +7280,7 @@ class Engine:
                 raise ValueError("Approved outbound call was released during startup")
             if frozen_oneshot:
                 session.oneshot_attempt_id = caller_channel_id
+                session.oneshot_tools = frozen_oneshot["agent_tools"]
                 session.oneshot_tool_configs = frozen_oneshot["agent_tool_configs"]
                 session.oneshot_hangup_policy = frozen_oneshot["agent_hangup_policy"]
             self._resolve_session_tool_runtime(session)

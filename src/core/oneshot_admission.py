@@ -14,7 +14,7 @@ from ..logging_config import get_logger
 
 logger = get_logger(__name__)
 _ID = re.compile(r"[a-f0-9]{32}\Z")
-_PHONE = re.compile(r"\+?[0-9]{1,15}\Z")
+_PHONE = re.compile(r"\+?[0-9]{1,20}\Z")
 
 
 def variables(bound):
@@ -247,7 +247,7 @@ async def start_oneshot(engine, channel, args):
     admitted = False
     try:
         match = re.fullmatch(
-            r"Local/(\+?[0-9]{1,15})@from-internal-[0-9a-f]+;1",
+            r"Local/(\+?[0-9]{1,20})@from-internal-[0-9a-f]+;1",
             str(channel.get("name") or ""),
         )
         if (
@@ -310,13 +310,14 @@ async def start_oneshot(engine, channel, args):
         ):
             raise ValueError("Primary already released")
         await _schedule_cap(engine, channel_id, int(bound["max_duration_seconds"]))
-        from .oneshot_content import agent_hash
+        from .oneshot_content import agent_hash, agent_tools
 
         agent = await asyncio.to_thread(oneshot_jobs.agent_row, bound["agent_slug"])
         if agent_hash(agent) != bound["baseline"]:
             raise ValueError("Approved agent scope changed")
         bound = {
             **bound,
+            "agent_tools": agent_tools(agent),
             "agent_tool_configs": json.loads(agent.get("tool_configs_json") or "{}"),
             "agent_hangup_policy": json.loads(
                 agent.get("hangup_policy_json") or "null"
@@ -470,7 +471,7 @@ def _history_terminal(row):
         record = records[0]
         if (
             record["context_name"] != row["agent_slug"]
-            or normalize_number(record["caller_number"]) != row["canonical_number"]
+            or normalize_number(record["caller_number"]) != normalize_number(row["canonical_number"])
         ):
             return None
         ended = datetime.fromisoformat(record["end_time"].replace("Z", "+00:00"))

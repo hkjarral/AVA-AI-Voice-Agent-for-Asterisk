@@ -136,6 +136,8 @@ async def test_marked_answered_primary_uses_normal_caller_lifecycle(fixture):
     e._handle_caller_stasis_start_hybrid.assert_awaited_once_with(
         ATTEMPT, event()["channel"], oneshot=True
     )
+    bound = (await e.session_store.oneshot(ATTEMPT))["override"]
+    assert bound["agent_tools"] == sorted(TOOLS)
     assert await admission.text_overrides(e, ATTEMPT) == {
         "greeting": BOUND["greeting"],
         "prompt": BOUND["prompt"],
@@ -420,6 +422,7 @@ async def test_one_shot_never_runs_global_hooks_or_nonapproved_incall_tools(
     e._tool_registry_for_session.assert_not_called()
     from src.core.oneshot_content import TOOLS
 
+    session.oneshot_tools = sorted(TOOLS)
     names = [*sorted(TOOLS), "unsafe_http", "mcp_hijack"]
     assert set(e._apply_vicidial_tool_policy(session, names)) == TOOLS
     inbound = CallSession(call_id="inbound", caller_channel_id="inbound")
@@ -515,3 +518,22 @@ def test_later_agent_or_global_tool_inventory_cannot_broaden_frozen_resource_sco
         "selected_accounts"
     ] == ["main"]
     assert "other" in global_config["tools"]["transfer"]["destinations"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('dial', ['+12025550123', '00447700900123', '90123456789012345678'])
+async def test_originate_keeps_approved_literal_destination(fixture, dial):
+    e, jobs, _, admission = fixture
+    jobs.claim_dispatch.return_value = {**BOUND, 'canonical_number': dial}
+    await admission.poll_once(e)
+    args = e.ari_client.send_command.await_args
+    assert args.kwargs['params']['endpoint'] == f'Local/{dial}@from-internal/n'
+    assert args.kwargs['data']['variables']['AAVA_OUTBOUND_PHONE'] == dial
+    await admission.close(e)
+
+
+def test_oneshot_tools_use_selected_frozen_agent_and_fail_closed():
+    session = SimpleNamespace(oneshot_attempt_id=ATTEMPT, oneshot_tools=['hangup_call', 'google_calendar'])
+    assert Engine._apply_vicidial_tool_policy(session, ['hangup_call', 'google_calendar', 'microsoft_calendar', 'unsafe_http']) == ['hangup_call', 'google_calendar']
+    session.oneshot_tools = None
+    assert Engine._apply_vicidial_tool_policy(session, ['hangup_call']) == []

@@ -335,6 +335,7 @@ class CallSession:
     outbound_attempt_id: Optional[str] = None
     outbound_custom_vars: Dict[str, Any] = field(default_factory=dict)
     oneshot_attempt_id: Optional[str] = None
+    oneshot_tools: Optional[List[str]] = None
     oneshot_tool_configs: Optional[Dict[str, Any]] = None
     oneshot_hangup_policy: Optional[Dict[str, Any]] = None
 

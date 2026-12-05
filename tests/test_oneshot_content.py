@@ -46,7 +46,7 @@ def test_normalization_and_matching_tel_label(text, expected):
 
 
 @pytest.mark.parametrize(
-    "text", ["<tel:7|8>", "7@desk", "SIP/7", "٧", "1234567890123456", "1+2"]
+    "text", ["<tel:7|8>", "7@desk", "SIP/7", "٧", "123456789012345678901", "1+2"]
 )
 def test_rejects_non_destinations(text):
     with pytest.raises(ValueError):
@@ -137,3 +137,41 @@ def test_destination_keys_with_spaces_follow_the_tools_page_rule():
     content.validate_agent(row)
     assert content.agent_hash(row)
     assert normalize_agent_tool_configs(scope)["transfer"]["destination_keys"] == ["front desk"]
+
+
+@pytest.mark.parametrize('raw,dial,key', [
+    ('202-555-0123', '2025550123', '12025550123'),
+    ('+1 (202) 555-0123', '+12025550123', '12025550123'),
+    ('00 44 7700 900123', '00447700900123', '00447700900123'),
+    ('90123456789012345678', '90123456789012345678', '90123456789012345678'),
+])
+def test_approved_dial_is_literal_while_matching_remains_canonical(raw, dial, key):
+    draft = content.CallContent(number=raw, recipient='', message='Update', greeting='Hi', prompt='Help')
+    assert draft.number == content.normalize_dial_number(raw) == dial
+    assert draft.match_key == key
+
+
+@pytest.mark.parametrize('raw', ['123456789012345678901', '7@desk', '1+2', '<tel:+12025550123|2025550123>'])
+def test_literal_dial_rejects_unsafe_or_ambiguous_values(raw):
+    with pytest.raises(ValueError):
+        content.normalize_dial_number(raw)
+
+
+def test_delivery_mode_survives_json_and_legacy_content_defaults_to_natural():
+    data = dict(number='7', recipient='', message='Exact words', greeting='Hi', prompt='Inbound receptionist background')
+    natural = content.CallContent(**data)
+    assert natural.verbatim is False
+    exact = content.CallContent(**data, verbatim=True)
+    assert content.CallContent.model_validate_json(exact.model_dump_json()).verbatim is True
+    prompt = content.effective_prompt(exact)
+    assert 'word for word' in prompt
+    assert 'proactively' in prompt
+    assert 'inbound greeting' in prompt
+    assert 'calendar account' not in content.BOUNDARY
+    assert 'confirm the precise slot and attendee before writing' in content.BOUNDARY
+
+
+def test_dnc_key_preserves_existing_format_equivalence():
+    from src.core.oneshot_controls import number_key
+    assert {number_key(value) for value in ['2025550123', '+1 (202) 555-0123', '12025550123']} == {'12025550123'}
+    assert content.CallContent(number='+1 (202) 555-0123', recipient='', message='M', greeting='Hi', prompt='Help').number == '+12025550123'
