@@ -11,7 +11,7 @@ import sqlite3
 import stat
 import time
 
-from services.upgrade_prep import _canonical
+from services.upgrade_prep import READ_BUDGET_SECONDS, _canonical
 from services.upgrade_prep_inputs import (
     _TooLarge as _InputsTooLarge,
     _external_paths, _file_identity, parse_external_context_metadata, parse_metadata,
@@ -392,7 +392,7 @@ def _collection_main(argv):
     if (len(argv) not in (3,4) and not installed) or _canonical()._timestamp(argv[2]) is None:
         return 2
     signal.signal(signal.SIGALRM,signal.SIG_DFL)
-    signal.setitimer(signal.ITIMER_REAL,2.0)
+    signal.setitimer(signal.ITIMER_REAL,READ_BUDGET_SECONDS)
     def request(names):
         print(json.dumps({'schema_version':1,'kind':'environment_request','names':names}),flush=True)
         line = sys.stdin.buffer.readline(65537)
