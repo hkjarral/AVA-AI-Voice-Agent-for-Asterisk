@@ -174,3 +174,16 @@ def test_different_drafts_share_one_dispatch_slot_and_keep_distinct_running_call
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM chat_oneshot_jobs WHERE state='running'").fetchone()[0] == 2
         assert db.execute("SELECT sum(used) FROM chat_calling_usage").fetchone()[0] == 2
+
+
+def test_pre_verbatim_complete_draft_hash_remains_approvable_and_claimable(site):
+    """The additive optional JSON field must not invalidate an existing hash."""
+    import hashlib,json
+    path,row,d=site
+    old=dict(d["content"])
+    old.pop("verbatim",None)
+    old_hash=hashlib.sha256(content.canonical([d["job_id"],d["version"],d["agent_slug"],d["baseline"],old]).encode()).hexdigest()
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE chat_oneshot_jobs SET content=?,content_hash=? WHERE job_id=?",(content.canonical(old),old_hash,d["job_id"]))
+    authorized=jobs.authorize(d["job_id"],"account","binding",1,old_hash)
+    assert jobs.claim_dispatch(authorized["attempt_id"])

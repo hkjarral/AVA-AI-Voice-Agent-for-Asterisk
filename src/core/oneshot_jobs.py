@@ -86,8 +86,13 @@ def agent_row(slug):
 
 
 def _hash(job, version, slug, baseline, content):
+    document=content.model_dump()
+    # False is the historical natural-delivery contract. Omitting the new
+    # optional JSON field preserves the hashes of existing complete drafts.
+    if not document.get("verbatim"):
+        document.pop("verbatim",None)
     return hashlib.sha256(
-        canonical([job, version, slug, baseline, content.model_dump()]).encode()
+        canonical([job, version, slug, baseline, document]).encode()
     ).hexdigest()
 
 
@@ -165,8 +170,8 @@ def _bound(db, job, account, binding, version, digest):
 
 
 def edit(job, account, binding, version, digest, changes):
-    if not changes or set(changes) - {"message", "greeting", "prompt", "recipient"}:
-        raise ValueError("Only call wording can be edited.")
+    if not changes or set(changes) - {"number", "message", "greeting", "prompt", "verbatim"}:
+        raise ValueError("Only a call destination or wording can be edited.")
     with _database(write=True) as db:
         row = _bound(db, job, account, binding, version, digest)
         if row["state"] != "draft":

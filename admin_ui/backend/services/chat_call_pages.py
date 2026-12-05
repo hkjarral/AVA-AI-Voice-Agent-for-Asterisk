@@ -52,12 +52,7 @@ def create_tables(db):
 def _fields(action, bound, quotes):
     from assistant.review_quotes import fields_for_chat
 
-    return [
-        ["Action", action.title],
-        *action.preview(bound),
-        ["Risk", action.risk],
-        *fields_for_chat(quotes),
-    ]
+    return action.preview(bound)
 
 
 def _pages(fields):

@@ -6,7 +6,8 @@ from pathlib import Path
 from services import chat_action_dispatch as dispatch,chat_actions,chat_approval,chat_authority,chat_links
 from services.accounts import AccountStore
 
-CONTROLS={"call_edit","call_cancel","call_refresh"}
+EDIT_FIELDS={"call_edit_"+name:name for name in ("number","greeting","message","prompt")}
+CONTROLS={"call_edit","call_cancel","call_refresh","call_details",*EDIT_FIELDS}
 UNAVAILABLE="This change is unavailable. Open AVA to review it."
 BOOT_REFUSAL="The bot restarted. Review the call draft again before approving."
 
@@ -18,11 +19,15 @@ def create_tables(db):
     db.execute("""CREATE TABLE IF NOT EXISTS chat_call_edits(
         scope TEXT PRIMARY KEY,job_id TEXT NOT NULL,version INTEGER NOT NULL,digest TEXT NOT NULL,
         binding TEXT NOT NULL,expires INTEGER NOT NULL,receipt TEXT,prompt_native TEXT,ready INTEGER NOT NULL DEFAULT 0)""")
+    if "field" not in {row[1] for row in db.execute("PRAGMA table_info(chat_call_edits)")}:
+        db.execute("ALTER TABLE chat_call_edits ADD COLUMN field TEXT")
 
 
-def decorate(card,proof):
-    labels=(("Approve and call","confirm"),("Edit wording","call_edit"),("Cancel","cancel"))
-    card["card"]["fields"].append(["Confirmation", "After 10 minutes, reply Refresh to this card for a new confirmation. Drafts expire after 30 minutes; two refreshes maximum."])
+
+def decorate(card,proof,changed_field=None):
+    if changed_field:
+        card["card"]["fields"].append(["Changed", changed_field.title()])
+    labels=(("Approve and call","confirm"),("Edit","call_edit"),("Cancel","cancel"),("Details","call_details"))
     card["card"]["buttons"]=[{"label":label,"action":action,"item_id":proof["id"],
                               "version":proof["version"],"hash":proof["hash"]} for label,action in labels]
     return card
@@ -68,8 +73,18 @@ def _original(db,person,room,native,proof,*,refresh=False):
 
 def _retire(db,intent):
     db.execute("UPDATE chat_decision_cards SET used=1 WHERE item=? AND action='confirm'",(intent["id"],))
-    db.execute("UPDATE chat_action_intents SET state='refused',result='Call review replaced or cancelled.',updated=? WHERE id=? AND state='draft'",
+    db.execute("UPDATE chat_action_intents SET state='replaced',result='Previous draft replaced; review the updated card.',notice=NULL,home_pending=0,updated=? WHERE id=? AND state='draft'",
                (int(dispatch._now()),intent["id"]))
+    _settle_review_in(db,intent)
+
+
+def _settle_review_in(db,intent):
+    now=int(dispatch._now())
+    turns=db.execute("SELECT t.turn_id,t.investigation FROM agent_action_refs a JOIN agent_turns t ON t.turn_id=a.turn_id WHERE a.ref_id=? AND t.state='awaiting'",(intent["id"],)).fetchall()
+    for turn in turns:
+        db.execute("UPDATE agent_turns SET state='finished',finished_at=?,question=NULL,late_card=NULL WHERE turn_id=? AND state='awaiting'",(now,turn["turn_id"]))
+        db.execute("UPDATE agent_investigations SET state='closed',closed_at=?,close_reason='replaced' WHERE id=? AND state='awaiting_approval'",(now,turn["investigation"]))
+        db.execute("UPDATE agent_resumes SET delivered_at=coalesce(delivered_at,-1),acked_at=coalesce(acked_at,?) WHERE turn_id=?",(now,turn["turn_id"]))
 
 
 def control(person,room,operation,native,proof=None):
@@ -80,14 +95,34 @@ def control(person,room,operation,native,proof=None):
         from services import agent_cancellation
         result=agent_cancellation.native_decision(person,room,action='cancel',native=native,
             proof={**proof,'action':'cancel'} if isinstance(proof,dict) and proof.get('action')=='confirm' else proof)
+        if result:
+            from services.agent_request_safety import clear_call
+            clear_call(person,room)
         return ({'kind':'text','text':result['text']},None) if result else None
     from src.core import oneshot_jobs as jobs
     with chat_links._store().transaction() as db:
         create_tables(db)
         original=_original(db,person,room,native,proof,refresh=operation=="call_refresh")
+        if operation in EDIT_FIELDS and original is None:
+            pending=db.execute("SELECT * FROM chat_call_edits WHERE scope=?",(chat_approval._scope(person,room),)).fetchone()
+            if pending and pending["ready"] and pending["prompt_native"]==native and pending["expires"]>int(dispatch._now()):
+                previous=db.execute("SELECT c.native FROM chat_call_reviews r JOIN chat_decision_cards c ON c.item=r.intent_id WHERE r.job_id=? AND r.version=? AND r.digest=? AND r.scope=? AND c.action='confirm' AND c.used=0 LIMIT 1",(pending["job_id"],pending["version"],pending["digest"],chat_approval._scope(person,room))).fetchone()
+                if previous:
+                    original=_original(db,person,room,previous[0],proof)
+
         if original is None:
             return None
         card,intent,bound,job=original
+        if operation=="call_details":
+            from src.core.oneshot_content import agent_tools
+            tools=agent_tools(jobs.agent_row(job["agent_slug"]))
+            draft=job["content"]
+            text="Agent: " + job["agent_slug"] + "\nTools: " + ", ".join(tools) + "\nDelivery: " + ("Exact wording" if draft.get("verbatim") else "Natural delivery") + "\nInstructions:\n" + draft["prompt"]
+            from assistant.redaction import redact_for
+            text=redact_for(person,text)
+            if len(text.encode("utf-16-le"))//2 > 3500:
+                text=text[:1200] + "\n…\nDetails shortened for chat. Open the full private draft in AVA: /ava-bot?draft=" + job["job_id"] + "#calling"
+            return {"kind":"text","text":text},None
         if operation=="call_refresh" and card["expires"]>int(dispatch._now()):
             return {"kind":"text","text":"This confirmation has not expired yet. Review the current call card."},None
         args=(bound.job_id,person.on_behalf_of.id,bound.binding,bound.version,bound.content_hash)
@@ -95,20 +130,30 @@ def control(person,room,operation,native,proof=None):
             if operation=="call_cancel":
                 jobs.cancel(*args)
                 response={"kind":"text","text":"Call draft cancelled. No call was approved."}
-            elif operation=="call_edit":
+            elif operation=="call_edit" or operation in EDIT_FIELDS:
                 db.execute("INSERT OR REPLACE INTO chat_call_edits(scope,job_id,version,digest,binding,expires) VALUES(?,?,?,?,?,?)",
                            (chat_approval._scope(person,room),bound.job_id,bound.version,bound.content_hash,bound.binding,job["expires"]))
-                response={"kind":"text","text":"Send the replacement message wording exactly as you want it spoken. The number stays the same; review the new call card before approving."}
+                field=EDIT_FIELDS.get(operation)
+                db.execute("UPDATE chat_call_edits SET field=? WHERE scope=?",(field,chat_approval._scope(person,room)))
+                if field:
+                    response={"kind":"text","text":f"Tell me the change to the {field}. I will preserve the other call details and show a new card for approval."}
+                else:
+                    response={"kind":"card","card":{"kind":"call_edit_fields","fields":[["Edit","Choose Number, Greeting, or Message. Prompt is under details."]],"buttons":[{"label":label,"action":op,"item_id":proof["id"] if proof else intent["id"],"version":intent["version"],"hash":intent["digest"]} for label,op in (("Number","call_edit_number"),("Greeting","call_edit_greeting"),("Message","call_edit_message"),("Details · Prompt","call_edit_prompt"))]}}
             else:
                 job=jobs.refresh(*args)
                 response=None
         except ValueError as exc:
             return {"kind":"text","text":str(exc)},None
-        _retire(db,intent)
+        if operation == "call_refresh":
+            _retire(db,intent)
+        elif operation=="call_edit" or operation in EDIT_FIELDS:
+            _settle_review_in(db,intent)
         # Store only the operation outcome; the wording and number stay in the job DB.
-        db.execute("INSERT INTO assistant_actions(at,account_id,channel,kind,result) VALUES(strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,'approval','rejected')",
-                   (person.on_behalf_of.id,person.channel))
+        db.execute("INSERT INTO assistant_actions(at,account_id,channel,kind,result) VALUES(strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?)",
+                   (person.on_behalf_of.id,person.channel,"call_review","refreshed" if operation=="call_refresh" else "editing"))
     if response is not None:
+        from services.agent_request_safety import clear_call
+        clear_call(person,room)
         return response,None
     from services.chat_call_action import for_bound
     document=json.loads(intent["payload"])
@@ -131,28 +176,48 @@ def edit_delivered_in(db,person,room,digest,native):
 
 
 def accept_edit(person,room,text,reply_to=None):
+    """Edits are interpreted by the conversational harness, never raw text interception."""
+    return None
+
+
+def editing_in(db,bound):
+    return db.execute("SELECT 1 FROM chat_call_edits WHERE job_id=? AND version=? AND digest=? AND scope=? AND expires>?",(bound.job_id,bound.version,bound.content_hash,bound.binding,int(dispatch._now()))).fetchone() is not None
+
+
+def pending_edit(person,room):
     from src.core import oneshot_jobs as jobs
-    from services.chat_conversation import ordinary_operator_text
     with chat_links._store().transaction() as db:
         create_tables(db)
-        scope=chat_approval._scope(person,room)
-        row=db.execute("SELECT * FROM chat_call_edits WHERE scope=?",(scope,)).fetchone()
-        if not row:
+        row=db.execute("SELECT * FROM chat_call_edits WHERE scope=?",(chat_approval._scope(person,room),)).fetchone()
+        if not row or not row["ready"] or row["expires"]<=int(dispatch._now()) or not _allowed(db,person) or not boot_current(person):
             return None
-        if not _allowed(db,person) or row["expires"]<=int(jobs._clock()):
-            db.execute("DELETE FROM chat_call_edits WHERE scope=?",(scope,))
-            return ({"kind":"text","text":"That call draft changed or expired. Request a fresh call draft."},None)
-        if not row["ready"] or (reply_to is not None and reply_to!=row["prompt_native"]):
-            return ({"kind":"text","text":"Reply to the current edit prompt after it is delivered."},None)
-        if not ordinary_operator_text(text) or not 0<len(text)<=400:
-            return ({"kind":"text","text":"Send replacement message wording of 1–400 characters without credentials or commands."},None)
-        try:
-            job=jobs.edit(row["job_id"],person.on_behalf_of.id,row["binding"],row["version"],row["digest"],{"message":text})
-        except ValueError as exc:
-            return ({"kind":"text","text":str(exc)},None)
-        db.execute("DELETE FROM chat_call_edits WHERE scope=?",(scope,))
-    from services.chat_call_action import for_bound
-    return for_bound(person,room,job,operator_quotes={"inputs.message":text})
+        job=jobs.get(row["job_id"])
+        if not job or job["state"]!="draft" or job["account_id"]!=person.on_behalf_of.id or job["binding"]!=row["binding"] or (job["version"],job["content_hash"])!=(row["version"],row["digest"]):
+            return None
+        return {"job_id":row["job_id"],"version":row["version"],"content_hash":row["digest"],"field":row["field"],"content":job["content"]}
+
+
+def apply_edit(person,room,inputs):
+    from src.core import oneshot_jobs as jobs
+    from services.chat_call_action import _bound
+    from services.chat_action_dispatch import Refuse
+    pending=pending_edit(person,room)
+    if not pending or (inputs.job_id,inputs.version,inputs.content_hash)!=(pending["job_id"],pending["version"],pending["content_hash"]):
+        return Refuse("That edit changed or expired. Open Edit on the current call card.")
+    changes={inputs.field:inputs.value}
+    if inputs.field=="message":
+        changes["verbatim"]=inputs.verbatim
+    try:
+        job=jobs.edit(inputs.job_id,person.on_behalf_of.id,chat_approval._scope(person,room),inputs.version,inputs.content_hash,changes)
+    except ValueError as exc:
+        return Refuse(str(exc))
+    with chat_links._store().transaction() as db:
+        for intent in db.execute("SELECT * FROM chat_action_intents WHERE scope=? AND name='call.place' AND state='draft'",(job["binding"],)).fetchall():
+            bound=dispatch._stored_inputs(chat_actions.ACTIONS["call.place"],intent["payload"])
+            if bound.job_id==job["job_id"]:
+                _retire(db,intent)
+        db.execute("UPDATE chat_call_edits SET version=?,digest=?,field=?,ready=0 WHERE scope=? AND job_id=? AND version=?",(job["version"],job["content_hash"],inputs.field,job["binding"],inputs.job_id,inputs.version))
+    return _bound(job)
 
 
 def result_for_intent(row,person):
@@ -169,7 +234,7 @@ def result_for_intent(row,person):
         job=jobs.get(bound.job_id)
         if not job or job["account_id"]!=person.on_behalf_of.id or job["binding"]!=row["scope"]:
             return None
-        if row["state"]=="refused" and row["result"]==BOOT_REFUSAL:
+        if (row["state"]=="refused" and row["result"]==BOOT_REFUSAL) or (row["state"]=="replaced" and row["result"]=="Calling was updated. Request a fresh call review before approving."):
             return dispatch._card(row)
         if (job["version"],job["content_hash"])!=(bound.version,bound.content_hash):
             return None
@@ -336,6 +401,8 @@ def issue_card(person,room,action,bound,fields,quotes):
             create_tables(db)
             if not _allowed(db,person):
                 return None
+            edited=db.execute("SELECT field FROM chat_call_edits WHERE scope=? AND job_id=? AND version=? AND digest=? AND ready=0",(bound.binding,bound.job_id,bound.version,bound.content_hash)).fetchone()
+            changed_field=edited[0] if edited else None
             if _review_marker(db,person,room,job):
                 return ({"kind":"text","text":"Use the current confirmation card. If it has expired, reply Refresh to that card."},None)
             for row in db.execute("SELECT * FROM chat_action_intents WHERE scope=? AND name='call.place' AND state='draft'",(bound.binding,)).fetchall():
@@ -346,6 +413,7 @@ def issue_card(person,room,action,bound,fields,quotes):
         if not proof:
             return None
         with chat_links._store().transaction() as db:
+            db.execute("DELETE FROM chat_call_edits WHERE scope=? AND job_id=? AND version=?",(bound.binding,bound.job_id,bound.version))
             db.execute("INSERT INTO chat_call_reviews VALUES(?,?,?,?,?,?)",(job["job_id"],job["version"],job["content_hash"],job["refreshes"],bound.binding,proof["id"]))
             db.execute("DELETE FROM chat_call_reviews WHERE NOT EXISTS (SELECT 1 FROM chat_action_intents i WHERE i.id=chat_call_reviews.intent_id)")
-        return decorate(chat_approval.make_card("action_review",fields,proof),proof),proof
+        return decorate(chat_approval.make_card("action_review",fields,proof),proof,changed_field),proof

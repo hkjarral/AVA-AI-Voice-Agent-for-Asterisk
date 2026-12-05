@@ -30,6 +30,7 @@ def call_card(people,monkeypatch):
          "account_id":owner.on_behalf_of.id,"agent_slug":"outbound","state":"draft","created":int(time.time()),
          "expires":int(time.time())+1800,"refreshes":0,"attempt_id":None,
          "content":{"number":"15551234567","recipient":"Example","message":"Fixture message", "greeting":"Hello","prompt":"Help"}}
+    monkeypatch.setattr(jobs,"agent_row",lambda slug:{"tools_json":'["hangup_call","custom_tool"]'})
     events=[]
     monkeypatch.setattr(jobs,"get",lambda ident:deepcopy(job) if ident==job["job_id"] else None)
     def edit(ident,account,binding,version,digest,changes):
@@ -55,7 +56,7 @@ def test_call_card_has_bound_approval_edit_cancel_and_refresh_controls(call_card
     *_,card,proof=call_card
     buttons=card["card"]["buttons"]
     assert [(button["label"],button["action"]) for button in buttons] == [
-        ("Approve and call","confirm"),("Edit wording","call_edit"),("Cancel","cancel")]
+        ("Approve and call","confirm"),("Edit","call_edit"),("Cancel","cancel"),("Details","call_details")]
     assert all((button["item_id"],button["version"],button["hash"]) == (proof["id"],proof["version"],proof["hash"]) for button in buttons)
 
 
@@ -74,16 +75,24 @@ def test_signed_cancel_only_exact_sender_card_and_native_are_authoritative(call_
         assert db.execute("SELECT state FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()[0]=="cancelled"
 
 
-def test_edit_retires_original_control_then_literal_wording_updates_same_job(call_card,signed):
+def test_edit_chooser_then_typed_greeting_preserves_message_and_replaces_original(call_card,signed):
+    from services import chat_call_flow
+    from services.chat_call_action import CallInput
     store,owner,_,job,events,_,proof=call_card
-    original=job["job_id"]
     response=signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof}).json()
-    assert "wording" in str(response).lower()
+    assert "call_edit_fields" in str(response)
     acknowledge(signed,wire(owner),response)
-    edited=signed("/internal/chat/message",{**wire(owner),"text":"The new literal fixture wording","want_receipt":True}).json()
-    assert edited["card"]["kind"]=="action_review"
-    assert job["job_id"]==original and job["version"]==2 and events==[("edit",{"message":"The new literal fixture wording"})]
-    assert "replaced or cancelled" in str(signed(DECIDE,{**wire(owner),"action":"confirm","native":"call-native","proof":proof}).json()).lower()
+    pending=chat_call_flow.pending_edit(owner,owner.external_id)
+    assert pending and pending["content"]["message"]=="Fixture message"
+    request={key:pending[key] for key in ("job_id","version","content_hash")}
+    request.update(field="greeting",value="Hello from the test team")
+    bound=chat_call_flow.apply_edit(owner,owner.external_id,CallInput.model_validate(request))
+    assert bound.version==2 and job["content"]["message"]=="Fixture message"
+    assert events==[("edit",{"greeting":"Hello from the test team"})]
+    with store.transaction() as db:
+        row=db.execute("SELECT state,notice FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()
+        assert tuple(row)==("replaced",None)
+    assert "replaced" in str(signed(DECIDE,{**wire(owner),"action":"confirm","native":"call-native","proof":proof}).json()).lower()
 
 
 def test_refresh_only_after_card_expiry_reuses_same_job_and_revokes_old_native(call_card,signed,monkeypatch):
@@ -116,14 +125,15 @@ def test_bot_boot_change_resets_only_this_installation_and_revokes_old_controls(
         assert db.execute("SELECT state FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()[0]=="draft"
 
 
-def test_pending_edit_requires_delivered_prompt_and_exact_reply_target(call_card,signed):
+def test_pending_edit_requires_delivered_prompt_and_does_not_swallow_normal_text(call_card,signed):
+    from services import chat_call_flow
     _,owner,_,job,events,_,proof=call_card
     response=signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof}).json()
-    premature=signed("/internal/chat/message",{**wire(owner),"text":"Premature wording","want_receipt":True}).json()
-    assert "delivered" in str(premature).lower() and not events
+    assert chat_call_flow.pending_edit(owner,owner.external_id) is None
+    assert chat_call_flow.accept_edit(owner,owner.external_id,"What tools can it use?") is None
+    assert not events
     acknowledge(signed,wire(owner),response)
-    wrong=signed("/internal/chat/message",{**wire(owner),"text":"Wrong card wording","reply_to":"other-native","want_receipt":True}).json()
-    assert "current edit prompt" in str(wrong) and not events
+    assert chat_call_flow.pending_edit(owner,owner.external_id)["field"] is None
 
 
 def test_expired_call_reference_survives_staging_an_unrelated_new_card(call_card,signed,monkeypatch):
@@ -214,3 +224,76 @@ def test_changed_channel_boot_bumps_call_epoch_and_preserves_claimed_recovery(ca
             assert after['state']=='refused' and 'The bot restarted. Review the call draft again' in after['result']
         observe_boot_in(db,owner.channel,owner.generation,owner.installation_binding,'9'*32,int(time.time()))
         assert len(resets)==1
+
+
+def test_pending_edit_blocks_approval_without_consuming_cancel(call_card,signed):
+    from services import chat_call_web
+    store,owner,_,job,events,_,proof=call_card
+    chat_call_web.remember(owner,owner.external_id,job)
+    signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof})
+    blocked=signed(DECIDE,{**wire(owner),"action":"confirm","native":"call-native","proof":proof}).json()
+    assert "being edited" in str(blocked)
+    assert "being edited" in str(chat_call_web.approve(owner.on_behalf_of,job["job_id"],job["version"],job["content_hash"]))
+    assert not events
+    cancelled=signed(DECIDE,{**wire(owner),"action":"call_cancel","native":"call-native","proof":proof}).json()
+    assert "cancelled" in str(cancelled).lower() and events==[("cancel",)]
+
+
+def test_details_is_read_only_and_primary_card_keeps_instructions_hidden(call_card,signed):
+    _,owner,_,job,events,card,proof=call_card
+    assert [key for key,_ in card["card"]["fields"]]==["Number","Greeting","Message"]
+    details=signed(DECIDE,{**wire(owner),"action":"call_details","native":"call-native","proof":proof}).json()
+    assert "custom_tool" in str(details) and "Instructions" in str(details)
+    assert not events and job["state"]=="draft"
+
+
+def test_edit_releases_old_waiting_turn_and_new_edit_turn_has_own_intent(call_card,signed):
+    from services import chat_memory,agent_turns
+    store,owner,_,job,_,_,proof=call_card
+    epoch=chat_memory.snapshot(owner,owner.external_id).epoch
+    old=agent_turns.admit_turn(owner,epoch,"before-edit").turn
+    with store.transaction() as db:
+        db.execute("INSERT INTO agent_action_refs VALUES(?,?,'action','call.place','{}',0)",(proof["id"],old.turn_id))
+        db.execute("UPDATE agent_turns SET state='awaiting' WHERE turn_id=?",(old.turn_id,))
+        db.execute("UPDATE agent_investigations SET state='awaiting_approval' WHERE id=?",(old.investigation,))
+    response=signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof}).json()
+    acknowledge(signed,wire(owner),response)
+    fresh=agent_turns.admit_turn(owner,epoch,"edit-followup",{"text":"Change only the greeting"}).turn
+    assert fresh.investigation!=old.investigation
+    with store.transaction() as db:
+        assert db.execute("SELECT declared_intent FROM agent_turns WHERE turn_id=?",(fresh.turn_id,)).fetchone()[0] is None
+        assert db.execute("SELECT state FROM agent_turns WHERE turn_id=?",(old.turn_id,)).fetchone()[0]=="finished"
+        assert not db.execute("SELECT 1 FROM agent_resumes WHERE ref_id=?",(proof["id"],)).fetchone()
+        assert db.execute("SELECT state FROM chat_action_intents WHERE id=?",(proof["id"],)).fetchone()[0]=="draft"
+
+
+def test_long_unicode_details_are_bounded_and_link_to_full_private_review(call_card,signed):
+    _,owner,_,job,events,_,proof=call_card
+    job["content"]["prompt"]="🙂"*9000
+    details=signed(DECIDE,{**wire(owner),"action":"call_details","native":"call-native","proof":proof}).json()
+    text=details["text"]
+    assert len(text.encode("utf-16-le"))//2<4096
+    assert "Details shortened" in text and "/ava-bot?draft="+job["job_id"]+"#calling" in text
+    assert not events
+
+
+def test_edit_field_buttons_bind_to_delivered_chooser_and_preserve_pending_field(call_card,signed):
+    from services import chat_call_flow
+    _,owner,other,_,events,_,proof=call_card
+    chooser=signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof}).json()
+    for kind in ("check_delivery","delivered"):
+        assert signed("/internal/chat/message",{**wire(owner),"kind":kind,"receipt":chooser["receipt"],"native_ref":"chooser-native"}).json()["accepted"]
+    forged=signed(DECIDE,{**wire(other),"action":"call_edit_greeting","native":"chooser-native","proof":proof}).json()
+    assert "Tell me" not in str(forged)
+    selected=signed(DECIDE,{**wire(owner),"action":"call_edit_greeting","native":"chooser-native","proof":proof}).json()
+    assert "greeting" in str(selected)
+    acknowledge(signed,wire(owner),selected)
+    assert chat_call_flow.pending_edit(owner,owner.external_id)["field"]=="greeting"
+    assert not events
+
+
+def test_details_redacts_credentials_from_saved_prompt(call_card,signed):
+    _,owner,_,job,_,_,proof=call_card
+    job["content"]["prompt"]="Internal password=secret-canary-4839. Give the approved update."
+    details=signed(DECIDE,{**wire(owner),"action":"call_details","native":"call-native","proof":proof}).json()
+    assert "secret-canary-4839" not in str(details) and "REDACTED" in str(details)

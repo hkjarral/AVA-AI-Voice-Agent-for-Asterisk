@@ -1,20 +1,38 @@
 """Core issues and consumes a frozen call draft only for its authorized direct chat."""
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from src.core import oneshot_jobs as jobs, oneshot_controls as controls
-from src.core.oneshot_content import CallContent, TOOLS, agent_hash
+from src.core.oneshot_content import CallContent, agent_tools, agent_hash
 from services import chat_approval
 from services.chat_action_dispatch import AwaitingEvidence, Refuse, Unknown
 
 
 class CallInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
-    number: str = Field(min_length=1, max_length=128)
-    message: str = Field(min_length=1, max_length=400)
+    number: str | None = Field(default=None, min_length=1, max_length=128)
+    message: str | None = Field(default=None, min_length=1, max_length=400)
     recipient: str = Field(default="", max_length=100)
     greeting: str | None = Field(default=None, min_length=1, max_length=600)
     prompt: str | None = Field(default=None, min_length=1, max_length=9000)
+    verbatim: bool = False
+    job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    version: int | None = Field(default=None, ge=1)
+    content_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    field: Literal["number", "greeting", "message", "prompt"] | None = None
+    value: str | None = Field(default=None, min_length=1, max_length=9000)
+
+    @model_validator(mode="after")
+    def complete_branch(self):
+        edits=(self.job_id,self.version,self.content_hash,self.field,self.value)
+        if any(value is not None for value in edits):
+            if not all(value is not None for value in edits) or self.model_fields_set & {"number","message","recipient","greeting","prompt"}:
+                raise ValueError("Supply one complete typed edit or one complete call request.")
+        elif self.number is None or self.message is None:
+            raise ValueError("Number and message must be resolved before creating a draft.")
+        return self
 
 
 class BoundCall(BaseModel):
@@ -37,7 +55,7 @@ def _authorized(person):
     )
 
 
-def prepare(person, inputs, *, room):
+def prepare(person, inputs, *, room, operator_quotes=None):
     from services import oneshot_controls, chat_call_flow
 
     if not chat_call_flow.boot_current(person):
@@ -49,15 +67,36 @@ def prepare(person, inputs, *, room):
             "A linked administrator needs permission to place outbound calls."
         )
     try:
+        quotes=operator_quotes or {}
+        from services.chat_call_request import quoted_number
+        from assistant.draft_grounding import exact_message
+        if inputs.field:
+            if inputs.field == "number" and not quoted_number(quotes.get("inputs.value"), inputs.value):
+                return Refuse("The destination must come from your own message. Send the number again.")
+            if inputs.verbatim and inputs.field == "message" and not exact_message(quotes.get("inputs.value", ""), inputs.value):
+                return Refuse("Send the exact message wording to use for verbatim delivery.")
+            return chat_call_flow.apply_edit(person, room, inputs)
+        if not quoted_number(quotes.get("inputs.number"), inputs.number):
+            return Refuse("The destination must come from your own message. Send the number again.")
+        if inputs.verbatim and not exact_message(quotes.get("inputs.message", ""), inputs.message):
+            return Refuse("Send the exact message wording to use for verbatim delivery.")
         with oneshot_controls.connection() as db:
             config = controls.read_in(db)
         if config["window_start"] is None:
             return Refuse(controls.SETUP_STEPS)
         row = jobs.agent_row(config["outbound_agent_slug"])
         agent_hash(row)
-        data = inputs.model_dump(exclude_none=True)
-        data.setdefault("prompt", row["prompt"])
-        data.setdefault("greeting", row["greeting"])
+        data = {key:getattr(inputs,key) for key in ("number","message","recipient","verbatim")}
+        data["prompt"] = inputs.prompt if inputs.prompt is not None else row["prompt"]
+        if inputs.greeting is None:
+            from services import business_profile
+            profile=business_profile.for_assistant()
+            missing=[label for label,name in (("Bot name","bot_name"),("Business name","business_name")) if not getattr(profile,name).strip()]
+            if missing:
+                return Refuse("The default greeting needs " + " and ".join(missing) + ". 1. Open AVA Bot → Profile. 2. Fill in the named fields. 3. Save and request the call again. Or give me a greeting for this call.")
+            data["greeting"]=f"Hi, I am {profile.bot_name}, calling from {profile.business_name}, and I have a message for you."
+        else:
+            data["greeting"]=inputs.greeting
         content = CallContent.model_validate(data)
         scope = chat_approval._scope(person, room)
         job = jobs.create_draft(person.on_behalf_of.id, scope, row["slug"], content)
@@ -96,18 +135,12 @@ def preview(inputs):
     if _bound(row) != inputs or not row["content"]:
         raise ValueError("Call draft changed.")
     draft = row["content"]
-    instructions = draft["prompt"]
     return [
-        ["Destination", draft["number"]],
-        ["Recipient", draft["recipient"] or "Unnamed recipient"],
+        ["Number", draft["number"]],
         ["Greeting", draft["greeting"]],
         ["Message", draft["message"]],
-        ["Agent", row["agent_slug"]],
-        ["Instructions", instructions],
-        ["Enabled tools", ", ".join(sorted(TOOLS))],
-        ["Version", str(inputs.version)],
-        ["Review this draft", f"Send call review {inputs.job_id} in this chat."],
     ]
+
 
 
 def precheck(person, inputs):
@@ -193,5 +226,6 @@ def actions():
             bound_inputs=BoundCall,
             observe=observe,
             observation_timeout=720,
+            version=2,
         )
     }

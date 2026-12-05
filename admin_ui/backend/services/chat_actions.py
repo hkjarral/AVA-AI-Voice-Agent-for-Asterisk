@@ -199,7 +199,7 @@ def request(person, room, name, inputs, *, operator_quotes=None):
         return None
     if action.prepare:
         try:
-            checked = action.prepare(person, checked, room=room)
+            checked = action.prepare(person, checked, room=room, **({"operator_quotes":quotes} if name == "call.place" else {}))
         except Exception:
             return None
         if isinstance(checked, chat_action_dispatch.Refuse):
@@ -231,8 +231,9 @@ def card_for_bound(person, room, action, checked, quotes=None):
     from assistant.review_quotes import fields_for_chat
     from services import chat_action_dispatch
     quotes = quotes or {}
-    fields = [["Action", action.title], *action.preview(checked), ["Risk", action.risk]]
-    fields.extend(fields_for_chat(quotes))
+    fields = action.preview(checked) if action.name == "call.place" else [["Action", action.title], *action.preview(checked), ["Risk", action.risk]]
+    if action.name != "call.place":
+        fields.extend(fields_for_chat(quotes))
     if len(fields) > 24 or sum(len(k) + len(v) + 4 for k, v in fields) > 3000:
         if action.name == "call.place":
             from services.chat_call_pages import start

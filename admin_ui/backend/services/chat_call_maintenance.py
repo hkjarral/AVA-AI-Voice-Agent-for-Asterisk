@@ -81,7 +81,7 @@ def purge_in(db, now):
             )
             state = (
                 row["state"]
-                if row["state"] in {"done", "refused", "expired", "unknown"}
+                if row["state"] in {"done", "refused", "expired", "unknown", "cancelled", "replaced"}
                 else "unknown"
             )
             db.execute(

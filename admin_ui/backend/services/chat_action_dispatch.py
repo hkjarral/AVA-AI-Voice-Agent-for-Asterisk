@@ -211,6 +211,10 @@ def _unknown(db, row, *, notify):
 def _advance(db, row, person, action, inputs, *, dispatch=False):
     from services import chat_action_settings, chat_actions
     now = int(_now())
+    if action.name == "call.place":
+        from services.chat_call_flow import editing_in
+        if editing_in(db,inputs):
+            return {"kind":"text","text":"This draft is being edited. Finish the edit or cancel this request before approving."}
     if row["state"] != "draft" and (now >= row["deadline"] or row["checks"] >= MAX_PRECHECKS):
         return _finish(db, row, "expired", "Approval expired while waiting. Request a fresh review if needed.")
     if person is None or not chat_actions.permitted_in(db, person, action, approve=True):
@@ -272,6 +276,10 @@ def decide(person, room, *, action, native, proof, implicit=False):
             return None
         if row["state"] != "draft":
             return _card(row)
+        if entry.name == "call.place":
+            from services.chat_call_flow import editing_in
+            if editing_in(db,inputs):
+                return {"kind":"text","text":"This draft is being edited. Finish the edit or cancel this request before approving."}
         db.execute("UPDATE chat_decision_cards SET used=1 WHERE receipt=?", (receipt,))
         response = _advance(db, row, person, entry, inputs)
         if response is not None:
@@ -415,7 +423,7 @@ def _await_evidence(db, row, message):
 def _prune(db, now):
     db.execute("""DELETE FROM chat_action_intents WHERE id IN (SELECT id FROM chat_action_intents
         WHERE (state='draft' AND deadline<=? AND (name!='call.place' OR created+1800<=?)) OR
-        (state IN ('done','refused','expired','unknown','cancelled') AND home_pending=0 AND updated<?) LIMIT 64)""",
+        (state IN ('done','refused','expired','unknown','cancelled','replaced') AND home_pending=0 AND updated<?) LIMIT 64)""",
         (now, now, now - RETENTION))
     db.execute("DELETE FROM chat_action_usage WHERE day<?", (now // 86400 - 1,))
 

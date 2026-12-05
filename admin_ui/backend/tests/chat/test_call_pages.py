@@ -86,6 +86,14 @@ def review(people, tmp_path, monkeypatch):
             prompt="Full instructions. " * 450,
         ),
     )
+    # This suite exercises the legacy delivery-fenced paginator itself. The
+    # natural call card is now compact and exposes full instructions in Details.
+    from dataclasses import replace
+    from services import chat_actions
+    entry=chat_actions.ACTIONS["call.place"]
+    compact_preview=entry.preview
+    monkeypatch.setitem(chat_actions.ACTIONS,"call.place",replace(entry,
+        preview=lambda bound:[*compact_preview(bound),["Instructions",jobs.get(bound.job_id)["content"]["prompt"]]]))
     return store, person, other, job, _bound(job)
 
 

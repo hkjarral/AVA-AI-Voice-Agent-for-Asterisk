@@ -126,7 +126,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 50
+_SCHEMA_VERSION = 51
 
 
 class AccountStore:
@@ -417,6 +417,17 @@ class AccountStore:
             # 50: existing schema-49 installs need the additive intent/privacy columns,
             # proposal cursor and authoritative action-outcome triggers above.
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(50,?)", (self._now(),))
+            # 51: typed edits. Old complete job JSON remains claimable, but
+            # its old card must be reviewed again under the new card contract.
+            if previous_version < 51:
+                old_cards=db.execute("SELECT * FROM chat_action_intents WHERE name='call.place' AND version=1 AND state='draft'").fetchall()
+                from services.chat_call_flow import _retire
+                for old_card in old_cards:
+                    _retire(db,old_card)
+                    db.execute("UPDATE chat_action_intents SET result=?,notice='due' WHERE id=?",("Calling was updated. Request a fresh call review before approving.",old_card["id"]))
+                    db.execute("DELETE FROM chat_call_reviews WHERE intent_id=?",(old_card["id"],))
+
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(51,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):
