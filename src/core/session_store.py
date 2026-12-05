@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional, Dict, Set, List
 import structlog
 
-from src.core.models import CallSession, PlaybackRef, ProviderSession
+from src.core.models import CallSession, PlaybackRef, ProviderSession, recovery_input_matches
 
 logger = structlog.get_logger(__name__)
 
@@ -125,7 +125,8 @@ class SessionStore:
             if (self._sessions_by_call_id.get(session.call_id) is not session
                     or session.cleanup_in_progress or session.cleanup_completed
                     or getattr(session, "transfer_active", False) or session.handoff_action_id
-                    or (session.completion_action and session.completion_reserved is not False)):
+                    or (session.completion_action and session.completion_reserved is not False)
+                    or not recovery_input_matches(session, action.get("_recovery_fence"))):
                 return False
             pending = session.pending_deferred_transfer or {}
             if pending and pending.get("id") != action.get("id"):
@@ -184,6 +185,7 @@ class SessionStore:
                     or session.transfer_destination
                     or (session.completion_action and session.completion_reserved is not False and session.completion_action is not expected_completion_action)
                     or ((session.pending_deferred_transfer or {}).get("id") != expected_deferred_id)
+                    or not recovery_input_matches(session, (session.pending_deferred_transfer or {}).get("_recovery_fence"))
                     or (isinstance(action, dict) and action.get("type") in {
                         "attended_transfer", "predial_transfer", "blind_transfer", "queue_transfer", "ring_group_transfer", "voicemail"})):
                 return False
@@ -200,6 +202,7 @@ class SessionStore:
                     and session.handoff_action_id == action_id
                     and (not session.completion_action or session.completion_reserved is False or session.completion_action is expected_completion_action)
                     and bool(getattr(session, "transfer_active", False))
+                    and recovery_input_matches(session, (session.pending_deferred_transfer or {}).get("_recovery_fence"))
                     and (session.pending_deferred_transfer or {}).get("id") == expected_deferred_id)
 
     async def restore_dialplan_handoff(self, session: CallSession, previous: dict, action_id: str) -> bool:

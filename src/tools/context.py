@@ -89,6 +89,7 @@ class ToolExecutionContext:
     tool_response_id: Optional[str] = None  # Native parent response, when available
 
     expected_session: Any = field(default=None, repr=False)
+    recovery_input_fence: Optional[Dict[str, int]] = field(default=None, repr=False)
 
     @staticmethod
     def is_pending_attended_transfer(session: Any) -> bool:
@@ -121,6 +122,9 @@ class ToolExecutionContext:
             raise StaleToolContextError("Tool context belongs to a retired conversation")
         if not session:
             raise RuntimeError(f"Session not found for call_id: {self.call_id}")
+        from src.core.models import recovery_input_matches
+        if not recovery_input_matches(session, self.recovery_input_fence):
+            raise StaleToolContextError("Recovered transfer was superseded by caller input")
         if self.expected_session is None:
             self.expected_session = session
         return session

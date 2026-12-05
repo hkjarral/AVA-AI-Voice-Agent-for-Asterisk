@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional structured transfer recovery for modular pipelines using the OpenAI-compatible Chat Completions LLM adapter, off by default (`tools.transfer.structured_recovery.enabled`). Recovery requires a direct, unconditional connection request whose complete destination phrase matches the unconditional promise's transfer target, rather than an incidental destination mention. One non-streaming request offers and requires only `blind_transfer`; exactly one valid call must resolve uniquely to that destination. Failure attempts a clarification without retrying, subject to confirmed playback ownership in both response modes; history records it only after playback starts. Accepted interruptions invalidate recovery before STT finalizes or playback cleanup finishes. Cleanup cancels and awaits running aggregation-flush turns before releasing their adapters. The adapter reports `finish_reason` for streamed and non-streamed responses (#931, #933).
+
 ### Fixed
 
+- Automatic transfer recovery now requires verified source-audio provenance and the guarded deferred dialplan path. Unsupported STT results retain ordinary dialogue. Recovery preserves original tool-entry presence, validates function-call response types/shapes, requires confirmed serial promise playback, and retains caller-input ownership through the final routing claim. Unicode route qualifiers are preserved (#933).
+- Structured transfer recovery rejects retracted requests/promises, preserves destination names such as "After Hours", and invalidates on accepted listening speech before STT finalizes. Recovered serial promises use playback ownership/history fences; malformed nested arguments clarify safely, and failed recovered transfers speak a fixed failure response without exposing routing diagnostics or retrying (#933).
+- Recovery rejects script recitations, keeps the queued transcript's speech snapshot through aggregation, and ignores protected post-TTS echo without changing STT delivery. Recovered tools wait for actual promise stream completion or confirmed stop. Recovery synthesis/startup has an independent eight-second deadline (#933).
 - Kokoro with a local model folder now uses `voices/<voice>.pt` from that folder when it exists. Previously the bare voice name made `KPipeline` download the voice from HuggingFace in every new container, so on a slow or offline link the first greeting after a rebuild timed out (#930).
 - Prepare completion loads the receipt binding from the packaged Admin layout; host preparation expands configuration placeholders on Python 3.6, and update pairing/build identity checks support older Git.
 - Automatic recovery stops when an existing database snapshot fails instead of proceeding without preserved data. Full-backup and restore checks honor configured engine health endpoints and retain safe endpoint diagnostics on refusal, account for temporary verification storage, and clean up owned staging volumes after a refused restore.

@@ -16,6 +16,17 @@ if TYPE_CHECKING:
     from .upstream_speech_evidence import UpstreamSpeechEvidence
 
 
+def recovery_input_matches(session: Any, fence: Any) -> bool:
+    if fence is None:
+        return True
+    keys = {"pipeline_speech_generation", "pipeline_transcript_generation", "barge_in_count"}
+    return bool(
+        session and isinstance(fence, dict) and set(fence) == keys
+        and not getattr(session, "caller_stasis_ended", False)
+        and all(type(fence[key]) is int and getattr(session, key, None) == fence[key] for key in keys)
+    )
+
+
 @dataclass
 class LegacyTransportProfile:
     """Legacy transport characteristics (kept for backward compatibility)."""
@@ -125,6 +136,8 @@ class CallSession:
     conversation_state: str = "greeting"  # greeting | listening | processing
     status: str = "initializing"
     last_transcript: Optional[str] = None
+    pipeline_speech_generation: int = 0  # accepted caller speech, including before STT finalizes
+    pipeline_transcript_generation: int = 0
     last_agent_response: Optional[str] = None
     # Resolved caller-inactivity policy and runtime details. The policy is
     # captured per call so a hot reload affects new calls without mutating an
