@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MCP servers can opt in to `share_error_text: true` to append server-provided error text to the generic `message` for an `isError` result, letting the LLM act on reasons such as "ask the caller for their name first". The appended text is normalized and trimmed to 300 characters. The default message is unchanged; raw nested `result` content can still reach the model with sharing disabled, so this setting is not a privacy boundary.
+
 ## [7.7.6] - Unreleased
 
 7.7.6 is the stepping stone to AVA 8.0. Every 7.x server reaches 8.0 by updating

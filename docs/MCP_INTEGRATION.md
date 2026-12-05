@@ -142,6 +142,28 @@ If neither is provided, the wrapper should fall back to:
 - `message = "<short summary>"` (e.g., “I’ve fetched the result.”)
 - Keep the raw JSON in `data` for the LLM to reason about in a follow-up turn.
 
+## Tool Errors
+
+When a tool result has `isError: true`, its `message` defaults to "The tool reported an error."
+A server whose error text is written for the conversation (for example "Not saved: ask the caller for their
+name first.") can set `share_error_text: true` to append that text to `message`. The appended text has
+whitespace collapsed and is trimmed to 300 characters. Python SDK servers can return deliberate error text
+with `raise ToolError("...")`.
+
+This setting controls only `message`; it is not an error-redaction or privacy boundary. The raw MCP response
+remains in the nested `result`, which provider adapters can send to the model even when `share_error_text`
+is `false`. The 300-character limit applies only to the text appended to `message`, not the nested result.
+Servers must keep secrets and other details unsuitable for the model or caller out of their tool responses.
+
+```yaml
+mcp:
+  servers:
+    house:
+      transport: streamable_http
+      url: http://192.0.2.10:8097/mcp
+      share_error_text: true
+```
+
 ## Slow Response Announcements
 
 Some MCP tools may take seconds. For good caller UX, support a “please wait” announcement:
