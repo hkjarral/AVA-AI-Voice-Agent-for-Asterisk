@@ -343,7 +343,8 @@ def test_schema_48_upgrade_is_additive_and_missing_declaration_fails_closed(agen
         db.execute('DROP TABLE agent_card_cancellations')
         db.execute('DROP TABLE agent_cancel_outbox')
     AccountStore()
-    assert agent_store.read('PRAGMA user_version')[0][0]==50
+    from services.accounts import _SCHEMA_VERSION
+    assert agent_store.read('PRAGMA user_version')[0][0]==_SCHEMA_VERSION
     assert agent_store.read('SELECT turn_id FROM agent_turns WHERE turn_id=?',(turn.turn_id,))[0][0]==turn.turn_id
     assert post('tool',env(turn,name='call_stats',arguments={})).status_code==200
     assert post('action',env(turn,name='service.restart',inputs={'service':'ai_engine'})).json()=={'error':'not_requested'}

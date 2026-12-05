@@ -218,7 +218,8 @@ def test_schema47_upgrade_adds_operation_turn_fence_without_rewriting_data(chat_
         db.execute('DELETE FROM schema_migrations WHERE version=48')
     upgraded = AccountStore()
     with upgraded.transaction() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 50
+        from services.accounts import _SCHEMA_VERSION
+        assert db.execute('PRAGMA user_version').fetchone()[0] == _SCHEMA_VERSION
         assert db.execute('SELECT count(*) FROM bot_removal_turns').fetchone()[0] == 0
         assert db.execute('SELECT state FROM chat_action_intents WHERE id=?', (proof['id'],)).fetchone()[0] == 'draft'
         assert db.execute('SELECT state FROM agent_turns WHERE turn_id=?', (turn.turn_id,)).fetchone()[0] == 'awaiting'

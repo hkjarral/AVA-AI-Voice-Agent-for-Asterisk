@@ -91,7 +91,7 @@ def test_prior49_schema_data_and_triggers_survive_reopen(chat_site, monkeypatch)
         for table, rows in preserved.items():
             current = db.execute(f'SELECT * FROM {table}').fetchall()
             assert all(tuple(row) in [tuple(r) for r in current] for row in rows)
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 50
+        assert db.execute('PRAGMA user_version').fetchone()[0] == CURRENT_SCHEMA
         assert db.execute('SELECT 1 FROM schema_migrations WHERE version=50').fetchone()
         assert {'intent_status','intent_claim','privacy_notice_text'} <= {r[1] for r in db.execute('PRAGMA table_info(agent_turns)')}
         assert 'privacy_notice' in {r[1] for r in db.execute('PRAGMA table_info(agent_replies)')}
@@ -110,7 +110,7 @@ def test_prior49_schema_data_and_triggers_survive_reopen(chat_site, monkeypatch)
 def test_fresh_install_is_schema50(tmp_path):
     store = accounts.AccountStore(tmp_path / 'fresh.db')
     with closing(store._connect()) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 50
+        assert db.execute('PRAGMA user_version').fetchone()[0] == CURRENT_SCHEMA
         assert db.execute('SELECT count(*) FROM schema_migrations WHERE version=50').fetchone()[0] == 1
 
 
@@ -123,7 +123,7 @@ def test_authentic_prior48_upgrades_to50(tmp_path):
         binding = db.execute('SELECT install_id FROM bot_install').fetchone()[0]
     store = accounts.AccountStore(path)
     with closing(store._connect()) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 50
+        assert db.execute('PRAGMA user_version').fetchone()[0] == CURRENT_SCHEMA
         assert {'declared_intent','intent_status','intent_claim','privacy_notice_text'} <= {r[1] for r in db.execute('PRAGMA table_info(agent_turns)')}
         assert db.execute('SELECT install_id FROM bot_install').fetchone()[0] == binding
         assert db.execute('SELECT 1 FROM schema_migrations WHERE version=50').fetchone()
