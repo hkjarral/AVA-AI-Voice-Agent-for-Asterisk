@@ -150,3 +150,31 @@ def test_pending_field_prompt_accepts_only_keep_current_wording_control():
     obj['buttons'][0]['action']='confirm'
     with pytest.raises(ValueError,match='invalid_call_edit_fields'):
         _card(obj)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('actions',[
+    ('call_edit_number','call_edit_greeting','call_edit_message','call_edit_prompt','call_edit_keep'),
+    ('call_edit_keep',),
+])
+async def test_call_edit_delivery_binds_native_message_for_chooser_and_keep_prompt(actions):
+    core=Core();core.enabled=True
+    baseline=core.post
+    async def post(path,body):
+        result=await baseline(path,body)
+        if path==MESSAGE and body.get('text')=='show edit':
+            return {'kind':'card','receipt':'e'*32,'card':{'kind':'call_edit_fields','fields':[['Edit','Choose or keep current wording']],
+                'buttons':[{'label':action,'action':action,'item_id':ID,'version':1,'hash':HASH} for action in actions]}}
+        return result
+    core.post=post
+    runtime=Runtime(core,make_channel=Channel,clock=lambda:100)
+    await runtime.refresh()
+    try:
+        await runtime.channel.handler(Message('11','11',None,'show edit'))
+        delivered=[body for path,body in core.calls if path==MESSAGE and body.get('kind')=='delivered' and body.get('receipt')=='e'*32]
+        assert len(delivered)==1
+        assert delivered[0].get('native_ref')=='1'
+        # Keep/edit prompts are context, never an implicit whole-call approval.
+        assert not runtime.sessions['telegram'].next_cards
+    finally:
+        await runtime.close()

@@ -1018,7 +1018,7 @@ class ChannelSession:
             raise ValueError("unsupported_reply")
         if self.current(authority) and sent.conversation == event.conversation:
             confirmation = {**sender, "kind": "delivered", "receipt": receipt}
-            if next_card or (result["kind"] == "card" and card.kind == "call_review_page"):
+            if next_card or (result["kind"] == "card" and card.kind in {"call_review_page","call_edit_fields"}):
                 confirmation["native_ref"] = sent.id
             ack = await self.runtime.core.post(MESSAGE, confirmation)
             if self.current(authority) and ack.get("accepted") is True:
