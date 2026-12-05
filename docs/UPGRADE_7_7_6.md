@@ -208,17 +208,17 @@ If it refuses, preserve the message and use the broader reviewed recovery below.
 
 ### First hop: 7.7.6
 
-Set `AAVA_RECOVERY_REF` to the current 7.7.x release, `v7.7.7`, which contains 7.7.6
-and fixes its Updates page; `release/7.7` is accepted only for a maintainer-directed
-evaluation before a tag exists.
+Replace `release/7.7` with the current 7.7.x release, `v7.7.7`, which contains 7.7.6
+and fixes its Updates page; the `release/7.7` maintenance branch is for a
+maintainer-directed evaluation before a tag exists.
 
 ```bash
-AAVA_RECOVERY_REF='v7.7.7'
+AAVA_RECOVERY_REF='release/7.7'
 AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
 (
   set -e
-  if ! [[ "$AAVA_RECOVERY_REF" =~ ^(release/7\.7|v7\.7\.([6-9]|[1-9][0-9])(-rc[.-]?[0-9]+)?)$ ]]; then
-    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified 7.7.6-or-later 7.7.x release or RC tag or release/7.7. Do not use v7.7.5 or main.' >&2
+  if ! [[ "$AAVA_RECOVERY_REF" =~ ^(release/7\.7|v7\.7\.([6-9]|[1-9][0-9]+)(-rc[.-]?[0-9]+)?)$ ]]; then
+    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified 7.7.6 or later release or RC tag or release/7.7. Do not use v7.7.5 or main.' >&2
     exit 2
   fi
   case "$AAVA_REPO" in

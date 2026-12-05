@@ -32,6 +32,7 @@ layout is unchanged. See the
 - Prepare for 8.0 no longer leaves Agents and settings, active calls and backup at "Not observed" on slower or busy hosts, or at "Not checked (input changed)" when a run does finish. The observation child now has an 8 s budget instead of 2 s, the engine listener check parses each configuration file once with the C loader instead of three times, a read-only SQLite open as root that only re-owns `agents.db-wal` is no longer treated as a changed input, and an incomplete child logs a bounded tail of its stderr at WARNING so the cause is visible. `agent prepare-8` shares the SQLite fix. (#947)
 - The update-preflight probe accepts any 7.7.x target from 7.7.6 on as the stepping-stone hop from 7.x, so the first hop to 7.7.7 on hosts with the containerd image store gets the same unverified-capacity warning as 7.7.6 instead of a refusal (#943).
 - The "External containerd capacity is not verified" refusal now says to fetch `probe.py` from the target release ref before running it, since a 7.7.5 checkout does not contain it, and the upgrade guide has a numbered fetch-and-run block for the first hop (#944).
+- The Admin UI's update-ownership recovery template and the matching first-hop block in the 7.7.6 upgrade guide accept any 7.7.6-or-later 7.7.x release or RC tag (and pin a selected `v7.7.7`), instead of refusing every tag but `v7.7.6`.
 
 ### Security
 
