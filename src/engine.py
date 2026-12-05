@@ -9460,16 +9460,22 @@ class Engine:
     # happening: "I can't transfer you to Sam", "Would you like me to connect you to Sam?", "If you like, I can ...".
     _TRANSFER_NOT_PROMISE_RE = re.compile(
         r"(?:n't|\b(?:not|cannot|unable|unfortunately|would you|do you|shall i|should i|can i|could i"
-        r"|i can|i could|want me|if you|if they|once|when|tried|attempted|earlier|already|previously)\b)",
+        r"|i can|i could|want me|if|unless|until|after|before|provided|assuming|once|when"
+        r"|tried|attempted|earlier|already|previously)\b)",
+        re.IGNORECASE,
+    )
+    _TRANSFER_PROMISE_TARGET_RE = re.compile(
+        r"\s+(?:to|with)\s+(?P<destination>.+?)"
+        r"(?:[\s,]+(?:right now|now|straight away|right away))*[.!]*\s*",
         re.IGNORECASE,
     )
     # Only a direct connection request authorizes recovery. Capture the whole
     # destination phrase so "get me the Sales report" cannot authorize Sales,
     # and do not accept a quoted/reported request embedded in other narration.
     _CALLER_TRANSFER_REQUEST_RE = re.compile(
-        r"\s*(?:(?:hi|hello|hey|ok(?:ay)?|yes|sure)[,\s]+)*(?:please\s+)?"
+        r"\s*(?:(?:hi|hello|hey|ok(?:ay)?|yes|sure)[,\s]+)*(?:please,?\s+)?"
         r"(?:(?:can|could|would|will|may)\s+(?:you|i)\s+|i(?:'d| would)\s+like\s+to\s+"
-        r"|i\s+(?:want|need)\s+to\s+)?(?:please\s+)?"
+        r"|i\s+(?:want|need)\s+to\s+)?(?:please,?\s+)?"
         r"(?:transfer me to|put me through to|connect me (?:to|with)|speak (?:to|with)|talk (?:to|with)|get me)\s+"
         r"(?P<destination>.+?)(?:\s*(?:,\s*)?(?:please|thanks|thank you|now|right now|straight away|right away))*"
         r"[.!?]*\s*",
@@ -9561,8 +9567,14 @@ class Engine:
         promise = Engine._transfer_promise_sentence(reply_text)
         if not promise:
             return None
-        promised = Engine._named_transfer_destinations(promise, transfer_cfg)
-        if len(promised) != 1:
+        commitment = Engine._TRANSFER_PROMISE_RE.search(promise)
+        target = Engine._TRANSFER_PROMISE_TARGET_RE.fullmatch(promise[commitment.end():])
+        if not target:
+            return None
+        # Bind the destination to the transfer verb, not an incidental mention
+        # such as "to a supervisor while Sales reviews your account".
+        promised = Engine._exact_transfer_destinations(target["destination"], transfer_cfg)
+        if len(promised) != 1 or Engine._named_transfer_destinations(promise, transfer_cfg) != promised:
             return None
         caller_text = str(caller_text or "").replace("\u2019", "'")
         asked = False
@@ -19178,6 +19190,7 @@ class Engine:
                 pending_segments: List[str] = []
                 caller_transcripts = 0  # every caller transcript taken from the queue; tells a turn it was superseded
                 flush_task: Optional[asyncio.Task] = None
+                running_flush_turns: set[asyncio.Task] = set()
                 accumulation_timeout = float(
                     (pipeline.llm_options or {}).get("aggregation_timeout_sec", 2.0)
                 )
@@ -19203,6 +19216,30 @@ class Engine:
                             caller_transcripts != turn_transcripts
                             or not transcript_queue.empty()
                             or int(getattr(session, "barge_in_count", 0) or 0) != turn_interruptions
+                        )
+
+                    async def speak_recovery_clarification(clarification: str, *, record_caller: bool = False) -> None:
+                        def clarification_current() -> bool:
+                            return not newer_input() and self._pipeline_output_allowed(
+                                call_id, session, stage="transfer-recovery-clarify"
+                            )
+
+                        if not clarification_current():
+                            return
+                        if record_caller:
+                            conversation_history.append(_ts_msg("user", transcript_text))
+                            session.conversation_history = list(conversation_history)
+                            await self.session_store.upsert_call(session)
+
+                        async def record_started_clarification() -> None:
+                            conversation_history.append(_ts_msg("assistant", clarification))
+                            session.conversation_history = list(conversation_history)
+                            await self.session_store.upsert_call(session)
+
+                        await self._speak_pipeline_transfer_announcement(
+                            call_id, pipeline, clarification, {},
+                            owner_check=clarification_current,
+                            on_playback_started=record_started_clarification,
                         )
 
                     recovered = False
@@ -19589,24 +19626,7 @@ class Engine:
                                             )
                                             return
 
-                                    def clarification_current() -> bool:
-                                        return not newer_input() and self._pipeline_output_allowed(
-                                            call_id, session, stage="transfer-recovery-clarify"
-                                        )
-
-                                    if not clarification_current():
-                                        return
-
-                                    async def record_started_clarification() -> None:
-                                        conversation_history.append(_ts_msg("assistant", clarification))
-                                        session.conversation_history = list(conversation_history)
-                                        await self.session_store.upsert_call(session)
-
-                                    await self._speak_pipeline_transfer_announcement(
-                                        call_id, pipeline, clarification, {},
-                                        owner_check=clarification_current,
-                                        on_playback_started=record_started_clarification,
-                                    )
+                                    await speak_recovery_clarification(clarification)
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
@@ -19695,8 +19715,10 @@ class Engine:
                                 tool_calls = [recovery["tool_call"]]
                                 recovered = True
                             elif recovery and recovery.get("clarify"):
-                                # Not spoken yet: say the clarification instead of a transfer that won't happen.
-                                response_text = recovery["clarify"]
+                                # Use the same ownership/history fence as the streamed
+                                # path; the generic serial path records text before TTS.
+                                await speak_recovery_clarification(recovery["clarify"], record_caller=True)
+                                return
 
                     # Contexts are the source of truth for tool allowlisting: enforce at execution time too.
                     allowed_tools: set[str] = set()
@@ -20638,9 +20660,16 @@ class Engine:
                             return
                     if from_flush:
                         flush_task = None
+                        turn_task = asyncio.current_task()
+                        running_flush_turns.add(turn_task)
                     else:
                         await cancel_flush()
-                    await run_turn(aggregated)
+                        turn_task = None
+                    try:
+                        await run_turn(aggregated)
+                    finally:
+                        if turn_task is not None:
+                            running_flush_turns.discard(turn_task)
                     pending_segments.clear()
 
                 async def schedule_flush() -> None:
@@ -20686,6 +20715,14 @@ class Engine:
                     raise
                 finally:
                     await cancel_flush()
+                    # A fired timer releases its slot so newer input can have
+                    # its own timer. Retain ownership of its running turn until
+                    # it exits, and drain it before the runner releases adapters.
+                    turns = list(running_flush_turns)
+                    for task in turns:
+                        task.cancel()
+                    if turns:
+                        await asyncio.gather(*turns, return_exceptions=True)
 
             async def dialog_supervisor() -> None:
                 restart_count = 0

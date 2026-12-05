@@ -42,6 +42,13 @@ REPLY = "Sure thing. I'll put you through to the sales team now."
 ASK = "Can I talk to sales please"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_cleanup_dedupe(monkeypatch):
+    # These isolated engines reuse a synthetic call ID. A prior test's global
+    # 15-minute cleanup tombstone must not silently skip this engine's teardown.
+    monkeypatch.setattr("src.engine._cleanup_completed_at", {})
+
+
 def _blind(destination, name="blind_transfer"):
     return {"name": name, "arguments": json.dumps({"destination": destination})}
 
@@ -108,6 +115,8 @@ AFFIRMATIVE = [
     "Hi, could you put me through to sales please?",
     "Could you please connect me with the sales team?",
     "Please transfer me to sales now.",
+    "Please, transfer me to Sales.",
+    "Could you please, connect me with Sales?",
 ]
 NOT_A_REQUEST = [
     "Please avoid transferring me to Sales",  # refusal without "not"
@@ -158,6 +167,11 @@ def test_refusals_questions_and_bare_mentions_are_not_eligible(caller):
         "I already put you through to sales before.",
         "The line dropped when I was connecting you to sales.",
         "Sales said to transfer you back to me.",
+        "I'll transfer you to Sales if a representative is free.",
+        "I'll connect you to Sales unless the queue is full.",
+        "I'll transfer you to a supervisor while Sales reviews your account.",
+        "I'll connect you to reception for the Sales report.",
+        "I'll transfer you to salesforce. Sales can assist later.",
     ],
 )
 def test_reply_must_state_a_transfer_to_exactly_one_destination(reply):
@@ -453,13 +467,14 @@ class _PromiseOnlyLLM(LLMComponent):
 
     def __init__(self, recovered):
         self.recovered = recovered
+        self.reply = SHORT_REPLY
         self.generated = 0
         self.recovery_requests = []
         self.done = asyncio.Event()
 
     async def generate(self, call_id, transcript, context, options):
         self.generated += 1
-        return LLMResponse(text=SHORT_REPLY, tool_calls=[], metadata={"finish_reason": "stop"})
+        return LLMResponse(text=self.reply, tool_calls=[], metadata={"finish_reason": "stop"})
 
     async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
         self.recovery_requests.append((transcript, tool_name))
@@ -573,6 +588,11 @@ async def test_turn_never_transfers_without_an_affirmative_request(monkeypatch, 
 async def test_turn_fails_closed_with_the_clarification_instead_of_the_promise(monkeypatch):
     llm = _PromiseOnlyLLM([])
     engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
+    async def synth(call_id, text, options):
+        yield b"\x7f" * 160
+    engine.pipeline_orchestrator.get_pipeline().tts_adapter = SimpleNamespace(synthesize=synth)
+    monkeypatch.setattr(engine.playback_manager, "play_audio", AsyncMock(return_value="clarification"))
+    monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", AsyncMock(return_value=True))
     await asyncio.wait_for(llm.done.wait(), timeout=2)
     for _ in range(100):
         if any(m["role"] == "assistant" for m in session.conversation_history):
@@ -595,7 +615,7 @@ class _StreamingPromiseOnlyLLM(_PromiseOnlyLLM):
     async def generate_stream(self, call_id, transcript, context, options):
         self._pending_tool_calls_by_call[call_id] = []
         self._finish_reason_by_call[call_id] = "stop"
-        yield SHORT_REPLY
+        yield self.reply
 
 
 @pytest.mark.asyncio
@@ -633,6 +653,27 @@ async def test_streamed_turn_fails_closed_after_the_spoken_promise(monkeypatch):
     assert replies == [SHORT_REPLY, Engine.TRANSFER_RECOVERY_CLARIFICATION]
     assert tool.calls == [] and llm.generated == 0
     await engine._cleanup_call("call-recovery")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("reply", [
+    "I'll transfer you to Sales if a representative is free.",
+    "I'll transfer you to a supervisor while Sales reviews your account.",
+])
+async def test_conditional_or_incidental_promises_never_request_or_dispatch_recovery(monkeypatch, streaming, reply):
+    llm = (_StreamingPromiseOnlyLLM if streaming else _PromiseOnlyLLM)([_blind("sales")])
+    llm.reply = reply
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    try:
+        for _ in range(100):
+            if any(m["role"] == "assistant" for m in session.conversation_history):
+                break
+            await asyncio.sleep(0.02)
+        assert [m["content"] for m in session.conversation_history if m["role"] == "assistant"] == [reply]
+        assert llm.recovery_requests == [] and tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
 
 
 def test_malformed_tool_call_entry_voids_the_recovery_answer():
@@ -820,8 +861,9 @@ async def _clarify_with_playback_stuck(monkeypatch, stop_works, stop_confirmed=T
             break
         await asyncio.sleep(0.05)
     await asyncio.sleep(0.5)  # past the stop wait: anything still to be said has been said
+    recovery_stops = state["stops"]
     await engine._cleanup_call("call-recovery")
-    return state["stops"], spoken, tool.calls
+    return recovery_stops, spoken, tool.calls
 
 
 @pytest.mark.asyncio
@@ -845,9 +887,10 @@ async def test_unconfirmed_remote_stop_skips_clarification_even_if_local_stream_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("outcome", ["empty", "start_failed", "started_undrained"])
-async def test_streamed_clarification_history_requires_playback_start(monkeypatch, outcome):
-    llm = _HeldRecoveryLLM(None, streaming=True)
+async def test_clarification_history_requires_playback_start(monkeypatch, outcome, streaming):
+    llm = _HeldRecoveryLLM(None, streaming=streaming)
     engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
     synthesized = asyncio.Event()
 
@@ -868,6 +911,7 @@ async def test_streamed_clarification_history_requires_playback_start(monkeypatc
         await asyncio.sleep(0.05)
         replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
         assert (Engine.TRANSFER_RECOVERY_CLARIFICATION in replies) == (outcome == "started_undrained")
+        assert [m["role"] for m in session.conversation_history].count("user") == 1
         if outcome == "empty":
             start.assert_not_awaited()
         else:
@@ -878,8 +922,9 @@ async def test_streamed_clarification_history_requires_playback_start(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_caller_correction_during_clarification_synthesis_suppresses_playback_and_history(monkeypatch):
-    llm = _HeldRecoveryLLM(None, streaming=True)
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_caller_correction_during_clarification_synthesis_suppresses_playback_and_history(monkeypatch, streaming):
+    llm = _HeldRecoveryLLM(None, streaming=streaming)
     engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
     synthesizing = asyncio.Event()
     release_tts = asyncio.Event()
@@ -913,4 +958,43 @@ async def test_caller_correction_during_clarification_synthesis_suppresses_playb
         assert tool.calls == []
     finally:
         release_tts.set()
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_cleanup_cancels_a_dequeued_flush_recovery_before_adapter_release(monkeypatch, streaming):
+    class Held(_HeldRecoveryLLM):
+        def __init__(self):
+            super().__init__([_blind("sales")], streaming=streaming)
+            self.cancelled = asyncio.Event()
+
+        async def recover_tool_call(self, *args):
+            try:
+                return await super().recover_tool_call(*args)
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                raise
+
+    llm = Held()
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Get me sales")
+    released = asyncio.Event()
+
+    async def release(call_id):
+        assert llm.cancelled.is_set(), "recovery must end before releasing its adapter"
+        released.set()
+
+    monkeypatch.setattr(engine.pipeline_orchestrator, "release_pipeline", release)
+    engine.pipeline_orchestrator.get_pipeline().llm_options.update(
+        aggregation_min_words=99, aggregation_min_chars=999
+    )
+    try:
+        await asyncio.wait_for(llm.entered.wait(), timeout=5)
+        await engine._cleanup_call(session.call_id)
+        assert llm.cancelled.is_set()
+        assert released.is_set()
+        assert not llm.release.is_set()
+        assert tool.calls == []
+    finally:
+        llm.release.set()
         await engine._cleanup_call(session.call_id)

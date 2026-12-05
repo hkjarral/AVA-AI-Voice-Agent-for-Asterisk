@@ -1607,7 +1607,10 @@ A turn qualifies only when all of these hold:
 - a sentence of the reply commits to a transfer now ("I'll put you through to
   sales", "Transferring you to sales"), not a question, offer, refusal,
   condition or report of an earlier attempt, and names exactly one configured
-  destination, by key or description;
+  destination, by key or description, as the complete target of the transfer
+  verb. An incidental mention ("to a supervisor while Sales reviews your
+  account") does not qualify, nor does a conditional promise ("to Sales if a
+  representative is free");
 - the caller's own utterance in that turn names the same destination and no
   other, and asks to be connected to it in the same sentence ("put me through
   to sales", "can I talk to sales", "transfer me to sales"). "Please", "I need"
@@ -1646,9 +1649,12 @@ clarification waits for the reply's audio to finish. If the bounded wait expires
 the engine stops the promise and confirms the stop before starting clarification.
 An unconfirmed stop (including a remote WebSocket abort) skips clarification,
 even if the local stream has disappeared. New caller input or interruption during
-clarification synthesis/startup also suppresses it. Call History records a
+clarification synthesis/startup also suppresses it, in both streaming and serial
+response modes. Call History records a
 clarification only once playback actually starts; unconfirmed playback completion
 does not erase speech that already started.
+Running turns started by the aggregation timer remain owned by the dialog
+worker; call cleanup cancels and awaits them before releasing the adapters.
 
 Logs: `Reply stated a transfer without a tool call; requesting a structured
 blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
