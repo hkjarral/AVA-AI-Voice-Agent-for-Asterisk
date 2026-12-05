@@ -1608,10 +1608,13 @@ A turn qualifies only when all of these hold:
   sales", "Transferring you to sales"), not a question, offer, refusal,
   condition or report of an earlier attempt, and names exactly one configured
   destination, by key or description;
-- the caller's own utterance in that turn asks for the same destination and no
-  other, with request wording ("please", "can I talk to", "transfer me") and no
-  negation ("don't", "not", "no"); the agent's promise alone never authorises a
-  transfer;
+- the caller's own utterance in that turn names the same destination and no
+  other, and asks to be connected to it in the same sentence ("put me through
+  to sales", "can I talk to sales", "transfer me to sales"). "Please", "I need"
+  or a bare destination ("Sales please") isn't enough, and a refusal ("don't",
+  "not", "avoid", "rather") or a question about the destination ("when is sales
+  open?", "tell me the sales opening hours") never qualifies. The agent's
+  promise alone never authorises a transfer;
 - `blind_transfer` is allowed for the call.
 
 The engine then sends one non-streaming request that offers only `blind_transfer`

@@ -39,6 +39,7 @@ TRANSFER = {
 }
 TOOLS = ["blind_transfer", "hangup_call"]
 REPLY = "Sure thing. I'll put you through to the sales team now."
+ASK = "Can I talk to sales please"
 
 
 def _blind(destination, name="blind_transfer"):
@@ -59,14 +60,14 @@ def _blind(destination, name="blind_transfer"):
     ],
 )
 def test_present_commitments_are_promises(reply):
-    assert Engine._transfer_recovery_destination("Sales please", reply, TRANSFER, TOOLS) == "sales"
+    assert Engine._transfer_recovery_destination("Put me through to sales please", reply, TRANSFER, TOOLS) == "sales"
 
 
 def test_eligible_when_caller_and_reply_name_the_same_single_destination():
     assert Engine._transfer_recovery_destination("Can I talk to sales please", REPLY, TRANSFER, TOOLS) == "sales"
     assert (
         Engine._transfer_recovery_destination(
-            "I need the support desk", "Transferring you to the support desk.", TRANSFER, TOOLS
+            "Could you connect me with the support desk?", "Transferring you to the support desk.", TRANSFER, TOOLS
         )
         == "support"
     )
@@ -74,11 +75,11 @@ def test_eligible_when_caller_and_reply_name_the_same_single_destination():
 
 def test_disabled_by_default_and_needs_transfer_and_blind_transfer():
     off = {**TRANSFER, "structured_recovery": {}}
-    assert Engine._transfer_recovery_destination("sales please", REPLY, off, TOOLS) is None
-    assert Engine._transfer_recovery_destination("sales please", REPLY, {k: v for k, v in TRANSFER.items() if k != "structured_recovery"}, TOOLS) is None
-    assert Engine._transfer_recovery_destination("sales please", REPLY, {**TRANSFER, "enabled": False}, TOOLS) is None
-    assert Engine._transfer_recovery_destination("sales please", REPLY, TRANSFER, ["hangup_call"]) is None
-    assert Engine._transfer_recovery_destination("sales please", REPLY, None, TOOLS) is None
+    assert Engine._transfer_recovery_destination(ASK, REPLY, off, TOOLS) is None
+    assert Engine._transfer_recovery_destination(ASK, REPLY, {k: v for k, v in TRANSFER.items() if k != "structured_recovery"}, TOOLS) is None
+    assert Engine._transfer_recovery_destination(ASK, REPLY, {**TRANSFER, "enabled": False}, TOOLS) is None
+    assert Engine._transfer_recovery_destination(ASK, REPLY, TRANSFER, ["hangup_call"]) is None
+    assert Engine._transfer_recovery_destination(ASK, REPLY, None, TOOLS) is None
 
 
 @pytest.mark.parametrize(
@@ -94,6 +95,38 @@ def test_disabled_by_default_and_needs_transfer_and_blind_transfer():
     ],
 )
 def test_caller_must_explicitly_name_that_one_destination(caller):
+    assert Engine._transfer_recovery_destination(caller, REPLY, TRANSFER, TOOLS) is None
+
+
+AFFIRMATIVE = [
+    "Can I talk to sales please",
+    "Can you transfer me to sales?",
+    "Put me through to sales, thanks.",
+    "I'd like to speak to the sales team.",
+    "Could you connect me with sales",
+    "Hi, it's Alex. Get me sales please.",
+]
+NOT_A_REQUEST = [
+    "Please avoid transferring me to Sales",  # refusal without "not"
+    "Please tell me the Sales opening hours",  # information request
+    "What time does sales close?",
+    "Where is the sales office?",
+    "Is sales available today?",
+    "I need sales",  # "I need" + destination alone
+    "Sales please",  # bare destination: ambiguous, not a request to be put through
+    "I want sales",
+    "I'd rather talk to sales later, not now",
+    "Transfer me. Sales called me yesterday",  # the request and the destination are in different sentences
+]
+
+
+@pytest.mark.parametrize("caller", AFFIRMATIVE)
+def test_an_affirmative_request_to_connect_is_eligible(caller):
+    assert Engine._transfer_recovery_destination(caller, REPLY, TRANSFER, TOOLS) == "sales"
+
+
+@pytest.mark.parametrize("caller", NOT_A_REQUEST)
+def test_refusals_questions_and_bare_mentions_are_not_eligible(caller):
     assert Engine._transfer_recovery_destination(caller, REPLY, TRANSFER, TOOLS) is None
 
 
@@ -116,7 +149,7 @@ def test_caller_must_explicitly_name_that_one_destination(caller):
     ],
 )
 def test_reply_must_state_a_transfer_to_exactly_one_destination(reply):
-    assert Engine._transfer_recovery_destination("sales please", reply, TRANSFER, TOOLS) is None
+    assert Engine._transfer_recovery_destination(ASK, reply, TRANSFER, TOOLS) is None
 
 
 def test_destination_match_is_whole_words():
@@ -203,7 +236,7 @@ async def _recover(engine, session, llm, *, finish="stop", newer=False, reply=RE
         call_id="c1",
         session=session,
         pipeline=SimpleNamespace(llm_adapter=llm),
-        transcript_text="Sales please",
+        transcript_text=ASK,
         context_for_llm={"prior_messages": []},
         llm_options={"tools": TOOLS},
         response_text=reply,
@@ -218,7 +251,7 @@ async def test_recovered_call_goes_to_the_normal_tool_path():
     llm = _Recovering([_blind("sales")])
     result = await _recover(_engine(session), session, llm)
     assert result["tool_call"]["parameters"] == {"destination": "sales"}
-    assert llm.requests == [("Sales please", "blind_transfer")]
+    assert llm.requests == [(ASK, "blind_transfer")]
 
 
 @pytest.mark.asyncio
@@ -470,6 +503,44 @@ async def test_turn_executes_the_recovered_transfer_once_without_replaying_the_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["Can you transfer me to sales?", "I'd like to speak to the sales team."])
+async def test_turn_recovers_an_affirmative_request(monkeypatch, caller):
+    llm = _PromiseOnlyLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, caller)
+    await asyncio.wait_for(llm.done.wait(), timeout=2)
+    for _ in range(250):
+        if tool.calls:
+            break
+        await asyncio.sleep(0.02)
+    assert tool.calls == [{"destination": "sales"}]
+    await engine._cleanup_call("call-recovery")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "Please avoid transferring me to Sales",
+        "Please tell me the Sales opening hours",
+        "I need sales",
+        "Sales please",
+    ],
+)
+async def test_turn_never_transfers_without_an_affirmative_request(monkeypatch, caller):
+    """A mistaken promise plus a valid recovery answer still mustn't transfer when the caller didn't ask."""
+    llm = _PromiseOnlyLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, caller)
+    for _ in range(150):
+        if any(m["role"] == "assistant" for m in session.conversation_history):
+            break
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(2.5)  # past the ~80 ms a character the engine waits before tools would run
+    assert [m["content"] for m in session.conversation_history if m["role"] == "assistant"] == [SHORT_REPLY]
+    assert llm.recovery_requests == [] and tool.calls == []
+    await engine._cleanup_call("call-recovery")
+
+
+@pytest.mark.asyncio
 async def test_turn_fails_closed_with_the_clarification_instead_of_the_promise(monkeypatch):
     llm = _PromiseOnlyLLM([])
     engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
@@ -566,7 +637,7 @@ async def test_caller_speaking_during_recovery_drops_the_transfer_and_the_unspok
     llm = _CallerSpeaksDuringRecovery([_blind("sales")])
     # Short enough to wait for the aggregation flush, so the turn runs beside the dialog loop, which then
     # takes the caller's next words off the queue while recovery is still out.
-    engine, session, tool = await _run_turn(monkeypatch, llm, "Sales please")
+    engine, session, tool = await _run_turn(monkeypatch, llm, "Get me sales")
     await asyncio.wait_for(llm.done.wait(), timeout=5)
     await asyncio.sleep(2.5)
     assert tool.calls == []

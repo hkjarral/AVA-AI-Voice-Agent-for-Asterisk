@@ -9463,14 +9463,18 @@ class Engine:
         r"|i can|i could|want me|if you|if they|once|when|tried|attempted|earlier|already|previously)\b)",
         re.IGNORECASE,
     )
-    # The caller asked to be put through, not just mentioned the destination ...
+    # The caller asked to be connected, in a sentence that names the destination. "Please" or "I need" with the
+    # destination isn't a request to be put through ("I need the Sales opening hours"), and nor is a bare "Sales".
     _CALLER_TRANSFER_REQUEST_RE = re.compile(
-        r"\b(?:transfer|put me through|connect me|speak (?:to|with)|talk (?:to|with)|get me|please|can i|could i"
-        r"|may i|i'd like|i would like|i want|i need|i'm after|looking for)\b",
+        r"\b(?:transfer me|put me through|connect me|speak (?:to|with)|talk (?:to|with)|get me)\b",
         re.IGNORECASE,
     )
-    # ... and didn't refuse or cancel it.
-    _CALLER_TRANSFER_REFUSAL_RE = re.compile(r"(?:n't|\b(?:not|no|never|stop|cancel|without)\b)", re.IGNORECASE)
+    # ... and didn't refuse, cancel or only ask about it ("avoid transferring me", "when is Sales open?").
+    _CALLER_TRANSFER_REFUSAL_RE = re.compile(
+        r"(?:n't|\b(?:not|no|never|stop|cancel|without|avoid|rather|instead|what|when|where|why|how|which"
+        r"|hours|open|opening|close|closed|closing|address|number|email|tell me|available)\b)",
+        re.IGNORECASE,
+    )
     TRANSFER_RECOVERY_CLARIFICATION = "Sorry, who would you like me to put you through to?"
 
     @staticmethod
@@ -9527,7 +9531,8 @@ class Engine:
         Eligible only when ``tools.transfer.structured_recovery.enabled`` is set, blind_transfer is allowed for
         the call, a sentence of the reply states a transfer (not a question, refusal, offer or condition) naming
         exactly one configured destination, and the caller's own utterance names that same destination and no
-        other. The assistant's promise alone never authorises a transfer.
+        other, asks to be connected to it in the same sentence ("put me through to Sales"), and neither refuses
+        nor only asks about it. The assistant's promise alone never authorises a transfer.
         """
         if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
             return None
@@ -9543,9 +9548,14 @@ class Engine:
         if len(promised) != 1:
             return None
         caller_text = str(caller_text or "").replace("\u2019", "'")
+        asked = any(
+            Engine._CALLER_TRANSFER_REQUEST_RE.search(sentence)
+            and Engine._named_transfer_destinations(sentence, transfer_cfg) == promised
+            for sentence in re.split(r"(?<=[.!?])\s+", caller_text)
+        )
         if (
-            Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised
-            or not Engine._CALLER_TRANSFER_REQUEST_RE.search(caller_text)
+            not asked
+            or Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised
             or Engine._CALLER_TRANSFER_REFUSAL_RE.search(caller_text)
         ):
             return None
