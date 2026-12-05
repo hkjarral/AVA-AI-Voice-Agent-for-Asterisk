@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
@@ -104,10 +105,12 @@ class KokoroTTSBackend:
             # A bare voice name makes KPipeline fetch it from HuggingFace on every new container;
             # use the voice file from the local model folder when it is there.
             voice = self.voice
-            if self.model_path and not voice.endswith(".pt"):
+            if self.model_path and re.fullmatch(r"[A-Za-z0-9_-]+", voice):
                 local_voice = os.path.join(self.model_path, "voices", f"{voice}.pt")
                 if os.path.isfile(local_voice):
-                    voice = local_voice
+                    # KPipeline splits string voices on commas. Load the single file
+                    # directly so model directories containing commas work too.
+                    voice = self.pipeline.load_single_voice(local_voice)
             generator = self.pipeline(text, voice=voice)
 
             for _, (_, _, audio) in enumerate(generator):
