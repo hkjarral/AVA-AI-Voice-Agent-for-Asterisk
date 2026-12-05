@@ -375,5 +375,21 @@ export function toggleTool(state: AgentToolState, tool: ToolDef): AgentToolState
     const listName = tool.is_global ? disableListName(tool) : ownedListName(tool);
     const list = state[listName] as string[];
     const next = list.includes(tool.name) ? list.filter((n) => n !== tool.name) : [...list, tool.name];
-    return { ...state, [listName]: next };
+    const toggled = { ...state, [listName]: next } as AgentToolState;
+    return isToolChecked(toggled, tool) ? toggled : dropStaleScope(toggled, tool.name);
+}
+
+const TRANSFER_SCOPE_TOOLS = ['blind_transfer', 'attended_transfer', 'live_agent_transfer', 'check_extension_status'];
+
+// An unticked tool keeps no resource scope, so ticking it again starts from inherit.
+function dropStaleScope(state: AgentToolState, name: string): AgentToolState {
+    if (TRANSFER_SCOPE_TOOLS.includes(name)) {
+        return state.inCallTools.some(tool => TRANSFER_SCOPE_TOOLS.includes(tool))
+            ? state : { ...state, transferDestinationPolicy: 'inherit', transferDestinationKeys: [] };
+    }
+    if (name === 'google_calendar') return { ...state, googleCalendarPolicy: 'inherit', googleCalendarKeys: [] };
+    if (name === 'microsoft_calendar') return { ...state, microsoftCalendarPolicy: 'inherit', microsoftAccountKeys: [] };
+    if (name === 'calendly_calendar') return { ...state, calendlyPolicy: 'inherit', calendlyKeys: [] };
+    if (name === 'leave_voicemail') return { ...state, voicemailMailboxPolicy: 'inherit', voicemailMailboxKey: '' };
+    return state;
 }

@@ -73,53 +73,27 @@ class CallContent(BaseModel):
         return value
 
 
+def agent_tools(row):
+    """Return the in-call tool names an agent row lists explicitly."""
+    try:
+        tools = json.loads(dict(row).get("tools_json") or "null")
+    except (ValueError, TypeError):
+        return []
+    if isinstance(tools, dict):
+        return sorted(name for name, settings in tools.items() if isinstance(name, str) and settings is not False)
+    if isinstance(tools, list):
+        return sorted({name for name in tools if isinstance(name, str)})
+    return []
+
+
 def validate_agent(row):
     if not row:
-        raise ValueError("Choose an active outbound agent.")
+        raise ValueError("Agent not found.")
     row = dict(row)
-    if not row.get("is_active") or row.get("is_default") or row.get("email_enabled"):
-        raise ValueError("Choose an active, non-default agent with email disabled.")
-    try:
-        tools = json.loads(row.get("tools_json") or "null")
-        scope = json.loads(row.get("tool_configs_json") or "null")
-        extra = json.loads(row.get("extra_json") or "{}")
-        transfer = scope["transfer"]
-        calendar = scope["microsoft_calendar"]
-        destinations = transfer["destination_keys"]
-        accounts = calendar["account_keys"]
-        valid = (
-            isinstance(tools, list)
-            and len(tools) == len(TOOLS)
-            and set(tools) == TOOLS
-            and set(scope) == {"transfer", "microsoft_calendar"}
-            and transfer["destination_policy"] == "selected"
-            and calendar["account_policy"] == "selected"
-            and isinstance(destinations, list)
-            and bool(destinations)
-            and isinstance(accounts, list)
-            and len(accounts) == 1
-            and all(
-                isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", key)
-                for key in destinations + accounts
-            )
-            and isinstance(extra, dict)
-            and not any(
-                extra.get(key)
-                for key in (
-                    "pre_call_tools",
-                    "post_call_tools",
-                    "in_call_http_tools",
-                    "mcp",
-                    "tools",
-                )
-            )
-        )
-    except (ValueError, TypeError, KeyError):
-        valid = False
-    if not valid:
-        raise ValueError(
-            "Review the outbound agent's tools, selected transfer destinations, calendar account and hooks."
-        )
+    if not row.get("is_active"):
+        raise ValueError("Agent is not active.")
+    if "hangup_call" not in agent_tools(row):
+        raise ValueError("Agent has no hang-up tool.")
 
 
 def agent_hash(row):

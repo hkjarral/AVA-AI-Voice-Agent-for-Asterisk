@@ -36,7 +36,7 @@ _SAFE_ENTRY = re.compile(
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
     r"Stasis\([a-zA-Z0-9_.-]{1,64}(?:,ava-system-phone)?\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
 _KEYS = {"member_inspect": {"operation", "inputs"}, "member_execute": {"proof", "run_id"}, "member_observe": {"proof"}, "catalog_read": {"check"}, "curated_inspect":{"kind","endpoint"},"endpoint_inspect":{"kind","endpoint"},
-         "curated_execute":{"kind","endpoint","expected","run_id"},"endpoint_execute":{"kind","endpoint","expected","run_id"},"registrations": set(), "check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
+         "curated_execute":{"kind","endpoint","expected","run_id"},"endpoint_execute":{"kind","endpoint","expected","run_id"},"registrations": set(), "route_match": {"number"}, "check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
 
@@ -493,10 +493,10 @@ def dispatch(req):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError()
-            options = {"require_socket_identity": True} if op == "catalog_read" or curated_op or op.startswith("member_") else {}
+            options = {"require_socket_identity": True} if op in {"catalog_read", "route_match"} or curated_op or op.startswith("member_") else {}
             return ctl.run(
                 command, arg,
-                timeout_s=min(3 if curated_op or op.startswith("member_") or op in {"registrations", "catalog_read"} else 10, remaining),
+                timeout_s=min(3 if curated_op or op.startswith("member_") or op in {"registrations", "catalog_read", "route_match"} else 10, remaining),
                 **options,
             )
         if op == "catalog_read":
@@ -528,6 +528,9 @@ def dispatch(req):
                 raise error from None
         if op == "registrations":
             return {"registrations": ctl.parse_registrations(rx(ctl.Command.REGISTRATIONS), include_names=req.get("identity_schema") == 2)}
+        if op == "route_match":
+            from . import routes
+            return routes.match(rx, req["number"])
         if op == "probe_socket":
             info = os.lstat(ctl.SOCKET_PATH)
             if not stat.S_ISSOCK(info.st_mode):

@@ -145,6 +145,38 @@ async def test_marked_answered_primary_uses_normal_caller_lifecycle(fixture):
 
 
 @pytest.mark.asyncio
+async def test_hangup_only_agent_without_tool_scope_admits(fixture):
+    e, jobs, _, admission = fixture
+    agent = {**AGENT, "tools_json": '["hangup_call"]', "tool_configs_json": None}
+    jobs.agent_row.return_value = agent
+    jobs.admit.return_value = {**BOUND, "baseline": agent_hash(agent)}
+    await e._handle_stasis_start(event())
+    e._handle_caller_stasis_start_hybrid.assert_awaited_once_with(
+        ATTEMPT, event()["channel"], oneshot=True
+    )
+    from src.core.models import CallSession
+    from src.tools.registry import ToolRegistry
+    from src.tools.runtime_config import resolve_agent_tool_config
+
+    bound = (await e.session_store.oneshot(ATTEMPT))["override"]
+    e._tool_generation = SimpleNamespace(
+        generation_id=1,
+        config_hash="snapshot",
+        registry=ToolRegistry.isolated(),
+        for_agent=lambda policy: resolve_agent_tool_config({"tools": {}}, policy),
+    )
+    session = CallSession(
+        call_id=ATTEMPT,
+        caller_channel_id=ATTEMPT,
+        oneshot_attempt_id=ATTEMPT,
+        oneshot_tool_configs=bound["agent_tool_configs"],
+    )
+    Engine._resolve_session_tool_runtime(e, session)
+    assert session.tool_runtime_config["tools"]["hangup_call"]["policy"]
+    await admission.close(e)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "field,value",
     [

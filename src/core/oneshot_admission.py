@@ -317,7 +317,7 @@ async def start_oneshot(engine, channel, args):
             raise ValueError("Approved agent scope changed")
         bound = {
             **bound,
-            "agent_tool_configs": json.loads(agent["tool_configs_json"]),
+            "agent_tool_configs": json.loads(agent.get("tool_configs_json") or "{}"),
             "agent_hangup_policy": json.loads(
                 agent.get("hangup_policy_json") or "null"
             ),
