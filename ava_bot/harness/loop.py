@@ -837,6 +837,8 @@ class Runner:
             detail = {"error": error}
             if refused and isinstance(response.get("answer_text"), str):
                 detail["detail"] = response["answer_text"][:limits.MODEL_CONTENT_CHARS]
+            if refused and response.get("repair") == "retry_with_grounded_operator_quotes":
+                detail["repair"] = "retry_with_grounded_operator_quotes"
             content = json.dumps(detail)
             await self._event(work, "tool_result", {"tool_call_id": call["id"], "name": call["name"], "error": error,
                                                     "content": content, "result_sha256": digest(content)})

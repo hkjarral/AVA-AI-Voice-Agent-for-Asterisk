@@ -637,7 +637,8 @@ async def action(request: Request):
             {"name":body.name,"inputs":inputs,"operator_quotes":body.operator_quotes}, words,
             directory=[], conversation=SimpleNamespace(actor=actor, room=turn.room))
         if quotes is None:
-            return {"error":"denied(ungrounded_call)","answer_text":"Please supply the destination and message for this call again."}
+            from assistant.tools.actions import CALL_QUOTE_REPAIR
+            return dict(CALL_QUOTE_REPAIR)
     offer, decision = await request_card(actor, turn.room, body.name, inputs, operator_quotes=quotes, turn=turn)
     await asyncio.to_thread(agent_audit.record, actor, "action", body.name, inputs,
                             decision.outcome if offer else f"deny:{decision.reason or 'unavailable'}", turn=turn)

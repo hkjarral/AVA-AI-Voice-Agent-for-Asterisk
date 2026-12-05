@@ -100,3 +100,44 @@ def test_pending_call_context_redacts_prompt_credentials_before_model(agent,monk
     builder=_builder_messages(person,('Change the prompt',),[],pending)
     assert 'synthetic-secret-4839' not in json.dumps(builder)
     assert pending['content_hash'] in json.dumps(builder)
+
+
+def test_call_quote_shape_refusal_repairs_same_request_without_losing_details(agent,monkeypatch):
+    from .test_agent_gateway import env
+    from services import agent_store
+    from services.agent_admission import Decision
+    from assistant.tools import actions
+    post,turn,person,_=agent
+    text='Call 5550101, greet with hello from Synthetic Company and say the installation is complete'
+    inputs={'number':'5550101','greeting':'Hello from Synthetic Company.','message':'The installation is complete.','verbatim':False}
+    bare={'number':'5550101','greeting':'hello from Synthetic Company','message':'the installation is complete'}
+    with agent_store.store().transaction() as db:
+        db.execute('UPDATE agent_turns SET question=?,declared_intent=?,intent_status=? WHERE turn_id=?',
+                   (text,'action:call.place','finished',turn.turn_id))
+    prepared=[]
+    async def card(*args,**kwargs):
+        prepared.append(kwargs['operator_quotes'])
+        return ({'kind':'card','card':{'kind':'action_review','fields':[['Number','5550101']], 'buttons':[]}},None),Decision('allow')
+    monkeypatch.setattr(actions,'request_card',card)
+    reply=post('action',env(turn,name='call.place',inputs=inputs,operator_quotes=bare)).json()
+    assert reply['error']=='denied(ungrounded_call)' and not prepared
+    assert reply['repair']=='retry_with_grounded_operator_quotes'
+    assert all(key in reply['answer_text'] for key in ('name','inputs.number','inputs.verbatim'))
+    assert text not in reply['answer_text'] and '5550101' not in reply['answer_text']
+    quotes={'name':'Call','inputs.number':'5550101','inputs.greeting':bare['greeting'],
+            'inputs.message':bare['message'],'inputs.verbatim':text}
+    for bad in ({},{**quotes,'inputs.number':'5550199'}):
+        assert post('action',env(turn,name='call.place',inputs=inputs,operator_quotes=bad)).json()['error']=='denied(ungrounded_call)'
+        assert not prepared
+    reply=post('action',env(turn,name='call.place',inputs=inputs,operator_quotes=quotes)).json()
+    assert len(prepared)==1 and reply['card']['state']=='prepared'
+    assert post('context',env(turn)).json()['turn']['declared_intent']=='action:call.place'
+
+
+def test_call_tool_schema_spells_out_quotation_paths():
+    from assistant.tools.actions import schema
+    from services.chat_actions import ACTIONS
+    params=schema([ACTIONS['call.place']])['function']['parameters']
+    description=params['properties']['operator_quotes']['description']
+    assert all(key in description for key in ('name','inputs.number','inputs.greeting','inputs.message','inputs.verbatim'))
+    assert 'required for call.place' in description

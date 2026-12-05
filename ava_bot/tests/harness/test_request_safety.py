@@ -277,3 +277,51 @@ async def test_recovery_local_intent_event_cannot_substitute_for_core_classifica
     await harness.agent.runner.run_turn('t1')
     assert calls==['t1']
     assert not any(t['function']['name'].startswith('propose_') for t in harness.fake.bodies('complete')[0]['tools'])
+
+
+async def test_call_quote_refusal_repairs_within_existing_turn_without_execution(harness,monkeypatch):
+    harness.fake.context['tools']=[{'type':'function','function':{'name':'request_action','parameters':{'type':'object','properties':{'name':{'enum':['call.place']}}}}}]
+    harness.fake.context['intent_classifier']=1
+    async def classify(env):return {'declared_intent':'action:call.place','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    inputs={'number':'5550101','greeting':'Hello from Synthetic Company.','message':'Installation is complete.','verbatim':False}
+    malformed={'name':'call.place','inputs':inputs,'operator_quotes':{'number':'5550101','greeting':'hello from Synthetic Company','message':'installation is complete'}}
+    corrected={**malformed,'operator_quotes':{'name':'Call','inputs.number':'5550101','inputs.greeting':'hello from Synthetic Company',
+        'inputs.message':'installation is complete','inputs.verbatim':'Call 5550101'}}
+    calls=[]
+    def action(name,values):
+        calls.append(values)
+        if len(calls)==1:return {'error':'denied(ungrounded_call)','repair':'retry_with_grounded_operator_quotes',
+            'answer_text':'Retry using name and inputs.number quotations from authenticated operator text.'}
+        return {'card':{'kind':'action','ref_id':'synthetic-call','state':'prepared'}}
+    harness.fake.action_handler=action
+    def repair(body):
+        text=json.dumps(body['messages'])
+        assert 'retry_with_grounded_operator_quotes' in text and 'inputs.number quotations' in text
+        return answer('',[tool_call('request_action',corrected)])
+    harness.fake.completions=[answer('',[tool_call('request_action',malformed)]),repair]
+    await harness.turn('Call 5550101, greet with hello from Synthetic Company and say installation is complete')
+    requests=harness.fake.bodies('action')
+    assert len(requests)==2 and all(r['declared_intent']=='action:call.place' for r in requests)
+    assert requests[0]['operator_quotes']==malformed['operator_quotes']
+    assert requests[1]['operator_quotes']==corrected['operator_quotes']
+    assert harness.store.turn('t1')['state']=='awaiting'
+    assert len(harness.fake.replies())==1
+    assert not harness.fake.bodies('verify') and not harness.fake.bodies('tool')
+
+
+async def test_call_quote_repair_cannot_bypass_final_round_limit(harness,monkeypatch):
+    harness.fake.context['tools']=[{'type':'function','function':{'name':'request_action','parameters':{'type':'object','properties':{'name':{'enum':['call.place']}}}}}]
+    harness.fake.context['intent_classifier']=1
+    harness.fake.context['turn']['budgets_remaining']['rounds']=3
+    async def classify(env):return {'declared_intent':'action:call.place','classified':True}
+    monkeypatch.setattr(harness.core,'classify_intent',classify)
+    harness.fake.action_handler=lambda *args:{'error':'denied(ungrounded_call)','repair':'retry_with_grounded_operator_quotes',
+        'answer_text':'Use dotted operator_quotes keys.'}
+    call=tool_call('request_action',{'name':'call.place','inputs':{'number':'5550101','message':'Ready'},'operator_quotes':{}})
+    harness.fake.completions=[answer('',[call]),answer('',[call])]
+    await harness.turn('Call 5550101 and say ready')
+    assert len(harness.fake.bodies('action'))==1
+    assert len(harness.fake.bodies('complete'))==2
+    assert harness.fake.bodies('complete')[-1]['tools']==[]
+    assert harness.store.turn('t1')['state']=='finished'

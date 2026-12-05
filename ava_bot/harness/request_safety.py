@@ -60,4 +60,5 @@ def recoverable_write_refusal(name, response):
     """Only operation refusals may continue; lifecycle and privacy handoffs stay terminal."""
     return (isinstance(name, str) and (name == 'request_action' or name.startswith(('propose_', 'prepare_')))
             and response.get('error') in {'not_requested', 'forbidden', 'denied(forbidden)',
-                'denied(disabled)', 'denied(approver_required)', 'denied(proposals_disabled)'})
+                'denied(disabled)', 'denied(approver_required)', 'denied(proposals_disabled)',
+                'denied(ungrounded_call)'})

@@ -23,8 +23,25 @@ def schema(actions):
         "parameters": {"type": "object", "additionalProperties": False, "required": ["name", "inputs"],
                        "properties": {"name": {"type": "string", "enum": [a.name for a in actions]},
                                       "inputs": {"anyOf": list(shapes.values())},
-                                      "operator_quotes": {"type":"object","additionalProperties":{"type":"string"},"description":"For call.place, exact operator source span for name and each supplied input leaf; pending edit references are Core context."}}}
+                                      "operator_quotes": {"type":"object","additionalProperties":{"type":"string"},"description":"operator_quotes is required for call.place. Use exact dotted keys: name for the operator's call request, inputs.number, inputs.greeting, inputs.message, inputs.prompt or inputs.recipient for each supplied create field; inputs.value for a typed edit. Include inputs.verbatim when verbatim is supplied, even false, quoting the operator instruction. Omit unused optional inputs. Each value is an exact span from authenticated operator text. Example for Call 5550101 and say ready: {\"name\":\"Call\",\"inputs.number\":\"5550101\",\"inputs.message\":\"say ready\"}. Do not use bare number/greeting/message keys. Typed edit references job_id/version/content_hash/field come from Core and have no quote keys."}}}
     }}
+
+
+CALL_QUOTE_REPAIR = {
+    "error": "denied(ungrounded_call)",
+    "repair": "retry_with_grounded_operator_quotes",
+    "answer_text": (
+        "Call quotation validation failed; this does not mean the supplied call details are missing. "
+        "Retry request_action for this same request within the existing turn budget, with operator_quotes "
+        "using name and exact dotted input keys: inputs.number, inputs.greeting, inputs.message, "
+        "inputs.prompt, inputs.recipient, or inputs.value for an edit. Include a quotation for "
+        "inputs.verbatim if supplied, including false; omit unused optional inputs. Quote only exact "
+        "spans from authenticated operator text. Core edit references have no quote keys. "
+        "Do not invent quotations, destinations or new details, and do not place a call. "
+        "If the source text is sufficient, repair the tool arguments without asking the operator "
+        "to repeat them. If it is insufficient, ask only for the missing detail."
+    ),
+}
 
 
 async def request_card(actor, room, name, inputs, *, operator_quotes=None, turn=None,declared_intent=None):
