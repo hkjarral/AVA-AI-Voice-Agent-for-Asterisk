@@ -2,7 +2,7 @@
 
 ## User Documentation
 
-- **[v7.7.5 Migration](MIGRATION.md#v774-to-v775)** - Credential/API compatibility, Call History recovery, provider changes and inbound routing
+- **[v7.7.6 Migration](MIGRATION.md#v775-to-v776)** - Preparation, update prerequisites, API compatibility and call changes
 - **[First Successful Call](FIRST_CALL.md)** - Wizard, PBX routing and operator confirmation
 - **[A2A Agent Tool](A2A-Agent-Tool.md)** - Optional per-Agent delegation and credential handling
 - **[Docker Build Checks](BUILD_TROUBLESHOOTING.md)** - Builder selection, scoped fallback and recovery
@@ -17,7 +17,7 @@
 - **[ARI Discovery](ARI-Endpoint-Discovery.md)** - Review/stage transfer destinations without changing calls
 
 - **[Quick Start Guide](../README.md#quick-start)** - Prerequisites and the primary setup path
-- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v7.7.5 upgrade steps, and older-installation updater recovery
+- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v7.7.6 upgrade steps, and older-installation updater recovery
 - **[Admin UI Guide](ADMIN_UI_GUIDE.md)** - Web interface for configuration and monitoring
 - **[FreePBX Integration Guide](FreePBX-Integration-Guide.md)** - Dialplan and queue configuration
 - **[Outbound Calling (Alpha)](OUTBOUND_CALLING.md)** - Scheduled outbound campaigns, voicemail drop, consent gate
@@ -27,7 +27,10 @@
 - **[Caller Inactivity Watchdog](Configuration-Reference.md#caller-inactivity-no_input)** - 30-second inbound silence protection, per-agent overrides, and safe terminal playback (v7.3.1+)
 - **[Provider Catalog Updates](Provider-Catalog-Updates.md)** - Model/voice defaults, role isolation, account prerequisites and acceptance limits
 - **[Agents](AGENTS.md)** - v7.4 Agent routing, dialplan selection, and per-Agent tool access
-- **[v7.7.5 Validation Matrix](baselines/golden/v7.7.5-validation-matrix.md)** - Current release evidence, fresh scoped waiver and publication gates
+- **[Prepare for 8.0](PREPARE_FOR_8.md)** - Seven checks, advisory backups and the supported major-upgrade path
+- **[v7.7.6 Validation Matrix](baselines/golden/v7.7.6-validation-matrix.md)** - Candidate evidence and pending owner validation/publication gates
+- **[v7.7.6 Candidate Notes](releases/v7.7.6.md)** - Changes and publication metadata still to be completed
+- **[v7.7.5 Validation Matrix](baselines/golden/v7.7.5-validation-matrix.md)** - Historical release evidence and release-only waiver
 - **[v7.7.4 Validation Matrix](baselines/golden/v7.7.4-validation-matrix.md)** - Historical voice/calendar/lifecycle evidence and release-only security exception
 - **[v7.7.3 Validation Matrix](baselines/golden/v7.7.3-validation-matrix.md)** - Historical transfer/recording evidence and security exception
 - **[v7.7.2 Validation Matrix](baselines/golden/v7.7.2-validation-matrix.md)** - Historical onboarding, media, A2A and security evidence

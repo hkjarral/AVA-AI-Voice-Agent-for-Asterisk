@@ -38,7 +38,7 @@ func (c *Checker) checkDocker() Check {
 		startCmd := "sudo systemctl start docker"
 		rootlessStartCmd := ""
 		aavaDocs := docsURL("docs/INSTALLATION.md")
-		rootlessDocs := docsURL("docs/CROSS_PLATFORM_PLAN.md")
+		rootlessDocs := docsURL("docs/contributing/references/CROSS_PLATFORM_PLAN.md")
 		if c.platform != nil && c.platform.Platform != nil {
 			if v := getString(c.platform.Platform, "docker", "start_cmd"); v != "" {
 				startCmd = v

@@ -1048,6 +1048,10 @@ class MCPServerConfig(BaseModel):
     restart: MCPServerRestartConfig = Field(default_factory=MCPServerRestartConfig)
     defaults: MCPServerDefaultsConfig = Field(default_factory=MCPServerDefaultsConfig)
     tools: List[MCPToolConfig] = Field(default_factory=list)  # optional allowlist; if empty => expose all discovered
+    # When a tool result has isError, give the LLM the server's own error text (trimmed) instead of a generic
+    # line, so it can act on the reason (for example "ask the caller for their name first"). Off by default:
+    # only for servers whose error text is written for the conversation, not raw exception output.
+    share_error_text: bool = Field(default=False)
 
 
 class MCPConfig(BaseModel):
@@ -1101,15 +1105,32 @@ class OpenAIRealtimeProviderConfig(CloudConnectionConfig, ProviderSettingsModel)
     egress_pacer_warmup_ms: int = Field(default=320)
     # Optional explicit greeting to speak immediately on connect
     greeting: Optional[str] = None
-    # Optional server-side turn detection configuration
-    # If provided, will be sent in session.update
+    # OpenAI-only turn controls. Keep historical server VAD defaults; inactive
+    # mode values may remain saved, but the provider sends only applicable keys.
     class TurnDetectionConfig(BaseModel):
-        type: str = Field(default="server_vad")
-        silence_duration_ms: int = Field(default=200)
-        threshold: float = Field(default=0.5)
-        prefix_padding_ms: int = Field(default=200)
+        type: Literal["server_vad", "semantic_vad"] = "server_vad"
+        silence_duration_ms: int = Field(default=200, ge=0)
+        threshold: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
+        prefix_padding_ms: int = Field(default=200, ge=0)
+        eagerness: Literal["auto", "low", "medium", "high"] = "auto"
 
     turn_detection: Optional[TurnDetectionConfig] = None
+
+    class NoiseReductionConfig(BaseModel):
+        type: Literal["near_field", "far_field"]
+        strength: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+
+    # Missing preserves the historical payload; explicit null disables filtering.
+    noise_reduction: Optional[NoiseReductionConfig] = None
+
+    @model_validator(mode="after")
+    def require_ga_for_input_processing(self):
+        if self.api_version.lower() != "ga" and (
+            self.turn_detection is not None and self.turn_detection.type == "semantic_vad"
+            or self.noise_reduction is not None
+        ):
+            raise ValueError("Semantic VAD and noise reduction require api_version=ga")
+        return self
 
 
 class GrokSessionSettings(ProviderSettingsModel):

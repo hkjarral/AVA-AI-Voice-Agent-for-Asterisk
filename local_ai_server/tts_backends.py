@@ -38,11 +38,29 @@ class KokoroTTSBackend:
                     logging.info(
                         "🎙️ KOKORO - Loading local model from %s", self.model_path
                     )
+                    # KPipeline only picks a device when it builds the model itself, so a model
+                    # passed in stays on the CPU. Match its default: CUDA when available.
+                    import torch
+
+                    device = "cuda" if torch.cuda.is_available() else "cpu"
                     kmodel = KModel(
                         config=config_path,
                         model=model_path,
                         repo_id="hexgrad/Kokoro-82M",
                     )
+                    try:
+                        kmodel = kmodel.to(device)
+                    except RuntimeError as exc:
+                        if device != "cuda":
+                            raise
+                        logging.warning(
+                            "⚠️ KOKORO - CUDA model placement failed (%s), falling back to CPU",
+                            exc,
+                        )
+                        device = "cpu"
+                        kmodel = kmodel.to(device)
+                    kmodel = kmodel.eval()
+                    logging.info("🎙️ KOKORO - Local model on %s", device)
                     self.pipeline = KPipeline(
                         lang_code=self.lang_code,
                         model=kmodel,

@@ -4,7 +4,7 @@ CI is the hard gate for code quality (unit tests + lint/compile checks). Real-ca
 
 ## CI Gate (Must Pass)
 
-Select and record an exact release candidate on `main`. Verify that commit's
+Select and record an exact release candidate on the reviewed release branch. Verify that commit's
 checks and tag it only after the applicable release gates pass.
 
 - GitHub Actions `CI` workflow green
@@ -17,7 +17,75 @@ checks and tag it only after the applicable release gates pass.
 
 ## Manual Golden Baselines (Must Pass Before Tagging)
 
-For v7.7.5, use the [current validation matrix](baselines/golden/v7.7.5-validation-matrix.md).
+### v7.7.6 release gates
+
+Use the [7.7.6 validation matrix](baselines/golden/v7.7.6-validation-matrix.md).
+The candidate is not a completed owner validation. There is **no VM matrix** and
+no carried-over live-call/testing waiver. Publication requires the gates below:
+
+- Exact candidate CI: six required workflows, relevant Engine/Admin/frontend/Go
+  suites, image checks, public hygiene and `python3 scripts/check_release_docs.py`.
+- The owner restores the designated FreePBX 17 test box’s 7.7.5 snapshot, then
+  uses the coordinated first-hop flow through **Updates → Advanced → `release/7.7`**,
+  with the named source 7.7.5 CLI fallback if old Web discovery is blocked. Confirm old-helper
+  compatibility, preserved settings/data and post-update service health. Do not
+  initiate a restore or deploy before the coordinated handoff.
+- Prepare for 8.0: current pass/failure/unknown fixtures for all seven items;
+  advisory missing/stale/own-backup behavior; verified host completion record;
+  expired/changed preparation; target-unavailable copy; CLI/Web parity and safe
+  interrupted-job recovery. The owner reviews the mounted page before tagging.
+- A full **37-call** exact-candidate run: 19 provider/transport matrix calls and
+  18 changed-path calls. Include
+  #905/#907/#908/#910/#919/#927/#928/#929/#932; OpenAI
+  Realtime must cover Semantic VAD and input noise reduction. Every row retains
+  its result and revision; failures are not silently replaced by retries.
+- The box stays on 7.7.6. The later 8.0 hop is tested at the 8.0 release candidate,
+  not as part of this handoff. Real rootful/rootless layout claims require their
+  actual qualification; synthetic tests do not establish those deployments.
+- The v7.7.5-only security exception has expired. Complete a fresh scan and
+  [7.7.6 security disposition](baselines/golden/v7.7.6-validation-matrix.md#security-disposition),
+  preserve scanned digests and settle any new v7.7.6-only exception explicitly.
+  No residual finding is silently waived.
+- Keep `release/7.7` reachable under Advanced after 8.0 is published.
+- Candidate documentation uses `## [7.7.6] - Unreleased`. Before the tag workflows,
+  the owner supplies the real date, reviewed source SHA and security disposition,
+  empties generic `[Unreleased]`, and passes `python3 scripts/check_release_docs.py --release`.
+  The reviewed source SHA is not a self-hash of the later documentation update.
+  No pre-publication fact or placeholder may be moved into the post-publication
+  section to bypass this check. A candidate check is not publication approval.
+- After successful tag builds, fill only the four GHCR index digests and two
+  GitHub Actions tag-workflow URLs in the release notes’ single **Post-publication
+  verification** section. Run `python3 scripts/check_release_docs.py --verify-published`
+  by hand: it requires final digest/URL formats and no pending publication facts.
+  Before then those six specifically named placeholders may remain; no other
+  field, contributor identity or checksum-verification result is invented.
+
+### Approved v7.7.6-only security exception
+
+The v7.7.5-only exception has expired. The maintainer approved only the residual
+inventory in the [v7.7.6 security disposition](baselines/golden/v7.7.6-validation-matrix.md#security-disposition):
+manifest alerts, retained Python packaging tools, vendor-built Docker CLI plugin
+modules, the updater's pinned golang.org/x/sys module, Local AI passwd/login.defs,
+copied-Dockerfile configuration findings and the disclosed unfixed Debian inventory.
+No earlier waiver applies. Remediation review is due **2026-12-31 or the next
+stable tag, whichever comes first**. New findings require separate assessment.
+
+Go 1.26, the zlib/zstd/PAM floors and urllib3 2.8 are fixes, not waived items.
+The matrix preserves the original source SHA, local image IDs, architecture,
+scanner/database versions and limits. Admin CI build/scan/SARIF coverage is added;
+require new exact-head six-green CI and an Admin-only confirming scan before the
+maintenance-branch push. Do not relabel the prior image IDs as the new candidate.
+The Local AI passwd/login.defs floor and copied Admin Dockerfile cleanup defer to 8.0.
+
+Every base uses a floating tag: **rescan at tag time**, inspect released CLI
+artifact toolchains, and record actual published registry digests in addition to
+the local image IDs. Finalize the security disposition before publication and
+verify published digest/workflow facts after successful builds. Security acceptance
+does not authorize a tag, publication, or a live-call waiver.
+
+### Historical v7.7.5 evidence acceptance
+
+For v7.7.5, use the [historical validation matrix](baselines/golden/v7.7.5-validation-matrix.md).
 The maintainer approved a fresh v7.7.5-only waiver of additional deployment,
 runtime, live-call and upgrade testing, including exact-candidate acceptance and
 a successful-call golden baseline. Retain original revisions and unverified lanes
@@ -208,6 +276,7 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 ## Documentation Checklist (current release)
 
 - [ ] `python3 scripts/check_release_docs.py` passes on the frozen release head
+- [ ] In the release commit that finalizes `CHANGELOG.md` and empties `[Unreleased]`, replace the recovery help's verified-tag placeholder with the exact release being cut. Run the release-doc checker before tagging; after publication, verify that tag's raw recovery-script URL serves those corrected bytes.
 - [ ] `docs/INSTALLATION.md` contains the target release, exact pinned recovery commands, Compose preflight, and partial-deployment recovery path
 - [ ] `docs/MIGRATION.md` marks the target release as shipped and describes its operator-visible migration/compatibility boundaries
 - [ ] `SECURITY.md` lists the two most recent minor release trains as supported
@@ -219,3 +288,9 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 - [ ] Merged human contributors have matching README avatars/badges and `CONTRIBUTORS.md` credit; renamed profiles and historical omissions are reconciled without inventing identities
 - [ ] Release notes credit the shipped PR authors and preserve co-authors; historical credit corrections are not presented as new runtime features
 - [ ] GitHub-rendered README is visually checked for readable contributor badges and a Core-first Quick Start; homepage/demo and Operator preview boundaries are unchanged
+
+### 7.7.6 first-hop qualification
+
+The candidate must cover the target-versioned CLI bootstrap from source 7.7.5, qualified Admin preparation identity, and additive `release/7.7` refspec recovery, native-host remote discovery, mount-specific capacity preview, verified insufficient capacity refusal, and truthful post-checkout source/image recovery. An untouched 7.7.5 Web page can need the [named CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback); target fixes do not establish an entirely Web first hop. In a healthy packaged installation, Prepare items 1–5 must pass while unavailable backup/8.0 remain not observed and Finish stays disabled. An untagged candidate can retain the Dashboard's nearest `v7.7.5` label.
+
+These remain qualification requirements until their candidate evidence is accepted. Automated tests do not establish box validation or the complete 37-call run. The all-service build allowance is 17 GiB for the qualified default CPU profile (2 base + 3 engine + 4 Admin + 8 Local AI), or 25 GiB with the 16 GiB Local AI allowance for GPU/custom/unknown profiles, plus backup space. Native AMD64 cold/cached-warm measurements inform these allowances; GPU and custom Local AI profiles remain unmeasured. See the [measurement method and limits](BUILD_TROUBLESHOOTING.md#update-storage-capacity).

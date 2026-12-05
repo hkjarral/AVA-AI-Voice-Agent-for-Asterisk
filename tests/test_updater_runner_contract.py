@@ -33,7 +33,7 @@ def _run_update_body(runner: str) -> str:
 def test_active_call_probe_keeps_stdin_open_for_embedded_python() -> None:
     runner = (ROOT / "updater" / "run.sh").read_text(encoding="utf-8")
 
-    assert "docker exec -i ai_engine python3 - <<'PY'" in runner
+    assert """docker exec -i "$1" python3 - <<'PY'""" in runner
 
 
 def test_rollback_active_call_probe_failures_abort_without_override() -> None:
@@ -272,14 +272,14 @@ def test_rollback_stashes_untracked_files_only_when_they_block_checkout() -> Non
     assert runner.index(conflict_check) < runner.index(fallback_stash)
 
 
-def test_existing_service_probe_falls_back_without_the_all_flag() -> None:
+def test_existing_service_probe_requires_complete_bound_inventory() -> None:
     runner = (ROOT / "updater" / "run.sh").read_text(encoding="utf-8")
 
     start = runner.index("compose_existing_services() {\n")
     end = runner.index("\n}\n", start)
     helper = runner[start:end]
-    assert "docker compose ps --services --all" in helper
-    assert "|| docker compose ps --services 2>/dev/null" in helper
+    assert "bound_compose ps --services --all" in helper
+    assert "||" not in helper
     assert "docker compose ps --services -a" not in helper
 
 
@@ -306,7 +306,7 @@ def test_rollback_snapshots_existing_services_before_matching_local_ai() -> None
     runner = (ROOT / "updater" / "run.sh").read_text(encoding="utf-8")
     rollback = _run_rollback_body(runner)
 
-    snapshot = 'if ! rollback_existing_services="$(compose_existing_services)"; then'
+    snapshot = 'if ! bind_compose_selection || ! rollback_existing_services="$(compose_existing_services)"; then'
     snapshot_match = (
         'if grep -Fxq "local_ai_server" <<<"${rollback_existing_services}" \\'
     )
@@ -334,9 +334,9 @@ def test_rollback_never_reconciles_a_fully_stopped_stack_with_compose_up() -> No
     rollback = _run_rollback_body(runner)
 
     assert "Reconciling stopped services with built images" not in rollback
-    assert 'docker compose up -d --remove-orphans --no-build "${safe_targets[@]}"' not in rollback
+    assert 'bound_compose up -d --remove-orphans --no-build "${safe_targets[@]}"' not in rollback
     assert '[ "${#targets[@]}" -gt 0 ]; then' in rollback
-    assert 'docker compose up -d --remove-orphans --no-build --pull never "${targets[@]}"' in rollback
+    assert 'bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"' in rollback
 
 
 def test_rollback_builds_every_existing_stopped_target_without_starting_it() -> None:
@@ -344,21 +344,21 @@ def test_rollback_builds_every_existing_stopped_target_without_starting_it() -> 
     rollback = _run_rollback_body(runner)
 
     assert 'build_only_services+=("${svc}")' in rollback
-    assert '"${COMPOSE_BUILD_HELPER}" "${build_only_services[@]}"' in rollback
+    assert 'bound_compose_build "${build_only_services[@]}"' in rollback
     assert 'filtered_rebuild_services+=("${svc}")' in rollback
     assert 'rebuild_services=("${filtered_rebuild_services[@]}")' in rollback
     filters = rollback[rollback.index("filtered_rebuild_services=()") : rollback.index('rebuild_services=("${filtered_rebuild_services[@]}")')]
     assert 'if [ "${svc}" = "local_ai_server" ]; then' not in filters
-    assert rollback.index('"${COMPOSE_BUILD_HELPER}" "${build_only_services[@]}"') < rollback.index(
-        'docker compose up -d --no-build --pull never "${rebuild_services[@]}"'
+    assert rollback.index('bound_compose_build "${build_only_services[@]}"') < rollback.index(
+        'bound_compose up -d --no-build --pull never "${rebuild_services[@]}"'
     )
 
 
 def test_rollback_builds_before_reconcile_and_archives_pending_only_on_success() -> None:
     runner = (ROOT / "updater" / "run.sh").read_text(encoding="utf-8")
     rollback = _run_rollback_body(runner)
-    build = '"${COMPOSE_BUILD_HELPER}" "${rebuild_services[@]}"'
-    reconcile = 'docker compose up -d --remove-orphans --no-build --pull never "${targets[@]}"'
+    build = 'bound_compose_build "${rebuild_services[@]}"'
+    reconcile = 'bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"'
     archive = 'mv -- "${UPDATES_DIR}/pending-docker.json"'
     assert rollback.index(build) < rollback.index(reconcile) < rollback.index(archive)
     assert rollback.count("guard_rollback_active_calls") == 2
@@ -373,3 +373,21 @@ def test_source_built_cli_is_written_as_the_project_owner() -> None:
     assert '--user "$(id -u):$(id -g)"' in runner
     assert "-e GOCACHE=/tmp/go-build" in runner
     assert "-e GOMODCACHE=/tmp/go-mod" in runner
+
+
+def test_cancelled_runner_guard_refuses_before_any_update_or_restore(tmp_path):
+    runner = (ROOT / 'updater/run.sh').read_text()
+    start = runner.index('guard_cancelled_job() {\n')
+    end = runner.index('\n}\n', start) + 3
+    guard = runner[start:end]
+    jobs = tmp_path / 'jobs'; jobs.mkdir()
+    job_id = 'a' * 32
+    marker = jobs / (job_id + '.json')
+    marker.write_text('{"status":"cancelled","pre_update_sha":"preserved"}')
+    script = guard + '\nJOBS_DIR="$1";JOB_ID="$2";guard_cancelled_job\n'
+    result = subprocess.run(['bash', '-e', '-c', script, 'fixture', str(jobs), job_id], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'cancelled' in result.stderr
+    assert 'preserved' in marker.read_text()
+    for body in [_run_update_body(runner), _run_rollback_body(runner)]:
+        assert body.index('acquire_job_control') < body.index('JOB_STARTED_AT=')

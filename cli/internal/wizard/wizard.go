@@ -9,23 +9,40 @@ import (
 )
 
 // Wizard orchestrates the interactive configuration
+// ComposeActions is supplied by the CLI entry so setup shares its verified
+// installation binding without introducing a dependency on package main.
+type ComposeActions struct {
+	Prepare      func(envPath string) error
+	Rebuild      func(pipeline string) error
+	RecoveryHint func() string
+}
+
 type Wizard struct {
-	config     *Config
-	hasChanges bool
-	totalSteps int
+	composeActions ComposeActions
+	config         *Config
+	hasChanges     bool
+	totalSteps     int
 }
 
 // NewWizard creates a new wizard instance
-func NewWizard() (*Wizard, error) {
+func NewWizard(actions ...ComposeActions) (*Wizard, error) {
 	cfg, err := LoadConfig()
 	if err != nil {
 		return nil, err
 	}
 
+	var composeActions ComposeActions
+	if len(actions) > 1 {
+		return nil, fmt.Errorf("one Compose binding is required")
+	}
+	if len(actions) == 1 {
+		composeActions = actions[0]
+	}
 	return &Wizard{
-		config:     cfg,
-		hasChanges: false,
-		totalSteps: 6,
+		composeActions: composeActions,
+		config:         cfg,
+		hasChanges:     false,
+		totalSteps:     6,
 	}, nil
 }
 
@@ -364,6 +381,12 @@ func (w *Wizard) stepReviewAndApply() error {
 		return err
 	}
 
+	if w.composeActions.Prepare != nil {
+		if err := w.composeActions.Prepare(w.config.EnvPath); err != nil {
+			return err
+		}
+	}
+
 	// Save .env
 	fmt.Println()
 	PrintInfo("Saving .env...")
@@ -394,9 +417,13 @@ func (w *Wizard) stepReviewAndApply() error {
 			if pipeline == "" {
 				pipeline = w.config.DefaultProvider
 			}
-			if err := RebuildContainers(pipeline); err != nil {
+			if err := RebuildContainers(pipeline, w.composeActions); err != nil {
 				PrintError(fmt.Sprintf("Rebuild failed: %v", err))
-				PrintInfo("Run manually: docker compose -p asterisk-ai-voice-agent up -d --force-recreate ai_engine")
+				if w.composeActions.RecoveryHint != nil {
+					PrintInfo(w.composeActions.RecoveryHint())
+				} else {
+					PrintInfo("Run agent setup from the installation folder to verify the Compose selection before rebuilding.")
+				}
 			}
 		}
 	}

@@ -1,14 +1,14 @@
 # Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.7)
 
-This guide covers fresh installations and the supported upgrade path to v7.7.5.
-Release-pinned commands require the v7.7.5 tag and artifacts to be published.
+This guide covers fresh installations and the supported upgrade path to v7.7.6.
+Release-pinned commands require the v7.7.6 tag and artifacts to be published.
 Until then, stable operators should use the latest published release's guide.
 For an explicitly authorized pre-release upgrade, maintainers can substitute
-`--ref main` or `AAVA_RECOVERY_REF=main` only after that exact
-main revision has passed the required checks. This is development code, not a
+`--ref release/7.7` or `AAVA_RECOVERY_REF=release/7.7` only after that exact
+maintenance-branch revision has passed the required checks. This is development code, not a
 published release; never silently fall back from a missing release tag.
 For release-specific behavior changes, also read the
-[v7.7.5 migration notes](MIGRATION.md#v774-to-v775). Operators upgrading from
+[v7.7.6 migration notes](MIGRATION.md#v775-to-v776). Operators upgrading from
 v7.3.x or earlier must also follow the [v7.4 Agent migration](MIGRATION.md#v73x-to-v740).
 
 ## Select Compose for build/start commands
@@ -63,6 +63,51 @@ For a historical upgrade to v7.7.3, use the
 
 For a historical upgrade to v7.7.4, use the
 [v7.7.4 installation guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.4/docs/INSTALLATION.md#upgrade-to-v774-existing-checkout).
+
+## Upgrade to v7.7.6 (Existing Checkout)
+
+7.7.6 prepares a 7.x installation for the later 8.0 upgrade. It keeps the 7.x
+Compose layout, services, account format and data. It does not perform the 8.0
+migration. Review [migration notes](MIGRATION.md#v775-to-v776) and the
+[candidate validation status](baselines/golden/v7.7.6-validation-matrix.md).
+
+The v7.7.6 tag and artifacts are not available until the maintainer publishes
+this candidate. The commands below require that publication. A maintainer-directed
+candidate evaluation uses **Updates → Advanced → release/7.7**, on the exact
+reviewed maintenance-branch head. If the old page cannot discover that branch, use the
+[target-versioned CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback). Do not substitute `main`.
+
+1. Keep a private, coherent backup of settings, credentials, databases, model
+   volumes and local changes. Review the existing [backup procedure](#0-record-local-changes-and-take-a-backup).
+2. Block new calls in the PBX and wait for current calls to finish. Keep new calls
+   blocked throughout update and verification.
+3. In **System → Updates**, click **Check updates**, choose the verified 7.7.6
+   target and review its preview. Keep the Admin UI and host CLI update options on.
+   After 8.0 is published, choose **Advanced → release/7.7** first if you still run
+   7.7.5 or older; older Stable pages may offer 8.0 directly.
+4. Choose the local-change policy deliberately and start the update. For the host
+   CLI route from 7.7.5 or older, follow the complete
+   [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#first-hop-776).
+   Select the verified `v7.7.6` tag after publication, or the reviewed `release/7.7`
+   head before tagging. The fetched script installs the selected target CLI and
+   updates with `--self-update=false`; the old installed CLI alone cannot supply
+   Admin’s preparation identity. Follow the guide’s stopped/unreadable-job guards.
+
+   A preflight refusal before checkout leaves source unchanged. A later failure
+   can leave source and running images different; follow the saved result and
+   [interrupted-update guidance](UPGRADE_7_7_6.md#follow-an-interrupted-update).
+   Web updates and rollback require
+   Docker 23 or later and supported storage/capacity. Upgrade Docker or follow the
+   refusal’s guarded host-CLI instructions; do not bypass an ownership or call guard.
+5. Hard-refresh the browser, verify the installed revision and services, and make
+   a test call before resuming normal admissions. Then open **Prepare for 8.0**.
+   Follow [the preparation guide](PREPARE_FOR_8.md); an unavailable 8.0 release is
+   expected until it is published.
+
+For an ownership refusal, use [Update file ownership](UPGRADE_7_7_6.md#update-file-ownership).
+The standalone recovery help pins `AAVA_RECOVERY_REF=v7.7.6`; a missing tag is a
+reason to stop and obtain the correct published instructions, not to substitute
+another release. Keep backups and the saved update job through verification.
 
 ## Upgrade to v7.7.5 (Existing Checkout)
 

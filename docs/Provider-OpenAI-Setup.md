@@ -89,8 +89,77 @@ providers:
 - `model`: see **Choosing a model** below.
 - `provider_input_sample_rate_hz`: must be `24000` for GA (minimum enforced by API).
 - `output_sample_rate_hz`: `24000` — OpenAI outputs PCM16 @ 24kHz; engine transcodes to mulaw @ 8kHz downstream
-- `turn_detection.type`: use `server_vad` for turn-taking (nested under `audio.input` in GA)
+- `turn_detection.type`: `server_vad` (existing default) or opt-in `semantic_vad` (nested under `audio.input` in GA).
 - GA mode internally manages `turn_detection.create_response`; do not add `create_response` in YAML.
+
+#### Semantic VAD and input noise reduction
+
+In **Providers → OpenAI Realtime → Turn Detection (VAD)**, choose **Semantic VAD**
+to estimate when the caller has finished speaking. **Eagerness** accepts `auto`
+(default, equivalent to `medium`), `low` (more patient), `medium`, or `high`
+(faster). Server VAD remains the default. Its threshold, silence and padding
+settings stay saved when switching modes, but are not sent in a Semantic VAD
+payload. Eagerness is not sent in a Server VAD payload.
+
+**Input Noise Reduction** is independent of turn mode and starts **Off**. Choose
+**Near field** for close microphones or **Far field** for room/speakerphone input.
+Optional **Noise Reduction Strength** accepts 0–1; empty uses OpenAI's default
+of 1 when a new session enables filtering. Zero is valid. This provider-side
+filter runs before OpenAI's VAD/model; it can reduce false triggers but can also
+suppress quiet speech. Semantic VAD improves end-of-turn timing and is not a
+guaranteed background-noise remedy.
+
+```yaml
+providers:
+  openai_realtime: # also supported on named type: openai_realtime instances
+    api_version: ga
+    turn_detection:
+      type: semantic_vad
+      eagerness: auto
+    noise_reduction:
+      type: near_field # or far_field
+      strength: 0.7   # optional; omit for OpenAI default
+```
+
+Set `noise_reduction: null` to explicitly turn filtering off. Omitting that key
+preserves the historical payload and the new-session default (Off). In an
+operator-local YAML file, null removes the merged key, so the next fresh session
+uses that Off default; a null in the base YAML is sent as an explicit API null.
+Clearing local strength similarly removes it and restores the new-session
+default of 1. No active session is edited in place. Omitting
+`turn_detection`, or setting it to null, preserves automatic Server VAD; it does
+not enable manual turns. A present Server VAD block fills omitted fields with
+the historical AVA defaults: threshold 0.5, silence 200 ms, padding 200 ms.
+Without a block, OpenAI defaults apply (silence 500 ms and padding 300 ms).
+Shipped templates explicitly select silence 1000 ms and padding 300 ms.
+
+These settings belong only to the OpenAI Realtime full-agent provider, including
+named instances. Other providers, modular OpenAI adapters, AVA squelch/local VAD,
+no-input policy, credentials and Agent routing are unchanged. Both new features
+require GA; the legacy Beta wire path is not extended. **Push to Talk is
+unsupported**: existing `turn_detection.type: none` configurations must select
+Server VAD or Semantic VAD before saving/enabling. They are rejected rather than
+sent as an invalid OpenAI payload.
+
+Save the provider, then restart AI Engine after active calls finish. A restart
+affects the shared engine, so allow all calls to drain first. Each new call and
+reconnect uses the saved input settings. GA greeting protection continues to use
+AVA's existing caller-input transport guard and does not change VAD mode.
+The INFO event `OpenAI input processing acknowledged` records only VAD/noise
+operational fields from the provider acknowledgement; it does not log the full
+session. Call diagnostics retain configured call-time filter type/strength;
+an omitted noise setting means the new-session default (Off).
+
+For acceptance, compare the same model, voice, transport and call script with
+Server VAD/Off, Semantic VAD/Off, and then optional noise filtering. Check greeting,
+quiet/hesitant speech, noise-only intervals, interruption, a second turn, farewell,
+and zero remaining sessions/channels/playbacks. Automated payload and UI checks
+do not prove handset quality. Roll back by selecting Server VAD and Off, saving,
+and restarting after calls drain; no database migration is required.
+
+Verified contracts for issue #926:
+[OpenAI VAD guide](https://developers.openai.com/api/docs/guides/realtime-vad)
+and [GA session updates](https://developers.openai.com/api/reference/resources/realtime/client-events).
 
 #### Choosing a model
 
@@ -125,7 +194,8 @@ References:
 
 ### 4. Critical Turn Detection Configuration ⚠️
 
-**REQUIRED FOR PRODUCTION**: Configure server-side VAD for proper turn detection.
+**REQUIRED FOR PRODUCTION**: Use automatic VAD for turn detection. Existing
+Server VAD settings below remain the baseline; Semantic VAD is an opt-in GA alternative.
 
 In `config/ai-agent.yaml`:
 
@@ -143,7 +213,8 @@ providers:
 - OpenAI's server-side VAD handles speech detection
 - `threshold: 0.5` balances sensitivity (too high blocks user speech)
 - `silence_duration_ms: 1000` waits 1 second after speech stops before responding
-- VAD is disabled during greeting playback and re-enabled after completion
+- GA preserves the selected VAD mode during greetings; AVA's existing input
+  transport guard protects greeting playback. The legacy Beta path toggles VAD.
 
 **VAD Fallback Timer** (Added Dec 2025):
 - 5-second fallback timer ensures VAD is re-enabled even if greeting detection fails

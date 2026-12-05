@@ -1,0 +1,59 @@
+{
+    "schema_version": 1,
+    "items": [
+        {
+            "id": "server",
+            "state": "not_checked",
+            "reason": "not_checked",
+            "actions": ["run_checks"],
+            "checked_at": null
+        },
+        {
+            "id": "ownership",
+            "state": "not_checked",
+            "reason": "not_checked",
+            "actions": ["run_checks"],
+            "checked_at": null
+        },
+        {
+            "id": "accounts",
+            "state": "not_observed",
+            "reason": "invalid_observation",
+            "actions": ["check_again"],
+            "checked_at": "2026-11-27T00:00:00Z"
+        },
+        {
+            "id": "config_agents",
+            "state": "not_checked",
+            "reason": "not_checked",
+            "actions": ["run_checks"],
+            "checked_at": null
+        },
+        {
+            "id": "active_calls",
+            "state": "pass",
+            "reason": "calls_idle",
+            "actions": [],
+            "checked_at": "2026-11-27T00:00:00Z",
+            "counts": {
+                "active_calls": 0
+            }
+        },
+        {
+            "id": "backup",
+            "state": "not_checked",
+            "reason": "not_checked",
+            "actions": ["run_checks"],
+            "checked_at": null
+        },
+        {
+            "id": "target",
+            "state": "not_checked",
+            "reason": "not_checked",
+            "actions": ["run_checks"],
+            "checked_at": null
+        }
+    ],
+    "can_record": false,
+    "can_upgrade": false
+}

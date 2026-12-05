@@ -153,7 +153,7 @@ Most endpoints require JWT authentication. Obtain a token via `POST /api/auth/lo
 |---------|-----------|
 | **AI Engine Health Server** (port 15000) | `/health`, `/metrics`, `/live`, `/ready`, `/reload` |
 """,
-    version="7.7.5",
+    version="7.7.6",
     docs_url="/docs" if _enable_api_docs else None,
     redoc_url="/redoc" if _enable_api_docs else None,
     openapi_url="/openapi.json" if _enable_api_docs else None,
@@ -249,6 +249,8 @@ app.add_middleware(
 # Include routers
 # Public routes
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+from api import upgrade_prep as upgrade_prep_api
+app.include_router(upgrade_prep_api.router, prefix="/api/upgrade-prep", tags=["preparation"])
 app.include_router(speech.router)
 
 # Protected routes
