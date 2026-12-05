@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Kokoro with a local model folder now uses `voices/<voice>.pt` from that folder when it exists. Previously the bare voice name made `KPipeline` download the voice from HuggingFace in every new container, so on a slow or offline link the first greeting after a rebuild timed out (#930).
 - Prepare completion loads the receipt binding from the packaged Admin layout; host preparation expands configuration placeholders on Python 3.6, and update pairing/build identity checks support older Git.
 - Automatic recovery stops when an existing database snapshot fails instead of proceeding without preserved data. Full-backup and restore checks honor configured engine health endpoints and retain safe endpoint diagnostics on refusal, account for temporary verification storage, and clean up owned staging volumes after a refused restore.
 
