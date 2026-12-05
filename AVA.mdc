@@ -202,11 +202,17 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
   handlers verified synthetically; live pre/post execution is not claimed.
 - **Transfer handoff and completion (7.7.6):** the transfer tools share one guarded
   ARI handoff in `src/tools/telephony/dialplan_handoff.py`; audio sequencing stays
-  in the engine. It validates the dialplan target before dispatch and returns a
+  in the engine. It checks the dialplan target before dispatch and returns a
   failed result naming the destination rather than redirecting a channel nowhere,
-  and binds session identity before that await because channel IDs re-enter. A
-  transfer that reports success without a validated target is a defect, not a
-  dialplan problem. Conversation completion
+  and binds session identity before that await because channel IDs re-enter. How
+  strict that check is depends on the caller: conversation completion,
+  provider-failure redirects and `dialplan`-type transfers set
+  `require_valid_target` and refuse unless the target is confirmed to exist, while
+  the other unified transfer types refuse only when the validator positively
+  reports it missing and proceed with a warning when the validator is absent or
+  errors. So on those best-effort paths a successful result means the PBX accepted
+  the handoff, not that the target was verified — check the warning before calling
+  a silent failure a dialplan problem. Conversation completion
   (`src/tools/telephony/completion.py`) validates `hangup_call.completion` —
   `default_next_step` and `destination_keys` over the `transfer.destinations`
   inventory, route types extension/queue/ringgroup/dialplan — and fails closed on
