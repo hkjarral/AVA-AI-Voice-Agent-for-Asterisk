@@ -285,7 +285,7 @@ original update job and recovery copy while investigating an uncertain operation
 
 ### Server storage and first-hop recovery
 
-Review the actual Docker and containerd filesystems, not just the Dashboard's disk figure. Moving Docker's data-root does not relocate a separate containerd image store. See [storage capacity](BUILD_TROUBLESHOOTING.md#update-storage-capacity) for the preview and recovery procedure.
+Review the actual Docker and containerd filesystems, not just the Dashboard's disk figure. Moving Docker's data-root does not relocate a separate containerd image store, and the store must stay on the filesystem that holds `/var/lib`. If that filesystem is too small (on FreePBX 17 it is the 19 GiB `/var` volume), follow [grow the filesystem that holds /var/lib](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib); see [storage capacity](BUILD_TROUBLESHOOTING.md#update-storage-capacity) for how the preview measures it.
 
 A healthy ordinary installation should observe **Pass** for server/storage, installation access, people/sign-in, Agents/settings and active calls. An absent backup and unavailable 8.0 release remain **Not observed**; **Finish preparation** remains disabled until an eligible 8.0 release exists. A missing engine observation must not erase readable accounts or configuration results. Checks are observations, not a live-call acceptance test.
 
