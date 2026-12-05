@@ -16,7 +16,7 @@ class CallInput(BaseModel):
     message: str | None = Field(default=None, min_length=1, max_length=400)
     recipient: str = Field(default="", max_length=100)
     greeting: str | None = Field(default=None, min_length=1, max_length=600)
-    prompt: str | None = Field(default=None, min_length=1, max_length=9000)
+    prompt: str | None = Field(default=None, min_length=1, max_length=600)
     verbatim: bool = False
     job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     version: int | None = Field(default=None, ge=1)
@@ -68,6 +68,10 @@ def prepare(person, inputs, *, room, operator_quotes=None):
         )
     try:
         quotes=operator_quotes or {}
+        import re
+        extra=inputs.value if inputs.field=="prompt" else inputs.prompt
+        if extra is not None and (len(extra)>600 or re.search(r"\[(?:[^\]]*REDACTED[^\]]*)\]",extra,re.I)):
+            return Refuse("Extra instructions must be at most 600 characters and cannot contain redaction markers.")
         from services.chat_call_request import quoted_number
         from assistant.draft_grounding import exact_message
         if inputs.field:
@@ -87,7 +91,8 @@ def prepare(person, inputs, *, room, operator_quotes=None):
         row = jobs.agent_row(config["outbound_agent_slug"])
         agent_hash(row)
         data = {key:getattr(inputs,key) for key in ("number","message","recipient","verbatim")}
-        data["prompt"] = inputs.prompt if inputs.prompt is not None else row["prompt"]
+        data["prompt"] = row["prompt"]
+        data["extra_instruction"] = inputs.prompt or ""
         if inputs.greeting is None:
             from services import business_profile
             profile=business_profile.for_assistant()
@@ -135,11 +140,14 @@ def preview(inputs):
     if _bound(row) != inputs or not row["content"]:
         raise ValueError("Call draft changed.")
     draft = row["content"]
-    return [
+    fields = [
         ["Number", draft["number"]],
         ["Greeting", draft["greeting"]],
         ["Message", draft["message"]],
     ]
+    if draft.get("extra_instruction"):
+        fields.append(["Extra instruction",draft["extra_instruction"]])
+    return fields
 
 
 
@@ -162,6 +170,8 @@ def precheck(person, inputs):
         return Refuse(
             "The call draft or your access changed. Request the call again to review it."
         )
+    if row.get("saved_prompt") == 0:
+        return Refuse("This older draft replaced the agent instructions. Request a fresh call draft with an extra instruction.")
     return None
 
 

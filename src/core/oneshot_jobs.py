@@ -91,6 +91,8 @@ def _hash(job, version, slug, baseline, content):
     # optional JSON field preserves the hashes of existing complete drafts.
     if not document.get("verbatim"):
         document.pop("verbatim",None)
+    if not document.get("extra_instruction"):
+        document.pop("extra_instruction",None)
     return hashlib.sha256(
         canonical([job, version, slug, baseline, document]).encode()
     ).hexdigest()
@@ -170,12 +172,14 @@ def _bound(db, job, account, binding, version, digest):
 
 
 def edit(job, account, binding, version, digest, changes):
-    if not changes or set(changes) - {"number", "message", "greeting", "prompt", "verbatim"}:
+    if not changes or set(changes) - {"number", "message", "greeting", "extra_instruction", "verbatim"}:
         raise ValueError("Only a call destination or wording can be edited.")
     with _database(write=True) as db:
         row = _bound(db, job, account, binding, version, digest)
         if row["state"] != "draft":
             raise ValueError("Only a pending draft can be edited.")
+        if not row["saved_prompt"]:
+            raise ValueError("This older draft replaced the agent instructions. Request a fresh call draft with an extra instruction.")
         content = CallContent.model_validate({**json.loads(row["content"]), **changes})
         db.execute(
             """UPDATE chat_oneshot_jobs SET version=version+1,content=?,content_hash=?,saved_prompt=?
@@ -183,7 +187,7 @@ def edit(job, account, binding, version, digest, changes):
             (
                 canonical(content.model_dump()),
                 _hash(job, version + 1, row["agent_slug"], row["baseline"], content),
-                row["saved_prompt"] if "prompt" not in changes else 0,
+                row["saved_prompt"],
                 job,
             ),
         )
@@ -224,6 +228,8 @@ def authorize(job, account, binding, version, digest):
         row = _bound(db, job, account, binding, version, digest)
         if row["attempt_id"]:
             return _record(row)
+        if not row["saved_prompt"]:
+            raise ValueError("This older draft replaced the agent instructions. Request a fresh call draft with an extra instruction.")
         if (
             row["state"] != "draft"
             or agent_hash(agent_row(row["agent_slug"])) != row["baseline"]
@@ -366,7 +372,8 @@ def claim_dispatch(attempt_id):
         try:
             content = CallContent.model_validate_json(row["content"])
             if (
-                now >= row["approved"] + CLAIM_TTL
+                not row["saved_prompt"]
+                or now >= row["approved"] + CLAIM_TTL
                 or now >= row["expires"]
                 or _hash(
                     row["job_id"],

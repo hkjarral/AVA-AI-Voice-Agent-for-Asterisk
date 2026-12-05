@@ -6,7 +6,7 @@ from services import chat_authority, chat_approval, chat_links
 from services.accounts import AccountStore, _account
 from services.principal import Principal
 from src.core import oneshot_jobs as jobs
-from src.core.oneshot_content import BOUNDARY, CallContent, TOOLS, agent_hash
+from src.core.oneshot_content import BOUNDARY, CallContent, agent_tools, agent_hash
 
 
 class Unavailable(ValueError):
@@ -21,10 +21,11 @@ def read(actor, job_id):
     try:
         job = jobs.get(job_id)
         if (not job or job["account_id"] != actor.id or job["state"] != "draft"
-                or jobs._clock() >= job["expires"] or not job["content"]):
+                or jobs._clock() >= job["expires"] or not job["content"] or job.get("saved_prompt") == 0):
             raise Unavailable()
         content = CallContent.model_validate(job["content"], strict=True)
-        if (agent_hash(jobs.agent_row(job["agent_slug"])) != job["baseline"]
+        selected_agent=jobs.agent_row(job["agent_slug"])
+        if (agent_hash(selected_agent) != job["baseline"]
                 or jobs._hash(job["job_id"],job["version"],job["agent_slug"],job["baseline"],content) != job["content_hash"]):
             raise Unavailable()
         from services.chat_call_web import origin
@@ -49,7 +50,7 @@ def read(actor, job_id):
             raise Unavailable()
         return {"job_id":job["job_id"],"version":job["version"],"content_hash":job["content_hash"],
                 "state":job["state"],"created":job["created"],"expires":job["expires"],
-                "agent_slug":job["agent_slug"],"tools":sorted(TOOLS),"authored_by":author,
+                "agent_slug":job["agent_slug"],"tools":agent_tools(selected_agent),"authored_by":author,
                 "prompt_source":"agent_saved" if job.get("saved_prompt") else "operator",
                 "fixed_boundary":BOUNDARY,**content.model_dump()}
     except Unavailable:

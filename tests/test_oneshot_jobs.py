@@ -182,8 +182,32 @@ def test_pre_verbatim_complete_draft_hash_remains_approvable_and_claimable(site)
     path,row,d=site
     old=dict(d["content"])
     old.pop("verbatim",None)
+    old.pop("extra_instruction",None)
     old_hash=hashlib.sha256(content.canonical([d["job_id"],d["version"],d["agent_slug"],d["baseline"],old]).encode()).hexdigest()
     with sqlite3.connect(path) as db:
         db.execute("UPDATE chat_oneshot_jobs SET content=?,content_hash=? WHERE job_id=?",(content.canonical(old),old_hash,d["job_id"]))
     authorized=jobs.authorize(d["job_id"],"account","binding",1,old_hash)
     assert jobs.claim_dispatch(authorized["attempt_id"])
+
+
+def test_legacy_replacement_prompt_cannot_be_authorized(site):
+    _,_,_=site
+    legacy=jobs.create_draft("account","binding","updates",content.CallContent(number="007",recipient="",message="Update",greeting="Hello",prompt="Legacy replacement."))
+    assert legacy["saved_prompt"]==0
+    with pytest.raises(ValueError,match="older draft"):
+        jobs.edit(legacy["job_id"],"account","binding",legacy["version"],legacy["content_hash"],{"extra_instruction":"New extra."})
+    with pytest.raises(ValueError,match="older draft"):
+        jobs.authorize(legacy["job_id"],"account","binding",legacy["version"],legacy["content_hash"])
+
+
+def test_extra_instruction_edits_replace_without_mutating_background_or_appending_twice(site):
+    _,_,draft=site
+    first=jobs.edit(draft["job_id"],"account","binding",1,draft["content_hash"],{"extra_instruction":"Mention Monday."})
+    second=jobs.edit(draft["job_id"],"account","binding",2,first["content_hash"],{"extra_instruction":"Mention Tuesday."})
+    assert second["content"]["prompt"]=="Help."
+    assert second["content"]["extra_instruction"]=="Mention Tuesday."
+    approved=jobs.authorize(draft["job_id"],"account","binding",3,second["content_hash"])
+    claimed=jobs.claim_dispatch(approved["attempt_id"])
+    assert claimed["effective_prompt"].startswith("Help.")
+    assert claimed["effective_prompt"].count("Mention Tuesday.")==1
+    assert "Mention Monday." not in claimed["effective_prompt"]

@@ -87,6 +87,8 @@ def approve(person, job_id, version, digest):
         actor, room = source
         if not chat_actions.permitted_in(db, actor, entry, approve=True):
             raise HTTPException(403, "Calling is disabled or your access changed.")
+        if job.get("saved_prompt") == 0:
+            raise HTTPException(409,"This older draft replaced the agent instructions. Request a fresh call draft with an extra instruction.")
         if job["version"] != version or job["content_hash"] != digest:
             raise HTTPException(409, "The draft changed. Reload and review its current wording.")
         existing = db.execute(

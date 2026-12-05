@@ -69,6 +69,7 @@ class CallContent(BaseModel):
     prompt: str = Field(min_length=1, max_length=9000)
 
     verbatim: bool = False
+    extra_instruction: str = Field(default="", max_length=600)
 
     @property
     def match_key(self):
@@ -78,6 +79,15 @@ class CallContent(BaseModel):
     @classmethod
     def destination(cls, raw):
         return normalize_dial_number(raw)
+
+    @field_validator("extra_instruction")
+    @classmethod
+    def valid_extra(cls, value):
+        if re.search(r"\[(?:[^\]]*REDACTED[^\]]*)\]",value,re.I):
+            raise ValueError("Redaction markers cannot be used as an extra instruction.")
+        if any(ord(char)<32 and char not in "\n\r\t" for char in value):
+            raise ValueError("Enter usable extra instructions.")
+        return value
 
     @field_validator("message", "greeting", "prompt", "recipient")
     @classmethod
@@ -135,4 +145,5 @@ def effective_prompt(content):
         "Immediately after the greeting, proactively deliver notification_message before asking general questions. "
         "Then allow a response within the approved purpose and finish appropriately. " + delivery
     )
-    return f"{content.prompt}\n\n{BOUNDARY}\n\n{purpose}\n\nAPPROVED CALL DATA\n{canonical(data)}"
+    extra=("\n\nAPPROVED EXTRA INSTRUCTION\n" + content.extra_instruction) if content.extra_instruction else ""
+    return f"{content.prompt}{extra}\n\n{BOUNDARY}\n\n{purpose}\n\nAPPROVED CALL DATA\n{canonical(data)}"

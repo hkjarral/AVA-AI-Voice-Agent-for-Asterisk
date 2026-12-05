@@ -90,3 +90,14 @@ def test_http_get_is_private_no_store_and_has_no_approval_side_effect(draft):
     app.dependency_overrides[get_principal]=lambda:other.on_behalf_of
     response=client.get("/api/chat/calling/drafts/"+job["job_id"])
     assert response.status_code==404 and "Exact message" not in response.text
+
+
+def test_full_web_review_exposes_extra_and_actual_selected_tools_and_rejects_old_replacement(draft):
+    _,owner,_,job,agent=draft
+    content=CallContent.model_validate(job["content"]).model_copy(update={"extra_instruction":"Also mention 9 AM."})
+    job["content"]=content.model_dump()
+    job["content_hash"]=jobs._hash(job["job_id"],job["version"],job["agent_slug"],job["baseline"],content)
+    assert view.read(owner.on_behalf_of,job["job_id"])["extra_instruction"]=="Also mention 9 AM."
+    job["saved_prompt"]=0
+    with pytest.raises(view.Unavailable):
+        view.read(owner.on_behalf_of,job["job_id"])

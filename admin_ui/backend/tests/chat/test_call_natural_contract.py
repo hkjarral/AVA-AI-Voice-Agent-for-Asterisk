@@ -89,3 +89,22 @@ def test_core_refuses_ungrounded_destination_and_inexact_verbatim(caller):
     inputs=CallInput(number="007",message="Exact text",greeting="Hello",verbatim=True)
     assert "destination" in chat_call_action.prepare(person,inputs,room=person.external_id,operator_quotes={"inputs.number":"Call 008"}).text
     assert "exact message" in chat_call_action.prepare(person,inputs,room=person.external_id,operator_quotes={"inputs.number":"Call 007","inputs.message":"Different text"}).text
+
+
+def test_extra_instruction_cannot_replace_saved_background_and_is_on_card(caller):
+    from services import chat_call_action
+    from src.core import oneshot_jobs as jobs
+    _,person=caller
+    bound=chat_call_action.prepare(person,CallInput(number="007",message="Update",greeting="Hello",prompt="Also mention the opening time."),room=person.external_id,operator_quotes={"inputs.number":"Call 007"})
+    job=jobs.get(bound.job_id)
+    assert job["content"]["prompt"]=="Give the approved update."
+    assert job["content"]["extra_instruction"]=="Also mention the opening time."
+    assert ["Extra instruction","Also mention the opening time."] in chat_call_action.preview(bound)
+
+
+@pytest.mark.parametrize("marker",["[REDACTED]","[IDENTITY_REDACTED]","[redacted]"])
+def test_extra_instruction_refuses_redaction_markers(caller,marker):
+    from services import chat_call_action
+    _,person=caller
+    refused=chat_call_action.prepare(person,CallInput(number="007",message="Update",greeting="Hello",prompt="Also mention "+marker),room=person.external_id,operator_quotes={"inputs.number":"Call 007"})
+    assert "redaction" in refused.text.lower()

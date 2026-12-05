@@ -297,3 +297,62 @@ def test_details_redacts_credentials_from_saved_prompt(call_card,signed):
     job["content"]["prompt"]="Internal password=secret-canary-4839. Give the approved update."
     details=signed(DECIDE,{**wire(owner),"action":"call_details","native":"call-native","proof":proof}).json()
     assert "secret-canary-4839" not in str(details) and "REDACTED" in str(details)
+
+
+def test_prompt_edit_replaces_only_visible_extra_instruction_and_refuses_redaction(call_card,signed):
+    from services import chat_call_action,chat_call_flow
+    _,owner,_,job,events,_,proof=call_card
+    chooser=signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof}).json()
+    acknowledge(signed,wire(owner),chooser)
+    args={key:job[key] for key in ("job_id","version","content_hash")}
+    bad=chat_call_action.prepare(owner,chat_call_action.CallInput(**args,field="prompt",value="Say [REDACTED]"),room=owner.external_id)
+    assert "redaction" in bad.text.lower() and not events
+    bound=chat_call_action.prepare(owner,chat_call_action.CallInput(**args,field="prompt",value="Also mention 9 AM."),room=owner.external_id)
+    assert job["content"]["prompt"]=="Help"
+    assert job["content"]["extra_instruction"]=="Also mention 9 AM."
+    assert events==[("edit",{"extra_instruction":"Also mention 9 AM."})]
+    assert ["Extra instruction","Also mention 9 AM."] in chat_call_action.preview(bound)
+
+
+def test_keep_edit_restores_original_approval_and_original_cancel_still_cancels(call_card,signed,monkeypatch):
+    from dataclasses import replace
+    from services import chat_call_flow
+    _,owner,_,job,events,_,proof=call_card
+    entry=chat_actions.ACTIONS["call.place"]
+    monkeypatch.setitem(chat_actions.ACTIONS,entry.name,replace(entry,execute=lambda *_:"Approved unchanged draft."))
+    before=deepcopy(job["content"])
+    chooser=signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof}).json()
+    acknowledge(signed,wire(owner),chooser)
+    kept=chat_call_flow.keep_edit(owner,owner.external_id)
+    assert "unchanged" in kept[0]["text"]
+    assert chat_call_flow.pending_edit(owner,owner.external_id) is None
+    assert job["content"]==before and not events
+    approved=signed(DECIDE,{**wire(owner),"action":"confirm","native":"call-native","proof":proof}).json()
+    assert "Approved unchanged" in str(approved)
+
+
+def test_legacy_replacement_prompt_is_refused_by_native_and_web(call_card):
+    from fastapi import HTTPException
+    from services import chat_call_action,chat_call_web
+    _,owner,_,job,events,_,_=call_card
+    job["saved_prompt"]=0
+    job["content"]["prompt"]="Old replacement instructions."
+    chat_call_web.remember(owner,owner.external_id,job)
+    assert "older draft" in chat_call_action.precheck(owner,chat_call_action._bound(job)).text
+    with pytest.raises(HTTPException,match="older draft"):
+        chat_call_web.approve(owner.on_behalf_of,job["job_id"],job["version"],job["content_hash"])
+    assert not events
+
+
+def test_keep_button_aborts_edit_but_original_cancel_still_cancels_whole_call(call_card,signed):
+    from services import chat_call_flow
+    _,owner,_,job,events,_,proof=call_card
+    chooser=signed(DECIDE,{**wire(owner),"action":"call_edit","native":"call-native","proof":proof}).json()
+    assert any(button["action"]=="call_edit_keep" for button in chooser["card"]["buttons"])
+    for kind in ("check_delivery","delivered"):
+        assert signed("/internal/chat/message",{**wire(owner),"kind":kind,"receipt":chooser["receipt"],"native_ref":"chooser-native"}).json()["accepted"]
+    kept=signed(DECIDE,{**wire(owner),"action":"call_edit_keep","native":"chooser-native","proof":proof}).json()
+    assert "unchanged" in str(kept) and not events
+    assert chat_call_flow.pending_edit(owner,owner.external_id) is None
+    cancelled=signed(DECIDE,{**wire(owner),"action":"call_cancel","native":"call-native","proof":proof}).json()
+    assert "cancelled" in str(cancelled).lower() and events==[("cancel",)]

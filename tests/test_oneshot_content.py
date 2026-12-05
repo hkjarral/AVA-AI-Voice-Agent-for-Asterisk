@@ -175,3 +175,14 @@ def test_dnc_key_preserves_existing_format_equivalence():
     from src.core.oneshot_controls import number_key
     assert {number_key(value) for value in ['2025550123', '+1 (202) 555-0123', '12025550123']} == {'12025550123'}
     assert content.CallContent(number='+1 (202) 555-0123', recipient='', message='M', greeting='Hi', prompt='Help').number == '+12025550123'
+
+
+def test_extra_instruction_preserves_saved_background_and_is_bounded():
+    draft=content.CallContent(number="007",recipient="",message="The update.",greeting="Hello.",prompt="Saved background.",extra_instruction="Also mention 9 AM.")
+    prompt=content.effective_prompt(draft)
+    assert prompt.startswith("Saved background.")
+    assert prompt.count("Also mention 9 AM.")==1
+    with pytest.raises(ValueError):
+        content.CallContent.model_validate(draft.model_dump()|{"extra_instruction":"x"*601})
+    with pytest.raises(ValueError,match="Redaction"):
+        content.CallContent.model_validate(draft.model_dump()|{"extra_instruction":"Use [IDENTITY_REDACTED]"})

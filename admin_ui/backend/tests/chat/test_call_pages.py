@@ -40,7 +40,7 @@ def review(people, tmp_path, monkeypatch):
             display_name="Outbound",
             slug="outbound",
             provider="local",
-            prompt="Saved",
+            prompt="Full instructions. " * 450,
             greeting="Hello",
             tools_json=json.dumps(sorted(TOOLS)),
             tool_configs_json=json.dumps(
@@ -343,7 +343,7 @@ def test_page_receipt_is_rechecked_after_every_security_or_content_transition(
             bound.binding,
             bound.version,
             bound.content_hash,
-            {"prompt": "Changed instructions"},
+            {"extra_instruction": "Changed instructions"},
         )
     if change == "boot":
         with store.transaction() as db:

@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Button,Toggle} from '../ui';
 
 type Draft={job_id:string;version:number;content_hash:string;number:string;recipient:string;message:string;
-    greeting:string;prompt:string;prompt_source:'agent_saved'|'operator';fixed_boundary:string;agent_slug:string;
+    greeting:string;prompt:string;extra_instruction?:string;prompt_source:'agent_saved'|'operator';fixed_boundary:string;agent_slug:string;
     tools:string[];authored_by:{id:string;name:string};created:number;expires:number};
 type Result={kind:'card';card:{fields:[string,string][]}};
 
@@ -61,8 +61,8 @@ export default function CallDraftReview({draftId}:{draftId:string}){
                 <div><dt className="text-sm font-medium">Created</dt><dd>{new Date(draft.created*1000).toLocaleString()}</dd></div>
                 <div><dt className="text-sm font-medium">Expires</dt><dd>{new Date(draft.expires*1000).toLocaleString()}</dd></div>
             </dl>
-            {([['Greeting',draft.greeting],['Approved message',draft.message],['Full instructions',draft.prompt],['Fixed call boundary',draft.fixed_boundary]] as const).map(([label,value])=><div key={label} className="space-y-1">
-                <h3 className="font-semibold">{label}</h3>
+            {([['Greeting',draft.greeting],['Approved message',draft.message],...(draft.extra_instruction ? [['Extra instruction',draft.extra_instruction]] : []),['Full instructions',draft.prompt],['Fixed call boundary',draft.fixed_boundary]] as const).map(([label,value])=><div key={label} className="space-y-1">
+                <div className="flex items-center gap-1"><h3 className="font-semibold">{label}</h3>{label==='Extra instruction'&&<HelpTooltip ariaLabel="Help for Extra instruction" content="This instruction applies only to this call. It is added to the saved agent instructions and does not replace them."/>}</div>
                 {label==='Full instructions'&&<p className="text-sm">{draft.prompt_source==='agent_saved'?'These instructions were copied from the selected agent when this draft was created.':'These instructions were supplied for this call draft.'}</p>}
                 <pre className="whitespace-pre-wrap break-words rounded border bg-surface-2 p-3 text-sm">{value}</pre>
             </div>)}

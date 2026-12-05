@@ -10,7 +10,7 @@ afterEach(()=>{cleanup();vi.resetAllMocks();});
 const id='a'.repeat(32);
 const draft={job_id:id,version:7,content_hash:'b'.repeat(64),number:'15551234567',recipient:'Casey',
     prompt:'full instructions '.repeat(500)+'EXACT END OF PROMPT',greeting:'Exact greeting',message:'Exact approved message',
-    fixed_boundary:'Fixed call boundary',prompt_source:'operator',agent_slug:'outbound',tools:['hangup_call'],
+    extra_instruction:'Also mention the opening time.',fixed_boundary:'Fixed call boundary',prompt_source:'operator',agent_slug:'outbound',tools:['hangup_call'],
     authored_by:{id:'owner',name:'Original operator'},created:Math.floor(Date.now()/1000),expires:Math.floor(Date.now()/1000)+1800};
 
 it('shows the entire stored version and submits only its exact proof after explicit review',async()=>{
@@ -19,6 +19,8 @@ it('shows the entire stored version and submits only its exact proof after expli
     render(<CallDraftReview draftId={id}/>);
     expect(await screen.findByText(draft.prompt)).toHaveTextContent('EXACT END OF PROMPT');
     expect(screen.getByText('Original operator')).toBeVisible();
+    expect(screen.getByText(draft.extra_instruction)).toBeVisible();
+    expect(screen.getByRole('button',{name:'Help for Extra instruction'})).toBeVisible();
     expect(screen.getByText('15551234567')).toBeVisible();
     const approve=screen.getByRole('button',{name:'Approve this version and call once'});
     expect(approve).toBeDisabled();

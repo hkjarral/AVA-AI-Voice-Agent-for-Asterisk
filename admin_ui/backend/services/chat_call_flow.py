@@ -7,7 +7,7 @@ from services import chat_action_dispatch as dispatch,chat_actions,chat_approval
 from services.accounts import AccountStore
 
 EDIT_FIELDS={"call_edit_"+name:name for name in ("number","greeting","message","prompt")}
-CONTROLS={"call_edit","call_cancel","call_refresh","call_details",*EDIT_FIELDS}
+CONTROLS={"call_edit","call_cancel","call_refresh","call_details","call_edit_keep",*EDIT_FIELDS}
 UNAVAILABLE="This change is unavailable. Open AVA to review it."
 BOOT_REFUSAL="The bot restarted. Review the call draft again before approving."
 
@@ -26,7 +26,7 @@ def create_tables(db):
 
 def decorate(card,proof,changed_field=None):
     if changed_field:
-        card["card"]["fields"].append(["Changed", changed_field.title()])
+        card["card"]["fields"].append(["Changed", "Extra instruction" if changed_field=="prompt" else changed_field.title()])
     labels=(("Approve and call","confirm"),("Edit","call_edit"),("Cancel","cancel"),("Details","call_details"))
     card["card"]["buttons"]=[{"label":label,"action":action,"item_id":proof["id"],
                               "version":proof["version"],"hash":proof["hash"]} for label,action in labels]
@@ -90,7 +90,12 @@ def _settle_review_in(db,intent):
 def control(person,room,operation,native,proof=None):
     if operation not in CONTROLS:
         return None
+    if operation=="call_edit_keep":
+        return keep_edit(person,room,native=native,proof=proof)
     if operation=='call_cancel':
+        kept=keep_edit(person,room,native=native,proof=proof)
+        if kept is not None:
+            return kept
         # N-1 callbacks already bind the explicit call_cancel action in their signed envelope.
         from services import agent_cancellation
         result=agent_cancellation.native_decision(person,room,action='cancel',native=native,
@@ -117,7 +122,7 @@ def control(person,room,operation,native,proof=None):
             from src.core.oneshot_content import agent_tools
             tools=agent_tools(jobs.agent_row(job["agent_slug"]))
             draft=job["content"]
-            text="Agent: " + job["agent_slug"] + "\nTools: " + ", ".join(tools) + "\nDelivery: " + ("Exact wording" if draft.get("verbatim") else "Natural delivery") + "\nInstructions:\n" + draft["prompt"]
+            text="Agent: " + job["agent_slug"] + "\nSelected agent tools: " + ", ".join(tools) + "\nAutomatic before/after-call tools: off for this call. Agent inline HTTP tools: off." + "\nDelivery: " + ("Exact wording" if draft.get("verbatim") else "Natural delivery") + "\nInstructions:\n" + draft["prompt"] + ("\nExtra instruction:\n" + draft["extra_instruction"] if draft.get("extra_instruction") else "")
             from assistant.redaction import redact_for
             text=redact_for(person,text)
             if len(text.encode("utf-16-le"))//2 > 3500:
@@ -136,9 +141,9 @@ def control(person,room,operation,native,proof=None):
                 field=EDIT_FIELDS.get(operation)
                 db.execute("UPDATE chat_call_edits SET field=? WHERE scope=?",(field,chat_approval._scope(person,room)))
                 if field:
-                    response={"kind":"text","text":f"Tell me the change to the {field}. I will preserve the other call details and show a new card for approval."}
+                    response={"kind":"card","card":{"kind":"call_edit_fields","fields":[["Edit",f"Tell me the change to the {'extra instruction' if field=='prompt' else field}. I will preserve the other call details and show a new card for approval. Reply Cancel here or choose Keep current wording to keep the current card unchanged. Its Cancel button cancels the whole call."]],"buttons":[{"label":"Keep current wording","action":"call_edit_keep","item_id":intent["id"],"version":intent["version"],"hash":intent["digest"]}]}}
                 else:
-                    response={"kind":"card","card":{"kind":"call_edit_fields","fields":[["Edit","Choose Number, Greeting, or Message. Prompt is under details."]],"buttons":[{"label":label,"action":op,"item_id":proof["id"] if proof else intent["id"],"version":intent["version"],"hash":intent["digest"]} for label,op in (("Number","call_edit_number"),("Greeting","call_edit_greeting"),("Message","call_edit_message"),("Details · Prompt","call_edit_prompt"))]}}
+                    response={"kind":"card","card":{"kind":"call_edit_fields","fields":[["Edit","Choose Number, Greeting, Message, or Extra instruction. Reply Cancel here to keep the current card unchanged. Its Cancel button cancels the whole call."]],"buttons":[{"label":label,"action":op,"item_id":proof["id"] if proof else intent["id"],"version":intent["version"],"hash":intent["digest"]} for label,op in (("Number","call_edit_number"),("Greeting","call_edit_greeting"),("Message","call_edit_message"),("Extra instruction","call_edit_prompt"),("Keep current wording","call_edit_keep"))]}}
             else:
                 job=jobs.refresh(*args)
                 response=None
@@ -197,6 +202,29 @@ def pending_edit(person,room):
         return {"job_id":row["job_id"],"version":row["version"],"content_hash":row["digest"],"field":row["field"],"content":job["content"]}
 
 
+def keep_edit(person,room,native=None,proof=None):
+    """Abort only the edit; the original approval and whole-call Cancel stay valid."""
+    from src.core import oneshot_jobs as jobs
+    with chat_links._store().transaction() as db:
+        create_tables(db)
+        row=db.execute("SELECT * FROM chat_call_edits WHERE scope=?",(chat_approval._scope(person,room),)).fetchone()
+        if not row or not row["ready"] or row["expires"]<=int(dispatch._now()) or not _allowed(db,person) or not boot_current(person):
+            return None
+        if native is not None and (not row["prompt_native"] or native!=row["prompt_native"]):
+            return None
+        if proof is not None:
+            original=db.execute("SELECT i.id,i.version,i.digest FROM chat_call_reviews r JOIN chat_action_intents i ON i.id=r.intent_id WHERE r.job_id=? AND r.version=? AND r.digest=? AND r.scope=? AND i.state='draft' LIMIT 1",(row["job_id"],row["version"],row["digest"],row["binding"])).fetchone()
+            if not original or proof!={"action":"confirm","id":original["id"],"version":original["version"],"hash":original["digest"]}:
+                return None
+        job=jobs.get(row["job_id"])
+        if not job or job["state"]!="draft" or job["account_id"]!=person.on_behalf_of.id or job["binding"]!=row["binding"] or (job["version"],job["content_hash"])!=(row["version"],row["digest"]):
+            return None
+        db.execute("DELETE FROM chat_call_edits WHERE scope=? AND job_id=? AND version=?",(row["binding"],row["job_id"],row["version"]))
+    from services.agent_request_safety import clear_call
+    clear_call(person,room)
+    return {"kind":"text","text":"Edit cancelled. The current call card is unchanged; use its Approve and call or Cancel buttons."},None
+
+
 def apply_edit(person,room,inputs):
     from src.core import oneshot_jobs as jobs
     from services.chat_call_action import _bound
@@ -204,7 +232,7 @@ def apply_edit(person,room,inputs):
     pending=pending_edit(person,room)
     if not pending or (inputs.job_id,inputs.version,inputs.content_hash)!=(pending["job_id"],pending["version"],pending["content_hash"]):
         return Refuse("That edit changed or expired. Open Edit on the current call card.")
-    changes={inputs.field:inputs.value}
+    changes={"extra_instruction" if inputs.field=="prompt" else inputs.field:inputs.value}
     if inputs.field=="message":
         changes["verbatim"]=inputs.verbatim
     try:
