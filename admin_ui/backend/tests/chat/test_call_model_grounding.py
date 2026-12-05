@@ -116,6 +116,8 @@ def test_model_path_normalises_typed_phone_without_requiring_english_grammar(
     from src.core import oneshot_jobs as jobs
 
     store, person = caller
+    from services import business_profile
+    monkeypatch.setattr(business_profile, "for_assistant", lambda: business_profile.Profile(bot_name="Ava", business_name="Example"))
     assert parse_request(words) is None
     args = {
         "name": "call.place",
@@ -139,10 +141,8 @@ def test_model_path_normalises_typed_phone_without_requiring_english_grammar(
         "operator_messages" in json.dumps(body) for body in wires[1::2]
     )
     fields = dict(response["card"]["fields"])
-    assert (
-        fields["Destination"] == "14155550123"
-        and fields["You said (inputs.number)"] == "415-555-0123"
-    )
+    assert fields["Number"] == "4155550123"
+    assert fields["Greeting"] == "Hi, I am Ava, calling from Example, and I have a message for you."
     with store.transaction() as db:
         intent = db.execute(
             "SELECT payload FROM chat_action_intents WHERE name='call.place'"
@@ -156,7 +156,10 @@ def test_model_path_normalises_typed_phone_without_requiring_english_grammar(
     from services.chat_actions import ACTIONS
     from services.chat_action_dispatch import _stored_inputs
 
+    document = json.loads(intent["payload"])
+    assert document["operator_quotes"]["inputs.number"] == "415-555-0123"
     job = jobs.get(_stored_inputs(ACTIONS["call.place"], intent["payload"]).job_id)
+    assert job["content"]["number"] == "4155550123"
     assert job["state"] == "draft" and job["attempt_id"] is None
 
 

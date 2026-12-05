@@ -135,5 +135,13 @@ def test_silently_closed_draft_can_be_reviewed_again_after_job_epoch_changes(cal
     card, fresh = chat_call_flow.review_existing(owner, owner.external_id, f'call review {job["job_id"]}')
     assert fresh and fresh['id'] != proof['id']
     assert card['card']['kind'] == 'action_review'
-    assert ['Version', '2'] in card['card']['fields']
+    assert 'Version' not in dict(card['card']['fields'])
+    # The compact card hides technical revisions; its durable proof still
+    # authorizes exactly the new job version/hash after the boot fence.
+    from services.chat_actions import ACTIONS
+    with store.transaction() as db:
+        payload = db.execute('SELECT payload FROM chat_action_intents WHERE id=?', (fresh['id'],)).fetchone()[0]
+    bound = dispatch._stored_inputs(ACTIONS['call.place'], payload)
+    assert bound.version == job['version'] == 2
+    assert bound.content_hash == job['content_hash'] == 'c' * 64
     assert job['state'] == 'draft' and job.get('claimed') is None

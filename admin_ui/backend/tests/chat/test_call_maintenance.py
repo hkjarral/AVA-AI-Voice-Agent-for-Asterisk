@@ -147,7 +147,8 @@ def test_purge_is_bounded_and_live_quotes_survive(call_card):
 
 
 def test_disabled_call_and_edit_wording_never_enter_opt_in_activity(call_card, signed):
-    store, owner, _, job, _, _, proof = call_card
+    store, owner, _, job, events, _, proof = call_card
+    original_content = json.dumps(job["content"], sort_keys=True)
     with store.transaction() as db:
         db.execute("INSERT OR REPLACE INTO assistant_activity_settings VALUES(1,1)")
         db.execute("UPDATE chat_action_switches SET enabled=0 WHERE name='call.place'")
@@ -159,7 +160,13 @@ def test_disabled_call_and_edit_wording_never_enter_opt_in_activity(call_card, s
             "want_receipt": True,
         },
     ).json()
-    assert "unavailable" in str(refused).lower()
+    # Calling now uses the conversational harness. With Ask AVA off, this
+    # request returns its ordinary text fallback rather than the removed
+    # deterministic call parser's wording.
+    assert refused["kind"] == "text" and "card" not in refused
+    assert "Disabled private wording" not in str(refused)
+    assert not events and job["state"] == "draft"
+    assert json.dumps(job["content"], sort_keys=True) == original_content
     with store.transaction() as db:
         db.execute("UPDATE chat_action_switches SET enabled=1 WHERE name='call.place'")
     edit = signed(
@@ -181,6 +188,8 @@ def test_disabled_call_and_edit_wording_never_enter_opt_in_activity(call_card, s
         ).fetchall()
         assert rows and all(row[0] is None for row in rows)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    assert not events and job["state"] == "draft"
+    assert json.dumps(job["content"], sort_keys=True) == original_content
 
 
 def test_expired_review_purge_removes_its_delivery_receipt(call_card):
