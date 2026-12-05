@@ -9463,10 +9463,16 @@ class Engine:
         r"|i can|i could|want me|if you|if they|once|when|tried|attempted|earlier|already|previously)\b)",
         re.IGNORECASE,
     )
-    # The caller asked to be connected, in a sentence that names the destination. "Please" or "I need" with the
-    # destination isn't a request to be put through ("I need the Sales opening hours"), and nor is a bare "Sales".
+    # Only a direct connection request authorizes recovery. Capture the whole
+    # destination phrase so "get me the Sales report" cannot authorize Sales,
+    # and do not accept a quoted/reported request embedded in other narration.
     _CALLER_TRANSFER_REQUEST_RE = re.compile(
-        r"\b(?:transfer me|put me through|connect me|speak (?:to|with)|talk (?:to|with)|get me)\b",
+        r"\s*(?:(?:hi|hello|hey|ok(?:ay)?|yes|sure)[,\s]+)*(?:please\s+)?"
+        r"(?:(?:can|could|would|will|may)\s+(?:you|i)\s+|i(?:'d| would)\s+like\s+to\s+"
+        r"|i\s+(?:want|need)\s+to\s+)?(?:please\s+)?"
+        r"(?:transfer me to|put me through to|connect me (?:to|with)|speak (?:to|with)|talk (?:to|with)|get me)\s+"
+        r"(?P<destination>.+?)(?:\s*(?:,\s*)?(?:please|thanks|thank you|now|right now|straight away|right away))*"
+        r"[.!?]*\s*",
         re.IGNORECASE,
     )
     # ... and didn't refuse, cancel or only ask about it ("avoid transferring me", "when is Sales open?").
@@ -9522,6 +9528,15 @@ class Engine:
         return names
 
     @staticmethod
+    def _exact_transfer_destinations(text: str, transfer_cfg: Dict[str, Any]) -> List[str]:
+        """All keys named by the complete phrase; substring mentions are not destinations."""
+        argument = Engine._norm_destination_text(text)
+        return sorted(
+            key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
+            if argument in names or argument.removeprefix("the ") in names
+        )
+
+    @staticmethod
     def _transfer_recovery_destination(
         caller_text: str,
         reply_text: str,
@@ -9550,11 +9565,12 @@ class Engine:
         if len(promised) != 1:
             return None
         caller_text = str(caller_text or "").replace("\u2019", "'")
-        asked = any(
-            Engine._CALLER_TRANSFER_REQUEST_RE.search(sentence)
-            and Engine._named_transfer_destinations(sentence, transfer_cfg) == promised
-            for sentence in re.split(r"(?<=[.!?])\s+", caller_text)
-        )
+        asked = False
+        for sentence in re.split(r"(?<=[.!?])\s+", caller_text):
+            request = Engine._CALLER_TRANSFER_REQUEST_RE.fullmatch(sentence)
+            if request and Engine._exact_transfer_destinations(request["destination"], transfer_cfg) == promised:
+                asked = True
+                break
         if (
             not asked
             or Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised
@@ -9581,12 +9597,7 @@ class Engine:
             return None
         if not isinstance(args, dict) or not isinstance(args.get("destination"), str):
             return None
-        argument = Engine._norm_destination_text(args["destination"])
-        matches = [
-            key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
-            if argument in names or argument.removeprefix("the ") in names
-        ]
-        if matches != [destination]:
+        if Engine._exact_transfer_destinations(args["destination"], transfer_cfg) != [destination]:
             return None
         return {
             "id": f"transfer-recovery-{uuid.uuid4().hex[:12]}",

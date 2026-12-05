@@ -105,6 +105,9 @@ AFFIRMATIVE = [
     "I'd like to speak to the sales team.",
     "Could you connect me with sales",
     "Hi, it's Alex. Get me sales please.",
+    "Hi, could you put me through to sales please?",
+    "Could you please connect me with the sales team?",
+    "Please transfer me to sales now.",
 ]
 NOT_A_REQUEST = [
     "Please avoid transferring me to Sales",  # refusal without "not"
@@ -122,6 +125,10 @@ NOT_A_REQUEST = [
     "Once I finish this question, put me through to sales",
     "Transfer me to sales after you take my details",
     "Transfer me to sales tomorrow",
+    "Get me the Sales report, please",
+    "Yesterday I asked to speak to Sales",
+    "My colleague said connect me with sales",
+    "I said 'transfer me to sales' yesterday",
 ]
 
 
@@ -544,6 +551,8 @@ async def test_turn_recovers_an_affirmative_request(monkeypatch, caller):
         "I need sales",
         "Sales please",
         "Please transfer me to sales if someone is free",
+        "Get me the Sales report, please",
+        "Yesterday I asked to speak to Sales",
     ],
 )
 async def test_turn_never_transfers_without_an_affirmative_request(monkeypatch, caller):

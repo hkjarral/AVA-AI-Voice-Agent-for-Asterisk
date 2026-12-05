@@ -1615,7 +1615,11 @@ A turn qualifies only when all of these hold:
   "not", "avoid", "rather") or a question about the destination ("when is sales
   open?", "tell me the sales opening hours") never qualifies. The agent's
   promise alone never authorises a transfer. Conditional or delayed requests
-  ("if someone is free", "once they are available", "tomorrow") do not qualify;
+  ("if someone is free", "once they are available", "tomorrow") do not qualify.
+  Recovery accepts direct requests whose complete destination phrase is an exact
+  configured key or description, with optional greeting/politeness wording.
+  Embedded reports ("Yesterday I asked to speak to Sales") and information
+  requests ("Get me the Sales report") remain ineligible;
 - `blind_transfer` is allowed for the call.
 
 The engine then sends one non-streaming request that offers only `blind_transfer`
