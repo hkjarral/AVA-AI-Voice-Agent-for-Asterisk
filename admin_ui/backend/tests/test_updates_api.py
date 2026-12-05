@@ -990,6 +990,11 @@ def test_journal_identity_survives_double_precision_json_transport(monkeypatch,t
     from services.upgrade_prep_gate import file_identity
     pending=tmp_path/'.agent/updates/pending-docker.json';pending.parent.mkdir(parents=True)
     pending.write_text('fixture');pending.chmod(0o600)
+    # Pin a nanosecond stamp that an IEEE double cannot hold exactly. Left to the
+    # clock, this test passes only by luck: a whole-second stamp is a multiple of
+    # 256 and survives the round trip, so the rounding check below inverts and
+    # fails. Microsecond-aligned so filesystems with coarser stamps keep it.
+    os.utime(pending,ns=(1764900000000001000,1764900000000001000))
     witness=[str(v) for v in file_identity(pending.stat())]
     # jq 1.6 represents JSON numbers as IEEE doubles; opaque strings must stay
     # byte-exact even for nanoseconds beyond 2**53. No decimal coercion allowed.
