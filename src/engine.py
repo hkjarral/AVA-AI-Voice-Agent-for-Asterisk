@@ -9772,6 +9772,182 @@ class Engine:
         )
         return {"clarify": str(recovery_cfg.get("clarification") or self.TRANSFER_RECOVERY_CLARIFICATION)}
 
+    # A reply that says the caller's message is saved or will be passed on ("I've noted that", "Message saved",
+    # "I'll let Alex know", "I'll pass that on") ...
+    _MESSAGE_CLAIM_RE = re.compile(
+        r"\b(?:message (?:has been |is )?(?:saved|noted|taken|recorded)"
+        r"|(?:i've|i have) (?:saved|noted|taken|recorded|got)"
+        r"|(?:i'll|i will|i'm going to) (?:save|note|pass (?:it|that|this|on|your|the)|let \w+ know"
+        r"|make sure \w+ (?:knows|gets|hears)))\b",
+        re.IGNORECASE,
+    )
+    # ... and isn't a question, offer or refusal ("Would you like me to pass that on?", "I can't save that").
+    _MESSAGE_NOT_CLAIM_RE = re.compile(
+        r"(?:n't|\b(?:not|cannot|unable|would you|do you|shall i|should i|can i|could i|if you)\b)", re.IGNORECASE
+    )
+
+    @staticmethod
+    def _message_claim(reply_text: str) -> bool:
+        for sentence in re.split(r"(?<=[.!?])\s+", str(reply_text or "").replace("\u2019", "'").strip()):
+            if (
+                not sentence.endswith("?")
+                and Engine._MESSAGE_CLAIM_RE.search(sentence)
+                and not Engine._MESSAGE_NOT_CLAIM_RE.search(sentence)
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _tool_record_succeeded(record: Dict[str, Any]) -> bool:
+        """A success that the tool didn't refuse in its own content (an MCP text result of ``{"ok": false, ...}``)."""
+        if record.get("status") != "success":
+            return False
+        try:
+            content = json.loads(record.get("message") or "")
+        except (TypeError, ValueError):
+            return True
+        return not (isinstance(content, dict) and content.get("ok") is False)
+
+    def _pipeline_message_recovery(
+        self,
+        *,
+        call_id: str,
+        session: CallSession,
+        pipeline: Any,
+        transcript_text: str,
+        context_for_llm: Dict[str, Any],
+        llm_options: Dict[str, Any],
+        response_text: str,
+        finish_reason: Optional[str],
+    ) -> Optional[asyncio.Task]:
+        """Opt-in (``tools.message_recovery``): the reply says a message is saved but the tool was never called.
+
+        The check is a regex on the reply, so ordinary turns cost nothing. When it matches, one forced call to the
+        configured message tool runs in the background (it never holds up this turn, its playback or the caller's
+        next turn) and is executed directly, so the tool's own checks decide what is saved. Nothing extra is said.
+        Returns the background task, or None when not eligible.
+        """
+        cfg = (self._tool_config_for_session(session).get("tools") or {}).get("message_recovery")
+        recover = getattr(getattr(pipeline, "llm_adapter", None), "recover_tool_call", None)
+        if not (isinstance(cfg, dict) and cfg.get("enabled")) or recover is None or finish_reason != "stop":
+            return None
+        tool_name = str(cfg.get("tool") or "").strip()
+        if not tool_name or tool_name not in set((llm_options or {}).get("tools") or []) or not self._message_claim(response_text):
+            return None
+        if self._message_tool_succeeded(session, tool_name):
+            return None
+        try:
+            timeout_sec = max(0.5, float(cfg.get("timeout_sec", 8)))
+        except (TypeError, ValueError):
+            timeout_sec = 8.0
+        options = dict(llm_options or {})
+        try:  # a tool-only answer is short; a small cap keeps a confused model from rambling
+            options["max_tokens"] = int(cfg.get("max_tokens", 160))
+        except (TypeError, ValueError):
+            options["max_tokens"] = 160
+        logger.warning("Reply claimed a saved message without a tool call; requesting it", call_id=call_id, tool=tool_name)
+        # Not cancelled with the call: a caller who hangs up right after "it's saved" still gets the message saved.
+        return self._fire_and_forget(
+            self._run_message_recovery(
+                call_id, session, recover, tool_name, transcript_text, context_for_llm, options, timeout_sec
+            ),
+            name=f"message-recovery-{call_id}",
+        )
+
+    @staticmethod
+    def _message_tool_succeeded(session: Any, tool_name: str) -> bool:
+        return any(
+            isinstance(t, dict) and t.get("name") == tool_name and Engine._tool_record_succeeded(t)
+            for t in getattr(session, "tool_calls", None) or []
+        )
+
+    async def _run_message_recovery(
+        self,
+        call_id: str,
+        session: CallSession,
+        recover: Callable[..., Any],
+        tool_name: str,
+        transcript_text: str,
+        context_for_llm: Dict[str, Any],
+        llm_options: Dict[str, Any],
+        timeout_sec: float,
+    ) -> Optional[Dict[str, Any]]:
+        """The forced request, then the tool itself. Returns the tool result, or None (only logged)."""
+        started = time.monotonic()
+        try:
+            raw_calls = await asyncio.wait_for(
+                recover(call_id, transcript_text, context_for_llm, llm_options, tool_name), timeout_sec
+            )
+        except asyncio.TimeoutError:
+            raw_calls = None
+        except Exception:
+            logger.warning("Tool recovery request failed", call_id=call_id, tool=tool_name, exc_info=True)
+            raw_calls = None
+        args = None
+        if isinstance(raw_calls, list) and len(raw_calls) == 1 and isinstance(raw_calls[0], dict):
+            if raw_calls[0].get("name") == tool_name:
+                try:
+                    args = json.loads(raw_calls[0].get("arguments") or "")
+                except (TypeError, ValueError):
+                    args = None
+        if not isinstance(args, dict):
+            logger.warning("Message recovery failed; nothing said", call_id=call_id, tool=tool_name)
+            return None
+        latest = await self.session_store.get_by_call_id(call_id) or session
+        if self._message_tool_succeeded(latest, tool_name):
+            logger.info("Message recovery skipped: the message was saved meanwhile", call_id=call_id, tool=tool_name)
+            return None
+        registry = self._tool_registry_for_session(latest)
+        tool = registry.get(tool_name) if registry else None
+        if tool is None:
+            logger.warning("Message recovery tool not available", call_id=call_id, tool=tool_name)
+            return None
+        from src.tools.context import ToolExecutionContext
+
+        tool_call_id = stable_tool_call_id(f"message-recovery-{uuid.uuid4().hex[:12]}")
+        tool_ctx = ToolExecutionContext(
+            expected_session=latest,
+            call_id=call_id,
+            caller_channel_id=getattr(latest, "caller_channel_id", None) or call_id,
+            bridge_id=getattr(latest, "bridge_id", None),
+            caller_number=getattr(latest, "caller_number", None),
+            called_number=getattr(latest, "called_number", None),
+            caller_name=getattr(latest, "caller_name", None),
+            context_name=getattr(latest, "context_name", None),
+            session_store=self.session_store,
+            ari_client=self.ari_client,
+            config=self._tool_config_for_session(latest),
+            tool_registry=registry,
+            provider_name="pipeline",
+            user_input=transcript_text,
+            user_input_recorded=True,
+        )
+        tool_ctx.tool_call_id = tool_call_id
+        tool_started = time.time()
+        result = await tool.execute(args, tool_ctx)
+        try:
+            await record_in_call_tool_result(
+                expected_session=latest,
+                session_store=self.session_store,
+                call_id=call_id,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                canonical_name=registry.canonicalize_tool_name(tool_name),
+                parameters=args,
+                result=result,
+                duration_ms=(time.time() - tool_started) * 1000,
+            )
+        except Exception:
+            logger.warning("Failed to persist recovered message tool result", call_id=call_id, exc_info=True)
+        logger.info(
+            "Recovered message tool ran",
+            call_id=call_id,
+            tool=tool_name,
+            status=(result or {}).get("status") if isinstance(result, dict) else None,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+        return result
+
     @staticmethod
     def _is_pipeline_farewell_without_tool(
         user_text: str,
@@ -19713,6 +19889,9 @@ class Engine:
                                 tools_cfg = (
                                     self._tool_config_for_session(session).get("tools") or {}
                                 )
+                                finish_reason = getattr(
+                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                ).pop(call_id, None)
                                 recovery = await self._pipeline_transfer_recovery(
                                     call_id=call_id,
                                     session=session,
@@ -19721,11 +19900,20 @@ class Engine:
                                     context_for_llm=context_for_llm,
                                     llm_options=llm_options,
                                     response_text=response_text,
-                                    finish_reason=getattr(
-                                        pipeline.llm_adapter, "_finish_reason_by_call", {}
-                                    ).pop(call_id, None),
+                                    finish_reason=finish_reason,
                                     newer_input=newer_input,
                                 ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
+                                if recovery is None:
+                                    self._pipeline_message_recovery(
+                                        call_id=call_id,
+                                        session=session,
+                                        pipeline=pipeline,
+                                        transcript_text=transcript_text,
+                                        context_for_llm=context_for_llm,
+                                        llm_options=llm_options,
+                                        response_text=response_text,
+                                        finish_reason=finish_reason,
+                                    )
                                 if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
                                     # Both dispatch and clarification must wait for
                                     # the actual promise stream, not a text estimate.
@@ -19841,6 +20029,10 @@ class Engine:
                             tool_calls = []
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
+                            finish_reason = (
+                                (llm_result.metadata or {}).get("finish_reason")
+                                if not (llm_result.metadata or {}).get("had_tool_calls") else None
+                            )
                             recovery = await self._pipeline_transfer_recovery(
                                 call_id=call_id,
                                 session=session,
@@ -19849,10 +20041,20 @@ class Engine:
                                 context_for_llm=context_for_llm,
                                 llm_options=llm_options,
                                 response_text=response_text,
-                                finish_reason=(llm_result.metadata or {}).get("finish_reason")
-                                if not (llm_result.metadata or {}).get("had_tool_calls") else None,
+                                finish_reason=finish_reason,
                                 newer_input=newer_input,
                             ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
+                            if recovery is None:
+                                self._pipeline_message_recovery(
+                                    call_id=call_id,
+                                    session=session,
+                                    pipeline=pipeline,
+                                    transcript_text=transcript_text,
+                                    context_for_llm=context_for_llm,
+                                    llm_options=llm_options,
+                                    response_text=response_text,
+                                    finish_reason=finish_reason,
+                                )
                             if recovery and recovery.get("stale"):
                                 # The promise was never spoken and a newer turn owns the call: say and record nothing.
                                 return

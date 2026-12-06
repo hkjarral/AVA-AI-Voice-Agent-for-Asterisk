@@ -1704,6 +1704,46 @@ blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
 recovery failed closed; asking the caller to confirm`, or `Transfer recovery
 result discarded: the call moved on`.
 
+### Optional message recovery
+
+Some models, local ones especially, answer "I've noted that, I'll let Jordan
+know" without calling the message tool, so nothing is saved. Modular pipelines
+whose LLM uses the OpenAI-compatible Chat Completions adapter can recover once.
+This is off unless enabled:
+
+```yaml
+tools:
+  message_recovery:
+    enabled: true            # default false
+    tool: take_message       # required: the Agent's message tool (built-in, HTTP or MCP)
+    timeout_sec: 8           # bound on the one recovery request
+    max_tokens: 160          # cap for the recovery answer (a tool call is short)
+```
+
+A turn qualifies when the reply completed normally (`finish_reason: stop`) with
+no tool call and was not taken up by structured transfer recovery, a sentence
+of the reply says the message is saved, noted or will be passed on ("Message
+saved", "I've noted that", "I'll pass that on", "I'll let Jordan know") and is
+not a question, offer or refusal, the configured tool is allowed for the call,
+and that tool has not already succeeded on this call. A result whose status is
+`success` but whose text is a JSON object with `"ok": false` (a server that
+refused the message in its own content) does not count as a success.
+
+The engine then asks the LLM once more with the same request, forcing the
+configured tool with `tool_choice`, in the background: the turn, its playback
+and the caller's next turn are never held up. If the answer is exactly one
+well-formed call to that tool and the tool still has not succeeded on the call
+meanwhile, the tool is executed with the arguments as given, so its own checks
+decide what is saved, and the result is recorded in the call's tool history.
+Nothing extra is said and the reply is not repeated. Anything else (no call,
+several calls, another tool, bad arguments, a timeout) is only logged. The
+background step is not cancelled when the caller hangs up, so a caller who
+hangs up right after "it's saved" still has the message saved.
+
+Logs: `Reply claimed a saved message without a tool call; requesting it`, then
+`Recovered message tool ran`, `Message recovery skipped: the message was saved
+meanwhile` or `Message recovery failed; nothing said`.
+
 ### Enable Tools per Context / Pipeline (Allowlisting)
 
 Tools are allowlisted per **context** (and optionally per **pipeline**).
