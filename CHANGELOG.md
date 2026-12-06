@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recovery backup and restore recognize Docker socket activation only when the exact local listener is held by a verified dockerd process; unproven peers remain refused.
+
 - Admin declares the application version as a literal so the shipped 7.7.7 Prepare screen and older CLI version readers can verify the selected 8.0 target.
 - The CLI resolves alpha, beta and RC version references as Git tags, including references entered without the `v` prefix, while preserving branch references.
 - Prepare for 8.0 reads the release readiness manifest from the selected target and shows the included account transition in the CLI and Admin UI: after upgrading, change the recovery administrator password when prompted, then create and sign in with a named administrator account.
