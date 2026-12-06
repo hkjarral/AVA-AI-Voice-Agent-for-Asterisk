@@ -20,8 +20,9 @@
 
 services:
   llama_moe:
-    # Pin a specific build in production, e.g. ghcr.io/ggml-org/llama.cpp:server-cuda-b<build>.
-    image: ${LLAMA_MOE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
+    # A versioned tag keeps installs reproducible. To upgrade, set LLAMA_MOE_IMAGE to a newer
+    # server-cuda-v<version> tag, or to ghcr.io/ggml-org/llama.cpp:server-cuda for the latest build.
+    image: ${LLAMA_MOE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-v1.1.1}
     container_name: llama_moe
     network_mode: host
     restart: unless-stopped

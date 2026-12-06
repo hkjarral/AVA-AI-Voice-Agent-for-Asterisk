@@ -778,17 +778,35 @@ tokens/s prompt processing and 17 tokens/s generation.
 - Free system RAM of roughly the model file size plus a few GB (about 22 GB for a 30B Q4_K_M model)
 - A GGUF build of an instruct MoE model with a tool-calling chat template
 
-**1. Start the llama.cpp server**
+**1. Download the model**
 
-Put the GGUF file in `./models/llm/` (or set `LLAMA_MOE_MODELS_DIR`), then:
+This example uses the Q4_K_M quantisation (about 18.6 GB) from the public
+[unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF](https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF)
+repository, which downloads without a Hugging Face account. From the repository root:
 
 ```bash
-LLAMA_MOE_MODEL_FILE=your-moe-model-Q4_K_M.gguf \
+mkdir -p models/llm
+curl -L -C - -o models/llm/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF/resolve/main/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf
+```
+
+`-C -` resumes an interrupted download. Any other instruct MoE GGUF works the same
+way: put it in `./models/llm/` (or set `LLAMA_MOE_MODELS_DIR`) and use its file name below.
+
+**2. Start the llama.cpp server**
+
+```bash
+LLAMA_MOE_MODEL_FILE=Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf \
   docker compose -f docker-compose.yml -f docker-compose.llama-moe.yml up -d llama_moe
 
-# Wait for "server is listening", then check
+# Wait for "server is listening" (docker logs -f llama_moe), then check
 curl -s http://127.0.0.1:8081/health
+curl -s http://127.0.0.1:8081/v1/models
 ```
+
+Put `LLAMA_MOE_MODEL_FILE` in `.env` so later `docker compose` commands find it.
+The health check answers `{"status":"ok"}` once the model is loaded, and
+`/v1/models` lists the `local-moe` alias used below.
 
 The overlay ([docker-compose.llama-moe.yml](../docker-compose.llama-moe.yml)) reads
 these optional variables from `.env` or the shell:
@@ -804,13 +822,17 @@ these optional variables from `.env` or the shell:
 | `LLAMA_MOE_CTX` | `16384` | Total context, shared by the parallel slots |
 | `LLAMA_MOE_PARALLEL` | `2` | Parallel request slots |
 | `LLAMA_MOE_THREADS` | `8` | CPU threads for the expert layers, about the physical core count |
-| `LLAMA_MOE_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda` | Pin a build tag in production |
+| `LLAMA_MOE_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda-v1.1.1` | llama.cpp server image; set a newer `server-cuda-v<version>` tag to upgrade |
 
 If you add your own arguments, keep each one a separate quoted string in the
 `command:` list, and keep the healthcheck URL on the same port as `--port`. On a
 multi-socket server, `--numa distribute` can help generation speed.
 
-**2. Point a pipeline at it**
+**3. Point a pipeline at it**
+
+Add the provider and pipeline to `config/ai-agent.local.yaml` (or paste them in the
+Admin UI **Raw YAML** editor). `chat_base_url` uses the overlay's port and
+`chat_model` its alias; change both if you changed `LLAMA_MOE_PORT` or `LLAMA_MOE_ALIAS`.
 
 ```yaml
 providers:
@@ -847,6 +869,27 @@ active_pipeline: local_moe
 Tool calls work through the server's `--jinja` chat template. The first turn of
 a call reads the whole system prompt and tool schemas, so keep prompts focused;
 later turns reuse the server's prompt cache.
+
+**4. Apply the configuration**
+
+Restart the AI Engine so it loads the new provider and pipeline: follow the
+Admin UI's apply/restart prompt after saving, or run:
+
+```bash
+docker compose restart ai_engine
+```
+
+Agents own their provider or pipeline, so in **Agents** set the Agent you will call
+to **[Pipeline] local_moe** (`active_pipeline` above only changes the engine default).
+
+**5. Place a test call**
+
+Call the Agent as in [First successful call](FIRST_CALL.md#4-install-the-generated-dialplan-and-route-a-test-call):
+listen for the greeting, ask a simple question and hear a relevant reply. While
+the call runs, `docker logs -f llama_moe` should show a request for each caller
+turn. If the Agent does not answer, check that `curl -s http://127.0.0.1:8081/health`
+still reports ok and look for the pipeline error in **Call History** or
+`docker logs ai_engine`.
 
 ---
 
