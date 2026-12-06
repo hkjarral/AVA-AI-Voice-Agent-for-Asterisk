@@ -1025,6 +1025,64 @@ class ARIClient:
             logger.error("Failed to set channel variable", channel_id=channel_id, variable=variable, exc_info=True)
             return False
 
+    async def set_channel_var_result(
+        self,
+        channel_id: str,
+        variable: str,
+        value: str = "",
+    ) -> Tuple[Optional[bool], Optional[int]]:
+        """Return the tri-state outcome and HTTP status of setting a channel variable.
+
+        - ``(True, status)``: confirmed 2xx or empty-dict response.
+        - ``(False, status)``: explicit rejection (``request_started is False`` or
+          ``400 <= status < 500``, including ``404`` when the channel disappeared).
+        - ``(None, status)``: indeterminate result (``5xx``, ``3xx``, non-dict or
+          malformed response, or raised transport exception where Asterisk may
+          have applied the write before the response was lost).
+        """
+        try:
+            resp = await self.send_command(
+                "POST",
+                f"channels/{channel_id}/variable",
+                data={"variable": variable, "value": value},
+                allow_redirects=False,
+            )
+        except Exception:
+            logger.error(
+                "Failed to set channel variable",
+                channel_id=channel_id,
+                variable=variable,
+                exc_info=True,
+            )
+            return (None, None)
+
+        if not isinstance(resp, dict):
+            return (None, None)
+
+        raw_status = resp.get("status")
+        status_code: Optional[int] = None
+        if raw_status is not None and not isinstance(raw_status, bool):
+            try:
+                status_code = int(raw_status)
+            except (TypeError, ValueError):
+                status_code = None
+
+        if resp.get("request_started") is False:
+            return (False, status_code)
+
+        if raw_status is None:
+            if not resp:
+                return (True, None)
+            return (None, None)
+
+        if status_code is None:
+            return (None, None)
+        if 200 <= status_code < 300:
+            return (True, status_code)
+        if 400 <= status_code < 500:
+            return (False, status_code)
+        return (None, status_code)
+
 
     async def create_bridge(self, bridge_type: str = "mixing") -> Optional[str]:
         """Create a new bridge for channel mixing."""

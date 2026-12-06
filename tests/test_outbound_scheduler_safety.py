@@ -26,17 +26,25 @@ def _outbound_handoff_engine(outcome, presence):
     }
     engine._outbound_attempt_meta_by_channel_id = {}
     engine._outbound_attempt_amd = {}
+    engine._outbound_forced_hangup_tasks = {}
+    engine._seen_outbound_channels = set()
     engine._set_outbound_agent_channel_vars = AsyncMock()
     engine.ari_client = SimpleNamespace(
-        set_channel_var=AsyncMock(),
+        set_channel_var=AsyncMock(return_value=True),
         continue_in_dialplan=AsyncMock(return_value=outcome),
         send_command=AsyncMock(return_value=presence),
-        hangup_channel=AsyncMock(),
+        hangup_channel=AsyncMock(return_value=True),
     )
     engine.outbound_store = SimpleNamespace(
         set_attempt_channel=AsyncMock(),
         set_lead_state=AsyncMock(),
-        get_campaign=AsyncMock(return_value={}),
+        get_campaign=AsyncMock(
+            return_value={
+                "id": "campaign-1",
+                "voicemail_drop_enabled": 1,
+                "consent_enabled": 0,
+            }
+        ),
         finish_attempt=AsyncMock(),
     )
     return engine
@@ -172,6 +180,7 @@ async def test_outbound_amd_handoff_retains_ownership_when_indeterminate(
             "attempt-1",
             outcome="error",
             error_message="continueInDialplan failed",
+            only_if_unfinished=True,
         )
         engine.ari_client.hangup_channel.assert_awaited_once_with("channel-1")
 

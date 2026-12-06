@@ -164,7 +164,13 @@ async def test_disabled_voicemail_does_not_bypass_human_consent_gate(consent_res
     engine._handle_caller_stasis_start_hybrid = AsyncMock()
     await engine._handle_outbound_amd_result("answered", {}, ["outbound_amd", "attempt", "HUMAN", "", "", consent_result])
     assert store.finish_attempt.await_args.kwargs["outcome"] == f"consent_{consent_result}"
-    store.set_lead_state.assert_awaited_once_with("lead", state="canceled", last_outcome=f"consent_{consent_result}")
+    store.set_lead_state.assert_awaited_once_with(
+        "lead",
+        state="canceled",
+        last_outcome=f"consent_{consent_result}",
+        only_if_active=True,
+        expected_attempt_id="attempt",
+    )
     engine._handle_caller_stasis_start_hybrid.assert_not_awaited()
     engine.ari_client.play_media_on_channel_with_id.assert_not_awaited()
     engine.ari_client.hangup_channel.assert_awaited_once_with("answered")

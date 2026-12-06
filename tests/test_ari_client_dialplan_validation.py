@@ -99,6 +99,47 @@ async def test_set_channel_var_checks_ari_response_status(response, expected):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("response", "expected"),
+    [
+        ({"status": 200}, (True, 200)),
+        ({"status": 204}, (True, 204)),
+        ({}, (True, None)),
+        ({"status": 400}, (False, 400)),
+        ({"status": 404}, (False, 404)),
+        ({"status": 409}, (False, 409)),
+        ({"status": 503, "request_started": False}, (False, 503)),
+        ({"request_started": False}, (False, None)),
+        ({"status": 302}, (None, 302)),
+        ({"status": 500}, (None, 500)),
+        ({"status": 503}, (None, 503)),
+        ({"status": "invalid"}, (None, None)),
+        ({"status": True}, (None, None)),
+        ({"unexpected": "payload"}, (None, None)),
+        (None, (None, None)),
+    ],
+)
+async def test_set_channel_var_result_returns_tri_state_outcome_and_status(response, expected):
+    client = _client(response)
+
+    assert await client.set_channel_var_result("chan-1", "AAVA_OUTBOUND", "1") == expected
+    client.send_command.assert_awaited_once_with(
+        "POST",
+        "channels/chan-1/variable",
+        data={"variable": "AAVA_OUTBOUND", "value": "1"},
+        allow_redirects=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_set_channel_var_result_returns_indeterminate_on_transport_exception():
+    client = _client({})
+    client.send_command.side_effect = RuntimeError("connection reset")
+
+    assert await client.set_channel_var_result("chan-1", "AAVA_OUTBOUND", "1") == (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "expected"),
     [({"status": 204}, True), ({"status": 404}, True), ({"status": 500}, False)],
 )
 async def test_hangup_channel_checks_ari_response_status(response, expected):

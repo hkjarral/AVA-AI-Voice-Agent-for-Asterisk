@@ -132,6 +132,65 @@ async def test_outbound_store_recovers_active_attempt_lead_context(tmp_path, mon
 
 
 @pytest.mark.asyncio
+async def test_outbound_store_runtime_context_preserves_campaign_vs_lead_routing_method(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+
+    from src.core.outbound_store import OutboundStore
+
+    db_path = str(tmp_path / "call_history.db")
+    store = OutboundStore(db_path=db_path)
+    campaign = await store.create_campaign(
+        {
+            "name": "Canonical Agent Campaign",
+            "timezone": "UTC",
+            "default_context": "sales",
+            "agent_routing_method": "ai_agent",
+        }
+    )
+    imported = await store.import_leads_csv(
+        campaign["id"],
+        (
+            "name,phone_number,context\n"
+            "NoOverride,+15551230031,\n"
+            "LegacyOverride,+15551230032,Sales East Team\n"
+        ).encode("utf-8"),
+        known_agents=["sales"],
+        known_contexts=["sales", "Sales East Team"],
+    )
+    assert imported["accepted"] == 2
+    leads = {
+        lead["phone_number"]: lead
+        for lead in (await store.list_leads(campaign["id"]))["leads"]
+    }
+    no_override_lead = leads["+15551230031"]
+    legacy_override_lead = leads["+15551230032"]
+
+    # Simulate a lead migrated with legacy ai_context default and no context_override:
+    # recovery must honor the campaign's ai_agent routing method.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE outbound_leads SET context_override=NULL, agent_routing_method='ai_context' WHERE id=?",
+            (no_override_lead["id"],),
+        )
+        conn.commit()
+
+    attempt_campaign = await store.create_attempt(
+        campaign["id"], no_override_lead["id"], context="sales"
+    )
+    attempt_lead = await store.create_attempt(
+        campaign["id"], legacy_override_lead["id"], context="Sales East Team"
+    )
+
+    recovered_campaign = await store.get_active_attempt_runtime_context(attempt_campaign)
+    recovered_lead = await store.get_active_attempt_runtime_context(attempt_lead)
+
+    assert recovered_campaign is not None
+    assert recovered_campaign["routing_method"] == "ai_agent"
+    assert recovered_lead is not None
+    assert recovered_lead["routing_method"] == "ai_context"
+
+
+@pytest.mark.asyncio
 async def test_outbound_store_prefers_agent_csv_header_and_accepts_context_alias(tmp_path, monkeypatch):
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
 

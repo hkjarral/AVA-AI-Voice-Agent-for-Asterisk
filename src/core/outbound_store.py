@@ -1667,9 +1667,12 @@ class OutboundStore:
                             l.phone_number,
                             l.name AS lead_name,
                             l.custom_vars_json,
-                            l.agent_routing_method
+                            l.context_override AS lead_context_override,
+                            l.agent_routing_method AS lead_agent_routing_method,
+                            c.agent_routing_method AS campaign_agent_routing_method
                         FROM outbound_attempts a
                         JOIN outbound_leads l ON l.id = a.lead_id
+                        JOIN outbound_campaigns c ON c.id = a.campaign_id
                         WHERE a.id = ?
                           AND a.ended_at_utc IS NULL
                         LIMIT 1
@@ -1692,8 +1695,20 @@ class OutboundStore:
                     else:
                         result["custom_vars_valid"] = True
                     result["custom_vars"] = custom_vars
+                    lead_context_override = _as_str(
+                        result.pop("lead_context_override", None)
+                    ).strip()
+                    lead_routing_method = result.pop("lead_agent_routing_method", None)
+                    campaign_routing_method = result.pop(
+                        "campaign_agent_routing_method", None
+                    )
+                    raw_routing_method = (
+                        lead_routing_method
+                        if lead_context_override
+                        else campaign_routing_method
+                    )
                     result["routing_method"] = _normalize_agent_routing_method(
-                        result.pop("agent_routing_method", None)
+                        raw_routing_method, "ai_context"
                     )
                     return result
                 finally:
