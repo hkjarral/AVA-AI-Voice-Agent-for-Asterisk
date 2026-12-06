@@ -1,0 +1,86 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "golden_desk",
+    "provider": "deepgram",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "78c2484009b3cd714841463ce3a55bda99d74f4b2ce896ad667011316c87240b",
+    "greeting_source": "provider:deepgram",
+    "prompt_source": "provider:deepgram"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "golden_desk",
+    "agent": "golden_desk",
+    "provider": "deepgram",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "78c2484009b3cd714841463ce3a55bda99d74f4b2ce896ad667011316c87240b",
+    "greeting_source": "provider:deepgram",
+    "prompt_source": "provider:deepgram"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "deepgram",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "78c2484009b3cd714841463ce3a55bda99d74f4b2ce896ad667011316c87240b",
+    "greeting_source": "provider:deepgram",
+    "prompt_source": "provider:deepgram"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "GOLDEN-DESK",
+    "agent": "golden_desk",
+    "provider": "deepgram",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "78c2484009b3cd714841463ce3a55bda99d74f4b2ce896ad667011316c87240b",
+    "greeting_source": "provider:deepgram",
+    "prompt_source": "provider:deepgram"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "deepgram",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "78c2484009b3cd714841463ce3a55bda99d74f4b2ce896ad667011316c87240b",
+    "greeting_source": "provider:deepgram",
+    "prompt_source": "provider:deepgram"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "default",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "demo_deepgram",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  }
+]

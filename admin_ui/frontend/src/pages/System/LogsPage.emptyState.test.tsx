@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import savedPayload from '../__payloads__/LogsPage.json';
 import LogsPage from './LogsPage';
 
 vi.mock('axios');
@@ -22,6 +23,17 @@ describe('LogsPage empty results', () => {
         vi.mocked(axios.get).mockResolvedValue({ data: { logs } });
         return render(<MemoryRouter initialEntries={['/logs?mode=raw' + query]}><LogsPage /></MemoryRouter>);
     };
+
+    it('sends the selected diagnostics options and time window to the support endpoint', async () => {
+        vi.mocked(axios.post).mockReturnValue(new Promise(() => {}));
+        renderLogs('', 'ready');
+        fireEvent.click(screen.getByRole('button', {name:'Export'}));
+        fireEvent.click(screen.getByRole('button', {name:/System diagnostics/}));
+        fireEvent.change(screen.getByLabelText('Time window'), {target:{value:'6'}});
+        fireEvent.click(screen.getByLabelText('Sanitized current configuration'));
+        fireEvent.click(screen.getByRole('button', {name:'Download diagnostics'}));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith(savedPayload.endpoint, savedPayload.body, {responseType:'blob'}));
+    });
 
     it('uses the shared empty state when the raw log output is empty', async () => {
         renderLogs('', '');

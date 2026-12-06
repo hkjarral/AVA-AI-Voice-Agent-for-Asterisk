@@ -16,6 +16,8 @@ ROLLBACK_FROM_JOB="${AAVA_UPDATE_ROLLBACK_FROM_JOB:-}"
 FORCE_ACTIVE_CALLS="${AAVA_UPDATE_FORCE_ACTIVE_CALLS:-false}" # true|false
 UPDATE_CLI_HOST="${AAVA_UPDATE_UPDATE_CLI_HOST:-true}" # true|false
 CLI_INSTALL_PATH="${AAVA_UPDATE_CLI_INSTALL_PATH:-}" # optional absolute host path
+# D133: rollback never installs ava_bot or ava_agent; installed ones are refreshed last.
+OPTIONAL_SERVICES_RULE="An upgrade never installs optional services. Installed AVA Bot is rebuilt last, after AVA is healthy; if that fails, AVA keeps working and the AVA Bot page offers Retry."
 BUILD_CLI_FROM_SOURCE="${AAVA_UPDATE_BUILD_CLI_FROM_SOURCE:-false}" # true|false
 KEEP_JOB_LOGS="${AAVA_UPDATE_KEEP_JOB_LOGS:-10}" # keep last N job logs
 COMPOSE_BUILD_HELPER="${AAVA_COMPOSE_BUILD_HELPER:-/usr/local/bin/aava-compose-build}"
@@ -805,6 +807,17 @@ run_update() {
   pre_update_running_services_json="$(printf '%s\n' "${pre_update_running_services}" \
     | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')"
 
+  # The target-ref runner retains the exact preceding optional definitions.
+  # The CLI repeats this idempotently under the same project lock.
+  if ! python3 /usr/local/lib/optional_capture.py --root "${PROJECT_ROOT}" \
+    --compose-args-json "${compose_selection}"; then
+    JOB_FINISHED_AT="$(now_iso)"
+    export JOB_FINISHED_AT
+    write_job_state "failed" "2"
+    prune_job_logs || true
+    exit 2
+  fi
+
   # Capture a plan snapshot for history/summary (best-effort).
   plan_json=""
   if [ -x "${BUILTIN_AGENT}" ]; then
@@ -1110,7 +1123,7 @@ run_rollback() {
     fi
     if [ "${include_ui_effective}" != "true" ]; then
       mapfile -t recovery_running_svcs < <(printf '%s\n' "${recovery_running_svcs[@]}" \
-        | awk 'NF && $0 != "ava_bot" && $0 != "admin_ui" && !seen[$0]++')
+        | awk 'NF && $0 != "ava_bot" && $0 != "ava_agent" && $0 != "admin_ui" && !seen[$0]++')
     else
       mapfile -t recovery_running_svcs < <(printf '%s\n' "${recovery_running_svcs[@]}" \
         | awk 'NF && !seen[$0]++')
@@ -1215,11 +1228,12 @@ run_rollback() {
         done
       done
       if [ "${include_ui_effective}" != "true" ]; then
-        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && $0 != "admin_ui" && !seen[$0]++')
+        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && $0 != "ava_agent" && $0 != "admin_ui" && !seen[$0]++')
       else
-        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && !seen[$0]++')
+        mapfile -t targets < <(printf '%s\n' "${targets[@]}" | awk 'NF && $0 != "ava_bot" && $0 != "ava_agent" && !seen[$0]++')
       fi
       echo "==> Compose changed; will reconcile after image builds: ${targets[*]:-none}" >&2
+      echo "==> ${OPTIONAL_SERVICES_RULE}" >&2
     fi
 
     # Preserve pre-update runtime state: running services may be recreated, while any
@@ -1284,7 +1298,7 @@ run_rollback() {
     fi
     verify_rollback_source "${pre_branch}" "${pre_sha}" true
     if [ "${compose_changed}" = "true" ] && [ "${#targets[@]}" -gt 0 ]; then
-      bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"
+      bound_compose up -d --no-build --pull never "${targets[@]}"
     fi
     if [ "${#rebuild_services[@]}" -gt 0 ]; then
       bound_compose up -d --no-build --pull never "${rebuild_services[@]}"
@@ -1320,6 +1334,9 @@ run_rollback() {
     fi
   fi
   if [ "${code}" -eq 0 ]; then
+    # Final, non-blocking: refresh installed optional services; never fails the rollback.
+    echo "==> ${OPTIONAL_SERVICES_RULE}" >>"${JOB_LOG_PATH}"
+    (cd "${PROJECT_ROOT}" && bash scripts/optional-refresh.sh) >>"${JOB_LOG_PATH}" 2>&1 || true
     write_job_state "success" "${code}"
   else
     write_job_state "failed" "${code}"

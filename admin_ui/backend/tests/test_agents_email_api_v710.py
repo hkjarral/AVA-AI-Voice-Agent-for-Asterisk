@@ -4,6 +4,7 @@ Reuses the TestClient/store-override fixture pattern from test_agents_api.py.
 email_enabled is a tri-state: None=inherit, True/False explicit.
 """
 import pytest
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from api import agents as agents_api
@@ -18,13 +19,14 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "_yaml_path", lambda: str(tmp_path / "ai-agent.yaml"))
     monkeypatch.setattr(agents_api, "_contexts_dir", lambda: str(tmp_path / "contexts"))
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     return TestClient(app)
 
 
 def test_create_with_email_fields_roundtrips(client):
     r = client.post("/api/agents", json={
-        "display_name": "Mailer", "provider": "x", "prompt": "p",
+        "display_name": "Mailer", "provider": "local", "prompt": "p",
         "email_recipient": "ops@example.com",
         "email_from": "ava@example.com",
         "email_enabled": True,
@@ -44,7 +46,7 @@ def test_create_with_email_fields_roundtrips(client):
 def test_email_enabled_tristate_none_inherits(client):
     # Not sending email_enabled leaves it NULL -> inherit (None), not coerced to False.
     client.post("/api/agents", json={
-        "display_name": "Inherit", "provider": "x", "prompt": "p"})
+        "display_name": "Inherit", "provider": "local", "prompt": "p"})
     got = client.get("/api/agents/inherit").json()
     assert got["email_enabled"] is None
     assert got["email_recipient"] is None
@@ -53,7 +55,7 @@ def test_email_enabled_tristate_none_inherits(client):
 
 def test_patch_updates_email_fields(client):
     client.post("/api/agents", json={
-        "display_name": "Edit", "provider": "x", "prompt": "p",
+        "display_name": "Edit", "provider": "local", "prompt": "p",
         "email_recipient": "old@example.com", "email_enabled": True})
     r = client.patch("/api/agents/edit", json={
         "email_recipient": "new@example.com", "email_enabled": False})

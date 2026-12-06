@@ -1,0 +1,91 @@
+{
+  "name": "handler-blind-accepted",
+  "record": {
+    "call_id": "synthetic-call",
+    "outcome": "transferred",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {
+          "session_registered": {
+            "source": "engine",
+            "detail": null,
+            "at_ms": 0
+          }
+        },
+        "tools": [],
+        "transfer": {
+          "observations": [
+            {
+              "kind": "extension",
+              "state": "requested",
+              "evidence": "dialplan handoff requested",
+              "at_ms": 0,
+              "source": "engine",
+              "attempt": 1
+            },
+            {
+              "kind": "extension",
+              "state": "pbx_accepted",
+              "evidence": "dialplan continue accepted",
+              "at_ms": 0,
+              "source": "asterisk",
+              "attempt": 1
+            }
+          ],
+          "kind": "extension",
+          "state": "pbx_accepted",
+          "evidence": "dialplan continue accepted",
+          "at_ms": 0,
+          "source": "asterisk",
+          "attempt": 1
+        },
+        "hangup": {
+          "side": "unknown",
+          "cause": null,
+          "source": "engine",
+          "at_ms": 0
+        }
+      }
+    }
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "ok"
+    },
+    {
+      "name": "greeting",
+      "status": "unknown"
+    },
+    {
+      "name": "caller_audio",
+      "status": "unknown"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "unknown"
+    },
+    {
+      "name": "reply_generated",
+      "status": "unknown"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "unknown"
+    },
+    {
+      "name": "tools",
+      "status": "unknown"
+    },
+    {
+      "name": "transfer",
+      "status": "ok"
+    },
+    {
+      "name": "hangup",
+      "status": "unknown"
+    }
+  ],
+  "expected_failing_stage": null
+}

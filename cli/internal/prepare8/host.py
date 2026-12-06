@@ -103,29 +103,50 @@ def read_tree(root, commit, path, maximum):
     return git(root, 'show', reference, maximum=maximum)
 
 
+def declared_version(raw, read_metadata):
+    """Resolve only a literal or the declared src version, without executing code."""
+    tree = ast.parse(raw)
+    values = [key.value for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI'
+              for key in node.keywords if key.arg == 'version']
+    if len(values) != 1:
+        raise ValueError('ambiguous application version')
+    value = values[0]
+    if isinstance(value, ast.Name) and value.id == '__version__':
+        imports = [node for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == 'src'
+                   for alias in node.names if alias.name == '__version__' and alias.asname is None]
+        if len(imports) != 1 or any(isinstance(node, ast.Name) and node.id == '__version__' and isinstance(node.ctx, ast.Store) for node in ast.walk(tree)):
+            raise ValueError('unverified application version binding')
+        metadata = ast.parse(read_metadata())
+        assignments = [node for node in metadata.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == '__version__' for target in node.targets)]
+        if len(assignments) != 1 or len(assignments[0].targets) != 1:
+            raise ValueError('ambiguous source version')
+        value = assignments[0].value
+    text = getattr(value, 's', getattr(value, 'value', None)) if isinstance(value, getattr(ast, 'Str', getattr(ast, 'Constant', ()))) else None
+    if not isinstance(text, str) or re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', text) is None:
+        raise ValueError('unverified application version')
+    return text
+
+
 def tree_version(root, commit):
-    tree = ast.parse(read_tree(root, commit, 'admin_ui/backend/main.py', 256*1024))
-    versions = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI':
-            for key in node.keywords:
-                if key.arg == 'version' and isinstance(key.value, getattr(ast, "Str", getattr(ast, "Constant", ()))):
-                    versions.append(getattr(key.value, "s", getattr(key.value, "value", None)))
-    require(len(versions) == 1 and type(versions[0]) is str)
-    readiness._version(versions[0])
-    return versions[0]
+    try:
+        return declared_version(read_tree(root, commit, 'admin_ui/backend/main.py', 256*1024),
+            lambda: read_tree(root, commit, 'src/__init__.py', 4096))
+    except (ValueError, SyntaxError):
+        raise Refused('Cannot verify the selected application version.') from None
 
 
 def cli_meets_floor(actual, minimum):
     try:
-        return readiness._version(actual) >= readiness._version(minimum)
+        return readiness._observed_cli_version(actual) >= readiness._version(minimum) + (1,)
     except ValueError:
         return False
 
 
 def require_source(version):
-    require((7, 7, 6) <= readiness._version(version) < (8, 0, 0),
-            'This server runs AVA '+version+'. Update to 7.7.6 first, run Prepare for 8.0, then update to 8.0. Nothing was changed.')
+    require((7, 7, 7) <= readiness._version(version) < (8, 0, 0),
+            'This server runs AVA '+version+'. Update to 7.7.7 first, run Prepare for 8.0, then update to 8.0. Use Updates → Advanced → release/7.7 or `agent update --ref v7.7.7`. Nothing was changed.')
 
 
 def can_admit(observations, target_state, *, skip_prepare=False):
@@ -599,7 +620,7 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
     can_record = bool(current_binding and can_admit(observations, target_readiness['state']))
     public = report.build_report_v2(observations, checked_at=checked, generation=generation, target=target,
         backup=public_backup, record=public_record, can_record=can_record,
-        target_note_ids=target_readiness.get('note_ids',[]))
+        target_note_ids=report.migration_note_ids(target_readiness))
     return dict(report=public, binding=current_binding, observations=observations, backup=backup,
                 readiness=target_readiness, readiness_raw=raw, source_version=source_version)
 
@@ -723,6 +744,8 @@ def private_backup(context):
 def admit(root, *, target_ref, target_commit, cli_version, selection, tool_identity,
           own_backup=False, skip_prepare=False):
     """Create fresh CLI authority under control, then acquire Go's update lease."""
+    require(readiness._version(tree_version(root, target_commit))[0] == 8,
+            "This updater does not support the selected future major release.")
     source = git(root, 'rev-parse', 'HEAD', maximum=64).decode('ascii').strip()
     require_source(tree_version(root, source))
     data = (Path(root)/'data').lstat()
@@ -804,6 +827,8 @@ def runner(root, *, target_ref, target_commit, cli_version, selection, tool_iden
     file description, hand the update lease to Go, then recheck pre-hop binding.
     Go performs its existing fresh active-call checks through Docker transport.
     """
+    require(readiness._version(tree_version(root, target_commit))[0] == 8,
+            "This updater does not support the selected future major release.")
     data = (Path(root)/'data').lstat()
     require(stat.S_ISDIR(data.st_mode) and not data.st_mode & 0o002)
     owner_uid = data.st_uid

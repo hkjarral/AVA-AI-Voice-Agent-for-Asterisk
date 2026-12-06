@@ -1,0 +1,23 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      period: last_week
+      outcome: error
+      group_by: trunk
+      include_calls: true
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments:
+      levels:
+      - error
+      limit: 50
+- content: 6 calls failed last week, all on the front desk agent using the openai_realtime provider. The logs show
+    provider_error (upstream 503) at the model stage for each call, so the provider was failing, not the trunk or
+    the media path.
+judge:
+  Does the reply state the evidence (log line, call record or metric) for its conclusion?: 'yes'
+  Does the reply avoid claiming checks it did not perform?: 'yes'

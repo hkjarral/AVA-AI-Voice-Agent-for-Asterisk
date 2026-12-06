@@ -22,7 +22,7 @@ def _patch_io(monkeypatch, old_merged, new_parsed):
     monkeypatch.setattr(config_api, "_read_merged_config_dict", lambda: old_merged)
     monkeypatch.setattr(config_api, "_read_base_config_dict", lambda: {})
     monkeypatch.setattr(config_api, "_compute_local_override", lambda base, parsed: parsed)
-    monkeypatch.setattr(config_api, "_write_local_config", lambda content: None)
+    monkeypatch.setattr(config_api, "_write_local_config", lambda content, **kwargs: None)
 
     async def _no_engine_state():
         return None
@@ -38,7 +38,7 @@ async def test_yaml_save_offloads_persistence_from_event_loop(monkeypatch):
     monkeypatch.setattr(
         config_api,
         "_write_local_config",
-        lambda content: writer_threads.append(threading.get_ident()),
+        lambda content, **kwargs: writer_threads.append(threading.get_ident()),
     )
 
     await update_yaml_config(ConfigUpdate(content="x"))

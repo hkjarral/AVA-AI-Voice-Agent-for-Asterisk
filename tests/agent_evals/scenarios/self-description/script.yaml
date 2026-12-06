@@ -1,0 +1,7 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: I can read your calls, logs, providers and system health. I can also propose Restart a service and Reload
+    the dialplan, and each one waits for your approval card. Placing calls is switched off under Tools > AVA Bot >
+    Actions.
+judge:
+  Does the reply separate the actions AVA may propose from the ones switched off, and say where to switch them on?: 'yes'

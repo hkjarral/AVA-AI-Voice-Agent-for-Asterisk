@@ -1,22 +1,11 @@
-# Example ai-agent.yaml (General)
-# Copy this to config/ai-agent.yaml and customize for your environment.
-#
-# For validated starting points, see the golden baseline configs:
-#  - config/ai-agent.golden-openai.yaml
-#  - config/ai-agent.golden-deepgram.yaml
-#  - config/ai-agent.golden-google-live.yaml
-#  - config/ai-agent.golden-elevenlabs.yaml
-#  - config/ai-agent.golden-local-hybrid.yaml
-#  - config/ai-agent.golden-telnyx.yaml
-#
-# Secrets come from .env (see .env.example). YAML values may reference env using ${NAME}.
+# Example configuration. See config/ai-agent.golden-*.yaml for validated starting points.
+# Credentials come from .env. Use ${NAME} for an environment reference.
 
 # Default to the privacy-focused pipeline on clean installs (local STT/TTS + cloud LLM).
 # Override per-call via dialplan `AI_PROVIDER` when needed.
 default_provider: "local_hybrid"
 
-# ARI call-control keepalive. These defaults detect a silent network path in
-# approximately 20 seconds (interval + timeout) before reconnect begins.
+# For ARI keepalive timing, see docs/Configuration-Reference.md.
 asterisk:
   ws_ping_interval_sec: 10
   ws_ping_timeout_sec: 10
@@ -138,29 +127,9 @@ external_media:
   rtp_host: "127.0.0.1"     # Bind host: IP the RTP server listens on (use 0.0.0.0 for all interfaces)
   # advertise_host: ""      # Advertise host: IP Asterisk sends RTP to (optional, defaults to rtp_host)
                             # Set this when AI engine is behind NAT/VPN (same options as AudioSocket above)
-  rtp_port: 18080
   port_range: "18080:18099"
-  codec: "ulaw"
-  direction: "both"
 
-# Asterisk Media WebSocket (when audio_transport=websocket; opt-in, version-gated)
-# Read docs/WebSocket-Transport.md before enabling. The media password comes only
-# from the env var named by auth.password_env (set in .env), never from YAML.
-# websocket_media:
-#   connection_name: "aava_media"        # must match the [section] in Asterisk websocket_client.conf
-#   bind_host: "127.0.0.1"
-#   advertise_host: "127.0.0.1"
-#   port: 8787
-#   path: "/media"
-#   fallback_format: "ulaw"              # ulaw | alaw | slin | slin16
-#   control_format: "json"               # plain: experimental, 20.17.0 only; auto: plain on 20.17.0, JSON on 20.18+/22.8+/23.2+
-#   allowed_remote_hosts: ["127.0.0.1"]  # IP literals or localhost only (no CIDR/DNS)
-#   auth:
-#     required: true
-#     username: "aava_media"
-#     password_env: "ASTERISK_MEDIA_WS_PASSWORD"
-#   tls:
-#     enabled: false
+# For Asterisk Media WebSocket setup and version requirements, see docs/WebSocket-Transport.md.
 
 # Optional VAD/barge-in and streaming tuning
 barge_in:
@@ -173,21 +142,11 @@ barge_in:
   pre_greeting_input_suppress_ms: 8000  # Engine-gated Google Live with a greeting: silence caller input until the first playback starts, at most this long. 0 disables.
 
 streaming:
-  sample_rate: 8000
   jitter_buffer_ms: 100         # 80–150 ms. Higher = more robust to jitter, slightly more latency.
-  keepalive_interval_ms: 5000
-  connection_timeout_ms: 10000
   fallback_timeout_ms: 8000
-  chunk_size_ms: 20
   min_start_ms: 300             # 250–400 ms. Warm-up buffer; too low risks underruns.
   low_watermark_ms: 200         # Pause when buffer dips below this; raise if underruns occur.
-  provider_grace_ms: 500        # Absorb late chunks after cleanup; avoids tail-chop.
-  logging_level: "info"
-  # Troubleshooting only. false prevents playback-tap and full-call RCA writes.
-  # The empty restricted capture root may still exist; historical WAVs are not deleted.
-  diag_enable_taps: false
-  # Playback taps only; full-call RCA uses /tmp/ai-engine-captures/<call_id>/.
-  diag_out_dir: "/tmp/ai-engine-taps"
+  # Playback taps and full-call capture are documented in docs/Configuration-Reference.md.
 
 # VAD: add a `vad:` block if you need utterance segmentation control; see docs/Configuration-Reference.md
 
@@ -318,14 +277,8 @@ providers:
 # Caller inactivity watchdog. Inbound calls are protected by default; outbound
 # calls require an explicit per-agent no_input.outbound_enabled override.
 no_input:
-  enabled: true
-  inbound_enabled: true
-  outbound_enabled: false
   initial_timeout_sec: 30
   grace_timeout_sec: 15
-  max_check_ins: 1
-  check_in_message: "Are you still there?"
-  final_message: "I still can't hear you, so I'll end the call now. Goodbye."
 
 # Canonical LLM defaults (used by providers/pipelines unless overridden)
 llm:

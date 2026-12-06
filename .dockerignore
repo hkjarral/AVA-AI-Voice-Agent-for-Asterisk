@@ -12,7 +12,8 @@
 # Documentation
 *.md
 !README.md
-docs/
+docs/*
+!docs/ava-bot.md
 Archived/
 archived/
 "Project Requirement Documents"/
@@ -38,7 +39,10 @@ __pycache__/
 *.so
 
 # Testing & Coverage
-tests/
+tests/*
+!tests/fixtures/
+tests/fixtures/*
+!tests/fixtures/call_stage_cases/
 .pytest_cache/
 .coverage
 .coverage.*
@@ -76,6 +80,19 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+
+# Private Admin state and compatibility paths in older checkouts
+admin-state/
+config/accounts.db*
+config/alerts.db*
+config/assistant-usage.db*
+config/config_revisions.db*
+config/revision-state.key
+config/service-credentials/
+config/users.json
+config/login_origins.db*
+config/.first-run-password
+config/ai-agent.local.yaml
 
 # Temporary files
 *.tmp
@@ -142,6 +159,14 @@ dmypy.json
 
 # Keep only essential files for runtime:
 # - src/ (application code)
-# - config/ (YAML configs, no secrets)
+# - config/ (shipped YAML configurations)
 # - main.py (entrypoint)
 # - requirements.txt (dependencies)
+
+# Native installations may keep the private Admin state at a custom path.
+**/admin-engine.key
+**/admin-engine.next
+**/.admin-engine.next.tmp
+
+# Development-only Dockerfile must not enter the packaged Admin backend.
+admin_ui/backend/Dockerfile

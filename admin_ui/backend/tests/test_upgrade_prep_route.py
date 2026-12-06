@@ -35,7 +35,7 @@ def site(tmp_path, monkeypatch):
     from api import system
     monkeypatch.setattr(system, '_current_project_head_sha', lambda: 'a' * 40)
     monkeypatch.setattr(system, '_project_host_root_from_admin_ui_container', lambda: str(tmp_path))
-    monkeypatch.setattr(gate, 'prerequisite_versions', lambda *a: dict(source_version='7.7.6',cli_version=None,docker_version=None,compose_version=None))
+    monkeypatch.setattr(gate, 'prerequisite_versions', lambda *a: dict(source_version='7.7.7',cli_version=None,docker_version=None,compose_version=None))
     monkeypatch.setattr(update_preflight, 'preview', lambda *a, **kw: (_ for _ in ()).throw(HTTPException(409,'synthetic unobserved server')))
     async def collect(*args, **kwargs):
         calls.append((args, kwargs))
@@ -49,7 +49,7 @@ def site(tmp_path, monkeypatch):
     return TestClient(main.app), source, calls, {'Authorization':'Bearer '+token}, tmp_path
 
 
-@pytest.mark.parametrize('kind,status', [('anonymous',401),('invalid',401),('removed',401),('disabled',403),('rotation',403)])
+@pytest.mark.parametrize('kind,status', [('anonymous',401),('invalid',401),('removed',401),('disabled',401),('rotation',403)])
 def test_real_legacy_auth_refuses_before_collection(site, kind, status):
     client, source, calls, headers, _ = site
     if kind == 'anonymous': headers = {}
@@ -347,20 +347,21 @@ def ready_installation(site, installed_engine, monkeypatch):
     monkeypatch.setenv('AGENTS_DB_PATH',str(installed_engine['database']))
     monkeypatch.setattr(upgrade_prep,'installed_engine_profile',lambda:installed_engine['profile'])
     state={'source':'a'*40,'target':'b'*40,'checks':[]}
-    helper=dict(image_id='sha256:'+'f'*64,cli_version='7.7.6',source_commit='a'*40)
+    monkeypatch.setattr(gate,'source_version',lambda root,commit:'8.0.0' if commit=='b'*40 else '7.7.7')
+    helper=dict(image_id='sha256:'+'f'*64,cli_version='7.7.7',source_commit='a'*40)
     monkeypatch.setattr(gate,'source_helper',lambda *a:helper.copy())
     monkeypatch.setattr(system,'_current_project_head_sha',lambda:state['source'])
     monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/installed/project')
     monkeypatch.setattr(system,'_docker_sock_host_path_from_admin_ui_container',lambda:'/synthetic.sock')
     monkeypatch.setattr(system,'_resolve_update_ref_sha',lambda ref:state['target'])
-    evidence=json.dumps(dict(schema_version=1,target_version='8.0.0',min_source_version='7.7.6',
+    evidence=json.dumps(dict(schema_version=1,target_version='8.0.0',min_source_version='7.7.7',
         account_migration=dict(state='not_included',note_id='account_migration_not_included'),
-        cli_min_version='7.7.6',docker_min='23.0.0',compose_min='2.20.0',notes=['account_migration_not_included'])).encode()
+        cli_min_version='7.7.7',docker_min='23.0.0',compose_min='2.20.0',notes=['account_migration_not_included'])).encode()
     monkeypatch.setattr(gate,'read_tree_file',lambda root,commit,path,maximum:b'app=FastAPI(version="8.0.0")' if path=='admin_ui/backend/main.py' else evidence)
     monkeypatch.setattr(gate,'has_8_tag',lambda root:True)
-    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.6',cli_version='7.7.6',docker_version='24.0.0',compose_version='2.20.0',_helper=helper.copy()))
+    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.7',cli_version='7.7.7',docker_version='24.0.0',compose_version='2.20.0',_helper=helper.copy()))
     closure=gate.canonical('receipt_binding')
-    tool=dict(release='v7.7.6',commit='a'*40,modules_sha256={name:'c'*64 for name in closure.TOOL_FILES})
+    tool=dict(release='v7.7.7',commit='a'*40,modules_sha256={name:'c'*64 for name in closure.TOOL_FILES})
     monkeypatch.setattr(gate,'tool_identity',lambda:tool)
     original_get=engine.Observer._get
     def docker_get(observer,path):
@@ -413,6 +414,23 @@ def _prepare(ready, *, own=False, request_id='1'*32):
     response=client.post('/api/upgrade-prep/8/record',headers=headers,json=body)
     assert response.status_code==200,response.text
     return body,response.json()
+
+
+def test_included_account_notice_is_projected_from_compatible_manifest(ready_installation, monkeypatch):
+    from services import upgrade_prep_gate as gate
+    evidence = json.dumps(dict(schema_version=1,target_version='8.0.0',min_source_version='7.7.7',
+        account_migration=dict(state='included',note_id='account_migration_included'),
+        cli_min_version='7.7.6',docker_min='23.0.0',compose_min='2.0.0',notes=[])).encode()
+    monkeypatch.setattr(gate,'read_tree_file',lambda root,commit,path,maximum:
+        b'app=FastAPI(version="8.0.0")' if path=='admin_ui/backend/main.py' else evidence)
+    ready=ready_installation
+    response=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers'])
+    assert response.status_code==200,response.text
+    result=response.json()
+    target=next(item for item in result['items'] if item['id']=='target')
+    assert target['state']=='pass' and result['can_record']
+    assert 'account_migration_included' in target['actions']
+    assert 'account_migration_not_included' not in target['actions']
 
 
 @pytest.mark.parametrize('mode,ref', [('main','main'),('advanced','main'),('stable','v8.0.0'),('advanced','feature/next')])
@@ -655,7 +673,7 @@ def test_major_helper_is_pinned_across_source_tag_replacement(ready_installation
     original=gate.admit_update
     async def admitted(*args,**kwargs):
         value=await original(*args,**kwargs)
-        monkeypatch.setattr(gate,'source_helper',lambda *a:dict(image_id='sha256:'+'d'*64,cli_version='7.7.6',source_commit='a'*40))
+        monkeypatch.setattr(gate,'source_helper',lambda *a:dict(image_id='sha256:'+'d'*64,cli_version='7.7.7',source_commit='a'*40))
         return value
     monkeypatch.setattr(gate,'admit_update',admitted)
     response=ready['client'].post('/api/system/updates/run',headers=ready['headers'],json={'ref':'main'})
@@ -670,7 +688,7 @@ def test_missing_source_helper_keeps_exact_major_target_visible_without_fabricat
     from api import system
     ready=ready_installation
     monkeypatch.setattr(gate,'source_helper',lambda *a:None)
-    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.6',cli_version=None,docker_version='24.0.0',compose_version='2.20.0',_helper=None))
+    monkeypatch.setattr(gate,'prerequisite_versions',lambda *a:dict(source_version='7.7.7',cli_version=None,docker_version='24.0.0',compose_version='2.20.0',_helper=None))
     report=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers']).json()
     assert not report['can_record'] and not report['can_upgrade']
     response=ready['client'].get('/api/system/updates/plan',headers=ready['headers'],params={'ref':'main'})
@@ -746,7 +764,7 @@ def test_distinct_maintenance_update_after_major_preparation_keeps_reservation_a
     original = gate.update_target
     async def maintenance_target(root, ref):
         target = await original(root, ref)
-        return dict(target, version='7.7.6', readiness_raw=None)
+        return dict(target, version='7.7.7', readiness_raw=None)
     monkeypatch.setattr(gate, 'update_target', maintenance_target)
     reply = ready['client'].post('/api/system/updates/run', headers=ready['headers'], json={'ref': 'release/7.7'})
     if old_status == 'running':

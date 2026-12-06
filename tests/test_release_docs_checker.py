@@ -272,3 +272,29 @@ def test_first_hop_bootstrap_remains_release_pinned_without_old_cli_command(rele
     installation.write_text(installation.read_text().replace(
         'AAVA_RECOVERY_REF=v7.7.6', 'AAVA_RECOVERY_REF=main'))
     assert checker.main() == 1
+
+
+@pytest.mark.parametrize('mode', ['default', 'release', 'published'])
+@pytest.mark.parametrize('declared,allowed', [('7.7.6', True), ('7.7.5', False), ('8.0.0', False)])
+def test_imported_openapi_version_keeps_strict_latest_in_every_mode(release_project, capsys, mode, declared, allowed):
+    checker = candidate_project(release_project, heading='2026-12-03', notes=publication_notes(published=True))
+    (checker.ROOT/'admin_ui/backend/main.py').write_text('from src import __version__\napp = FastAPI(version=__version__)\n')
+    (checker.ROOT/'src/__init__.py').write_text('__version__ = "'+declared+'"\n')
+    result = checker.main(release=mode!='default', verify_published=mode=='published')
+    assert result == (0 if allowed else 1)
+    if not allowed:
+        assert 'admin_ui/backend/main.py (src/__init__.py' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('main,metadata', [
+    ('app=FastAPI(version=compute_version())', '__version__="7.7.5"'),
+    ('from src import __version__\napp=FastAPI(version=__version__)', 'other="7.7.5"'),
+    ('from src import __version__\napp=FastAPI(version=__version__)', '__version__=7'),
+    ('from src import __version__\napp=FastAPI(version=__version__)', '__version__="7.7.5"\n__version__="8.0.0"'),
+])
+def test_unsupported_openapi_version_names_the_file(release_project, capsys, main, metadata):
+    checker = release_project()
+    (checker.ROOT/'admin_ui/backend/main.py').write_text(main)
+    (checker.ROOT/'src/__init__.py').write_text(metadata)
+    assert checker.main() == 1
+    assert 'admin_ui/backend/main.py' in capsys.readouterr().err

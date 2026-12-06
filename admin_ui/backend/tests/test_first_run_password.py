@@ -429,3 +429,13 @@ def test_protected_endpoint_accessible_after_password_change(tmp_path, monkeypat
         f"Protected endpoint should be accessible after password change, "
         f"got {response.status_code}: {response.text}"
     )
+
+
+def test_default_test_login_paths_are_disposable(tmp_path):
+    """A test that uses an unconfigured login cannot bootstrap a checkout credential."""
+    import auth
+    import settings
+
+    assert Path(settings.USERS_PATH) == tmp_path / "users.json"
+    assert Path(auth.USERS_PATH) == tmp_path / "users.json"
+    assert Path(auth.FIRST_RUN_PASSWORD_PATH) == tmp_path / ".first-run-password"

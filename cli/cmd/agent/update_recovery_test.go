@@ -36,7 +36,7 @@ func initRecoveryUpdateRepo(t *testing.T) (string, string, string) {
 	if err := os.MkdirAll(filepath.Join(root, "admin_ui", "backend"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "admin_ui", "backend", "main.py"), []byte("app = FastAPI(version=\"7.7.6\")\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "admin_ui", "backend", "main.py"), []byte("app = FastAPI(version=\"7.7.7\")\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	runLocalGit(t, "add", "admin_ui/backend/main.py")

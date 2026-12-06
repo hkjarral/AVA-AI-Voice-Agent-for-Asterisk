@@ -493,6 +493,18 @@ class CheckExtensionStatusTool(Tool):
         )
 
     async def execute(self, parameters: Dict[str, Any], context: ToolExecutionContext) -> Dict[str, Any]:
+        import time
+        started=time.monotonic()
+        session=None
+        try:session=await context.get_session()
+        except (AttributeError,RuntimeError):pass
+        result=await self._execute(parameters,context)
+        if session is not None:
+            try:await context.session_store.note_human_availability(session,context.caller_channel_id,result,started)
+            except AttributeError:pass
+        return result
+
+    async def _execute(self, parameters: Dict[str, Any], context: ToolExecutionContext) -> Dict[str, Any]:
         await self.validate_parameters(parameters)
 
         if not context.ari_client:

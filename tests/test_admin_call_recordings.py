@@ -106,6 +106,9 @@ import auth
 
 @pytest.fixture
 def recording_api(monkeypatch, tmp_path):
+    state = tmp_path / 'admin-state'
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv('AAVA_ADMIN_STATE_DIR', str(state))
     root = tmp_path / 'monitor'
     root.mkdir()
     monkeypatch.setattr(calls, '_RECORDING_BASE', root)

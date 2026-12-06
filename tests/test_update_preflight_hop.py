@@ -23,7 +23,13 @@ def versions(tmp_path):
     path.parent.mkdir(parents=True)
     commits = {}
     for version in ['7.7.5', '7.7.6', '7.7.7', '7.7.12', '8.0.0']:
-        path.write_text(f'app = FastAPI(version="{version}")\n')
+        if version == '8.0.0':
+            path.write_text('from src import __version__\napp = FastAPI(version=__version__)\n')
+            metadata = tmp_path / 'src/__init__.py'
+            metadata.parent.mkdir(exist_ok=True)
+            metadata.write_text('__version__ = "8.0.0"\n')
+        else:
+            path.write_text(f'app = FastAPI(version="{version}")\n')
         git(tmp_path, 'add', '.')
         git(tmp_path, 'commit', '-qm', version)
         commits[version] = git(tmp_path, 'rev-parse', 'HEAD')
@@ -97,6 +103,11 @@ def test_unavailable_proof_is_hop_bound_and_measurements_survive(versions, monke
         assert result['docker_free']==40*p.G
         assert result['warnings'] and result['capacity']['external_verified'] is False
         assert ('preliminary' in result['warnings'][0]) is preliminary
+    elif target == '8.0.0':
+        with pytest.raises(p.Refusal, match='Update to 7.7.7 first'):
+            p.run(*args)
+        assert observed == []
+        return
     else:
         with pytest.raises(p.ExternalEvidenceUnavailable,match='fetch `cli/internal/updatepreflight/probe.py` from the target release ref.*--prepare-external-storage'):
             p.run(*args)
@@ -196,3 +207,36 @@ def test_measured_engine_reduction_retains_unmeasured_local_profile_allowance():
     budget=p.requirements(['ai_engine','admin_ui','local_ai_server'])
     assert budget['disk']==25*p.G
     assert {x['name']:x['bytes']//p.G for x in budget['components']}==dict(build_headroom=2,ai_engine=3,admin_ui=4,local_ai_server=16)
+
+
+@pytest.mark.parametrize("source,allowed", [("7.7.5", False), ("7.7.6", False), ("7.7.7", True), ("8.0.0", True)])
+def test_major_floor_refuses_before_measurement_and_points_to_777(versions, monkeypatch, source, allowed):
+    root, commits = versions
+    measured = []
+    monkeypatch.setattr(p, "_run", lambda *args: measured.append(True) or {})
+    if allowed:
+        p.run(str(root), [], commits[source], commits["8.0.0"])
+        assert measured == [True]
+    else:
+        with pytest.raises(p.Refusal, match="Update to 7.7.7 first") as error:
+            p.run(str(root), [], commits[source], commits["8.0.0"])
+        assert "agent update --ref v7.7.7" in str(error.value)
+        assert measured == []
+
+
+def test_imported_version_is_read_from_the_same_immutable_commit(versions):
+    root, commits = versions
+    (root / 'src').mkdir(exist_ok=True)
+    (root / 'src/__init__.py').write_text('__version__ = "9.0.0"\n')
+    assert p.committed_version(str(root), commits['8.0.0']) == '8.0.0'
+
+
+@pytest.mark.parametrize('main,metadata', [
+    ('app = FastAPI(version=__version__)','__version__ = "8.0.0"'),
+    ('from src import __version__\napp = FastAPI(version=__version__)','__version__ = compute_version()'),
+    ('from src import __version__\napp = FastAPI(version=__version__)','__version__ = "8.0.0"\n__version__ = "9.0.0"'),
+    ('from src import __version__\n__version__="9.0.0"\napp = FastAPI(version=__version__)','__version__ = "8.0.0"'),
+])
+def test_imported_version_refuses_missing_ambiguous_or_executable_metadata(main, metadata):
+    with pytest.raises(ValueError):
+        p.declared_version(main, lambda: metadata)

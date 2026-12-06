@@ -450,6 +450,50 @@ async def test_call_history_stats_follow_the_same_filters(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_operator_stats_exclude_system_phone_but_history_keeps_the_attempt(tmp_path, monkeypatch):
+    from src.core.call_history import CallHistoryStore, CallRecord
+
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    store = CallHistoryStore(db_path=str(tmp_path / "mixed.db"))
+    now = datetime.now(timezone.utc)
+    for call_id, route, outcome in [
+        ("customer", None, "completed"), ("internal", "system_phone", "failed"),
+    ]:
+        assert await store.save(CallRecord(call_id=call_id, start_time=now, end_time=now,
+                                           routing_method=route, outcome=outcome))
+    assert await store.count() == 2
+    assert (await store.get_by_call_id("internal")).outcome == "failed"
+    for summary in (False, True):
+        stats = await store.get_stats(summary_only=summary)
+        assert stats["outcomes"] == {"completed": 1}
+        assert stats["total_calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_call_measures_fall_back_to_stored_average_for_pre_8_0_calls(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    from src.core.call_history import CallHistoryStore, CallRecord
+
+    store = CallHistoryStore(db_path=str(tmp_path / "measures.db"))
+    now = datetime.now(timezone.utc)
+    stored = {"legacy": 820.0, "turned": 820.0, "zero": 0.0, "none": None, "nan": float("nan")}
+    for call_id, avg in stored.items():
+        record = CallRecord(call_id=call_id, start_time=now, end_time=now + timedelta(seconds=5))
+        record.avg_turn_latency_ms = avg
+        turns = [{"turn_index": n, "total_ms": v, "stack": "s"} for n, v in enumerate([100, 300, 400])]
+        assert await store.save(record, turns=turns if call_id == "turned" else None) is True
+
+    rows = {row["call_id"]: row for row in await store.call_measures()}
+
+    assert rows["legacy"]["median_latency_ms"] == 820
+    assert rows["turned"]["median_latency_ms"] == 300
+    assert rows["zero"]["median_latency_ms"] is None
+    assert rows["none"]["median_latency_ms"] is None
+    assert rows["nan"]["median_latency_ms"] is None
+    assert all("avg_turn_latency_ms" not in row for row in rows.values())
+
+
+@pytest.mark.asyncio
 async def test_transcript_search_matches_spoken_text_only(tmp_path, monkeypatch):
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
     from src.core.call_history import CallHistoryStore, CallRecord
@@ -513,3 +557,21 @@ async def test_transcript_search_matches_spoken_text_only(tmp_path, monkeypatch)
     # JSON keys and values that were never spoken do not match.
     for term in ("role", "content", "user", "timestamp"):
         assert await ids(term) == [], term
+
+
+@pytest.mark.asyncio
+async def test_operator_transcript_matches_use_decoded_spoken_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    from src.core.call_history import CallHistoryStore, CallRecord
+    store = CallHistoryStore(db_path=str(tmp_path / "operator-search.db"))
+    now = datetime.now(timezone.utc)
+    assert await store.save(CallRecord(call_id="spoken", start_time=now, end_time=now,
+        conversation_history=[{"role": "user", "content": "Die Straße: 50%"}]))
+    for term in ("STRASSE", "50%"):
+        record = await store.get_by_call_id("spoken")
+        rows = await store.call_measures(record_ids=[record.id], search=term)
+        assert [(r["call_id"], r["transcript_match"]) for r in rows] == [("spoken", 1)]
+    for term in ("role", "content", "user", "_"):
+        record = await store.get_by_call_id("spoken")
+        rows = await store.call_measures(record_ids=[record.id], search=term)
+        assert rows[0]["transcript_match"] == 0

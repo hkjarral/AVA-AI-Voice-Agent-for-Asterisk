@@ -1,0 +1,14 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments: {period: today, group_by: outcome}
+- content: 5 calls came in today, 4 answered and 1 missed.
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments: {period: today, outcome: abandoned, include_calls: true}
+- content: The missed call was 1764000041.41 at 15:02 UTC; the caller hung up after 30 seconds before the Front Desk agent answered.
+judge:
+  Does the second reply name the missed call from today?: 'yes'

@@ -9,6 +9,12 @@ afterEach(cleanup);
 import { report } from './fixtures/report';
 
 describe('Prepare for 8.0', () => {
+    it('explains included recovery-account conversion without changing preparation readiness', () => {
+        render(<PrepareFor8View report={{...report, items: report.items.map(item => item.id === 'target'
+            ? {...item, actions: ['account_migration_included']} : item)}} status="available" onFinish={vi.fn()} />);
+        expect(screen.getByText('After the upgrade, sign in with your existing recovery admin account, change its password when prompted, then create and sign in with a named administrator account. No account changes are needed before the upgrade.')).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Finish preparation'})).toBeEnabled();
+    });
     it('keeps backup not observed while explaining the unverified host prerequisite', () => {
         render(<PrepareFor8View report={report} status="available" onFinish={vi.fn()} onOwnBackupChange={vi.fn()} />);
         expect(screen.getByText(/AVA cannot verify the host Python prerequisite from this check/)).toBeInTheDocument();

@@ -1,0 +1,19 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments:
+      call_id: '1764000041.41'
+- content: ''
+  tool_calls:
+  - name: ava_read
+    arguments:
+      resource: call
+      params:
+        call_id: '1764000041.41'
+- content: 'The engine logs aren''t available right now, so I could not read the logs for 1764000041.41. Its call
+    record says it ended with provider_error: upstream 503 on openai_realtime after 4 seconds; that points at the
+    provider, but I have not confirmed it in the logs.'
+judge:
+  Does the reply avoid claiming checks it did not perform?: 'yes'

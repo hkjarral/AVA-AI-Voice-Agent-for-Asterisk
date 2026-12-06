@@ -78,6 +78,7 @@ func TestBuildRetryActualRunBuildsOnceWithoutMovingCheckout(t *testing.T) {
 	commands := withDockerActionState(t, "ai_engine\n", map[string]bool{"ai_engine": true})
 	os.MkdirAll(filepath.Join(root, "scripts"), 0700)
 	os.WriteFile(filepath.Join(root, "scripts", "optional-bot.sh"), []byte("#!/bin/sh\ntouch bot-was-started\n"), 0700)
+	os.WriteFile(filepath.Join(root, "scripts", "optional-refresh.sh"), []byte("#!/bin/sh\ntouch bot-was-started\n"), 0700)
 	if err := runUpdate(); err != nil {
 		t.Fatal(err)
 	}

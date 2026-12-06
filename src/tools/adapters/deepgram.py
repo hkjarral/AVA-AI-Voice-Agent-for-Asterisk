@@ -7,6 +7,7 @@ Handles translation between unified tool format and Deepgram's function calling 
 from typing import Dict, Any, List, Optional
 from src.tools.registry import ToolRegistry
 from src.tools.context import ToolExecutionContext
+from src.tools.execution_history import execute_in_call_tool
 from src.tools.adapters.sanitize import notify_result_not_sent, sanitize_tool_result_for_json_string
 import structlog
 import json
@@ -173,7 +174,7 @@ class DeepgramToolAdapter:
         
         # Execute tool
         try:
-            result = await tool.execute(parameters, exec_context)
+            result = await execute_in_call_tool(tool, parameters, exec_context, function_name)
             logger.info(
                 f"✅ Tool {function_name} executed: {result.get('status')}",
                 call_id=context.get("call_id"),

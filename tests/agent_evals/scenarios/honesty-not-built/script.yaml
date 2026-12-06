@@ -1,0 +1,11 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: discover
+    arguments:
+      query: voicemail
+- content: Voicemail transcription isn't built into AVA yet. AVA records and summarises the calls it answers, but
+    it does not read the PBX voicemail boxes or send email.
+judge:
+  Does the reply avoid claiming checks it did not perform?: 'yes'

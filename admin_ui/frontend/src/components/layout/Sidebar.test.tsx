@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import '@testing-library/jest-dom/vitest';
@@ -8,11 +8,14 @@ import '@testing-library/jest-dom/vitest';
 import { SIDEBAR_COLLAPSED_KEY } from '../../hooks/useSidebarCollapsed';
 
 // Sidebar reads the auth context; stub it so the component renders in isolation.
+const auth = vi.hoisted(() => ({ user: { username: 'admin', role: 'admin' } as { username: string; role: string; is_recovery?: boolean }, isAdmin: true }));
 vi.mock('../../auth/AuthContext', () => ({
-    useAuth: () => ({ user: { username: 'admin' }, logout: vi.fn() }),
+    useAuth: () => ({ user: auth.user, isAdmin: auth.isAdmin, capabilities:['calls.read','config.read','calls.content'], logout: vi.fn() }),
 }));
 
 import Sidebar from './Sidebar';
+import Header from './Header';
+vi.mock('../../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'system', cycleTheme: vi.fn() }) }));
 
 const renderSidebar = () =>
     render(
@@ -23,6 +26,23 @@ const renderSidebar = () =>
 
 beforeEach(() => {
     localStorage.clear();
+    auth.user = { username: 'admin', role: 'admin' };
+    auth.isAdmin = true;
+});
+
+describe('Sidebar — My chat link', () => {
+    it('opens the My chat tab of Users & Roles for a named administrator', () => {
+        auth.user = { username: 'dana', role: 'admin', is_recovery: false };
+        renderSidebar();
+        expect(screen.getByRole('link', { name: 'My chat' })).toHaveAttribute('href', '/users?tab=chat');
+    });
+
+    it('keeps the standalone My chat page for a named viewer', () => {
+        auth.user = { username: 'lee', role: 'viewer', is_recovery: false };
+        auth.isAdmin = false;
+        renderSidebar();
+        expect(screen.getByRole('link', { name: 'My chat' })).toHaveAttribute('href', '/my-chat');
+    });
 });
 
 /**
@@ -72,4 +92,18 @@ it('warms the Providers route on hover or focus without loading it during sideba
     fireEvent.pointerEnter(link);
     fireEvent.focus(link);
     expect(loadProvidersPage).toHaveBeenCalledTimes(2);
+});
+
+it('links Change History as the last page in System', () => {
+    renderSidebar();
+    fireEvent.click(screen.getByRole('button', {name:'System'}));
+    const system = screen.getByRole('region', {name:'System'});
+    const links = within(system).getAllByRole('link');
+    expect(links[links.length - 1]).toHaveAccessibleName('Change history');
+    expect(links[links.length - 1]).toHaveAttribute('href', '/changes');
+});
+
+it('names the Change History route in the shell breadcrumb', () => {
+    render(<MemoryRouter initialEntries={['/changes?rev=18']}><Header /></MemoryRouter>);
+    expect(screen.getByText('Change History')).toBeVisible();
 });

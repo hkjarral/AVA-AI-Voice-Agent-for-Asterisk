@@ -386,3 +386,26 @@ async def test_google_no_usable_complete_candidate_still_fails_summary(monkeypat
     assert result.text == ""
     assert len(fake.requests) == 1
     assert fake.closed
+
+
+@pytest.mark.asyncio
+async def test_google_modular_generate_forwards_two_native_tool_rounds():
+    app = _build_app_config()
+    response = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "Finished."}]}}]}
+    peer = _FakeSession(json.dumps(response))
+    adapter = GoogleLLMAdapter("google_llm", app, GoogleProviderConfig(**app.providers["google"]),
+                               session_factory=lambda: peer)
+    history = [{"role": "user", "parts": [{"text": "Invented fixture"}]}]
+    try:
+        for suffix in ("first", "second"):
+            name = f"fixture_{suffix}"
+            history.extend([
+                {"role": "model", "parts": [{"functionCall": {"name": name, "args": {}},
+                                             "thoughtSignature": suffix}]},
+                {"role": "user", "parts": [{"functionResponse": {"name": name, "response": {"result": suffix}}}]},
+            ])
+            result = await adapter.generate("fixture", "", {"google_contents": list(history)}, {})
+            assert result.text == "Finished."
+            assert peer.requests[-1]["json"]["contents"] == history
+    finally:
+        await adapter.stop()

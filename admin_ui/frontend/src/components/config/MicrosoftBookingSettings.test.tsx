@@ -100,3 +100,18 @@ it('keeps upgrade settings unchanged until the operator explicitly adopts bookin
     expect(saved.mock.calls[saved.mock.calls.length - 1]?.[0].microsoft_calendar.accounts.default.calendar_id).toBe('named-calendar');
     expect(saved.mock.calls[saved.mock.calls.length - 1]?.[0].microsoft_calendar.invitations_enabled).toBeUndefined();
 });
+
+it('adds field help to booking weekdays and invitation metadata without changing policy', () => {
+    const update = vi.fn();
+    render(<MicrosoftBookingSettings config={{invitations_enabled:true}} onChange={update}/>);
+    const monday = screen.getByLabelText('Microsoft working day Monday');
+    const help = screen.getByRole('button',{name:'Help for Monday working day'});
+    expect(help.closest('label')).toBeNull();
+    fireEvent.click(help);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Working day used for Microsoft calendar availability and booking limits.');
+    expect(monday).toBeChecked();
+    expect(update).not.toHaveBeenCalled();
+    expect(screen.getByRole('button',{name:'Help for Allow caller invitations'})).toBeVisible();
+    for(const label of ['Business name','Appointment location','Contact details','Cancellation / rescheduling instructions','Invitation subject template','Invitation body template (plain text)'])
+        expect(screen.getByRole('button',{name:`Help for ${label}`})).toBeVisible();
+});

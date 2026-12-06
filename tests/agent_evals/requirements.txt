@@ -1,0 +1,6 @@
+# Offline agent evaluation suite (tests/agent_evals). Dev and CI only; never in a runtime image.
+-r ../../ava_bot/harness/requirements.txt
+PyYAML==6.0.3
+pytest>=9.1.1
+pytest-asyncio>=1.4.0
+inspect-ai==0.3.292

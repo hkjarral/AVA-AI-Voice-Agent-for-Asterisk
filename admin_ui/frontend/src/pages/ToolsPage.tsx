@@ -1,11 +1,14 @@
+import {useSearchParams} from 'react-router-dom';
+import MCPPage from './MCPPage';
+import {ToolDirectoryTabs,ToolDirectoryCounts} from '../components/config/ToolDirectoryNavigation';
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import yaml from 'js-yaml';
-import { ArrowLeft, Save, AlertCircle, RefreshCw, Loader2, Search, BookOpen, ChevronDown, ChevronRight } from 'lucide-react';
-import { YamlErrorBanner, YamlErrorInfo } from '../components/ui/YamlErrorBanner';
-import { ConfigSection } from '../components/ui/ConfigSection';
+import { ArrowLeft, AlertCircle, RefreshCw, Loader2, Search, ChevronDown, ChevronRight } from 'lucide-react';
+import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { ToolList } from '../components/config/ToolList';
 import { ToolSection, toolSections, toolDefaults } from '../components/config/toolSections';
@@ -13,12 +16,19 @@ import ToolForm from '../components/config/ToolForm';
 import HTTPToolForm from '../components/config/HTTPToolForm';
 import { useAuth } from '../auth/AuthContext';
 import { sanitizeConfigForSave } from '../utils/configSanitizers';
-import { getCachedConfig, loadConfigYaml } from '../utils/configCache';
+import { type ConfigYaml, getCachedConfig, loadConfigYaml } from '../utils/configCache';
 import { useAsyncScope } from '../hooks/useAsyncScope';
 import { useRestartRequired } from '../hooks/useRestartRequired';
 
+const TOOL_CONFIG_QUERIES = ['tools', 'agents', 'pipelines', 'changes', 'home'];
 const UNKNOWN_APPLY_STATUS = 'Saved. Apply status is unknown. Refresh status before retrying.';
 const UNKNOWN_SAVE_STATUS = 'Save outcome is unknown. Check saved configuration before retrying.';
+
+import { useQuery, useQueryStore } from '../lib/query';
+import { equalSettings, useSettingsForm } from '../hooks/useSettingsForm';
+import { settingsSaveResult } from '../hooks/settingsSaveResult';
+import { SaveBar } from '../components/ui/SaveBar';
+import { Button, PageHeader, Skeleton, StatusBadge, TextInput } from '../components/ui';
 
 type ToolPhase = 'in_call' | 'pre_call' | 'post_call' | 'catalog';
 
@@ -40,6 +50,15 @@ type ToolDef = {
 };
 
 const ToolsPage = () => {
+    const [params]=useSearchParams();
+    return params.get('tab')==='mcp'?<MCPPage embedded/>:<ToolsConfiguration/>;
+};
+const ToolsConfiguration = () => {
+    const [params]=useSearchParams();
+    const tab=params.get('tab');
+    const activePhase:ToolPhase=tab==='pre-call'?'pre_call':tab==='post-call'?'post_call':tab==='catalog'?'catalog':'in_call';
+    const [addRequests,setAddRequests]=useState({pre_call:0,in_call:0,post_call:0});
+    const addCustom=()=>{const phase=activePhase==='catalog'?'in_call':activePhase;setAddRequests(previous=>({...previous,[phase]:previous[phase]+1}));};
     const { confirm } = useConfirmDialog();
     const { token } = useAuth();
     const { isMounted, beginRead, cancelRead } = useAsyncScope();
@@ -50,58 +69,119 @@ const ToolsPage = () => {
         setCheckingApplyStatus(false);
         return () => cancelRead('tool-apply-status');
     }, [token, cancelRead]);
-    const [config, setConfigState] = useState<any>(() => getCachedConfig()?.config ?? {});
-    const [savedSignature, setSavedSignature] = useState(() => JSON.stringify(getCachedConfig()?.config ?? {}));
-    const [loadError, setLoadError] = useState<string | null>(null);
+    const cache = useQueryStore();
+    const configRead = useQuery<ConfigYaml>('tools/config', () => loadConfigYaml(true), {
+        staleMs: 15000,
+    });
+    const catalog = useQuery<ToolDef[]>(
+        'tools/catalog',
+        async () => {
+            const res = await axios.get('/api/tools/catalog');
+            return Array.isArray(res.data?.tools) ? res.data.tools : [];
+        },
+        { staleMs: 15000 }
+    );
+    const cachedAtMount = useMemo(() => getCachedConfig(), []);
+    const [refreshConflict, setRefreshConflict] = useState(false);
+    const [bufferedInput, setBufferedInput] = useState(false);
+    const [editorVersion, setEditorVersion] = useState(0);
+
     const [selectedSection, setSelectedSection] = useState<ToolSection | null>(() => {
         const requested = new URLSearchParams(window.location.search).get('section');
         return toolSections.some(tool => tool.key === requested) ? requested as ToolSection : null;
     });
     const [query, setQuery] = useState('');
     const [httpEditing, setHttpEditing] = useState(false);
-    const headingRef = useRef<HTMLHeadingElement>(null);
+    const headingRef = useRef<HTMLDivElement>(null);
     const selectionTriggerRef = useRef<HTMLElement | null>(null);
-    const configRef = useRef<any>(getCachedConfig()?.config ?? {});
-    // Commit synchronously to the ref too: blur-committed inputs and immediate
-    // template saves must see the same draft as the page Save action.
-    const setConfig = (update: any) => {
-        const next = typeof update === 'function' ? update(configRef.current) : update;
-        configRef.current = next;
-        setConfigState(next);
-    };
-    const dirty = JSON.stringify(config) !== savedSignature;
     const selectedTool = selectedSection === 'defaults' ? toolDefaults : toolSections.find(tool => tool.key === selectedSection);
     const selectSection = (section: ToolSection) => {
         selectionTriggerRef.current = document.activeElement as HTMLElement;
         setSelectedSection(section);
     };
     useEffect(() => {
-        if (selectedSection) headingRef.current?.focus();
-        else selectionTriggerRef.current?.focus();
+        if (selectedSection) {
+            const heading = headingRef.current?.querySelector('h1');
+            if (heading) {
+                heading.tabIndex = -1;
+                heading.focus();
+            }
+        } else selectionTriggerRef.current?.focus();
     }, [selectedSection]);
-    useEffect(() => {
-        const warn = (event: BeforeUnloadEvent) => {
-            if (!dirty && !httpEditing) return;
-            event.preventDefault();
-            event.returnValue = '';
-        };
-        window.addEventListener('beforeunload', warn);
-        return () => window.removeEventListener('beforeunload', warn);
-    }, [dirty, httpEditing]);
-    const [loading, setLoading] = useState(() => getCachedConfig() == null);
-    const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
+    const loading = !configRead.data && !cachedAtMount && !configRead.error;
+    const loadError = configRead.error && !configRead.data && !cachedAtMount;
+    const yamlError = (configRead.data ?? cachedAtMount)?.yamlError;
     const [saving, setSaving] = useState(false);
+
     const [applyStatus, setApplyStatus] = useState<string | null>(null);
     const [applyUncertain, setApplyUncertain] = useState(false);
     const [checkingApplyStatus, setCheckingApplyStatus] = useState(false);
     const { restartRequired, applyRequired, recommendedApplyMethod, stateStale, refetch, refreshAndRead } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
-    const [activePhase, setActivePhase] = useState<ToolPhase>('in_call');
-    const [toolCatalog, setToolCatalog] = useState<ToolDef[]>([]);
-    const [toolCatalogError, setToolCatalogError] = useState<string | null>(null);
-    const [toolCatalogLoading, setToolCatalogLoading] = useState(false);
+    const toolCatalog = catalog.data ?? [];
+    const toolCatalogError = catalog.error ? 'Could not refresh the tool catalog.' : null;
+    const toolCatalogLoading = catalog.loading;
+    const fetchToolCatalog = catalog.refetch;
     const [toolCatalogQuery, setToolCatalogQuery] = useState('');
     const [toolCatalogExpanded, setToolCatalogExpanded] = useState<Record<string, boolean>>({});
+
+    const acceptedDraft = useRef<any>(undefined);
+    const settingsForm = useSettingsForm<any>({
+        initial: () => configRead.data?.config ?? cachedAtMount?.config ?? {},
+        load: async () => (await loadConfigYaml(true)).config,
+        save: handleSave,
+        acceptedValue: submitted => acceptedDraft.current ?? submitted,
+        uncommitted: bufferedInput || saving,
+        canSave: () =>
+            activePhase !== 'catalog' &&
+            !refreshConflict &&
+            !yamlError &&
+            !saving &&
+            !restartingEngine &&
+            !applyUncertain &&
+            !checkingApplyStatus &&
+            !configRead.error,
+        preparing: httpEditing,
+        invalidate: TOOL_CONFIG_QUERIES,
+    });
+    const config = settingsForm.value ?? {};
+    const dirty = settingsForm.dirty;
+    const configRef = useRef(config);
+    configRef.current = config;
+    const setConfig = (update: any) => {
+        const next = typeof update === 'function' ? update(configRef.current) : update;
+        configRef.current = next;
+        setBufferedInput(false);
+        settingsForm.setValue(next);
+    };
+    const lastRead = useRef(configRead.data);
+    useEffect(() => {
+        const incoming = configRead.data;
+        if (saving || settingsForm.saving || !incoming || incoming === lastRead.current) return;
+        const previous = lastRead.current;
+        lastRead.current = incoming;
+        if (dirty || httpEditing || bufferedInput) {
+            if (
+                (!previous || !equalSettings(incoming.config, previous.config)) &&
+                !equalSettings(incoming.config, settingsForm.savedValue)
+            )
+                setRefreshConflict(true);
+            return;
+        }
+        if (previous && equalSettings(incoming.config, previous.config)) return;
+        if (equalSettings(incoming.config, settingsForm.savedValue)) return;
+        configRef.current = incoming.config;
+        settingsForm.begin(incoming.config);
+    }, [
+        configRead.data,
+        dirty,
+        httpEditing,
+        bufferedInput,
+        saving,
+        settingsForm.saving,
+        settingsForm.savedValue,
+        settingsForm.begin,
+    ]);
 
     const hangupUsage = useMemo(() => {
         const providers = (config && typeof config === 'object') ? (config as any).providers : null;
@@ -140,64 +220,33 @@ const ToolsPage = () => {
         };
     }, [config]);
 
-    useEffect(() => {
-        fetchConfig();
-        fetchToolCatalog();
-    }, []);
-
-    useEffect(() => {
-        configRef.current = config;
-    }, [config]);
-
-    const fetchConfig = async (force = false) => {
-        try {
-            const r = await loadConfigYaml(force);
-            setConfig(r.config);
-            setSavedSignature(JSON.stringify(r.config));
-            setLoadError(null);
-            setYamlError(r.yamlError);
-        } catch (err) {
-            console.error('Failed to load config', err);
-            setLoadError('Unable to load the configuration. Retry before editing or saving tools.');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const fetchToolCatalog = async () => {
-        setToolCatalogLoading(true);
-        try {
-            const res = await axios.get('/api/tools/catalog');
-            const tools = (res.data && Array.isArray(res.data.tools)) ? res.data.tools : [];
-            setToolCatalog(tools);
-            setToolCatalogError(null);
-        } catch (err: any) {
-            console.error('Failed to load tool catalog', err);
-            setToolCatalog([]);
-            setToolCatalogError(err?.response?.data?.detail || err?.message || 'Failed to load tool catalog');
-        } finally {
-            setToolCatalogLoading(false);
-        }
-    };
-
-    const persistConfigNow = async (nextConfig: any, successToast?: string) => {
+    const persistConfigNow = async (nextConfig: any) => {
+        const ownsView = () => isMounted() && currentToken.current === token;
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(nextConfig);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) }, {
-                headers: { Authorization: `Bearer ${token}` },
-                timeout: 30000  // 30 second timeout
-            });
-            setSavedSignature(JSON.stringify(nextConfig));
+            await axios.post(
+                '/api/config/yaml',
+                { content: yaml.dump(sanitized) },
+                {
+                    headers: { Authorization: `Bearer ${token}` },
+                    timeout: 30000, // 30 second timeout
+                }
+            );
+            if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            const latest = configRef.current;
+            settingsForm.begin(nextConfig);
+            if (!equalSettings(latest, nextConfig)) settingsForm.setValue(latest);
+            cache.invalidate(TOOL_CONFIG_QUERIES);
             await refetch();
-            if (successToast) toast.success(successToast);
-        } catch (err: any) {
-            console.error('Failed to save config', err);
-            const detail = err.response?.data?.detail || err.message || 'Unknown error';
-            toast.error('Failed to save configuration', { description: detail });
-            throw err;
+        } catch {
+            if (isMounted()) {
+                setApplyStatus(UNKNOWN_SAVE_STATUS);
+                setApplyUncertain(true);
+            }
+            throw new Error(UNKNOWN_SAVE_STATUS);
         } finally {
-            setSaving(false);
+            if (isMounted()) setSaving(false);
         }
     };
 
@@ -223,7 +272,7 @@ const ToolsPage = () => {
             if (data.restart_required) message = 'Current saved configuration requires an AI Engine restart.';
             else if (data.apply_required) message = 'Current saved configuration still needs Apply.';
             else if (data.running_config_hash === data.disk_config_hash) {
-                message = 'Current saved configuration is active. Unsaved edits still need Save & Apply.';
+                message = 'Current saved configuration is active. Save any remaining edits.';
             } else throw new Error('Configuration hashes have not converged');
             setApplyStatus(message);
             setApplyUncertain(false);
@@ -236,58 +285,97 @@ const ToolsPage = () => {
         }
     };
 
-    const handleSave = async () => {
+    async function handleSave() {
         if (saving || restartingEngine || applyUncertain || checkingApplyStatus) return;
         cancelRead('tool-apply-status');
         const ownsView = () => isMounted() && currentToken.current === token;
         setSaving(true);
         setApplyStatus(null);
         let configSaved = false;
+        let receipt;
         let requestStarted = false;
         try {
+            if (
+                document.activeElement instanceof HTMLInputElement ||
+                document.activeElement instanceof HTMLTextAreaElement
+            ) {
+                document.activeElement.blur();
+            }
             const snapshot = configRef.current;
             const sanitized = sanitizeConfigForSave(snapshot);
             const content = yaml.dump(sanitized);
             requestStarted = true;
-            const saved = await axios.post('/api/config/yaml', { content }, {
-                headers: { Authorization: `Bearer ${token}` }, timeout: 30000,
-            });
+            const saved = await axios.post(
+                '/api/config/yaml',
+                { content },
+                {
+                    headers: { Authorization: `Bearer ${token}` },
+                    timeout: 30000,
+                }
+            );
             configSaved = true;
-            if (!ownsView()) return;
-            setSavedSignature(JSON.stringify(snapshot));
+            if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            acceptedDraft.current = snapshot;
+            receipt = settingsSaveResult(saved.data ?? {});
+            if (!receipt.applyPlan) {
+                const method = saved.data?.recommended_apply_method;
+                if (method === 'none') receipt.applyPlan = { steps: [] };
+                if (method === 'hot_reload' || method === 'restart')
+                    receipt.applyPlan = {
+                        steps: [
+                            {
+                                kind: method,
+                                target: 'ai_engine',
+                                waitsForCalls: method === 'restart',
+                            },
+                        ],
+                    };
+            }
+            setBufferedInput(false);
             if (saved.data?.recommended_apply_method === 'hot_reload') {
-                const applied = await axios.post('/api/system/containers/ai_engine/reload', {}, {
-                    headers: { Authorization: `Bearer ${token}` }, timeout: 30000,
-                });
-                if (!ownsView()) return;
+                const applied = await axios.post(
+                    '/api/system/containers/ai_engine/reload',
+                    {},
+                    {
+                        headers: { Authorization: `Bearer ${token}` },
+                        timeout: 30000,
+                    }
+                );
+                if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
                 if (applied.data?.restart_required) {
-                    setApplyStatus('Saved and partially applied. Restart the AI Engine to finish applying changes.');
+                    setApplyStatus(
+                        'Saved and partially applied. Restart the AI Engine to finish applying changes.'
+                    );
                     toast.warning('Restart still required', { description: applied.data?.message });
                 } else {
                     const generation = applied.data?.tool_generation;
                     const message = `Applied${generation ? ` as tool generation ${generation}` : ''}. New calls use it; active calls remain unchanged.`;
                     setApplyStatus(message);
-                    toast.success('Tools saved and applied', { description: message });
                 }
             } else {
-                setApplyStatus(saved.data?.recommended_apply_method === 'none'
-                    ? 'Saved. No apply action is required.'
-                    : 'Saved. A restart is required for these changes.');
-                toast.success('Tools configuration saved');
+                setApplyStatus(
+                    saved.data?.recommended_apply_method === 'none'
+                        ? 'Saved. No apply action is required.'
+                        : 'Saved. A restart is required for these changes.'
+                );
             }
             await refetch();
-        } catch (err: any) {
-            if (!ownsView()) return;
-            const detail = err.response?.data?.detail || err.message || 'Unknown error';
+            return receipt;
+        } catch {
+            if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            const detail = 'The request did not complete.';
             if (!requestStarted) {
                 setApplyStatus('Configuration was not saved. Correct validation errors and retry.');
-                toast.error('Configuration was not saved', { description: detail });
-                return;
+                throw new Error('Configuration was not saved. Check the settings and retry.');
             }
             setApplyStatus(configSaved ? UNKNOWN_APPLY_STATUS : UNKNOWN_SAVE_STATUS);
             setApplyUncertain(true);
-            toast.warning('Save & Apply outcome could not be confirmed', { description: detail });
-            if (configSaved) await refreshApplyStatus();
+            toast.warning('Could not confirm the save or apply outcome', { description: detail });
+            if (configSaved) {
+                await refreshApplyStatus();
+                return receipt;
+            }
+            throw new Error(UNKNOWN_SAVE_STATUS);
         } finally {
             if (isMounted()) {
                 setSaving(false);
@@ -297,7 +385,7 @@ const ToolsPage = () => {
                 }
             }
         }
-    };
+    }
 
     const handleRestartAIEngine = async (force: boolean = false) => {
         const ownsView = () => isMounted() && currentToken.current === token;
@@ -308,6 +396,7 @@ const ToolsPage = () => {
             });
 
             if (!ownsView()) return;
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 const confirmForce = await confirm({
                     title: 'Force Restart?',
@@ -330,7 +419,13 @@ const ToolsPage = () => {
             await refetch();
             if (ownsView()) toast.success('AI Engine restarted! Changes are now active.');
         } catch (error: any) {
-            if (ownsView()) toast.error('Failed to restart AI Engine', { description: error.response?.data?.detail || error.message });
+            if (ownsView()) {
+                if (error.response?.status === 409) {
+                    toast.error('Service operation refused', { description: serviceRefusalMessage(error.response?.data?.detail, error.message) });
+                } else {
+                    toast.error('Failed to restart AI Engine. Check the current service status.');
+                }
+            }
         } finally {
             if (isMounted()) {
                 setRestartingEngine(false);
@@ -370,7 +465,7 @@ const ToolsPage = () => {
             if (ownsView()) {
                 setApplyStatus(UNKNOWN_APPLY_STATUS);
                 setApplyUncertain(true);
-                toast.warning('Apply outcome could not be confirmed', { description: error.response?.data?.detail || error.message });
+                toast.warning('Apply outcome could not be confirmed. Refresh the status before retrying.');
                 await refreshApplyStatus();
             }
         } finally {
@@ -447,20 +542,31 @@ const ToolsPage = () => {
     };
 
     const updateToolsConfigAndSaveNow = async (newToolsConfig: any) => {
-        if (applyUncertain || checkingApplyStatus) throw new Error('Refresh status before saving tool settings.');
+        if (refreshConflict || yamlError || configRead.error || applyUncertain || checkingApplyStatus) throw new Error('Refresh status before saving tool settings.');
         const nextConfig = mergeToolsConfig(configRef.current, newToolsConfig);
         setConfig(nextConfig);
         await persistConfigNow(nextConfig);
     };
 
-    if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+    function resetDraft() {
+        const latest = refreshConflict && !yamlError ? configRead.data?.config : settingsForm.savedValue;
+        if (latest) {
+            settingsForm.begin(latest);
+            configRef.current = latest;
+        }
+        setBufferedInput(false);
+        setRefreshConflict(false);
+        setEditorVersion(version => version + 1);
+    }
+
+    if (loading) return <Skeleton/>;
     if (loadError) return (
         <div role="alert" className="space-y-4 p-6">
-            <p>{loadError}</p>
-            <button type="button" onClick={() => fetchConfig(true)} className="px-3 py-2 rounded border border-border">Retry loading tools</button>
+            <p>Unable to load the configuration. Retry before editing or saving tools.</p>
+            <Button variant="secondary" type="button" onClick={() => void configRead.refetch()} className="px-3 py-2 rounded border border-border">Retry loading tools</Button>
         </div>
     );
-    if (yamlError) {
+    if (yamlError && !dirty && !httpEditing && !bufferedInput) {
         return (
             <div className="space-y-4 p-6">
                 <YamlErrorBanner error={yamlError} />
@@ -469,12 +575,12 @@ const ToolsPage = () => {
                         <AlertCircle className="mr-2 h-5 w-5" />
                         Tools editing is disabled while `config/ai-agent.yaml` has YAML errors. Fix the YAML and reload.
                     </div>
-                    <button
+                    <Button variant="secondary"
                         onClick={() => window.location.reload()}
                         className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-red-500 text-white hover:bg-red-600 font-medium"
                     >
                         Reload
-                    </button>
+                    </Button>
                 </div>
             </div>
         );
@@ -482,6 +588,30 @@ const ToolsPage = () => {
 
     return (
         <div className="space-y-6">
+            <div ref={headingRef}>
+                <PageHeader
+                    title={selectedTool?.title ?? 'Tools'}
+                    description={selectedTool ? selectedTool.description + '. Agent access is managed in Agents.' : undefined}
+                    actions={activePhase !== 'catalog' && !httpEditing && (<div className="flex flex-wrap items-center gap-2">
+                        {!selectedSection&&<Button variant="secondary" type="button" onClick={() => selectSection('defaults')}>Tool defaults</Button>}<SaveBar
+                            dirty={dirty || bufferedInput}
+                            saving={saving || settingsForm.saving}
+                            lastResult={settingsForm.lastResult}
+                            error={applyStatus ? undefined : settingsForm.error}
+                            disabled={Boolean(configRead.error || yamlError) || refreshConflict || restartingEngine || applyUncertain || checkingApplyStatus}
+                            applyHint={restartRequired || recommendedApplyMethod === 'restart' ? 'Restart needed, waits for active calls' : 'Applies to new calls'}
+                            onSave={() => void settingsForm.save()}
+                            onReset={resetDraft}
+                        />{!selectedSection&&<Button aria-label="Add custom tool" onClick={addCustom} disabled={saving||settingsForm.saving}>+ Add custom tool</Button>}</div>
+                    )}
+                />
+                {!selectedTool&&<div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><span aria-hidden="true" className="h-2 w-2 rounded-full bg-muted-foreground"/><ToolDirectoryCounts config={config}/></div>}
+            </div>
+            {!selectedSection && !httpEditing && <ToolDirectoryTabs/>}
+            {dirty && <p role="status" className="text-sm text-muted-foreground">Unsaved changes</p>}
+            {yamlError && <YamlErrorBanner error={yamlError}/>}
+            {Boolean(configRead.error) && <div role="alert">Could not refresh the configuration. Your draft is still open. <Button variant="secondary" onClick={()=>void configRead.refetch()}>Retry loading tools</Button></div>}
+            {refreshConflict && <p role="alert">The saved configuration changed. Reset to load it before making further changes.</p>}
             {(applyRequired || restartRequired) && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
@@ -493,7 +623,7 @@ const ToolsPage = () => {
                             {stateStale && ' Status refresh failed; showing the last known action.'}
                         </span>
                     </div>
-                    <button
+                    <Button variant="secondary"
                         onClick={handleApplyAIEngine}
                         disabled={restartingEngine || saving || applyUncertain || checkingApplyStatus}
                         className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-orange-500 text-white hover:bg-orange-600 font-medium disabled:opacity-50"
@@ -506,7 +636,7 @@ const ToolsPage = () => {
                         {restartingEngine
                             ? (recommendedApplyMethod === 'hot_reload' ? 'Applying...' : 'Restarting...')
                             : (recommendedApplyMethod === 'hot_reload' ? 'Apply Changes' : 'Restart AI Engine')}
-                    </button>
+                    </Button>
                 </div>
             )}
             {stateStale && !applyRequired && !restartRequired && (
@@ -518,41 +648,25 @@ const ToolsPage = () => {
             {applyStatus && (
                 <div className="rounded-md border border-border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
                     <span role="status">{applyStatus}</span>
-                    {applyUncertain && <button type="button" disabled={checkingApplyStatus || saving || restartingEngine} onClick={() => void refreshApplyStatus()} className="ml-3 px-3 py-1 border rounded disabled:opacity-50">
+                    {applyUncertain && <Button variant="secondary" type="button" disabled={checkingApplyStatus || saving || restartingEngine} onClick={() => void refreshApplyStatus()} className="ml-3 px-3 py-1 border rounded disabled:opacity-50">
                         {checkingApplyStatus ? 'Checking status…' : 'Refresh status'}
-                    </button>}
+                    </Button>}
                 </div>
             )}
             <div hidden={!!selectedSection || httpEditing || activePhase === 'catalog'} className="space-y-6">
-                <div className="flex flex-wrap justify-between items-start gap-4">
-                    <div>
-                        <h1 className="text-3xl font-bold tracking-tight">Tools</h1>
-                        <p className="text-muted-foreground mt-1">Manage what your agents can do.</p>
+                <div className="flex flex-wrap items-center gap-3">
+                    <div className="relative min-w-[16rem] flex-1">
+                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                        <TextInput aria-label="Search tools" placeholder="Search tools…" value={query} onChange={event => setQuery(event.target.value)} className="w-full pl-9" />
                     </div>
-                    <div className="flex gap-4 items-center">
-                        <button type="button" onClick={() => selectSection('defaults')} className="text-sm text-muted-foreground hover:text-foreground">Tool defaults</button>
-                        <button type="button" onClick={() => setActivePhase('catalog')} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-accent"><BookOpen className="h-4 w-4" /> Catalog</button>
-                    </div>
+                    {activePhase === 'in_call' && <span className="text-xs text-muted-foreground">Defaults for every agent · which agent may use a tool is set in Agents → Tools</span>}
                 </div>
-                <div className="flex gap-6 border-b border-border" aria-label="Call phase">
-                    {(['pre_call', 'in_call', 'post_call'] as const).map(phase => (
-                        <button type="button" key={phase} aria-pressed={activePhase === phase} onClick={() => setActivePhase(phase)} className={`pb-3 text-sm border-b-2 ${activePhase === phase ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground'}`}>
-                            {{ pre_call: 'Pre-Call', in_call: 'In-Call', post_call: 'Post-Call' }[phase]}
-                        </button>
-                    ))}
-                </div>
-                <div className="relative">
-                    <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                    <input aria-label="Search tools" placeholder="Search tools…" value={query} onChange={event => setQuery(event.target.value)} className="w-full rounded-md border border-input bg-background pl-9 pr-3 py-2 text-sm" />
-                </div>
-                {activePhase === 'in_call' && <ToolList config={config.tools || {}} query={query} onSelect={selectSection} />}
+                {activePhase === 'in_call' && <div className="rounded-xl border bg-card px-4 py-2"><ToolList config={config.tools || {}} query={query} onSelect={selectSection} /></div>}
             </div>
 
             <div hidden={!selectedSection}>
-                <button type="button" onClick={() => setSelectedSection(null)} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-5"><ArrowLeft className="h-4 w-4" /> Back to tools</button>
-                <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-semibold tracking-tight">{selectedTool?.title}</h1>
-                <p className="text-sm text-muted-foreground mt-2 mb-6">{selectedTool?.description}. Agent access is managed in Agents.</p>
-                <fieldset disabled={saving} className="min-w-0">
+                <Button variant="secondary" type="button" onClick={() => setSelectedSection(null)} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-5"><ArrowLeft className="h-4 w-4" /> Back to tools</Button>
+                <fieldset disabled={saving} key={editorVersion} onChangeCapture={()=>setBufferedInput(true)} className="min-w-0">
                     <ToolForm
                         section={selectedSection ?? 'defaults'}
                         config={{
@@ -578,6 +692,7 @@ const ToolsPage = () => {
                     <fieldset disabled={saving} className="min-w-0">
                         <HTTPToolForm
                             presentation="page"
+                            addRequest={addRequests[phase]}
                             onEditingChange={setHttpEditing}
                             query={query}
                             config={(phase === 'in_call' ? config.in_call_tools : config.tools) || {}}
@@ -589,38 +704,30 @@ const ToolsPage = () => {
                 </div>
             ))}
             {!selectedSection && !httpEditing && activePhase !== 'catalog' && <p className="text-xs text-muted-foreground">Configure tools here. Choose which tools each agent can use in Agents.</p>}
-            {activePhase === 'catalog' && <button type="button" onClick={() => setActivePhase('in_call')} className="inline-flex items-center gap-2 text-sm text-muted-foreground"><ArrowLeft className="h-4 w-4" /> Back to tools</button>}
             {activePhase === 'catalog' && (
-                <ConfigSection
-                    title="Tool Catalog (Read-only)"
-                    description="Reference for all tools currently registered in the AI Engine, including built-in, HTTP, and MCP tools. This reflects tool schemas and descriptions, not every runtime config option or per-tool setting."
-                >
-                    <ConfigCard>
+                <ConfigCard>
                         <div className="space-y-4">
-                            <div className="flex flex-col md:flex-row md:items-center gap-3">
-                                <div className="flex-1 relative">
-                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                                    <input
+                            <div className="flex flex-wrap items-center gap-3">
+                                <div className="relative min-w-[16rem] flex-1">
+                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" aria-hidden="true" />
+                                    <TextInput
                                         type="text"
-                                        className="w-full pl-10 pr-3 py-2 rounded border border-input bg-background text-sm"
-                                        placeholder="Search tools (name, description, phase, source)"
+                                        className="w-full pl-10"
+                                        aria-label="Search catalog"
+                                        placeholder="Search tools (name, description, phase, source)…"
                                         value={toolCatalogQuery}
                                         onChange={(e) => setToolCatalogQuery(e.target.value)}
                                     />
                                 </div>
-                                <button
+                                <span className="text-xs text-muted-foreground tabular-nums">Read-only · every tool registered in the AI Engine (built-in, HTTP, MCP) · {(toolCatalog || []).length} tools</span>
+                                <Button variant="secondary"
                                     type="button"
                                     onClick={fetchToolCatalog}
                                     disabled={toolCatalogLoading}
-                                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
                                 >
-                                    {toolCatalogLoading ? (
-                                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                    ) : (
-                                        <RefreshCw className="w-4 h-4 mr-2" />
-                                    )}
+                                    {toolCatalogLoading && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                                     Refresh
-                                </button>
+                                </Button>
                             </div>
 
                             {toolCatalogError && (
@@ -631,14 +738,14 @@ const ToolsPage = () => {
 
                             <div className="overflow-x-auto border border-border rounded-md">
                                 <table className="w-full text-sm">
-                                    <thead className="bg-secondary/40 text-muted-foreground">
+                                    <thead className="bg-secondary/40 text-xs uppercase text-muted-foreground">
                                         <tr>
                                             <th className="text-left px-3 py-2 w-10"></th>
                                             <th className="text-left px-3 py-2">Tool</th>
                                             <th className="text-left px-3 py-2">Phase</th>
                                             <th className="text-left px-3 py-2">Source</th>
+                                            <th className="text-right px-3 py-2 w-16">Params</th>
                                             <th className="text-left px-3 py-2">Description</th>
-                                            <th className="text-left px-3 py-2 w-16">Params</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -691,14 +798,14 @@ const ToolsPage = () => {
                                                     (
                                                         <tr key={t.name} className="border-t border-border align-top">
                                                             <td className="px-3 py-2">
-                                                                <button
+                                                                <Button variant="ghost" size="sm"
                                                                     type="button"
                                                                     className="text-muted-foreground hover:text-foreground"
                                                                     onClick={() => setToolCatalogExpanded((prev) => ({ ...prev, [t.name]: !expanded }))}
                                                                     aria-label={expanded ? 'Collapse tool details' : 'Expand tool details'}
                                                                 >
                                                                     {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                                                                </button>
+                                                                </Button>
                                                             </td>
                                                             <td className="px-3 py-2 font-medium text-foreground whitespace-nowrap">
                                                                 {t.name}
@@ -708,10 +815,10 @@ const ToolsPage = () => {
                                                                     </span>
                                                                 ) : null}
                                                             </td>
-                                                            <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{t.phase || '-'}</td>
+                                                            <td className="px-3 py-2 whitespace-nowrap">{t.phase ? <StatusBadge>{t.phase}</StatusBadge> : '-'}</td>
                                                             <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{t.source || 'unknown'}</td>
-                                                            <td className="px-3 py-2 text-foreground/90">{t.description || '-'}</td>
-                                                            <td className="px-3 py-2 text-muted-foreground text-right">{params.length}</td>
+                                                            <td className="px-3 py-2 text-muted-foreground text-right tabular-nums">{params.length}</td>
+                                                            <td className="max-w-0 w-full px-3 py-2 text-foreground/90"><span className="block truncate" title={t.description || undefined}>{t.description || '-'}</span></td>
                                                         </tr>
                                                     ),
                                                     expanded ? (
@@ -748,17 +855,8 @@ const ToolsPage = () => {
                             </div>
                         </div>
                     </ConfigCard>
-                </ConfigSection>
             )}
-            {(dirty || selectedSection || applyStatus) && activePhase !== 'catalog' && !httpEditing && (
-                <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-background py-4" role="region" aria-label="Save tool changes">
-                    <span className="text-sm text-muted-foreground" role="status">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Save checks whether a reload or restart is needed.'}</span>
-                    {/* Keep Save available for fields that commit their local draft on blur. */}
-                    <button type="button" onClick={handleSave} disabled={saving || restartingEngine || applyUncertain || checkingApplyStatus} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
-                        <Save className="h-4 w-4" /> {saving ? 'Saving…' : 'Save & Apply'}
-                    </button>
-                </div>
-            )}
+
         </div>
     );
 };

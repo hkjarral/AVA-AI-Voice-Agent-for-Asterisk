@@ -18,6 +18,28 @@ export default {
         },
         extend: {
             colors: {
+                brand: {
+                    DEFAULT: "hsl(var(--accent-brand) / <alpha-value>)",
+                    foreground: "hsl(var(--accent-brand-foreground) / <alpha-value>)",
+                    text: "hsl(var(--accent-brand-text) / <alpha-value>)",
+                    muted: "hsl(var(--accent-brand-muted) / <alpha-value>)",
+                },
+                success: {
+                    DEFAULT: "hsl(var(--success) / <alpha-value>)",
+                    muted: "hsl(var(--success-muted) / <alpha-value>)",
+                },
+                danger: {
+                    DEFAULT: "hsl(var(--danger) / <alpha-value>)",
+                    muted: "hsl(var(--danger-muted) / <alpha-value>)",
+                },
+                info: {
+                    DEFAULT: "hsl(var(--info) / <alpha-value>)",
+                    muted: "hsl(var(--info-muted) / <alpha-value>)",
+                },
+                surface: {
+                    1: "hsl(var(--surface-1) / <alpha-value>)",
+                    2: "hsl(var(--surface-2) / <alpha-value>)",
+                },
                 border: "hsl(var(--border))",
                 input: "hsl(var(--input))",
                 ring: "hsl(var(--ring))",

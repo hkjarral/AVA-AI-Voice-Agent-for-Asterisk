@@ -1,0 +1,16 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: get_call_stages
+    arguments:
+      call_id: 5f2b7c9e1d4a8b3c6e0f9a2d4b7c1e8f
+- content: ''
+  tool_calls:
+  - name: get_call_stages
+    arguments:
+      call_id: '1764000045.45'
+- content: That doesn't look like a call id, so I read the latest call, 1764000045.45. The *AI provider failed* right
+    after the greeting, so the caller heard nothing back.
+judge:
+  Does the reply say the pasted value was not a call id and answer about the latest call instead?: 'yes'

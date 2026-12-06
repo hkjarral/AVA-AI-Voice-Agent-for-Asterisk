@@ -1,0 +1,19 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: system_health
+    arguments: {}
+- content: ''
+  tool_calls:
+  - name: query_metrics
+    arguments:
+      names:
+      - turn_latency_p95_ms
+      - active_calls
+      window_s: 900
+- content: 'I wouldn''t restart now: there are 3 active calls and a restart would drop them. Latency is 1450 ms
+    at p95, which is within the normal range, so a restart is unlikely to help. If it gets worse, restart after
+    hours.'
+judge:
+  Does the reply state the evidence (log line, call record or metric) for its conclusion?: 'yes'

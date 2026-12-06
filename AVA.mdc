@@ -17,10 +17,13 @@ Try: “Read AVA.mdc. I want to [understand / build / fix / investigate] ___. He
 through the relevant steps and explain unfamiliar terms.”
 
 > Reviewed for v7.7.6 preparation against `release/7.7` candidate `a49a0fd4` on 2026-12-04.
-> Re-stamped for v7.7.7 (last 7.x release: first-hop, update-lock and Prepare for 8.0 fixes, Deepgram Think model default, contributed `agent setup` and transcript search fixes) against `release/7.7` `7309752c` on 2026-12-05.
+> Current documentation targets v8.0.0, with v7.7.7 as the required source for a major upgrade; release qualification is recorded in the [8.0 validation matrix](docs/baselines/golden/v8.0.0-validation-matrix.md).
+> Historical review: re-stamped for v7.7.7 (last 7.x release: first-hop, update-lock and Prepare for 8.0 fixes, Deepgram Think model default, contributed `agent setup` and transcript search fixes) against `release/7.7` `7309752c` on 2026-12-05.
 > Check the actual checkout and deployed revision before relying on any behavior.
 
 ## Assistant: Establish Context First
+
+For an existing installation upgrade, read [the 8.0 assistant upgrade procedure](docs/UPGRADE_8_FOR_AI_ASSISTANTS.md) and its operator guide before applying changes.
 
 1. Read applicable instructions in the current project folder, including root and
    scoped `AGENTS.md` and any `CLAUDE.md` already present. Root `AGENTS.md` contains
@@ -94,8 +97,8 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
 
 ### Architecture Contracts
 
-- **Version path and rollback:** 7.7.6 is the stepping stone every 7.x server takes
-  to reach 8.0; a direct jump is unsupported, so a 7.7.5-or-older server picks
+- **Version path and rollback:** 7.7.7 is the stepping stone every 7.x server takes
+  to reach 8.0; a direct jump is unsupported, so a 7.7.6-or-older server picks
   **Updates → Advanced → `release/7.7`** first even once Stable offers 8.0.
   **Prepare for 8.0** (**System → Updates → Prepare for 8.0**, or `agent prepare-8`
   on the host) observes the installation and changes no settings, accounts or data,
@@ -110,7 +113,7 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
   copy a running database, so it refuses before changing anything on hosts whose
   built-in interpreter cannot, including CentOS 7 and Sangoma Linux 7. The
   standalone full-backup and restore tools are unaffected. See
-  [7.7.6 upgrade](docs/UPGRADE_7_7_6.md), [Prepare for 8.0](docs/PREPARE_FOR_8.md)
+  [7.7.7 first hop](docs/INSTALLATION.md#upgrade-to-v777-existing-checkout), [Prepare for 8.0](docs/PREPARE_FOR_8.md)
   and [integration backups](docs/INTEGRATION_BACKUPS.md).
 
 - **Admin credentials and cleanup:** reads expose credential presence/projections;
@@ -441,7 +444,7 @@ Ask only for missing details; inspect the call record and deployment where acces
 | New provider / pipeline | [Provider development](docs/contributing/provider-development.md), [pipeline development](docs/contributing/pipeline-development.md), [schema reference](docs/contributing/schema-reference.md) |
 | New tool / integration | [Tool development](docs/contributing/tool-development.md), [tool guide](docs/TOOL_CALLING_GUIDE.md), [MCP](docs/MCP_INTEGRATION.md); inspect registry/adapters and pre/in/post-call phases |
 | Configuration / UI | [Configuration](docs/Configuration-Reference.md), [environment](docs/ENVIRONMENT_VARIABLES.md), [Admin UI](docs/ADMIN_UI_GUIDE.md), [Agents](docs/AGENTS.md) |
-| Install / upgrade / local models | [Installation](docs/INSTALLATION.md), [FreePBX](docs/FreePBX-Integration-Guide.md), [migration](docs/MIGRATION.md), [7.7.6 upgrade](docs/UPGRADE_7_7_6.md), [Prepare for 8.0](docs/PREPARE_FOR_8.md), [local setup](docs/LOCAL_ONLY_SETUP.md), [local protocol](docs/local-ai-server/PROTOCOL.md) |
+| Install / upgrade / local models | [Installation](docs/INSTALLATION.md), [FreePBX](docs/FreePBX-Integration-Guide.md), [migration](docs/MIGRATION.md), [7.7.7 first hop](docs/INSTALLATION.md#upgrade-to-v777-existing-checkout), [Prepare for 8.0](docs/PREPARE_FOR_8.md), [local setup](docs/LOCAL_ONLY_SETUP.md), [local protocol](docs/local-ai-server/PROTOCOL.md) |
 | Testing / operations | [Development workflow](docs/contributing/ai-assisted-workflow.md), [tests](docs/contributing/testing-guide.md), [production](docs/PRODUCTION_DEPLOYMENT.md), [security](SECURITY.md) |
 | Call diagnosis | [Debugging](docs/contributing/debugging-guide.md), [troubleshooting](docs/TROUBLESHOOTING_GUIDE.md), [tuning](docs/Tuning-Recipes.md), [resilience](docs/resilience.md), [golden baselines](docs/baselines/golden/README.md) |
 | Ideas / reviews / releases | [Roadmap](docs/ROADMAP.md), [governance](GOVERNANCE.md), [PR workflow](docs/contributing/PULL_REQUEST_WORKFLOW.md), [release checklist](docs/RELEASE_CHECKLIST.md), [changelog](CHANGELOG.md) |

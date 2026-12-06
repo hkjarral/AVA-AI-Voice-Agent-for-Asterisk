@@ -1,3 +1,5 @@
+import { serviceRecoveryMessage } from '../../utils/serviceRecovery';
+import { PageHeader, TextInput } from '@/components/ui';
 import React, { useState, useRef, useEffect } from 'react';
 import { Terminal as TerminalIcon, Send } from 'lucide-react';
 import axios from 'axios';
@@ -42,7 +44,9 @@ const TerminalPage = () => {
                     if (args[0] === 'all') {
                         await axios.post('/api/system/containers/restart-all');
                     } else {
-                        await axios.post(`/api/system/containers/${args[0]}/restart`);
+                        const response = await axios.post(`/api/system/containers/${args[0]}/restart`);
+                        const recovery = serviceRecoveryMessage(response.data);
+                        if (recovery) return [recovery];
                     }
                     return [`Command sent: Restarting ${args[0]}...`];
 
@@ -96,14 +100,8 @@ const TerminalPage = () => {
 
     return (
         <div className="h-[calc(100vh-140px)] flex flex-col space-y-4">
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Web Terminal</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Direct command-line access to the AI engine APIs.
-                    </p>
-                </div>
-            </div>
+            <PageHeader title="Terminal" description="Direct command-line access to the AI engine APIs."
+                readiness={{label: loading ? 'Running command' : 'Ready', facts: [`${history.length} ${history.length === 1 ? 'line' : 'lines'}`]}}/>
 
             <div className="flex-1 bg-[#09090b] border border-border rounded-lg shadow-inner flex flex-col overflow-hidden font-mono text-sm">
                 <div className="flex-1 p-4 overflow-auto space-y-1">
@@ -118,11 +116,12 @@ const TerminalPage = () => {
 
                 <form onSubmit={handleCommand} className="p-2 bg-secondary/10 border-t border-border flex items-center gap-2">
                     <TerminalIcon className="w-4 h-4 text-muted-foreground" />
-                    <input
+                    <TextInput
                         type="text"
                         className="flex-1 bg-transparent border-none outline-none text-gray-100 placeholder:text-gray-500"
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
+                        aria-label="Command"
                         placeholder="Enter command (e.g., help, status, logs ai_engine)..."
                         autoFocus
                         disabled={loading}

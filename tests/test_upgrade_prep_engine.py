@@ -255,6 +255,7 @@ def actual_merge():
 
 async def actual_engine_listener(health):
     captured=[]
+    startup_errors=[]
     class Router:
         def add_get(self,*args):pass
         def add_post(self,*args):pass
@@ -268,9 +269,10 @@ async def actual_engine_listener(health):
         config=SimpleNamespace(health=SimpleNamespace(**health))
         def __getattr__(self,name):return lambda *args:None
     import os
-    namespace={'os':os,'web':SimpleNamespace(Application=lambda:SimpleNamespace(router=Router()),AppRunner=Runner,TCPSite=Site),
-               'logger':SimpleNamespace(info=lambda *args,**kw:None,error=lambda *args,**kw:None)}
+    namespace={'__name__':'src.engine','__package__':'src','os':os,'web':SimpleNamespace(Application=lambda:SimpleNamespace(router=Router(),on_shutdown=[]),AppRunner=Runner,TCPSite=Site),
+               'logger':SimpleNamespace(info=lambda *args,**kw:None,error=lambda *args,**kw:startup_errors.append((args,kw)))}
     exec(actual_health_code(),namespace);await namespace['_start_health_server'](Engine())
+    assert not startup_errors, startup_errors
     return captured[0]
 
 

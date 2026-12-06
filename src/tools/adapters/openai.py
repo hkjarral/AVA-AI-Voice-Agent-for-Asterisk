@@ -7,6 +7,7 @@ Handles translation between unified tool format and OpenAI's function calling fo
 from typing import Dict, Any, List, Optional
 from src.tools.registry import ToolRegistry
 from src.tools.context import ToolExecutionContext
+from src.tools.execution_history import execute_in_call_tool
 from src.tools.adapters.sanitize import notify_result_not_sent, sanitize_tool_result_for_json_string
 import structlog
 import json
@@ -193,7 +194,7 @@ class OpenAIToolAdapter:
         
         # Execute tool
         try:
-            result = await tool.execute(parameters, exec_context)
+            result = await execute_in_call_tool(tool, parameters, exec_context, function_name)
             sanitized = sanitize_tool_result_for_json_string(result, tool_name=function_name)
             logger.info(
                 "Tool executed",
@@ -377,6 +378,9 @@ class OpenAIToolAdapter:
                 response_config["instructions"] = f"Please say the following to the user: {tool_message}"
                 logger.info(
                     "✅ Added speech instructions for tool response",
+                )
+                logger.debug(
+                    "Message preview",
                     message_preview=tool_message[:50] if tool_message else "",
                 )
             else:

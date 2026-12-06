@@ -2,6 +2,8 @@
 **Status**: Shipped (v4.5.2+)  
 **Scope**: `ai_engine` (`src/`) tool calling + provider adapters + config + Admin UI
 
+For setup, credential ownership and a first read-only test, see [Connect an MCP tool server](tool-integration-setup.md#connect-an-mcp-tool-server).
+
 This document describes how AVA integrates Model Context Protocol (MCP) tools into the existing unified tool calling system. It is written to match the repo’s current architecture (ToolRegistry, per-Agent tool lists, provider adapters, SessionStore) and to support safe testing on a development server without impacting production baselines.
 
 ## Goals
@@ -85,7 +87,11 @@ closed before connecting; unrelated servers and the engine remain available.
 Keep header values quoted and flow-style environment references quoted so the
 raw YAML remains parseable.
 
-Existing stdio servers and Agent tool filtering remain unchanged. The test
+A stdio server receives its configured `env` map and the process environment needed
+to launch the executable (path, home, locale and temporary directories). Supply
+any required upstream credential explicitly in that server's `env`, for example
+`UPSTREAM_TOKEN: "${UPSTREAM_TOKEN}"`. Other engine credentials stay in the parent
+process. The test
 endpoint in the Admin UI can perform discovery only; it does not prove a tool's
 side effects, a caller-heard response, or live-call readiness.
 

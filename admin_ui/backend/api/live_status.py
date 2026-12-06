@@ -7,13 +7,18 @@ changing the browser contract.
 
 from __future__ import annotations
 
+from services.route_policy import AUTHENTICATED, cap, credential, policy
 import asyncio
+from dataclasses import dataclass, field
+from weakref import WeakKeyDictionary
+import hmac
 import json
 import logging
 import os
 from typing import Any, Dict
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from services.principal import Principal, get_principal, stream_principal
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from api import system as system_api
@@ -24,7 +29,35 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 publish_router = APIRouter()
 status_hub = StatusHub()
-_probe_task: asyncio.Task | None = None
+@dataclass
+class _ProbeTasks:
+    poll: asyncio.Task | None = None
+    refresh: asyncio.Task | None = None
+    components: dict[str, asyncio.Task] = field(default_factory=dict)
+
+
+_loop_tasks = WeakKeyDictionary()
+
+
+def _task_state() -> _ProbeTasks:
+    return _loop_tasks.setdefault(asyncio.get_running_loop(), _ProbeTasks())
+
+
+def _track_task(state, slot, task, *, component_name=None):
+    loop = asyncio.get_running_loop()
+    def finished(done):
+        if component_name is not None:
+            if state.components.get(component_name) is done:
+                state.components.pop(component_name, None)
+        elif getattr(state, slot) is done:
+            setattr(state, slot, None)
+        if not done.cancelled():
+            done.exception()  # Observe failures after all shielded readers leave.
+        if state.poll is None and state.refresh is None and not state.components:
+            if _loop_tasks.get(loop) is state:
+                _loop_tasks.pop(loop, None)
+    task.add_done_callback(finished)
+    return task
 _PUSH_COMPONENTS = {"ai_engine", "local_ai_server", "sessions"}
 _PROBE_COMPONENTS = {"directories", "platform", "asterisk", "metrics"}
 
@@ -55,17 +88,12 @@ def _push_token() -> str:
     ).strip()
 
 
-def _has_probe_components(snapshot: dict) -> bool:
-    components = snapshot.get("components") or {}
-    return _PROBE_COMPONENTS.issubset(components.keys())
-
-
 def _require_push_auth(authorization: str | None) -> None:
     token = _push_token()
     if not token:
         raise HTTPException(status_code=503, detail="live-status push is not configured")
     expected = f"Bearer {token}"
-    if authorization != expected:
+    if not hmac.compare_digest((authorization or "").encode(), expected.encode()):
         raise HTTPException(status_code=403, detail="invalid live-status push token")
 
 
@@ -98,6 +126,13 @@ def normalize_push_payload(payload: Dict[str, Any]) -> Dict[str, dict]:
             errors=raw.get("errors") if isinstance(raw.get("errors"), list) else [],
             updated_at=raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else None,
         )
+        if name == "sessions":
+            from services.topology import session_details
+            updates[name]["details"] = session_details(raw.get("details"), include_calls=True, include_names=False)
+            updates[name]["summary"] = "Active call observation"
+            updates[name]["metrics"] = {}
+            updates[name]["warnings"] = []
+            updates[name]["errors"] = []
         updates[name]["publisher"] = source
     return updates
 
@@ -143,6 +178,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
                 else "AI Engine connected" if ai_connected else "AI Engine unreachable"
             ),
             details={
+                "config_hash": ai_details.get("config_hash"),
                 "ari_connected": ai_details.get("ari_connected"),
                 "audio_transport": ai_details.get("audio_transport"),
                 "active_calls": ai_details.get("active_calls", 0),
@@ -183,6 +219,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
             details={
                 "models": models,
                 "runtime_mode": local_config.get("runtime_mode"),
+                "mock_models": local_config.get("mock_models") is True,
                 "degraded": local_config.get("degraded"),
                 "gpu": local_details.get("gpu") or {},
                 "probe": local.get("probe") or {},
@@ -196,15 +233,12 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
         components["sessions"] = _exception_component("Sessions", sessions)
     else:
         sessions = sessions or {}
+        from services.topology import session_details
+        safe_sessions = session_details(sessions, include_calls=True, include_names=False)
         reachable = sessions.get("reachable")
         components["sessions"] = component(
-            state=_state_from_bool(reachable),
-            summary=f"{sessions.get('active_calls', 0)} active calls",
-            details={
-                "active_calls": sessions.get("active_calls", 0),
-                "sessions": sessions.get("sessions") or [],
-                "reachable": reachable,
-            },
+            state=_state_from_bool(reachable), summary="Active call observation",
+            details=safe_sessions,
         )
 
     directories = results.get("directories")
@@ -286,34 +320,73 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
 
 
 async def probe_live_status() -> Dict[str, Any]:
-    names = ["health", "sessions", "directories", "platform", "asterisk", "metrics"]
-    values = await asyncio.gather(
-        system_api.get_system_health(),
-        system_api.get_active_sessions(),
-        system_api.get_directory_health(),
-        system_api.get_platform(),
-        system_api.asterisk_status(),
-        system_api.get_system_metrics(),
-        return_exceptions=True,
-    )
-    return dict(zip(names, values))
+    probes = {
+        "health": system_api.get_system_health,
+        "sessions": system_api.get_active_sessions,
+        "directories": system_api.get_directory_health,
+        "platform": system_api.get_platform,
+        "asterisk": system_api.asterisk_status,
+        "metrics": system_api.get_system_metrics,
+    }
+
+    async def observe(name, probe):
+        names = {"ai_engine", "local_ai_server"} if name == "health" else {name}
+        try:
+            result = await probe()
+            # Missing siblings are pending; never replace their observations.
+            normalized = normalize_probe_results({name: result})
+        except Exception as exc:
+            result = exc
+            # Malformed responses fail as observations too, rather than leaking
+            # a task exception and leaving the component apparently pending.
+            normalized = {key: _exception_component(key, exc) for key in names}
+        await status_hub.upsert_components({key: value for key, value in normalized.items() if key in names})
+        return name, result
+
+    state = _task_state()
+    tasks = []
+    for name, probe in probes.items():
+        task = state.components.get(name)
+        if task is None or task.done():
+            task = asyncio.create_task(observe(name, probe), name="live-status-" + name)
+            state.components[name] = task
+            _track_task(state, "components", task, component_name=name)
+        tasks.append(task)
+    # An optional slow component must neither stall the next sessions sample nor
+    # spawn duplicate thread work each poll. Retain its task until it truly ends.
+    done, _ = await asyncio.wait(tasks, timeout=_initial_probe_timeout_seconds())
+    return dict(task.result() for task in done)
+
+
+def _start_refresh() -> asyncio.Task:
+    state = _task_state()
+    if state.refresh is None or state.refresh.done():
+        async def refresh():
+            await probe_live_status()
+            # Each observation is published when it arrives; batch completion
+            # must not reset the freshness of a previously observed component.
+            return await status_hub.snapshot()
+        state.refresh = _track_task(state, "refresh", asyncio.create_task(refresh(), name="live-status-refresh"))
+    return state.refresh
 
 
 async def refresh_live_status() -> dict:
-    results = await probe_live_status()
-    return await status_hub.upsert_components(normalize_probe_results(results))
+    # Reader timeouts cancel only their wait, never the shared producer.
+    return await asyncio.shield(_start_refresh())
 
 
 def _poll_interval_seconds() -> float:
     raw = (
         system_api._dotenv_value("LIVE_STATUS_POLL_INTERVAL_SECONDS")
         or os.getenv("LIVE_STATUS_POLL_INTERVAL_SECONDS")
-        or "30"
+        or "10"
     ).strip()
     try:
-        return max(2.0, float(raw))
+        import math
+        value=float(raw)
+        return max(2.0,value) if math.isfinite(value) else 10.0
     except ValueError:
-        return 30.0
+        return 10.0
 
 
 def _initial_probe_timeout_seconds() -> float:
@@ -329,14 +402,31 @@ def _initial_probe_timeout_seconds() -> float:
 
 
 def _ensure_probe_loop() -> None:
-    global _probe_task
-    if _probe_task and not _probe_task.done():
+    status_hub.configure_cadence(_poll_interval_seconds())
+    state = _task_state()
+    if state.poll and not state.poll.done():
         return
-    _probe_task = asyncio.create_task(_probe_loop(), name="live-status-probe-loop")
+    state.poll = _track_task(state, "poll", asyncio.create_task(_probe_loop(), name="live-status-probe-loop"))
+
+
+async def stop_probe_loop() -> None:
+    # An app lifespan can stop only producers owned by its running event loop.
+    # Never cancel, await or adopt tasks from a foreign or already closed loop.
+    state = _loop_tasks.pop(asyncio.get_running_loop(), None)
+    if state is None:
+        return
+    tasks = [task for task in (state.poll, state.refresh, *state.components.values()) if task is not None]
+    state.poll = state.refresh = None
+    state.components.clear()
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _probe_loop() -> None:
     while True:
+        status_hub.configure_cadence(_poll_interval_seconds())
         try:
             await refresh_live_status()
         except asyncio.CancelledError:
@@ -359,41 +449,89 @@ def encode_sse(event: str, data: dict, event_id: int | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _viewer_snapshot(snapshot):
+    from assistant.tools.system import _health_state
+    components = {name: {"state": _health_state(item.get("state"))}
+                  for name, item in (snapshot.get("components") or {}).items()
+                  if name in _PROBE_COMPONENTS | _PUSH_COMPONENTS and isinstance(item, dict)}
+    return {"summary": {"state": _health_state((snapshot.get("summary") or {}).get("state")),
+                        "component_count": len(components)}, "components": components}
+
+
 @router.get("/live-status")
+@policy(cap("config.read"))
+async def read_live_status(principal: Principal = Depends(get_principal)):
+    snapshot = await get_live_status()
+    from services.topology import public_snapshot_for
+    return await public_snapshot_for(snapshot, principal)
+
+
 async def get_live_status():
     _ensure_probe_loop()
     snapshot = await status_hub.snapshot()
-    if snapshot.get("components") and _has_probe_components(snapshot):
+    def useful(value):
+        sessions = (value.get("components") or {}).get("sessions") or {}
+        return sessions.get("freshness") == "fresh"
+    if useful(snapshot):
         return snapshot
+    _start_refresh()
+    queue = await status_hub.subscribe()
     try:
-        return await asyncio.wait_for(refresh_live_status(), timeout=_initial_probe_timeout_seconds())
-    except (asyncio.TimeoutError, Exception) as exc:
-        logger.debug("live-status initial probe fallback failed: %s", exc)
+        async def initial():
+            while True:
+                event = await queue.get()
+                if useful(event["data"]):
+                    return event["data"]
+        return await asyncio.wait_for(initial(), timeout=_initial_probe_timeout_seconds())
+    except asyncio.TimeoutError:
         return await status_hub.snapshot()
+    finally:
+        await status_hub.unsubscribe(queue)
 
 
 @publish_router.post("/live-status/publish")
+@policy(credential("engine_push"))
 async def publish_live_status(payload: Dict[str, Any], authorization: str | None = Header(default=None)):
     _require_push_auth(authorization)
     snapshot = await status_hub.upsert_components(normalize_push_payload(payload))
     return {"ok": True, "event_id": snapshot["event_id"], "summary": snapshot["summary"]}
 
 
+@publish_router.post("/live-status/call-moments")
+@policy(credential("engine_push"))
+async def publish_call_moments(payload: Dict[str, Any], authorization: str | None = Header(default=None)):
+    """Ringing, answered and ended moments for live call cards; kept in memory only."""
+    _require_push_auth(authorization)
+    from services import chat_live_calls
+
+    return {"ok": True, "accepted": chat_live_calls.record(payload.get("moments"))}
+
+
 @router.get("/live-status/stream")
-async def stream_live_status(request: Request):
+@policy(AUTHENTICATED)
+async def stream_live_status(request: Request, principal: Principal = Depends(get_principal)):
     _ensure_probe_loop()
     queue = await status_hub.subscribe()
 
     async def events():
+        current = principal
         try:
             while True:
                 if await request.is_disconnected():
                     break
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=20.0)
-                    yield encode_sse(event["event"], event["data"], event.get("id"))
                 except asyncio.TimeoutError:
+                    event = None
+                current = await stream_principal(request, current)
+                if current is None:
+                    break
+                if event is None:
                     yield ": ping\n\n"
+                else:
+                    from services.topology import public_snapshot_for
+                    payload = await public_snapshot_for(event["data"], current)
+                    yield encode_sse(event["event"], payload, event.get("id"))
         finally:
             await status_hub.unsubscribe(queue)
 

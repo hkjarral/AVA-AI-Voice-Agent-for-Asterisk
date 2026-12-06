@@ -1,0 +1,84 @@
+{
+  "name": "timeout-full-audiosocket",
+  "record": {
+    "call_id": "synthetic",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {
+          "session_registered": {
+            "at_ms": 0,
+            "source": "engine",
+            "detail": null
+          },
+          "greeting_audio_first_sent": {
+            "at_ms": 150,
+            "source": "engine",
+            "detail": null
+          },
+          "caller_frame_first_received": {
+            "at_ms": 300,
+            "source": "engine",
+            "detail": null
+          },
+          "user_transcript_first_final": {
+            "at_ms": 450,
+            "source": "provider",
+            "detail": null
+          }
+        },
+        "tools": [],
+        "transfer": null,
+        "hangup": null,
+        "errors": {
+          "reply_generated": {
+            "at_ms": 1200,
+            "source": "provider",
+            "error_class": "timeout"
+          }
+        }
+      }
+    },
+    "provider_name": "full",
+    "audio_transport": "audiosocket"
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "ok"
+    },
+    {
+      "name": "greeting",
+      "status": "ok"
+    },
+    {
+      "name": "caller_audio",
+      "status": "ok"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "ok"
+    },
+    {
+      "name": "reply_generated",
+      "status": "failed"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "not_reached"
+    },
+    {
+      "name": "tools",
+      "status": "not_reached"
+    },
+    {
+      "name": "transfer",
+      "status": "not_reached"
+    },
+    {
+      "name": "hangup",
+      "status": "unknown"
+    }
+  ],
+  "expected_failing_stage": "reply_generated"
+}

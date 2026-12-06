@@ -6,14 +6,112 @@ with a single, thread-safe store that enforces invariants.
 """
 
 import asyncio
+import hashlib
+import hmac
+import math
+import secrets
+from copy import deepcopy
+from collections import OrderedDict
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Dict, Set, List
 import structlog
 
-from src.core.models import CallSession, PlaybackRef, ProviderSession, recovery_input_matches
+from src.core.models import CallSession, PlaybackRef, ProviderSession, canonical_agent_slug, recovery_input_matches
 
 logger = structlog.get_logger(__name__)
+
+# ARI can confirm an answer before a bridge exists and a CallSession can be registered.
+PRE_REGISTRATION_TTL = 300
+MAX_PRE_REGISTRATION_ANSWERS = 4096
+_answer_clock = time.monotonic
+
+
+# ARI can finish the file or report the terminal cause after the call was persisted.
+GREETING_RELEASE_TTL = 60
+PERSISTED_HANGUP_TTL = 120
+MAX_RELEASE_OBSERVATIONS = 1024
+MAX_ONESHOT_RUNTIME = 128
+MAX_ONESHOT_OBSERVATIONS = 2048
+ONESHOT_RETIRED_TTL = 30
+_release_clock = time.monotonic
+
+# A hung-up call's live transcript stays readable briefly for the final flush.
+TRANSCRIPT_TERMINAL_TTL = 30
+MAX_HELD_TRANSCRIPTS = 256
+_ROUTE_ROLES = ("stt", "llm", "tts")
+_ACTIVITY_STATES = {"greeting", "listening", "processing", "speaking"}
+
+
+def _iso(value):
+    if isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
+        try:
+            return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return None
+
+
+def route_roles(fields: dict) -> Dict[str, str]:
+    """Where each conversational role runs for a public route projection."""
+    if fields.get("kind") == "provider":
+        role = "local" if fields.get("provider_kind") == "local" else "provider"
+        return {name: role for name in _ROUTE_ROLES}
+    if fields.get("kind") == "pipeline":
+        local = set(fields.get("local_components") or ())
+        # Unrecognized adapters are not claimed as cloud.
+        other = "cloud" if fields.get("mode") in {"pipeline", "hybrid", "fully_local"} else "none"
+        return {name: "local" if name in local else other for name in _ROUTE_ROLES}
+    return {name: "none" for name in _ROUTE_ROLES}
+
+
+def public_route(route) -> tuple[dict, Dict[str, str]]:
+    fields = route.public_fields()
+    roles = route_roles(fields)
+    fields["local_components"] = [name for name in _ROUTE_ROLES if roles[name] == "local"]
+    return fields, roles
+
+
+def _last_activity(conversation, conversation_at, tts_playing, tts_started, tts_ended):
+    if tts_playing:
+        state, times = "speaking", (tts_started,)
+    else:
+        state, times = conversation, (conversation_at, tts_ended)
+    if state not in _ACTIVITY_STATES:
+        return None
+    times = [value for value in times if isinstance(value, (int, float)) and math.isfinite(value) and value > 0]
+    return {"state": state, "at": _iso(max(times)) if times else None}
+
+
+@dataclass
+class _GreetingPlayback:
+    playback: PlaybackRef
+    record_id: str
+    stream: object
+    expires: float
+    phase: str = "playing"
+
+
+@dataclass(frozen=True)
+class PersistedHangup:
+    call_id: str
+    record_id: str
+    saved_at: float
+    elapsed_ms: int
+
+    @property
+    def expires(self):
+        return self.saved_at + PERSISTED_HANGUP_TTL
+
+    def observed_at_ms(self):
+        return self.elapsed_ms + round((_release_clock() - self.saved_at) * 1000)
+
+
+def _expire_release_evidence(entries, now):
+    # Entries are ordered by insertion, all with the same lifetime in each map.
+    while entries and next(iter(entries.values())).expires <= now:
+        entries.popitem(last=False)
 
 
 class SessionStore:
@@ -28,17 +126,271 @@ class SessionStore:
     """
     
     def __init__(self):
+        from .pbx_selftest import SelfTests
+        self.pbx_selftests = SelfTests()
+
         # Core session storage
         self._sessions_by_call_id: Dict[str, CallSession] = {}
         self._sessions_by_channel_id: Dict[str, CallSession] = {}
         self._playbacks: Dict[str, PlaybackRef] = {}
         self._provider_sessions: Dict[str, ProviderSession] = {}
         
+        self._oneshots = {}
+        self._oneshot_retired = OrderedDict()
+        self._oneshot_recovery_due = OrderedDict()
+        self._phone_call = None
+        self._pre_registration_answers: OrderedDict[str, float] = OrderedDict()
+
+        self._greeting_playbacks: OrderedDict[str, _GreetingPlayback] = OrderedDict()
+        self._persisted_hangups: OrderedDict[str, PersistedHangup] = OrderedDict()
+        self._held_transcripts: OrderedDict[tuple, tuple] = OrderedDict()
+
         # Thread safety
         self._lock = asyncio.Lock()
+        self._topology_reference_key = secrets.token_bytes(32)
         
         logger.info("SessionStore initialized")
     
+    def _oneshot_available(self, call_id):
+        now = time.monotonic()
+        while (
+            self._oneshot_retired and next(iter(self._oneshot_retired.values())) <= now
+        ):
+            self._oneshot_retired.popitem(last=False)
+        return call_id not in self._oneshot_retired and (
+            call_id in self._oneshots or len(self._oneshots) < MAX_ONESHOT_RUNTIME
+        )
+
+    async def claim_oneshot_start(self, call_id):
+        async with self._lock:
+            if not self._oneshot_available(call_id):
+                return None
+            state = self._oneshots.setdefault(call_id, {})
+            if (
+                state.get("start_token")
+                or state.get("terminal")
+                or state.get("answered")
+            ):
+                return None
+            token = object()
+            state["start_token"] = token
+            return token
+
+    async def end_oneshot_start(self, call_id, token):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is not None and state.get("start_token") is token:
+                state.pop("start_token")
+                if not state:
+                    self._oneshots.pop(call_id)
+
+    async def update_oneshot(self, call_id, *, token=None, **fields):
+        allowed = {"originated", "override", "answered", "cap", "outcome", "terminal"}
+        if not set(fields) <= allowed:
+            raise ValueError("Unknown one-shot runtime field")
+        async with self._lock:
+            if not self._oneshot_available(call_id):
+                return False
+            state = self._oneshots.get(call_id)
+            if token is not None and (
+                state is None or state.get("start_token") is not token
+            ):
+                return False
+            state = self._oneshots.setdefault(call_id, {})
+            for key, value in fields.items():
+                state[key] = deepcopy(value) if key == "override" else value
+            return True
+
+    async def oneshot(self, call_id):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is None:
+                return None
+            return {
+                key: deepcopy(value) if key == "override" else value
+                for key, value in state.items()
+            }
+
+    async def oneshot_items(self, field):
+        async with self._lock:
+            return [
+                (key, deepcopy(value[field]) if field == "override" else value[field])
+                for key, value in self._oneshots.items()
+                if value.get(field) is not None
+            ]
+
+    async def pop_oneshot(self, call_id):
+        async with self._lock:
+            state = self._oneshots.pop(call_id, None)
+            if state is None:
+                return None
+            self._oneshot_retired[call_id] = time.monotonic() + ONESHOT_RETIRED_TTL
+            self._oneshot_retired.move_to_end(call_id)
+            while len(self._oneshot_retired) > MAX_ONESHOT_OBSERVATIONS:
+                self._oneshot_retired.popitem(last=False)
+            return state
+
+    async def retire_oneshot_text(self, call_id):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is not None:
+                state.pop("override", None)
+                if not state:
+                    self._oneshots.pop(call_id)
+
+    async def replace_oneshot_cap(self, call_id, task):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is None or call_id in self._oneshot_retired:
+                return task
+            previous = state.get("cap")
+            state["cap"] = task
+            return previous
+
+    async def retry_oneshot_terminal(self, call_id, outcome, channel_id):
+        async with self._lock:
+            if (
+                call_id not in self._oneshots
+                and len(self._oneshots) >= MAX_ONESHOT_RUNTIME
+            ):
+                return False
+            self._oneshot_retired.pop(call_id, None)
+            self._oneshots[call_id] = {"terminal": (outcome, channel_id)}
+            return True
+
+    async def clear_oneshots(self):
+        async with self._lock:
+            states = list(self._oneshots.values())
+            self._oneshots.clear()
+            self._oneshot_retired.clear()
+            self._oneshot_recovery_due.clear()
+            return states
+
+    async def claim_oneshot_recovery(self, attempts, now):
+        async with self._lock:
+            eligible = []
+            for attempt in attempts:
+                if self._oneshot_recovery_due.get(attempt, 0) <= now:
+                    eligible.append(attempt)
+                    self._oneshot_recovery_due[attempt] = now + 30
+                    self._oneshot_recovery_due.move_to_end(attempt)
+            while len(self._oneshot_recovery_due) > MAX_ONESHOT_OBSERVATIONS:
+                self._oneshot_recovery_due.popitem(last=False)
+            return set(eligible)
+
+    async def claim_phone(self, state):
+        """Reserve the single authenticated operator-call slot before the first ARI await."""
+        async with self._lock:
+            if self._phone_call is None:
+                self._phone_call = state
+                return "claimed"
+            return "duplicate" if self._phone_call.call_id == state.call_id else "busy"
+
+    async def phone(self, call_id=None):
+        async with self._lock:
+            state = self._phone_call
+            return state if state and (call_id is None or state.call_id == call_id) else None
+
+    async def release_phone(self, state):
+        async with self._lock:
+            if self._phone_call is state:
+                self._phone_call = None
+
+    async def observe_greeting_release(self, event: dict, stream: object) -> Optional[str]:
+        """Return the exact history row only for a complete sequence on one ARI stream."""
+        async with self._lock:
+            now = _release_clock()
+            active = self._greeting_playbacks
+            _expire_release_evidence(active, now)
+            kind = event.get("type")
+            playback = event.get("playback") or {}
+            if kind in ("PlaybackStarted", "PlaybackFinished"):
+                target, pid = playback.get("target_uri"), playback.get("id")
+                if not isinstance(target, str) or not target.startswith("channel:") or not isinstance(pid, str) or not pid:
+                    return None
+                channel = target.removeprefix("channel:")
+            else:
+                channel = (event.get("channel") or {}).get("id")
+
+            if kind == "StasisStart":
+                active.pop(channel, None)
+                if channel not in self._sessions_by_channel_id:
+                    self._persisted_hangups.pop(channel, None)
+                return None
+
+            if kind == "PlaybackStarted":
+                active.pop(channel, None)
+                ref = self._playbacks.get(pid)
+                owner = self._sessions_by_channel_id.get(channel)
+                if (playback.get("state") == "playing" and ref and owner
+                        and ref.stage_event == "greeting_audio_first_sent"
+                        and ref.owner_record_id == owner.history_record_id
+                        and ref.channel_id == channel == owner.caller_channel_id
+                        and ref.call_id == owner.call_id):
+                    if len(active) >= MAX_RELEASE_OBSERVATIONS:
+                        active.popitem(last=False)
+                    active[channel] = _GreetingPlayback(ref, owner.history_record_id, stream, now + GREETING_RELEASE_TTL)
+                return None
+
+            current = active.get(channel)
+            if current is None:
+                return None
+            if current.stream is not stream or current.playback.cancel_cleanup_pending:
+                active.pop(channel)
+            elif kind == "PlaybackFinished" and current.playback.playback_id == pid:
+                if current.phase == "releasing" and playback.get("state") == "failed":
+                    current.phase = "interrupted"
+                else:
+                    active.pop(channel)
+            elif kind == "ChannelHangupRequest" and current.phase == "playing":
+                current.phase = "releasing"
+            elif kind == "ChannelDestroyed":
+                active.pop(channel)
+                if current.phase == "interrupted":
+                    return current.record_id
+            return None
+
+    async def remember_persisted_hangup(self, session: CallSession) -> None:
+        """Keep a bounded clock and row ID for terminal ARI events after teardown."""
+        async with self._lock:
+            channel = session.caller_channel_id
+            if self._sessions_by_channel_id.get(channel) is not session:
+                return
+            recent = self._persisted_hangups
+            now = _release_clock()
+            _expire_release_evidence(recent, now)
+            recent.pop(channel, None)
+            if len(recent) >= MAX_RELEASE_OBSERVATIONS:
+                recent.popitem(last=False)
+            recent[channel] = PersistedHangup(session.history_call_id or session.call_id, session.history_record_id, now,
+                                              session.stage_events.elapsed_ms())
+
+    async def hangup_owner(self, channel: str) -> tuple[Optional[CallSession], Optional[PersistedHangup]]:
+        """Read current ownership and its post-cleanup clock in the same critical section."""
+        async with self._lock:
+            _expire_release_evidence(self._persisted_hangups, _release_clock())
+            return self._sessions_by_channel_id.get(channel), self._persisted_hangups.get(channel)
+
+    async def note_pre_registration_answer(self, call_id: str) -> None:
+        """Keep only confirmed answers until registration or early teardown."""
+        async with self._lock:
+            session = self._sessions_by_call_id.get(call_id)
+            if session is not None:
+                session.stage_events.mark("caller_answered", source="asterisk")
+                return
+            pending = self._pre_registration_answers
+            now = _answer_clock()
+            while pending and next(iter(pending.values())) <= now:
+                pending.popitem(last=False)
+            if call_id not in pending:
+                if len(pending) >= MAX_PRE_REGISTRATION_ANSWERS:
+                    pending.popitem(last=False)
+                pending[call_id] = now + PRE_REGISTRATION_TTL
+
+    async def take_pre_registration_answer(self, call_id: str) -> bool:
+        async with self._lock:
+            return self._pre_registration_answers.pop(call_id, 0) > _answer_clock()
+
     async def upsert_call(self, session: CallSession, *, require_current: bool = False) -> bool:
         """Add or update a call session atomically."""
         async with self._lock:
@@ -47,6 +399,11 @@ class SessionStore:
                 or session.cleanup_in_progress or session.cleanup_completed
             ):
                 return False
+            if self._pre_registration_answers and self._pre_registration_answers.pop(session.call_id, 0) > _answer_clock():
+                session.stage_events.mark("caller_answered", source="asterisk")
+            if self._sessions_by_channel_id.get(session.caller_channel_id) is not session:
+                self._greeting_playbacks.pop(session.caller_channel_id, None)
+                self._persisted_hangups.pop(session.caller_channel_id, None)
             # Store by call_id (canonical)
             self._sessions_by_call_id[session.call_id] = session
             
@@ -120,19 +477,26 @@ class SessionStore:
                 session.completion_action["terminal_result"] = "hangup_failed"
             return True
 
-    async def store_deferred_transfer(self, session: CallSession, action: dict) -> bool:
+    async def store_deferred_transfer(self, session: CallSession, action: dict) -> str:
         async with self._lock:
             if (self._sessions_by_call_id.get(session.call_id) is not session
                     or session.cleanup_in_progress or session.cleanup_completed
                     or getattr(session, "transfer_active", False) or session.handoff_action_id
                     or (session.completion_action and session.completion_reserved is not False)
                     or not recovery_input_matches(session, action.get("_recovery_fence"))):
-                return False
+                return "owned"
             pending = session.pending_deferred_transfer or {}
-            if pending and pending.get("id") != action.get("id"):
-                return False
-            session.pending_deferred_transfer = {**pending, **action}
-            return True
+            if pending:
+                same = all(str(pending.get(key) or "") == str(action.get(key) or "")
+                           for key in ("transfer_type", "target", "dialplan_context", "source_tool",
+                                       "commit_tool", "destination_key"))
+                if (same and pending.get("id") == action.get("id")
+                        and pending.get("_preparing") is True and action.get("_preparing") is False):
+                    session.pending_deferred_transfer = {**pending, **action}
+                    return "updated"
+                return "duplicate" if same else "conflict"
+            session.pending_deferred_transfer = dict(action)
+            return "armed"
 
     async def cancel_deferred_transfer(self, session: CallSession, expected_id: str, *, on_cancel=None) -> bool:
         async with self._lock:
@@ -237,6 +601,7 @@ class SessionStore:
         *,
         deferred_action_id: str = "",
         deferred_origin: Optional[dict] = None,
+        stage_status: Optional[str] = None,
         expected_session: Optional[CallSession] = None,
     ) -> bool:
         """Append history and bind its deferred action origin atomically."""
@@ -247,6 +612,12 @@ class SessionStore:
             if session.tool_calls is None:
                 session.tool_calls = []
             session.tool_calls.append(record)
+            invocation = record.get("tool_call_id")
+            status = record.get("status")
+            if invocation and stage_status in ("ok", "failed", "pending", "skipped", "unknown"):
+                session.stage_events.tool_finished(invocation, stage_status)
+            elif invocation and status in ("success", "failure", "failed", "error"):
+                session.stage_events.tool_finished(invocation, "ok" if status == "success" else "failed")
             pending = getattr(session, "pending_deferred_transfer", None)
             if (
                 deferred_action_id
@@ -259,6 +630,110 @@ class SessionStore:
                 # action. Preserve the first invocation as its history owner.
                 pending["_tool_history_origin"] = dict(deferred_origin)
             return True
+
+    async def begin_human_request(self, session, channel, invocation=None):
+        from uuid import uuid4
+        import hashlib
+        async with self._lock:
+            if self._sessions_by_call_id.get(session.call_id) is not session or session.caller_channel_id != channel or session.cleanup_in_progress or session.cleanup_completed or session.routing_method == 'system_phone':
+                return None
+            key = hashlib.sha256(invocation.encode()).hexdigest() if isinstance(invocation,str) and 1<=len(invocation)<=256 else uuid4().hex
+            prior = session.human_invocations.get(key)
+            if prior is not None:
+                return session.human_request if session.human_request and session.human_request['id']==prior else None
+            if len(session.human_invocations)>=32:
+                session.human_request=None
+                return None
+            request={'id':uuid4().hex,'phase':'unknown','target':None}
+            session.human_invocations[key]=request['id']
+            session.human_request=request
+            return request
+
+    async def finish_human_request(self, session, request, phase, target=None):
+        import re
+        if phase not in {'selected','no_destination_configured'}:return False
+        if target is not None and (not isinstance(target,tuple) or len(target)!=2 or target[0] not in {'PJSIP','SIP'} or not isinstance(target[1],str) or not re.fullmatch('[0-9]{1,6}',target[1])):return False
+        async with self._lock:
+            if self._sessions_by_call_id.get(session.call_id) is not session or session.human_request is not request or session.cleanup_in_progress or session.cleanup_completed:return False
+            session.human_request={**request,'phase':phase,'target':target}
+            return True
+
+    async def note_human_availability(self,session,channel,result,started):
+        import re,math
+        if type(started) not in (int,float) or not math.isfinite(started):return
+        result=result if isinstance(result,dict) else {}
+        raw=result.get('device_state_id')
+        identity=raw if isinstance(raw,str) and re.fullmatch(r'(PJSIP|SIP)/[0-9]{1,6}',raw) else None
+        records=result.get('device_states')
+        records=records if isinstance(records,(list,tuple)) and len(records)<=32 else []
+        native=[r for r in records if isinstance(r,dict) and r.get('role')=='native' and r.get('id')==identity]
+        proof=result.get('status')=='success' and result.get('availability_source') in {'device_state','device_state+endpoint_channels'} and len(native)==1 and native[0].get('state') in {'NOT_INUSE','BUSY','INUSE','RINGING','RINGINUSE','ONHOLD'}
+        state=native[0]['state'] if proof else 'unknown'
+        async with self._lock:
+            if self._sessions_by_call_id.get(session.call_id) is not session or session.caller_channel_id!=channel or session.cleanup_in_progress or session.cleanup_completed:return
+            if identity is None:
+                # An uncorrelatable failed read cannot keep old availability
+                # alive. A later-started independent read still wins.
+                for key,prior in session.human_availability.items():
+                    if prior['at']<=started:session.human_availability[key]={'state':'unknown','at':started}
+                return
+            prior=session.human_availability.get(identity)
+            if prior and prior['at']>started:return
+            if prior and prior['at']==started and prior['state']!=state:state='unknown'
+            if prior is None and len(session.human_availability)>=32:return
+            session.human_availability[identity]={'state':state,'at':started}
+
+    async def queue_callback_request(
+        self, call_id, channel_id, expected_session, request, invocation=None
+    ):
+        from src.core.callback_requests import queued, PENDING, ERROR, Request
+        import hashlib, json
+
+        async with self._lock:
+            session = self._sessions_by_call_id.get(call_id)
+            if (
+                session is None
+                or session is not expected_session
+                or not channel_id
+                or session.caller_channel_id != channel_id
+                or session.cleanup_in_progress
+                or session.cleanup_completed
+                or session.routing_method == "system_phone"
+            ):
+                return dict(ERROR)
+            value = Request.model_validate(request).model_dump(mode="json")
+            fingerprint = hashlib.sha256(
+                json.dumps(value, sort_keys=True).encode()
+            ).hexdigest()
+            if invocation is not None and (
+                not isinstance(invocation, str) or not 1 <= len(invocation) <= 200
+            ):
+                return dict(ERROR)
+            previous = (
+                session.callback_invocations.get(invocation) if invocation else None
+            )
+            if previous is not None:
+                return dict(PENDING if previous == fingerprint else ERROR)
+            if len(session.callback_invocations) >= 16:
+                return dict(ERROR)
+            session.callback_invocations[
+                invocation or "generated:" + str(len(session.callback_invocations))
+            ] = fingerprint
+            if session.callback_request and all(
+                session.callback_request.get(key) == value[key] for key in value
+            ):
+                return dict(PENDING)
+            payload = queued(session, value)
+            if session.callback_request:
+                # Corrections before finalization remain one caller request.
+                payload.update(
+                    {
+                        key: session.callback_request[key]
+                        for key in ("_note_id", "_created_at")
+                    }
+                )
+            session.callback_request = payload
+            return dict(PENDING)
 
     async def update_call_metadata(
         self,
@@ -354,9 +829,27 @@ class SessionStore:
         """Remove a call session and all its channel mappings."""
         async with self._lock:
             session = self._sessions_by_call_id.pop(call_id, None)
+            # Keep the independent cap for a primary transferred outside Stasis,
+            # while retiring its frozen private text at session cleanup.
+            state = self._oneshots.get(call_id)
+            if state is not None:
+                state.pop("override", None)
             if not session:
                 return None
             
+            if session.routing_method != "system_phone":
+                session.transcript.mark_ended()
+                self._held_transcripts[(call_id, session.created_at)] = (
+                    session.agent_slug, session.effective_route, session.transcript)
+                self._prune_held_transcripts(time.time())
+
+            # Retire private volatile callback text with the owning call.
+            session.human_request = None
+            session.human_invocations.clear()
+            session.human_availability.clear()
+            session.callback_request = None
+            session.callback_invocations.clear()
+
             # Remove all channel mappings
             self._sessions_by_channel_id.pop(session.caller_channel_id, None)
             if session.local_channel_id:
@@ -484,6 +977,9 @@ class SessionStore:
     async def add_playback(self, playback_ref: PlaybackRef) -> None:
         """Add a playback reference."""
         async with self._lock:
+            if playback_ref.stage_event == "greeting_audio_first_sent":
+                owner = self._sessions_by_call_id.get(playback_ref.call_id)
+                playback_ref.owner_record_id = owner.history_record_id if owner else None
             self._playbacks[playback_ref.playback_id] = playback_ref
             logger.debug("Playback reference added",
                         playback_id=playback_ref.playback_id,
@@ -514,6 +1010,29 @@ class SessionStore:
         async with self._lock:
             return list(self._sessions_by_call_id.keys())
     
+    async def pbx_alert_sessions(self):
+        """Bounded exact current owners; never allocate a truncated healthy view."""
+        async with self._lock:
+            if len(self._sessions_by_call_id) > 500:
+                return None
+            return tuple(self._sessions_by_call_id.values())
+
+    async def pbx_wait_details(
+        self, monitor, subject, *, evidence_snapshot=None, **evidence
+    ):
+        """Project exact current wait ownership and identity under the store lock."""
+        from .wait_details import project
+
+        async with self._lock:
+            sessions = (
+                tuple(self._sessions_by_call_id.values())
+                if len(self._sessions_by_call_id) <= 500
+                else None
+            )
+            if evidence_snapshot is not None:
+                evidence = evidence_snapshot()
+            return project(sessions, monitor, subject, **evidence)
+
     async def get_all_sessions(self) -> List[CallSession]:
         """Get all active sessions."""
         async with self._lock:
@@ -540,28 +1059,106 @@ class SessionStore:
                 count += 1
             return count
     
-    async def get_session_stats(self) -> Dict[str, any]:
-        """Get statistics about active sessions including per-call details."""
+    def _reference(self, call_id, created_at) -> str:
+        return hmac.new(self._topology_reference_key,
+                        f"{call_id}\0{created_at}".encode(), hashlib.sha256).hexdigest()[:16]
+
+    def _prune_held_transcripts(self, now: float) -> None:
+        for key, (_, _, log) in list(self._held_transcripts.items()):
+            if log.ended_at is None or now - log.ended_at > TRANSCRIPT_TERMINAL_TTL:
+                self._held_transcripts.pop(key, None)
+        while len(self._held_transcripts) > MAX_HELD_TRANSCRIPTS:
+            self._held_transcripts.popitem(last=False)
+
+    async def transcript_view(self, reference: str, after: int = 0, *, now: Optional[float] = None) -> Optional[dict]:
+        """Copy one call's transcript slice by its public reference.
+
+        Only the lookup and the copy run under the lock; the caller formats and
+        serializes. Unknown, phone-gate and expired references return None.
+        """
+        now = time.time() if now is None else now
         async with self._lock:
-            # Build list of active call details for Admin UI topology
+            self._prune_held_transcripts(now)
+            found = None
+            for call_id, session in self._sessions_by_call_id.items():
+                if session.routing_method != "system_phone" and self._reference(call_id, session.created_at) == reference:
+                    found = (session.created_at, session.agent_slug, session.effective_route, session.transcript)
+                    break
+            if found is None:
+                for (call_id, created_at), held in self._held_transcripts.items():
+                    if self._reference(call_id, created_at) == reference:
+                        found = (created_at, *held)
+                        break
+            if found is None:
+                return None
+            created_at, slug, route, log = found
+            if log.ended_at is not None and now - log.ended_at > TRANSCRIPT_TERMINAL_TTL:
+                return None
+            piece = log.slice(after)
+            meta = (log.capability, log.ended_at, log.history_record_id)
+        capability, ended_at, record_id = meta
+        fields, _ = public_route(route)
+        state = "ended" if ended_at is not None else "live" if piece["last_seq"] else "waiting"
+        return {"reference": reference, "state": state, "agent_slug": canonical_agent_slug(slug),
+                "effective_route": fields, "started_at": _iso(created_at),
+                "capability": capability if fields["kind"] != "unresolved" else "none",
+                "history_record_id": record_id if state == "ended" else None, **piece}
+
+    async def get_session_stats(self, pbx_observed_channels: int = 0) -> Dict[str, any]:
+        """Internal IDs remain private to trusted consumers; topology is allowlisted."""
+        async with self._lock:
             active_sessions = []
+            topology = []
+            agent_counts = {}
+            ordinary_calls = 0
             for call_id, session in self._sessions_by_call_id.items():
                 active_sessions.append({
-                    "call_id": call_id,
-                    "provider": session.provider_name,
-                    "pipeline": session.pipeline_name,
-                    "context": session.context_name,
-                    "status": session.status,
-                    "conversation_state": session.conversation_state,
+                    "call_id": call_id, "provider": session.provider_name,
+                    "pipeline": session.pipeline_name, "context": session.context_name,
+                    "status": session.status, "conversation_state": session.conversation_state,
                 })
-            
-            return {
+                if session.routing_method == "system_phone":
+                    continue
+                ordinary_calls += 1
+                slug = canonical_agent_slug(session.agent_slug)
+                agent_counts[slug] = agent_counts.get(slug, 0) + 1
+                if len(topology) < 256:
+                    # Only immutable/scalar evidence is copied while locked. No
+                    # agent lookup, config read, serialization or I/O here.
+                    topology.append((call_id, session.created_at, slug, session.effective_route,
+                                     session.routing_method, session.status, session.conversation_state,
+                                     (session.conversation_state, session.conversation_state_at, session.tts_playing,
+                                      session.tts_started_ts, session.tts_ended_ts)))
+            stats = {
                 "active_calls": len(self._sessions_by_call_id),
+                "active_agent_calls": ordinary_calls,
                 "active_playbacks": len(self._playbacks),
                 "provider_sessions": len(self._provider_sessions),
                 "sessions": active_sessions,
+                "topology_sessions_truncated": ordinary_calls > len(topology),
+                "topology_agent_counts": [{"agent_slug": slug, "count": count}
+                                          for slug, count in agent_counts.items()],
             }
-    
+        observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        stats.update(pbx_observed_channels=pbx_observed_channels,
+                     engine_admitted_sessions=stats["active_agent_calls"], observed_at=observed_at)
+        rows = []
+        for call_id, created_at, slug, route, routing, status, conversation, activity in topology:
+            started_at = _iso(created_at)
+            reference = self._reference(call_id, created_at)
+            routing = routing if routing in {"ai_agent", "ai_context", "default"} else None
+            status = status if status in {"initializing", "external_media_created", "websocket_media_connected",
+                                          "connected", "audiosocket_channel_connected", "audiosocket_bound"} else "unknown"
+            conversation = conversation if conversation in {"greeting", "listening", "processing", "speaking"} else "unknown"
+            fields, roles = public_route(route)
+            rows.append({"reference": reference, "agent_slug": slug,
+                         "effective_route": fields, "routing_method": routing,
+                         "started_at": started_at, "status": status,
+                         "conversation_state": conversation, "observed_at": observed_at,
+                         "route_roles": roles, "last_activity": _last_activity(*activity)})
+        stats["topology_sessions"] = rows
+        return stats
+
     async def cleanup_expired_sessions(self, max_age_seconds: float = 3600) -> int:
         """Clean up sessions older than max_age_seconds."""
         # First pass: identify expired calls while holding lock

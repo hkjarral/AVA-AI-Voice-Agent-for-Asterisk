@@ -272,6 +272,11 @@ def _build_default_registry() -> Dict[str, ComponentFactory]:
 DEFAULT_COMPONENT_REGISTRY = _build_default_registry()
 
 
+def selected_pipeline_name(requested, active, pipelines, invalid=()):
+    """Preserve the configured default and first usable fallback in definition order."""
+    return requested or active or next((name for name in pipelines if name not in invalid), None)
+
+
 class PipelineOrchestrator:
     """Resolve STT/LLM/TTS adapters for calls based on pipeline config."""
 
@@ -470,16 +475,11 @@ class PipelineOrchestrator:
             return self._assignments[call_id]
 
         pipelines = getattr(self.config, "pipelines", {}) or {}
-        selected_name = pipeline_name or self._active_pipeline_name
-
+        selected_name = selected_pipeline_name(pipeline_name, self._active_pipeline_name,
+                                              pipelines, self._invalid_pipelines)
         if not selected_name:
-            selected_name = next(
-                (name for name in pipelines if name not in self._invalid_pipelines),
-                None,
-            )
-            if not selected_name:
-                logger.error("No valid pipelines available to assign", call_id=call_id)
-                return None
+            logger.error("No valid pipelines available to assign", call_id=call_id)
+            return None
         if selected_name in self._invalid_pipelines:
             raise PipelineOrchestratorError(
                 f"Requested pipeline '{selected_name}' is invalid: "

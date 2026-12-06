@@ -1,0 +1,19 @@
+# AVA assistant admission rules (agent phase 1).
+#
+# Core checks these before any permission, switch or taint rule, for every tool call
+# and action request. A deny rule always wins. An ask rule may name actions only: reads
+# never ask, and a rule whose pattern matches a read tool is refused.
+#
+# Each rule's pattern is a full-match regular expression over the tool, resource or
+# action name. Its examples are checked when Core starts: every name in `match` must
+# match and no name in `not_match` may. If a rule fails its own examples, Core does not
+# start assistant turns until the file is fixed.
+#
+# Example:
+#   deny:
+#     - pattern: "pbx\\.channel_.*"
+#       reason: "Channel operations stay with people on this system."
+#       match: ["pbx.channel_hangup"]
+#       not_match: ["pbx.qualify_endpoint"]
+deny: []
+ask: []

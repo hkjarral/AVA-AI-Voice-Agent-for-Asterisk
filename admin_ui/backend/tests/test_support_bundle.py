@@ -357,6 +357,64 @@ def test_agent_bundle_never_returns_operator_supplied_structure_labels(tmp_path,
         assert "CANARY-" not in json.dumps(agents)
 
 
+
+def test_support_download_refuses_private_pbx_journal_members():
+    import io
+    from api import support
+    from fastapi import HTTPException
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer,"w") as bundle:
+        bundle.writestr("pbx-setup/run/state.json","private fixture")
+    with pytest.raises(HTTPException) as error:
+        support._zip_response(buffer,"diagnostics.zip")
+    assert error.value.status_code == 409 and "private fixture" not in str(error.value)
+
+
+def test_knowledge_tool_payload_is_excluded_from_call_bundle(monkeypatch):
+    client = _call_bundle_client(monkeypatch, "")
+    async def load_original():
+        return await support_api._call_store().get_by_call_id("1789247215.144")
+    import asyncio
+    call = asyncio.run(load_original())
+    call.tool_calls.append({"name":"search_knowledge","params":{"query":"private query fixture"},
+                            "result":{"status":"ok","passages":[{"text":"private passage fixture","source":"private label fixture"}]}})
+    monkeypatch.setattr(support_api,"_call_store",lambda:_CallStore(call))
+    response=client.post("/api/support/call-bundle",json={"call_id":call.call_id})
+    assert response.status_code==200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        data=b"".join(archive.read(member) for member in archive.namelist())
+        assert b"search_knowledge" in data
+        for key in (b"private query fixture",b"private passage fixture",b"private label fixture"):
+            assert key not in data
+
+
+def test_system_diagnostics_remove_knowledge_request_paths_and_logged_results(monkeypatch):
+    from api import config, system
+    log = b'GET /api/knowledge/notes/Hidden-rate-table.md HTTP/1.1\nsearch_knowledge returned "private staff price"\n'
+    monkeypatch.setattr(support_api,"_read_container_logs_sync",lambda name,**kw:(log,"id",name))
+    monkeypatch.setattr(config,"_read_merged_config_dict",lambda:{"tools":{"search_knowledge":{"folders":["PrivateGroup"]}}})
+    monkeypatch.setattr(system,"get_basic_system_info",lambda:{"version":"fixture"})
+    app=FastAPI()
+    app.include_router(support_api.router,prefix="/api")
+    res=TestClient(app).post("/api/support/system-bundle",json={})
+    assert res.status_code==200
+    with zipfile.ZipFile(io.BytesIO(res.content)) as archive:
+        data=b"".join(archive.read(n) for n in archive.namelist())
+        assert b"Hidden-rate-table" not in data and b"private staff price" not in data and b"PrivateGroup" not in data
+
+
+def test_legacy_bundle_omits_agent_knowledge_folder_configuration(tmp_path, monkeypatch):
+    def seed(store):
+        store.create(display_name="Desk", provider="local", prompt="p",
+                     tool_configs_json=json.dumps({"search_knowledge":{"folders":["PRIVATE_TEAM_FOLDER"]}}))
+    client=_client(tmp_path,monkeypatch,seed)
+    result=client.get("/api/support-bundle")
+    assert result.status_code==200
+    with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+        assert not any(n.startswith("knowledge/") for n in archive.namelist())
+        assert all(b"PRIVATE_TEAM_FOLDER" not in archive.read(n) for n in archive.namelist())
+
+
 def test_conversation_preview_and_bundle_correlate_pbx_id_without_losing_history_identity(monkeypatch):
     raw_id = 'channel:custom:42'
     history_id = raw_id + ':conversation-uuid'

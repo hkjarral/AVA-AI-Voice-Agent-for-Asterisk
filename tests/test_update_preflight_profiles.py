@@ -1,6 +1,7 @@
 """Measured default CPU allowance follows resolved installed build selection."""
 import importlib.util
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,11 @@ ROOT=Path(__file__).resolve().parents[1]
 def profile(tmp_path,monkeypatch):
     (tmp_path/'.env').write_text('GPU_AVAILABLE=false\n')
     target='a'*40
-    monkeypatch.setattr(p,'profile_target_files',lambda *a:{name:(ROOT/name).read_bytes() for name in p.MEASURED_CPU_INPUTS})
+    files={name:(ROOT/name).read_bytes() for name in p.MEASURED_CPU_INPUTS}
+    # Exercise profile binding with a qualified synthetic target. Production's
+    # measured hash allowlist intentionally rejects changed 8.x build inputs.
+    monkeypatch.setattr(p,'MEASURED_CPU_INPUTS',{name:hashlib.sha256(data).hexdigest() for name,data in files.items()})
+    monkeypatch.setattr(p,'profile_target_files',lambda *a:files)
     selection=dict(services=['ai_engine','admin_ui','local_ai_server'],default=True)
     state=dict(environment='GPU_AVAILABLE=false\n',build=dict(context=str(tmp_path/'local_ai_server'),dockerfile='Dockerfile',args=dict(p.DEFAULT_CPU_ARGS)))
     calls=[]
@@ -101,3 +106,9 @@ def test_profile_environment_changed_during_render_stays_unmeasured(profile,monk
         return value
     monkeypatch.setattr(p,'command',changed)
     assert p.local_ai_build_profile(str(root),dict(OSType='linux',Architecture='x86_64'),target,selection)=='unmeasured'
+
+
+def test_changed_release_build_inputs_keep_unmeasured_allowance(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("GPU_AVAILABLE=false\n")
+    monkeypatch.setattr(p, "profile_target_files", lambda *a: {name: b"different target build input" for name in p.MEASURED_CPU_INPUTS})
+    assert p.local_ai_build_profile(str(tmp_path), dict(OSType="linux", Architecture="amd64"), "a" * 40, dict(default=True)) == "unmeasured"

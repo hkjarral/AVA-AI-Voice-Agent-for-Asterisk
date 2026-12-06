@@ -62,3 +62,8 @@ def test_non_mapping_serializer_result_fails_closed_to_restart():
     assert decision.apply_required is True
     assert decision.restart_required is True
     assert decision.recommended_apply_method == "restart"
+
+
+def test_assistant_opt_in_applies_by_hot_reload():
+    decision = classify_config_change({}, {"operator_assistant": {"enabled": True, "provider": "synthetic_llm"}})
+    assert decision.recommended_apply_method == "hot_reload" and not decision.restart_required

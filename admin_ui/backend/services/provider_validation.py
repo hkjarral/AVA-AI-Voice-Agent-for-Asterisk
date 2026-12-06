@@ -250,6 +250,9 @@ async def test_modular_provider(
         outcome = "connection_error"
         message = "Cannot connect to the configured provider; no alternate endpoint was tried"
     finally:
+        if target is not None and status is not None:
+            from services.checklist import note_modular_verification
+            await note_modular_verification(target.url, key, status, level if outcome=="success" else "none")
         # Never include exceptions, response bodies, URLs containing credentials,
         # model IDs, headers, or raw config in this diagnostic event.
         logger.info(

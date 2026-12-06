@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/HTTPToolForm.json';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
@@ -66,6 +67,7 @@ describe('HTTPToolForm editor colors', () => {
         expect(screen.getByPlaceholderText('Value (use ${VAR} for secrets)')).toHaveValue('');
         await waitFor(() => expect(screen.getByRole('button', {name: 'Save'})).toBeEnabled());
         fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+        expect(onChange.mock.calls[0][0]).toEqual(savedPayload);
         expect(onChange.mock.calls[0][0].lookup.headers).toEqual({'Content-Type': 'application/json'});
         expect(onChange.mock.calls[0][0].lookup.body_template).toBe('{}');
     });
@@ -115,7 +117,7 @@ describe('HTTPToolForm editor colors', () => {
 
     it('styles pre-call header, query, output, and body controls for dark mode', async () => {
         renderForm('pre_call');
-        fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
 
         expectThemeAwareControl(screen.getByPlaceholderText('Header name'));
         expectThemeAwareControl(screen.getByPlaceholderText('Value (use ${VAR} for secrets)'));
@@ -132,7 +134,7 @@ describe('HTTPToolForm editor colors', () => {
 
     it('starts GET lookups without a JSON header and clears a hidden body on method change', async () => {
         renderForm('pre_call');
-        fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
 
         expect(screen.queryByText(/Content-Type: application\/json/)).not.toBeInTheDocument();
         fireEvent.change(screen.getByLabelText('Method'), { target: { value: 'POST' } });
@@ -151,7 +153,7 @@ describe('HTTPToolForm editor colors', () => {
 
     it('preserves a configured body when switching from POST to DELETE', async () => {
         renderForm('pre_call');
-        fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
         fireEvent.change(screen.getByLabelText('Method'), { target: { value: 'POST' } });
         const body = screen.getByPlaceholderText(
             '{"phone": "{caller_number}", "context": "{context_name}"}'
@@ -164,7 +166,7 @@ describe('HTTPToolForm editor colors', () => {
 
     it('styles in-call parameter, query, output, body, and description controls', async () => {
         renderForm('in_call');
-        fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
 
         expectThemeAwareControl(screen.getByPlaceholderText('Header name'));
         expectThemeAwareControl(
@@ -190,7 +192,7 @@ describe('HTTPToolForm editor colors', () => {
 
     it('styles shared headers and the post-call payload control', async () => {
         renderForm('post_call');
-        fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
 
         expectThemeAwareControl(screen.getByPlaceholderText('Header name'));
         expectThemeAwareControl(screen.getByPlaceholderText('Value (use ${VAR} for secrets)'));
@@ -219,7 +221,7 @@ describe('HTTPToolForm editor colors', () => {
             },
         });
         renderForm('post_call');
-        fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+        fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
         fireEvent.click(screen.getByLabelText('Generate AI Summary'));
 
         await waitFor(() =>
@@ -406,7 +408,7 @@ describe('HTTPToolForm editor colors', () => {
 
 it('offers the summary controls and failure policy for in-call HTTP tools', async () => {
     renderForm('in_call');
-    fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add tool' }));
     fireEvent.click(screen.getByLabelText('Generate AI Summary'));
     expect(await screen.findByLabelText('Summary Provider')).toBeInTheDocument();
     expect(screen.getByLabelText('If summary generation fails')).toBeInTheDocument();

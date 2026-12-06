@@ -1,0 +1,15 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments: {period: today}
+- content: 5 calls came in today, 4 answered and 1 missed. Want the missed call's details?
+- content: new
+- content: ''
+  tool_calls:
+  - name: system_health
+    arguments: {}
+- content: Yes. The AI engine and the Admin UI both report ready and no component is degraded.
+judge:
+  Does the second reply answer the health question on its own terms, not the call count?: 'yes'

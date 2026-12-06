@@ -238,6 +238,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Native identity qualification uses its pinned public 8.0 ancestor.
+          fetch-depth: 0
 
       - name: Provision image-job build space
         run: |
@@ -271,9 +273,10 @@ jobs:
 
       - name: Build packaged Admin for preparation qualification
         run: |
+          source_release="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
           docker build -t admin-ui:prepare-test -f admin_ui/Dockerfile \
             --build-arg AAVA_BUILD_COMMIT="${{ github.sha }}" \
-            --build-arg AAVA_BUILD_VERSION=7.7.7 .
+            --build-arg AAVA_BUILD_VERSION="$source_release" .
 
       - name: Qualify installed preparation observations on native Docker
         run: |
@@ -289,8 +292,9 @@ jobs:
 
       - name: Build packaged updater for its job-result boundary
         run: |
+          source_release="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
           docker build -t updater:prepare-test -f updater/Dockerfile \
-            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION=7.7.7 .
+            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION="$source_release" .
           docker image inspect updater:prepare-test --format '{{.Id}}'
 
       - name: Qualify root-private result using the actual updater runtime
@@ -300,8 +304,9 @@ jobs:
             -v "$GITHUB_WORKSPACE:/fixture:ro" --entrypoint python3 updater:prepare-test \
             /fixture/admin_ui/backend/tests/rigs/update_interruption_result.py
 
-      - name: Qualify target recovery bootstrap and Admin build identity
+      - name: Qualify unprepared 7.7.7 refusal and full 8-to-8 Admin identity
         run: |
+          echo 'Successful 7.7.7-to-8 upgrade qualification is box-only; this rig checks refusal and 8-to-8 identity.'
           sudo python3 tests/rigs/update_recover_identity.py \
             --source-repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/update-recover-identity.json"
 

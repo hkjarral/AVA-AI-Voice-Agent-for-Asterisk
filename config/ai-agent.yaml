@@ -1,9 +1,7 @@
 active_pipeline: null
 asterisk:
   app_name: asterisk-ai-voice-agent
-  # ARI call-control keepalive. With these defaults a silent packet drop is
-  # detected in approximately 20 seconds (interval + timeout), after which
-  # readiness fails and the reconnect supervisor takes over.
+  # ARI keepalive defaults and timing are documented in docs/Configuration-Reference.md.
   ws_ping_interval_sec: 10
   ws_ping_timeout_sec: 10
 audio_transport: audiosocket
@@ -12,17 +10,6 @@ audiosocket:
   host: 127.0.0.1
   port: 8090
 barge_in:
-  enabled: true
-  initial_protection_ms: 200
-  min_ms: 250
-  energy_threshold: 1000
-  cooldown_ms: 500
-  pipeline_min_ms: 120
-  pipeline_energy_threshold: 300
-  pipeline_talk_detect_enabled: true
-  pipeline_talk_detect_silence_ms: 1200
-  pipeline_talk_detect_talking_threshold: 256
-  post_tts_end_protection_ms: 250
   greeting_protection_ms: 5000
   pre_greeting_input_suppress_ms: 8000
   provider_fallback_enabled: true
@@ -40,28 +27,14 @@ barge_in:
   # Other hosted providers retain the global 250 ms minimum.
   provider_fallback_min_ms_by_provider:
     grok: 120
-  provider_output_suppress_ms: 1200
-  provider_output_suppress_extend_ms: 600
-  provider_output_suppress_chunk_extend_ms: 250
 config_version: 6
-# Provider-start failure policy. The safe default plays an Asterisk prompt and
-# hangs up. To opt into dialplan recovery, set on_provider_failure to
-# dialplan_redirect and provide a context that does not route back into AAVA.
-on_provider_failure: announce_hangup
-provider_failure_prompt: sorry-youre-having-problems
-# provider_failure_redirect_context: aava-provider-failure
-# provider_failure_redirect_extension: s
-# provider_failure_redirect_priority: 1
+# For provider failure prompts and dialplan recovery, see docs/Configuration-Reference.md.
 contexts: {}
 default_provider: local_hybrid
 downstream_mode: stream
 external_media:
-  codec: ulaw
-  direction: both
-  format: slin16
   port_range: '18080:18099'
   rtp_host: 0.0.0.0
-  rtp_port: 18080
   sample_rate: 16000
   allowed_remote_hosts:
     - 127.0.0.1
@@ -259,13 +232,7 @@ providers:
     tts_version: v1       # Flux voices require v2; existing Aura stays v1.
     type: full
   google_live:
-    # Cloud full-agent startup recovery is opt-in (Google/Vertex, OpenAI Realtime,
-    # Grok, Deepgram Agent, ElevenLabs Agent). Use these fields on the chosen provider:
-    # connect_timeout_sec: 10         # opening timeout per socket attempt (0 < value <= 60)
-    # connect_max_retries: 0          # 0 = one attempt; maximum 3 retries
-    # connect_total_timeout_sec: null # optional connection/auth/backoff budget, <= 180s
-    # Missing fields retain legacy behavior. To test recovery, set retries to 1.
-    # See docs/Provider-Connection-Recovery.md; setup and keepalive are separate.
+    # For optional startup timeouts and retries, see docs/Provider-Connection-Recovery.md.
     api_key: ${GOOGLE_API_KEY}
     name: google_live
     capabilities:
@@ -688,17 +655,9 @@ providers:
     language: en-us
     output_format: pcm_s16le
 streaming:
-  chunk_size_ms: 20
   connection_timeout_ms: 120000
   continuous_stream: true
-  # Diagnostic audio is opt-in. DIAG_ENABLE_TAPS may explicitly enable both
-  # playback taps and full-call RCA capture for a development session.
-  diag_enable_taps: false
-  # Flat playback-tap directory only. Full-call RCA captures intentionally use
-  # the separate /tmp/ai-engine-captures/<call_id>/ layout.
-  diag_out_dir: /tmp/ai-engine-taps
-  diag_post_secs: 1
-  diag_pre_secs: 1
+  # Playback taps and full-call capture are documented in docs/Configuration-Reference.md.
   empty_backoff_ticks_max: 5
   fallback_timeout_ms: 8000
   greeting_min_start_ms: 40
@@ -706,15 +665,12 @@ streaming:
   # then fall back to file playback if RTP is still not routable (Asterisk may not emit RTP until speech).
   greeting_rtp_wait_ms: 250
   jitter_buffer_ms: 950
-  keepalive_interval_ms: 5000
-  low_watermark_ms: 80
   min_start_ms: 60
   normalizer:
     enabled: true
     max_gain_db: 18
     target_rms: 1400
   provider_grace_ms: 200
-  sample_rate: 8000
 
 # ============================================================================
 # In-Call HTTP Tools (AI-invokable during conversation)
@@ -1061,7 +1017,6 @@ tools:
   google_calendar:
     enabled: false
 mcp:
-  enabled: false
   servers:
     weather:
       transport: stdio
@@ -1101,23 +1056,13 @@ mcp:
 # Provider-independent caller inactivity policy. Timing starts only while the
 # agent is ready and neither speaking nor processing a caller turn.
 no_input:
-  enabled: true
-  inbound_enabled: true
-  outbound_enabled: false
   initial_timeout_sec: 30
   grace_timeout_sec: 15
-  max_check_ins: 1
-  check_in_message: "Are you still there?"
-  final_message: "I still can't hear you, so I'll end the call now. Goodbye."
 vad:
   enhanced_enabled: true
-  fallback_buffer_size: 128000
-  fallback_enabled: true
   fallback_interval_ms: 4000
   max_utterance_duration_ms: 10000
   min_utterance_duration_ms: 600
-  use_provider_vad: false
   utterance_padding_ms: 200
-  webrtc_aggressiveness: 1
   webrtc_end_silence_frames: 50
   webrtc_start_frames: 3

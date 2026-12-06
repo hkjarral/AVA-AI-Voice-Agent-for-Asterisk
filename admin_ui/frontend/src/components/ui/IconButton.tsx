@@ -34,7 +34,7 @@ export const IconButton = ({
         title={title}
         className={twMerge(
             'rounded-md disabled:opacity-50 disabled:cursor-not-allowed',
-            size === 'sm' ? 'p-1.5' : 'p-2',
+            size === 'sm' ? 'p-1' : 'p-2',
             variantClasses[variant],
             className,
         )}

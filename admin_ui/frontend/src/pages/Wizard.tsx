@@ -1,12 +1,15 @@
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
+import SetupPanel from '../components/pbx/SetupPanel';
+import { Button, Field, PageHeader, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Loader2, Cloud, Server, Shield, Zap, SkipForward, CheckCircle, CheckCircle2, XCircle, HardDrive, Play, RefreshCw, Info, AlertTriangle } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useAsyncScope } from '../hooks/useAsyncScope';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import HelpTooltip from '../components/ui/HelpTooltip';
-import { SecretInput } from '../components/ui/SecretInput';
+import { ProviderSecretInput } from '../components/config/providers/ProviderCredentialGuide';
 import { hasEnvValue, isSecretMarker, type EnvValue } from '../utils/envValue';
 import SetupHandoff from '../components/SetupHandoff';
 import { readWizardDraft, saveWizardDraft, clearWizardDraft } from '../utils/wizardDraft';
@@ -58,6 +61,16 @@ interface SetupConfig extends Partial<Record<WizardSecret, EnvValue>> {
     local_llm_model?: string;
     local_llm_custom_url?: string;
     local_llm_custom_filename?: string;
+}
+
+function connectionIdentity(value: Partial<SetupConfig>) {
+    return JSON.stringify([
+        value.asterisk_host ?? '127.0.0.1', value.asterisk_port ?? 8088,
+        value.asterisk_scheme ?? 'http', value.asterisk_ssl_verify ?? true,
+        value.asterisk_app ?? 'asterisk-ai-voice-agent', value.asterisk_server_ip ?? '',
+        value.deployment_topology ?? 'same_host', value.audio_transport ?? 'audiosocket',
+        value.media_advertise_host ?? '', value.asterisk_username ?? 'asterisk',
+    ]);
 }
 
 type LocalModelsStatus = {
@@ -146,6 +159,24 @@ const Wizard = () => {
     const isUsingHostname = !isIPAddress(config.asterisk_host) && config.asterisk_host !== 'localhost';
 
     const [loadError, setLoadError] = useState(false);
+    const [savedConnection, setSavedConnection] = useState<string | null>(null);
+    const [setupBusy, setSetupBusy] = useState(false);
+    const [bindingUnknown, setBindingUnknown] = useState(false);
+    const hasSavedTarget = savedConnection === connectionIdentity(config) &&
+        (typeof config.asterisk_password !== 'string' || config.asterisk_password === '');
+
+    async function syncManagedBinding() {
+        setBindingUnknown(true);
+        try {
+            const { data } = await axios.get('/api/wizard/load-config');
+            if (typeof data?.asterisk_username !== 'string' || !isSecretMarker(data.asterisk_password)) return;
+            if (isMounted()) {
+                setConfig(prev => ({ ...prev, asterisk_username:data.asterisk_username, asterisk_password:{set:data.asterisk_password.set} }));
+                setSavedConnection(connectionIdentity(data));
+                setBindingUnknown(false);
+            }
+        } catch { /* Keep Finish Setup disabled until the saved ARI binding can be read. */ }
+    }
 
     const showToast = useCallback((message: string, type: 'success' | 'error' | 'warning') => {
         if (!isMounted()) return;
@@ -266,6 +297,7 @@ const Wizard = () => {
                 const res = await axios.get('/api/wizard/load-config');
                 if (cancelled) return;
                 if (res.data) {
+                    setSavedConnection(connectionIdentity(res.data));
                     const draft = ['configuration_saved', 'verified', 'existing'].includes(res.data.onboarding?.stage) ? null : readWizardDraft();
                     setConfig(prev => ({
                         ...prev,
@@ -775,7 +807,7 @@ const Wizard = () => {
 
     const handleNext = async () => {
         if (loadError) return;
-        if (step === 4 && (localDownloadBusy || downloadOwner.current || downloadSubmitting.current)) return;
+        if (step === 4 && (setupBusy || bindingUnknown || localDownloadBusy || downloadOwner.current || downloadSubmitting.current)) return;
 
         // Basic required-field validation for non-technical users
         if (step === 4) {
@@ -1001,6 +1033,7 @@ const Wizard = () => {
                 await axios.post('/api/wizard/save', Object.fromEntries(
                     Object.entries(config).filter(([, value]) => !isSecretMarker(value)),
                 ));
+                setSavedConnection(connectionIdentity(config));
                 setConfig(previous => ({ ...previous, ...storedWizardSecrets(previous, config) }));
                 clearWizardDraft();
 
@@ -1061,12 +1094,12 @@ const Wizard = () => {
     );
 
     return (
-        <div className="min-h-screen bg-background flex items-center justify-center p-4">
-            <div className="max-w-3xl w-full bg-card border border-border rounded-lg shadow-lg p-4 sm:p-8">
-                <div className="mb-8 flex justify-between items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                        <h1 className="text-3xl font-bold text-foreground mb-2">Setup Wizard</h1>
-                        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        <div className="min-h-screen bg-background flex items-center justify-start p-4">
+            <div className="max-w-6xl w-full bg-card border border-border rounded-lg shadow-lg p-4 sm:p-8">
+                <div className="mb-8">
+                    <PageHeader
+                        title="Setup wizard"
+                        description={<span className="flex flex-wrap items-center gap-2">
                             <span className={step >= 1 ? "text-primary font-medium whitespace-nowrap" : "whitespace-nowrap"}>1. Welcome</span>
                             <span>&rarr;</span>
                             <span className={step >= 2 ? "text-primary font-medium whitespace-nowrap" : "whitespace-nowrap"}>2. Provider</span>
@@ -1080,18 +1113,18 @@ const Wizard = () => {
                                     <span className="text-primary font-medium whitespace-nowrap">5. First call</span>
                                 </>
                             )}
-                        </div>
-                    </div>
-                    {step === 1 && (
-                        <button
-                            type="button"
-                            onClick={handleSkip}
-                            className="text-sm text-muted-foreground hover:text-foreground flex items-center"
-                        >
-                            <SkipForward className="w-4 h-4 mr-1" />
-                            Skip Setup
-                        </button>
-                    )}
+                        </span>}
+                        actions={step === 1 && (
+                            <button
+                                type="button"
+                                onClick={handleSkip}
+                                className="text-sm text-muted-foreground hover:text-foreground flex items-center"
+                            >
+                                <SkipForward className="w-4 h-4 mr-1" />
+                                Skip Setup
+                            </button>
+                        )}
+                    />
                 </div>
 
 
@@ -1116,18 +1149,19 @@ const Wizard = () => {
                 {step === 2 && (
                     <div className="space-y-4">
                         <h2 className="text-xl font-semibold mb-4">Select Your AI Provider</h2>
+                        <p className="text-sm text-muted-foreground">The Recommended badge is a starting suggestion. You can choose another provider whose account and API key you already have. Each cloud provider needs its own credentials.</p>
                         <div className="grid gap-4">
                             <ProviderCard
                                 id="google_live"
                                 title="Google Gemini Live"
-                                description="Real-time bidirectional streaming. Native audio processing, ultra-low latency (<1s)."
+                                description="Uses Google Gemini Live for voice input and replies. Requires a Google API key."
                                 icon={Zap}
                                 recommended={true}
                             />
                             <ProviderCard
                                 id="openai_realtime"
                                 title="OpenAI Realtime"
-                                description="Fastest setup, natural conversations. Uses OpenAI's Realtime API for low-latency voice interactions."
+                                description="Uses OpenAI Realtime for voice input and replies. Requires an OpenAI API key."
                                 icon={Cloud}
                             />
                             <ProviderCard
@@ -1193,7 +1227,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="openai_key" label="OpenAI API Key"
                                             value={config.openai_key ?? ''}
                                             onChange={value => setConfig({ ...config, openai_key: value })}
@@ -1219,37 +1253,35 @@ const Wizard = () => {
                                     <h3 className="font-medium text-lg">Local AI Configuration</h3>
 
                                     <div className="space-y-2">
-                                        <div className="flex items-center gap-1.5">
-                                            <label className="text-sm font-medium">Language</label>
-                                            <HelpTooltip
-                                                content={
-                                                    <>
-                                                        <strong>Language</strong> — filters available STT and TTS models to those that support this locale.
-                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                            <li>Use BCP-47 codes like <code>en-US</code></li>
-                                                            <li>Multi-language models always appear regardless of selection</li>
-                                                            <li>You can change this later per-context</li>
-                                                        </ul>
-                                                    </>
-                                                }
-                                            />
-                                        </div>
-                                        <select
-                                            className="w-full p-2 rounded-md border border-input bg-background"
-                                            value={selectedLanguage}
-                                            onChange={e => setSelectedLanguage(e.target.value)}
+                                        <Field
+                                            label="Language"
+                                            help={
+                                                <>
+                                                    <strong>Language</strong> — filters available STT and TTS models to those that support this locale.
+                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                        <li>Use BCP-47 codes like <code>en-US</code></li>
+                                                        <li>Multi-language models always appear regardless of selection</li>
+                                                        <li>You can change this later for each agent</li>
+                                                    </ul>
+                                                </>
+                                            }
                                         >
-                                            {Object.keys(availableLanguages.languages || {}).length === 0 && (
-                                                <option value="en-US">en-US</option>
-                                            )}
-                                            {Object.keys(availableLanguages.languages || {})
-                                                .sort()
-                                                .map((lang) => (
-                                                    <option key={lang} value={lang}>
-                                                        {availableLanguages.language_names?.[lang] || lang}
-                                                    </option>
-                                                ))}
-                                        </select>
+                                            <Select
+                                                value={selectedLanguage}
+                                                onChange={e => setSelectedLanguage(e.target.value)}
+                                            >
+                                                {Object.keys(availableLanguages.languages || {}).length === 0 && (
+                                                    <option value="en-US">en-US</option>
+                                                )}
+                                                {Object.keys(availableLanguages.languages || {})
+                                                    .sort()
+                                                    .map((lang) => (
+                                                        <option key={lang} value={lang}>
+                                                            {availableLanguages.language_names?.[lang] || lang}
+                                                        </option>
+                                                    ))}
+                                            </Select>
+                                        </Field>
                                         <p className="text-xs text-muted-foreground">
                                             Used to filter available local STT/TTS models.
                                         </p>
@@ -1260,59 +1292,58 @@ const Wizard = () => {
                                         <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wider">Speech-to-Text (STT)</h4>
                                         <div className="grid grid-cols-2 gap-4">
                                             <div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <label className="text-sm font-medium">Backend</label>
-                                                    <HelpTooltip
-                                                        content={
-                                                            <>
-                                                                <strong>STT Backend</strong> — engine that transcribes caller audio to text.
-                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                    <li><strong>Vosk</strong> — lightweight, runs on CPU, good default</li>
-                                                                    <li><strong>Kroko</strong> — multilingual; cloud (API key) or embedded</li>
-                                                                    <li><strong>Sherpa</strong> — fast ONNX models, may require rebuild</li>
-                                                                    <li><strong>Faster-Whisper</strong> — high accuracy; GPU recommended</li>
-                                                                </ul>
-                                                            </>
-                                                        }
-                                                    />
-                                                </div>
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                    value={config.local_stt_backend}
-                                                    onChange={e => {
-                                                        const backend = e.target.value;
-                                                        const krokoEmbeddedAvailable = !!backendCaps?.stt?.kroko_embedded?.available;
-                                                        const candidates = (modelCatalog.stt || []).filter((m: any) => {
-                                                            const langOk = m.language === selectedLanguage || m.language === 'multi';
-                                                            return langOk && (m.backend || '').toLowerCase() === backend.toLowerCase();
-                                                        });
-                                                        setConfig({
-                                                            ...config,
-                                                            local_stt_backend: backend,
-                                                            // Only meaningful for Kroko; keep it off unless explicitly supported/enabled.
-                                                            kroko_embedded:
-                                                                backend.toLowerCase() === 'kroko'
-                                                                    ? (krokoEmbeddedAvailable ? !!config.kroko_embedded : false)
-                                                                    : config.kroko_embedded,
-                                                            local_stt_model: candidates[0]?.id || ''
-                                                        });
-                                                    }}
+                                                <Field
+                                                    label="Backend"
+                                                    help={
+                                                        <>
+                                                            <strong>STT Backend</strong> — engine that transcribes caller audio to text.
+                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                <li><strong>Vosk</strong> — lightweight, runs on CPU, good default</li>
+                                                                <li><strong>Kroko</strong> — multilingual; cloud (API key) or embedded</li>
+                                                                <li><strong>Sherpa</strong> — fast ONNX models, may require rebuild</li>
+                                                                <li><strong>Faster-Whisper</strong> — high accuracy; GPU recommended</li>
+                                                            </ul>
+                                                        </>
+                                                    }
                                                 >
-                                                    <option value="vosk">
-                                                        Vosk (Local){backendCaps?.stt?.vosk && !backendCaps.stt.vosk.available ? ' (unavailable)' : ''}
-                                                    </option>
-                                                    <option value="kroko">
-                                                        Kroko (Local/Cloud)
-                                                    </option>
-                                                    <option value="sherpa">
-                                                        Sherpa (Local){backendCaps?.stt?.sherpa && !backendCaps.stt.sherpa.available ? ' (requires rebuild)' : ''}
-                                                    </option>
-                                                    <option
-                                                        value="faster_whisper"
+                                                    <Select
+                                                        className="mt-1"
+                                                        value={config.local_stt_backend}
+                                                        onChange={e => {
+                                                            const backend = e.target.value;
+                                                            const krokoEmbeddedAvailable = !!backendCaps?.stt?.kroko_embedded?.available;
+                                                            const candidates = (modelCatalog.stt || []).filter((m: any) => {
+                                                                const langOk = m.language === selectedLanguage || m.language === 'multi';
+                                                                return langOk && (m.backend || '').toLowerCase() === backend.toLowerCase();
+                                                            });
+                                                            setConfig({
+                                                                ...config,
+                                                                local_stt_backend: backend,
+                                                                // Only meaningful for Kroko; keep it off unless explicitly supported/enabled.
+                                                                kroko_embedded:
+                                                                    backend.toLowerCase() === 'kroko'
+                                                                        ? (krokoEmbeddedAvailable ? !!config.kroko_embedded : false)
+                                                                        : config.kroko_embedded,
+                                                                local_stt_model: candidates[0]?.id || ''
+                                                            });
+                                                        }}
                                                     >
-                                                        Faster-Whisper{!localAIStatus.gpuDetected ? ' ⚠ GPU recommended' : ''}{backendCaps?.stt?.faster_whisper && !backendCaps.stt.faster_whisper.available ? ' (requires rebuild)' : ''}
-                                                    </option>
-                                                </select>
+                                                        <option value="vosk">
+                                                            Vosk (Local){backendCaps?.stt?.vosk && !backendCaps.stt.vosk.available ? ' (unavailable)' : ''}
+                                                        </option>
+                                                        <option value="kroko">
+                                                            Kroko (Local/Cloud)
+                                                        </option>
+                                                        <option value="sherpa">
+                                                            Sherpa (Local){backendCaps?.stt?.sherpa && !backendCaps.stt.sherpa.available ? ' (requires rebuild)' : ''}
+                                                        </option>
+                                                        <option
+                                                            value="faster_whisper"
+                                                        >
+                                                            Faster-Whisper{!localAIStatus.gpuDetected ? ' ⚠ GPU recommended' : ''}{backendCaps?.stt?.faster_whisper && !backendCaps.stt.faster_whisper.available ? ' (requires rebuild)' : ''}
+                                                        </option>
+                                                    </Select>
+                                                </Field>
                                                 {/* Rebuild / GPU warning for non-default STT backends */}
                                                 {['faster_whisper', 'whisper_cpp'].includes(config.local_stt_backend ?? '') && (
                                                     <div className="mt-1.5 text-xs space-y-1">
@@ -1330,11 +1361,11 @@ const Wizard = () => {
                                             {config.local_stt_backend === 'kroko' && (
                                                 <div className="flex items-center pt-6">
                                                     <label className="flex items-center space-x-2 cursor-pointer">
-                                                        <input
-                                                            type="checkbox"
+                                                        <Toggle
+                                                            role="checkbox"
                                                             checked={config.kroko_embedded}
                                                             onChange={e => setConfig({ ...config, kroko_embedded: e.target.checked })}
-                                                            className="rounded border-gray-300"
+                                                            className="border-gray-300"
                                                         />
                                                         <span className="text-sm">
                                                             Embedded Mode (Local)
@@ -1367,7 +1398,7 @@ const Wizard = () => {
                                                         linkText="Kroko docs"
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kroko_api_key" label="Kroko API Key"
                                                     value={config.kroko_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kroko_api_key: value })}
@@ -1393,8 +1424,7 @@ const Wizard = () => {
                                                 />
                                             </div>
                                             <div className="flex space-x-2">
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background"
+                                                <Select
                                                     value={config.local_stt_model || ''}
                                                     onChange={e => {
                                                         const modelId = e.target.value;
@@ -1423,7 +1453,7 @@ const Wizard = () => {
                                                             </option>
                                                         ));
                                                     })()}
-                                                </select>
+                                                </Select>
                                                 {localHybridSttNeedsDownload && !localHybridSttInstalled && (
                                                     <button
                                                         type="button"
@@ -1455,64 +1485,63 @@ const Wizard = () => {
                                         <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wider">Text-to-Speech (TTS)</h4>
                                         <div className="grid grid-cols-2 gap-4">
                                             <div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <label className="text-sm font-medium">Backend</label>
-                                                    <HelpTooltip
-                                                        content={
-                                                            <>
-                                                                <strong>TTS Backend</strong> — engine that synthesizes the agent's voice.
-                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                    <li><strong>Piper</strong> — fast CPU TTS, good default</li>
-                                                                    <li><strong>Kokoro (Local)</strong> — high-quality, runs in-container</li>
-                                                                    <li><strong>Kokoro (Cloud)</strong> — same voices via remote API</li>
-                                                                    <li><strong>MeloTTS / Silero</strong> — multilingual local options</li>
-                                                                </ul>
-                                                            </>
-                                                        }
-                                                    />
-                                                </div>
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                    value={
-                                                        config.local_tts_backend === 'kokoro'
-                                                            ? (config.kokoro_mode === 'local' ? 'kokoro_local' : 'kokoro_cloud')
-                                                            : config.local_tts_backend
+                                                <Field
+                                                    label="Backend"
+                                                    help={
+                                                        <>
+                                                            <strong>TTS Backend</strong> — engine that synthesizes the agent's voice.
+                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                <li><strong>Piper</strong> — fast CPU TTS, good default</li>
+                                                                <li><strong>Kokoro (Local)</strong> — high-quality, runs in-container</li>
+                                                                <li><strong>Kokoro (Cloud)</strong> — same voices via remote API</li>
+                                                                <li><strong>MeloTTS / Silero</strong> — multilingual local options</li>
+                                                            </ul>
+                                                        </>
                                                     }
-                                                    onChange={e => {
-                                                        const val = e.target.value;
-                                                        let nextBackend = val;
-                                                        let nextKokoroMode = config.kokoro_mode;
-                                                        if (val === 'kokoro_local') {
-                                                            nextBackend = 'kokoro';
-                                                            nextKokoroMode = 'local';
-                                                        } else if (val === 'kokoro_cloud') {
-                                                            nextBackend = 'kokoro';
-                                                            nextKokoroMode = 'api';
-                                                        }
-                                                        const candidates = (modelCatalog.tts || []).filter((m: any) => {
-                                                            const langOk = m.language === selectedLanguage || m.language === 'multi';
-                                                            return langOk && (m.backend || '').toLowerCase() === String(nextBackend).toLowerCase();
-                                                        });
-                                                        const picked = candidates[0];
-                                                        const updates: Partial<SetupConfig> = {
-                                                            local_tts_backend: nextBackend,
-                                                            kokoro_mode: nextKokoroMode,
-                                                            local_tts_model: picked?.id || '',
-                                                        };
-                                                        if (picked?.backend === 'silero') {
-                                                            updates.silero_speaker = picked.speaker;
-                                                            const lang = (picked.language || '').split('-')[0];
-                                                            updates.silero_language = lang === 'uk' ? 'ua' : lang;
-                                                        }
-                                                        setConfig({ ...config, ...updates });
-                                                    }}
                                                 >
-                                                    <option value="piper">Piper (Local)</option>
-                                                    <option value="kokoro_local">Kokoro (Local)</option>
-                                                    <option value="kokoro_cloud">Kokoro (Cloud/API)</option>
-                                                    <option value="melotts">MeloTTS (Local/CPU)</option>
-                                                    <option value="silero">Silero (Local/Multi-language)</option>
-                                                </select>
+                                                    <Select
+                                                        className="mt-1"
+                                                        value={
+                                                            config.local_tts_backend === 'kokoro'
+                                                                ? (config.kokoro_mode === 'local' ? 'kokoro_local' : 'kokoro_cloud')
+                                                                : config.local_tts_backend
+                                                        }
+                                                        onChange={e => {
+                                                            const val = e.target.value;
+                                                            let nextBackend = val;
+                                                            let nextKokoroMode = config.kokoro_mode;
+                                                            if (val === 'kokoro_local') {
+                                                                nextBackend = 'kokoro';
+                                                                nextKokoroMode = 'local';
+                                                            } else if (val === 'kokoro_cloud') {
+                                                                nextBackend = 'kokoro';
+                                                                nextKokoroMode = 'api';
+                                                            }
+                                                            const candidates = (modelCatalog.tts || []).filter((m: any) => {
+                                                                const langOk = m.language === selectedLanguage || m.language === 'multi';
+                                                                return langOk && (m.backend || '').toLowerCase() === String(nextBackend).toLowerCase();
+                                                            });
+                                                            const picked = candidates[0];
+                                                            const updates: Partial<SetupConfig> = {
+                                                                local_tts_backend: nextBackend,
+                                                                kokoro_mode: nextKokoroMode,
+                                                                local_tts_model: picked?.id || '',
+                                                            };
+                                                            if (picked?.backend === 'silero') {
+                                                                updates.silero_speaker = picked.speaker;
+                                                                const lang = (picked.language || '').split('-')[0];
+                                                                updates.silero_language = lang === 'uk' ? 'ua' : lang;
+                                                            }
+                                                            setConfig({ ...config, ...updates });
+                                                        }}
+                                                    >
+                                                        <option value="piper">Piper (Local)</option>
+                                                        <option value="kokoro_local">Kokoro (Local)</option>
+                                                        <option value="kokoro_cloud">Kokoro (Cloud/API)</option>
+                                                        <option value="melotts">MeloTTS (Local/CPU)</option>
+                                                        <option value="silero">Silero (Local/Multi-language)</option>
+                                                    </Select>
+                                                </Field>
                                             </div></div>
 
                                         <div className="space-y-2">
@@ -1532,8 +1561,7 @@ const Wizard = () => {
                                                 />
                                             </div>
                                             <div className="flex space-x-2">
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background"
+                                                <Select
                                                     value={config.local_tts_model || ''}
                                                     onChange={e => {
                                                         const modelId = e.target.value;
@@ -1574,7 +1602,7 @@ const Wizard = () => {
                                                             </option>
                                                         ));
                                                     })()}
-                                                </select>
+                                                </Select>
                                                 {localHybridTtsNeedsDownload && !localHybridTtsInstalled && (
                                                     <button
                                                         type="button"
@@ -1622,7 +1650,7 @@ const Wizard = () => {
                                                         }
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kokoro_api_key" label="Kokoro API Key"
                                                     value={config.kokoro_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kokoro_api_key: value })}
@@ -1632,38 +1660,37 @@ const Wizard = () => {
                                         )}
                                         {config.local_tts_backend === 'kokoro' && config.kokoro_mode === 'local' && (
                                             <div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <label className="text-sm font-medium">Voice</label>
-                                                    <HelpTooltip
-                                                        content={
-                                                            <>
-                                                                <strong>Kokoro Voice</strong> — the speaker preset used for synthesis.
-                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                    <li><code>af_*</code> American female, <code>am_*</code> American male</li>
-                                                                    <li><code>bf_*</code> British female, <code>bm_*</code> British male</li>
-                                                                    <li>Heart and Bella are popular natural-sounding defaults</li>
-                                                                </ul>
-                                                            </>
-                                                        }
-                                                    />
-                                                </div>
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                    value={config.kokoro_voice || 'af_heart'}
-                                                    onChange={e => setConfig({ ...config, kokoro_voice: e.target.value })}
+                                                <Field
+                                                    label="Voice"
+                                                    help={
+                                                        <>
+                                                            <strong>Kokoro Voice</strong> — the speaker preset used for synthesis.
+                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                <li><code>af_*</code> American female, <code>am_*</code> American male</li>
+                                                                <li><code>bf_*</code> British female, <code>bm_*</code> British male</li>
+                                                                <li>Heart and Bella are popular natural-sounding defaults</li>
+                                                            </ul>
+                                                        </>
+                                                    }
                                                 >
-                                                    <option value="af_heart">Heart (Female, US)</option>
-                                                    <option value="af_bella">Bella (Female, US)</option>
-                                                    <option value="af_nicole">Nicole (Female, US)</option>
-                                                    <option value="af_sarah">Sarah (Female, US)</option>
-                                                    <option value="af_sky">Sky (Female, US)</option>
-                                                    <option value="am_adam">Adam (Male, US)</option>
-                                                    <option value="am_michael">Michael (Male, US)</option>
-                                                    <option value="bf_emma">Emma (Female, UK)</option>
-                                                    <option value="bf_isabella">Isabella (Female, UK)</option>
-                                                    <option value="bm_george">George (Male, UK)</option>
-                                                    <option value="bm_lewis">Lewis (Male, UK)</option>
-                                                </select>
+                                                    <Select
+                                                        className="mt-1"
+                                                        value={config.kokoro_voice || 'af_heart'}
+                                                        onChange={e => setConfig({ ...config, kokoro_voice: e.target.value })}
+                                                    >
+                                                        <option value="af_heart">Heart (Female, US)</option>
+                                                        <option value="af_bella">Bella (Female, US)</option>
+                                                        <option value="af_nicole">Nicole (Female, US)</option>
+                                                        <option value="af_sarah">Sarah (Female, US)</option>
+                                                        <option value="af_sky">Sky (Female, US)</option>
+                                                        <option value="am_adam">Adam (Male, US)</option>
+                                                        <option value="am_michael">Michael (Male, US)</option>
+                                                        <option value="bf_emma">Emma (Female, UK)</option>
+                                                        <option value="bf_isabella">Isabella (Female, UK)</option>
+                                                        <option value="bm_george">George (Male, UK)</option>
+                                                        <option value="bm_lewis">Lewis (Male, UK)</option>
+                                                    </Select>
+                                                </Field>
                                                 <p className="text-xs text-muted-foreground mt-1">
                                                     af=American Female, am=American Male, bf=British Female, bm=British Male
                                                 </p>
@@ -1702,30 +1729,29 @@ const Wizard = () => {
                                     <div className="space-y-3 p-4 bg-muted/30 rounded-lg border">
                                         <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wider">Large Language Model (LLM)</h4>
                                         <div>
-                                            <div className="flex items-center gap-1.5">
-                                                <label className="text-sm font-medium">Provider</label>
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>LLM Provider</strong> — chooses which model handles reasoning in the hybrid pipeline.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li><strong>Groq</strong> — fast, free tier; weak tool calling</li>
-                                                                <li><strong>OpenAI</strong> — robust tool calling, paid</li>
-                                                                <li><strong>Ollama</strong> — self-hosted, no API key needed</li>
-                                                            </ul>
-                                                        </>
-                                                    }
-                                                />
-                                            </div>
-                                            <select
-                                                className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                value={config.hybrid_llm_provider || 'groq'}
-                                                onChange={e => setConfig({ ...config, hybrid_llm_provider: e.target.value })}
+                                            <Field
+                                                label="Provider"
+                                                help={
+                                                    <>
+                                                        <strong>LLM Provider</strong> — chooses which model handles reasoning in the hybrid pipeline.
+                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                            <li><strong>Groq</strong> — fast, free tier; weak tool calling</li>
+                                                            <li><strong>OpenAI</strong> — robust tool calling, paid</li>
+                                                            <li><strong>Ollama</strong> — self-hosted, no API key needed</li>
+                                                        </ul>
+                                                    </>
+                                                }
                                             >
-                                                <option value="groq">Groq (Cloud) - Free tier, no credit card</option>
-                                                <option value="openai">OpenAI (Cloud)</option>
-                                                <option value="ollama">Ollama (Self-hosted) - No API key needed</option>
-                                            </select>
+                                                <Select
+                                                    className="mt-1"
+                                                    value={config.hybrid_llm_provider || 'groq'}
+                                                    onChange={e => setConfig({ ...config, hybrid_llm_provider: e.target.value })}
+                                                >
+                                                    <option value="groq">Groq (Cloud) - Free tier, no credit card</option>
+                                                    <option value="openai">OpenAI (Cloud)</option>
+                                                    <option value="ollama">Ollama (Self-hosted) - No API key needed</option>
+                                                </Select>
+                                            </Field>
                                         </div>
                                         {config.hybrid_llm_provider === 'groq' && (
                                             <div className="p-3 bg-amber-50 dark:bg-amber-900/20 rounded-md border border-amber-200 dark:border-amber-800">
@@ -1773,7 +1799,7 @@ const Wizard = () => {
                                             />
                                         </div>
                                         <div className="flex space-x-2">
-                                            <SecretInput
+                                            <ProviderSecretInput
                                                 hideLabel name={config.hybrid_llm_provider === 'groq' ? 'groq_key' : 'openai_key'} label={config.hybrid_llm_provider === 'groq' ? 'Groq API Key' : 'OpenAI API Key'}
                                                 value={(config.hybrid_llm_provider === 'groq' ? config.groq_key : config.openai_key) ?? ''}
                                                 onChange={value => setConfig({ ...config, [config.hybrid_llm_provider === 'groq' ? 'groq_key' : 'openai_key']: value })}
@@ -1820,7 +1846,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="deepgram_key" label="Deepgram API Key"
                                             value={config.deepgram_key ?? ''}
                                             onChange={value => setConfig({ ...config, deepgram_key: value })}
@@ -1863,7 +1889,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="google_key" label="Google API Key"
                                             value={config.google_key ?? ''}
                                             onChange={value => setConfig({ ...config, google_key: value })}
@@ -1898,33 +1924,30 @@ const Wizard = () => {
                                 </div>
 
                                 <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">
-                                            Agent ID
-                                            <span className="text-destructive ml-1">*</span>
-                                        </label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Agent ID</strong> — identifies a pre-configured agent in your ElevenLabs dashboard.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>Voice, system prompt, and LLM are set in the ElevenLabs UI</li>
-                                                        <li>Format: <code>agent_…</code></li>
-                                                        <li>Enable "Require authentication" on the agent</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                            link="https://elevenlabs.io/docs/conversational-ai/overview"
-                                            linkText="ElevenLabs docs"
+                                    <Field
+                                        label={<>Agent ID
+                                        <span className="text-destructive ml-1">*</span></>}
+                                        help={
+                                            <>
+                                                <strong>Agent ID</strong> — identifies a pre-configured agent in your ElevenLabs dashboard.
+                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                    <li>Voice, system prompt, and LLM are set in the ElevenLabs UI</li>
+                                                    <li>Format: <code>agent_…</code></li>
+                                                    <li>Enable "Require authentication" on the agent</li>
+                                                </ul>
+                                            </>
+                                        }
+                                        helpLink="https://elevenlabs.io/docs/conversational-ai/overview"
+                                        helpLinkText="ElevenLabs docs"
+                                    >
+                                        <TextInput
+                                            type="text"
+                                            className="font-mono"
+                                            value={config.elevenlabs_agent_id}
+                                            onChange={e => setConfig({ ...config, elevenlabs_agent_id: e.target.value })}
+                                            placeholder="agent_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                                         />
-                                    </div>
-                                    <input
-                                        type="text"
-                                        className="w-full p-2 rounded-md border border-input bg-background font-mono text-sm"
-                                        value={config.elevenlabs_agent_id}
-                                        onChange={e => setConfig({ ...config, elevenlabs_agent_id: e.target.value })}
-                                        placeholder="agent_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                                    />
+                                    </Field>
                                     <p className="text-xs text-muted-foreground">
                                         Get this from{' '}
                                         <a href="https://elevenlabs.io/app/agents" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
@@ -1952,7 +1975,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="elevenlabs_key" label="ElevenLabs API Key"
                                             value={config.elevenlabs_key ?? ''}
                                             onChange={value => setConfig({ ...config, elevenlabs_key: value })}
@@ -2008,7 +2031,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="xai_key" label="xAI API Key"
                                             value={config.xai_key ?? ''}
                                             onChange={value => setConfig({ ...config, xai_key: value })}
@@ -2137,62 +2160,61 @@ const Wizard = () => {
                                         </p>
                                         <div className="grid grid-cols-2 gap-4">
                                             <div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <label className="text-sm font-medium">Primary Language</label>
-                                                    <HelpTooltip
-                                                        content={
-                                                            <>
-                                                                <strong>Primary Language</strong> — the locale your agent will primarily speak and understand.
-                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                    <li>Filters STT models and TTS voices to this language</li>
-                                                                    <li>Multi-language voices appear regardless</li>
-                                                                    <li>Pick the language most of your callers use</li>
-                                                                </ul>
-                                                            </>
-                                                        }
-                                                    />
-                                                </div>
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                    value={selectedLanguage}
-                                                    onChange={e => setSelectedLanguage(e.target.value)}
+                                                <Field
+                                                    label="Primary Language"
+                                                    help={
+                                                        <>
+                                                            <strong>Primary Language</strong> — the locale your agent will primarily speak and understand.
+                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                <li>Filters STT models and TTS voices to this language</li>
+                                                                <li>Multi-language voices appear regardless</li>
+                                                                <li>Pick the language most of your callers use</li>
+                                                            </ul>
+                                                        </>
+                                                    }
                                                 >
-                                                    <optgroup label="🌟 Popular">
-                                                        <option value="en-US">English (US)</option>
-                                                        <option value="en-GB">English (UK)</option>
-                                                        <option value="es-ES">Spanish</option>
-                                                        <option value="fr-FR">French</option>
-                                                        <option value="de-DE">German</option>
-                                                    </optgroup>
-                                                    <optgroup label="🇪🇺 European">
-                                                        <option value="it-IT">Italian</option>
-                                                        <option value="pt-BR">Portuguese (Brazil)</option>
-                                                        <option value="nl-NL">Dutch</option>
-                                                        <option value="ru-RU">Russian</option>
-                                                        <option value="pl-PL">Polish</option>
-                                                        <option value="uk-UA">Ukrainian</option>
-                                                        <option value="cs-CZ">Czech</option>
-                                                        <option value="sv-SE">Swedish</option>
-                                                        <option value="el-GR">Greek</option>
-                                                        <option value="tr-TR">Turkish</option>
-                                                        <option value="da-DK">Danish</option>
-                                                        <option value="fi-FI">Finnish</option>
-                                                        <option value="hu-HU">Hungarian</option>
-                                                        <option value="no-NO">Norwegian</option>
-                                                    </optgroup>
-                                                    <optgroup label="🌏 Asian">
-                                                        <option value="zh-CN">Chinese (Mandarin)</option>
-                                                        <option value="ja-JP">Japanese</option>
-                                                        <option value="ko-KR">Korean</option>
-                                                        <option value="hi-IN">Hindi</option>
-                                                        <option value="vi-VN">Vietnamese</option>
-                                                    </optgroup>
-                                                    <optgroup label="🌍 Other">
-                                                        <option value="ar">Arabic</option>
-                                                        <option value="fa-IR">Farsi/Persian</option>
-                                                        <option value="sw">Swahili</option>
-                                                    </optgroup>
-                                                </select>
+                                                    <Select
+                                                        className="mt-1"
+                                                        value={selectedLanguage}
+                                                        onChange={e => setSelectedLanguage(e.target.value)}
+                                                    >
+                                                        <optgroup label="🌟 Popular">
+                                                            <option value="en-US">English (US)</option>
+                                                            <option value="en-GB">English (UK)</option>
+                                                            <option value="es-ES">Spanish</option>
+                                                            <option value="fr-FR">French</option>
+                                                            <option value="de-DE">German</option>
+                                                        </optgroup>
+                                                        <optgroup label="🇪🇺 European">
+                                                            <option value="it-IT">Italian</option>
+                                                            <option value="pt-BR">Portuguese (Brazil)</option>
+                                                            <option value="nl-NL">Dutch</option>
+                                                            <option value="ru-RU">Russian</option>
+                                                            <option value="pl-PL">Polish</option>
+                                                            <option value="uk-UA">Ukrainian</option>
+                                                            <option value="cs-CZ">Czech</option>
+                                                            <option value="sv-SE">Swedish</option>
+                                                            <option value="el-GR">Greek</option>
+                                                            <option value="tr-TR">Turkish</option>
+                                                            <option value="da-DK">Danish</option>
+                                                            <option value="fi-FI">Finnish</option>
+                                                            <option value="hu-HU">Hungarian</option>
+                                                            <option value="no-NO">Norwegian</option>
+                                                        </optgroup>
+                                                        <optgroup label="🌏 Asian">
+                                                            <option value="zh-CN">Chinese (Mandarin)</option>
+                                                            <option value="ja-JP">Japanese</option>
+                                                            <option value="ko-KR">Korean</option>
+                                                            <option value="hi-IN">Hindi</option>
+                                                            <option value="vi-VN">Vietnamese</option>
+                                                        </optgroup>
+                                                        <optgroup label="🌍 Other">
+                                                            <option value="ar">Arabic</option>
+                                                            <option value="fa-IR">Farsi/Persian</option>
+                                                            <option value="sw">Swahili</option>
+                                                        </optgroup>
+                                                    </Select>
+                                                </Field>
                                             </div>
                                             <div className="flex items-end">
                                                 <p className="text-xs text-muted-foreground">
@@ -2213,64 +2235,63 @@ const Wizard = () => {
                                         <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wider">Speech-to-Text (STT)</h4>
                                         <div className="grid grid-cols-2 gap-4">
                                             <div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <label className="text-sm font-medium">Model</label>
-                                                    <HelpTooltip
-                                                        content={
-                                                            <>
-                                                                <strong>STT Model</strong> — picks both the engine (Vosk, Kroko, Faster-Whisper, etc.) and the specific weights.
-                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                    <li>Filtered by your selected language</li>
-                                                                    <li>"requires rebuild" entries need a Docker image rebuild</li>
-                                                                    <li>Larger models are more accurate but slower</li>
-                                                                </ul>
-                                                            </>
-                                                        }
-                                                    />
-                                                </div>
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                    value={config.local_stt_model || config.local_stt_backend}
-                                                    onChange={e => {
-                                                        const val = e.target.value;
-                                                        const model = modelCatalog?.stt?.find((m: any) => m.id === val);
-                                                        if (model) {
-                                                            setConfig({
-                                                                ...config,
-                                                                local_stt_backend: model.backend,
-                                                                local_stt_model: model.id,
-                                                                kroko_embedded: model.backend === 'kroko' && model.embedded === true
-                                                            });
-                                                        } else if (val === 'kroko_cloud') {
-                                                            setConfig({ ...config, local_stt_backend: 'kroko', local_stt_model: val, kroko_embedded: false });
-                                                        }
-                                                    }}
+                                                <Field
+                                                    label="Model"
+                                                    help={
+                                                        <>
+                                                            <strong>STT Model</strong> — picks both the engine (Vosk, Kroko, Faster-Whisper, etc.) and the specific weights.
+                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                <li>Filtered by your selected language</li>
+                                                                <li>"requires rebuild" entries need a Docker image rebuild</li>
+                                                                <li>Larger models are more accurate but slower</li>
+                                                            </ul>
+                                                        </>
+                                                    }
                                                 >
-                                                    {/* Language-specific models */}
-                                                    {modelCatalog?.stt?.filter((m: any) =>
-                                                        m.language === selectedLanguage || m.language === 'multi'
-                                                    ).map((model: any) => {
-                                                        const needsRebuild =
-                                                            (model.backend === 'faster_whisper' && backendCaps && !backendCaps.stt?.faster_whisper?.available) ||
-                                                            (model.backend === 'whisper_cpp' && backendCaps && !backendCaps.stt?.whisper_cpp?.available) ||
-                                                            (model.backend === 'kroko' && model.embedded && backendCaps && !backendCaps.stt?.kroko_embedded?.available);
-                                                        return (
-                                                            <option key={model.id} value={model.id}>
-                                                                {model.name} ({model.backend}) - {model.size_display}{needsRebuild ? ' (requires rebuild)' : ''}
-                                                            </option>
-                                                        );
-                                                    })}
-                                                    {/* Fallback if no models for language */}
-                                                    {(!modelCatalog?.stt || modelCatalog.stt.filter((m: any) =>
-                                                        m.language === selectedLanguage || m.language === 'multi'
-                                                    ).length === 0) && (
-                                                            <>
-                                                                <option value="vosk">Vosk (Local)</option>
-                                                                <option value="kroko_cloud">Kroko (Cloud)</option>
-                                                                <option value="faster_whisper">Faster-Whisper (Local)</option>
-                                                            </>
-                                                        )}
-                                                </select>
+                                                    <Select
+                                                        className="mt-1"
+                                                        value={config.local_stt_model || config.local_stt_backend}
+                                                        onChange={e => {
+                                                            const val = e.target.value;
+                                                            const model = modelCatalog?.stt?.find((m: any) => m.id === val);
+                                                            if (model) {
+                                                                setConfig({
+                                                                    ...config,
+                                                                    local_stt_backend: model.backend,
+                                                                    local_stt_model: model.id,
+                                                                    kroko_embedded: model.backend === 'kroko' && model.embedded === true
+                                                                });
+                                                            } else if (val === 'kroko_cloud') {
+                                                                setConfig({ ...config, local_stt_backend: 'kroko', local_stt_model: val, kroko_embedded: false });
+                                                            }
+                                                        }}
+                                                    >
+                                                        {/* Language-specific models */}
+                                                        {modelCatalog?.stt?.filter((m: any) =>
+                                                            m.language === selectedLanguage || m.language === 'multi'
+                                                        ).map((model: any) => {
+                                                            const needsRebuild =
+                                                                (model.backend === 'faster_whisper' && backendCaps && !backendCaps.stt?.faster_whisper?.available) ||
+                                                                (model.backend === 'whisper_cpp' && backendCaps && !backendCaps.stt?.whisper_cpp?.available) ||
+                                                                (model.backend === 'kroko' && model.embedded && backendCaps && !backendCaps.stt?.kroko_embedded?.available);
+                                                            return (
+                                                                <option key={model.id} value={model.id}>
+                                                                    {model.name} ({model.backend}) - {model.size_display}{needsRebuild ? ' (requires rebuild)' : ''}
+                                                                </option>
+                                                            );
+                                                        })}
+                                                        {/* Fallback if no models for language */}
+                                                        {(!modelCatalog?.stt || modelCatalog.stt.filter((m: any) =>
+                                                            m.language === selectedLanguage || m.language === 'multi'
+                                                        ).length === 0) && (
+                                                                <>
+                                                                    <option value="vosk">Vosk (Local)</option>
+                                                                    <option value="kroko_cloud">Kroko (Cloud)</option>
+                                                                    <option value="faster_whisper">Faster-Whisper (Local)</option>
+                                                                </>
+                                                            )}
+                                                    </Select>
+                                                </Field>
                                                 <p className="text-xs text-muted-foreground mt-1">
                                                     Models filtered for {availableLanguages.language_names?.[selectedLanguage] || selectedLanguage}
                                                 </p>
@@ -2292,7 +2313,7 @@ const Wizard = () => {
                                                         }
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kroko_api_key" label="Kroko API Key"
                                                     value={config.kroko_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kroko_api_key: value })}
@@ -2307,104 +2328,102 @@ const Wizard = () => {
                                         <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wider">Text-to-Speech (TTS)</h4>
                                         <div className="grid grid-cols-2 gap-4">
                                             <div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <label className="text-sm font-medium">Voice / Model</label>
-                                                    <HelpTooltip
-                                                        content={
-                                                            <>
-                                                                <strong>TTS Voice / Model</strong> — chooses both the synthesis engine and the speaker.
-                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                    <li><strong>Piper</strong> — fast CPU, neutral voices</li>
-                                                                    <li><strong>Kokoro</strong> — natural, high-quality voices</li>
-                                                                    <li><strong>MeloTTS / Silero</strong> — multilingual local options</li>
-                                                                </ul>
-                                                            </>
-                                                        }
-                                                    />
-                                                </div>
-                                                <select
-                                                    className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                    value={config.local_tts_model || config.local_tts_backend}
-                                                    onChange={e => {
-                                                        const val = e.target.value;
-                                                        const model = modelCatalog?.tts?.find((m: any) => m.id === val);
-                                                        if (model) {
-                                                            const updates: Partial<SetupConfig> = {
-                                                                local_tts_backend: model.backend,
-                                                                local_tts_model: model.id,
-                                                            };
-                                                            if (model.backend === 'silero') {
-                                                                updates.silero_speaker = model.speaker;
-                                                                const lang = (model.language || '').split('-')[0];
-                                                                updates.silero_language = lang === 'uk' ? 'ua' : lang;
-                                                            }
-                                                            setConfig({ ...config, ...updates });
-                                                        }
-                                                    }}
+                                                <Field
+                                                    label="Voice / Model"
+                                                    help={
+                                                        <>
+                                                            <strong>TTS Voice / Model</strong> — chooses both the synthesis engine and the speaker.
+                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                <li><strong>Piper</strong> — fast CPU, neutral voices</li>
+                                                                <li><strong>Kokoro</strong> — natural, high-quality voices</li>
+                                                                <li><strong>MeloTTS / Silero</strong> — multilingual local options</li>
+                                                            </ul>
+                                                        </>
+                                                    }
                                                 >
-                                                    {/* Language-specific voices */}
-                                                    {modelCatalog?.tts?.filter((m: any) =>
-                                                        m.language === selectedLanguage || m.language === 'multi'
-                                                    ).map((model: any) => {
-                                                        const needsRebuild =
-                                                            (model.backend === 'melotts' && backendCaps && !backendCaps.tts?.melotts?.available) ||
-                                                            (model.backend === 'silero' && backendCaps && !backendCaps.tts?.silero?.available);
-                                                        return (
-                                                            <option key={model.id} value={model.id}>
-                                                                {model.name} ({model.backend}) - {model.size_display}{needsRebuild ? ' (requires rebuild)' : ''}
-                                                            </option>
-                                                        );
-                                                    })}
-                                                    {/* Fallback if no models for language */}
-                                                    {(!modelCatalog?.tts || modelCatalog.tts.filter((m: any) =>
-                                                        m.language === selectedLanguage || m.language === 'multi'
-                                                    ).length === 0) && (
-                                                            <>
-                                                                <option value="piper">Piper (Local)</option>
-                                                                <option value="kokoro">Kokoro (Premium)</option>
-                                                                <option value="melotts">MeloTTS (Local)</option>
-                                                                <option value="silero">Silero (Local/Multi-language)</option>
-                                                            </>
-                                                        )}
-                                                </select>
+                                                    <Select
+                                                        className="mt-1"
+                                                        value={config.local_tts_model || config.local_tts_backend}
+                                                        onChange={e => {
+                                                            const val = e.target.value;
+                                                            const model = modelCatalog?.tts?.find((m: any) => m.id === val);
+                                                            if (model) {
+                                                                const updates: Partial<SetupConfig> = {
+                                                                    local_tts_backend: model.backend,
+                                                                    local_tts_model: model.id,
+                                                                };
+                                                                if (model.backend === 'silero') {
+                                                                    updates.silero_speaker = model.speaker;
+                                                                    const lang = (model.language || '').split('-')[0];
+                                                                    updates.silero_language = lang === 'uk' ? 'ua' : lang;
+                                                                }
+                                                                setConfig({ ...config, ...updates });
+                                                            }
+                                                        }}
+                                                    >
+                                                        {/* Language-specific voices */}
+                                                        {modelCatalog?.tts?.filter((m: any) =>
+                                                            m.language === selectedLanguage || m.language === 'multi'
+                                                        ).map((model: any) => {
+                                                            const needsRebuild =
+                                                                (model.backend === 'melotts' && backendCaps && !backendCaps.tts?.melotts?.available) ||
+                                                                (model.backend === 'silero' && backendCaps && !backendCaps.tts?.silero?.available);
+                                                            return (
+                                                                <option key={model.id} value={model.id}>
+                                                                    {model.name} ({model.backend}) - {model.size_display}{needsRebuild ? ' (requires rebuild)' : ''}
+                                                                </option>
+                                                            );
+                                                        })}
+                                                        {/* Fallback if no models for language */}
+                                                        {(!modelCatalog?.tts || modelCatalog.tts.filter((m: any) =>
+                                                            m.language === selectedLanguage || m.language === 'multi'
+                                                        ).length === 0) && (
+                                                                <>
+                                                                    <option value="piper">Piper (Local)</option>
+                                                                    <option value="kokoro">Kokoro (Premium)</option>
+                                                                    <option value="melotts">MeloTTS (Local)</option>
+                                                                    <option value="silero">Silero (Local/Multi-language)</option>
+                                                                </>
+                                                            )}
+                                                    </Select>
+                                                </Field>
                                                 <p className="text-xs text-muted-foreground mt-1">
                                                     Voices filtered for {availableLanguages.language_names?.[selectedLanguage] || selectedLanguage}
                                                 </p>
                                             </div>
                                             {config.local_tts_backend === 'kokoro' && (
                                                 <div>
-                                                    <div className="flex items-center gap-1.5">
-                                                        <label className="text-sm font-medium">Kokoro Mode</label>
-                                                        <HelpTooltip
-                                                            content={
-                                                                <>
-                                                                    <strong>Kokoro Mode</strong> — where Kokoro TTS executes.
-                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                        <li><strong>Local</strong> — weights downloaded into the container; recommended</li>
-                                                                        <li><strong>Cloud/API</strong> — calls a remote OpenAI-compatible endpoint</li>
-                                                                        <li><strong>HuggingFace</strong> — auto-fetches via HF cache (advanced)</li>
-                                                                    </ul>
-                                                                </>
-                                                            }
-                                                        />
-                                                    </div>
-                                                    <select
-                                                        className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                        value={(config.kokoro_mode || 'local').toLowerCase()}
-                                                        onChange={e => setConfig({ ...config, kokoro_mode: e.target.value })}
+                                                    <Field
+                                                        label="Kokoro Mode"
+                                                        help={
+                                                            <>
+                                                                <strong>Kokoro Mode</strong> — where Kokoro TTS executes.
+                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                    <li><strong>Local</strong> — weights downloaded into the container; recommended</li>
+                                                                    <li><strong>Cloud/API</strong> — calls a remote OpenAI-compatible endpoint</li>
+                                                                    <li><strong>HuggingFace</strong> — auto-fetches via HF cache (advanced)</li>
+                                                                </ul>
+                                                            </>
+                                                        }
                                                     >
-                                                        <option value="local">Local (downloaded files)</option>
-                                                        <option value="api">Cloud/API (remote endpoint)</option>
-                                                        {(showAdvancedKokoro || (config.kokoro_mode || '').toLowerCase() === 'hf') && (
-                                                            <option value="hf">HuggingFace (auto-download, Advanced)</option>
-                                                        )}
-                                                    </select>
+                                                        <Select
+                                                            className="mt-1"
+                                                            value={(config.kokoro_mode || 'local').toLowerCase()}
+                                                            onChange={e => setConfig({ ...config, kokoro_mode: e.target.value })}
+                                                        >
+                                                            <option value="local">Local (downloaded files)</option>
+                                                            <option value="api">Cloud/API (remote endpoint)</option>
+                                                            {(showAdvancedKokoro || (config.kokoro_mode || '').toLowerCase() === 'hf') && (
+                                                                <option value="hf">HuggingFace (auto-download, Advanced)</option>
+                                                            )}
+                                                        </Select>
+                                                    </Field>
                                                     <label className="flex items-center space-x-2 cursor-pointer mt-2">
-                                                        <input
-                                                            type="checkbox"
+                                                        <Toggle
+                                                            role="checkbox"
                                                             checked={showAdvancedKokoro}
                                                             onChange={e => setShowAdvancedKokoro(e.target.checked)}
-                                                            className="rounded border-gray-300"
+                                                            className="border-gray-300"
                                                         />
                                                         <span className="text-sm text-muted-foreground">Show advanced modes</span>
                                                     </label>
@@ -2412,38 +2431,37 @@ const Wizard = () => {
                                             )}
                                             {config.local_tts_backend === 'kokoro' && ['local', 'hf'].includes((config.kokoro_mode || 'local').toLowerCase()) && (
                                                 <div>
-                                                    <div className="flex items-center gap-1.5">
-                                                        <label className="text-sm font-medium">Voice</label>
-                                                        <HelpTooltip
-                                                            content={
-                                                                <>
-                                                                    <strong>Kokoro Voice</strong> — the speaker preset Kokoro uses.
-                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                        <li><code>af_*</code> American female, <code>am_*</code> American male</li>
-                                                                        <li><code>bf_*</code> British female, <code>bm_*</code> British male</li>
-                                                                        <li>Heart and Bella are popular natural defaults</li>
-                                                                    </ul>
-                                                                </>
-                                                            }
-                                                        />
-                                                    </div>
-                                                    <select
-                                                        className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                        value={config.kokoro_voice || 'af_heart'}
-                                                        onChange={e => setConfig({ ...config, kokoro_voice: e.target.value })}
+                                                    <Field
+                                                        label="Voice"
+                                                        help={
+                                                            <>
+                                                                <strong>Kokoro Voice</strong> — the speaker preset Kokoro uses.
+                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                    <li><code>af_*</code> American female, <code>am_*</code> American male</li>
+                                                                    <li><code>bf_*</code> British female, <code>bm_*</code> British male</li>
+                                                                    <li>Heart and Bella are popular natural defaults</li>
+                                                                </ul>
+                                                            </>
+                                                        }
                                                     >
-                                                        <option value="af_heart">Heart (Female, US)</option>
-                                                        <option value="af_bella">Bella (Female, US)</option>
-                                                        <option value="af_nicole">Nicole (Female, US)</option>
-                                                        <option value="af_sarah">Sarah (Female, US)</option>
-                                                        <option value="af_sky">Sky (Female, US)</option>
-                                                        <option value="am_adam">Adam (Male, US)</option>
-                                                        <option value="am_michael">Michael (Male, US)</option>
-                                                        <option value="bf_emma">Emma (Female, UK)</option>
-                                                        <option value="bf_isabella">Isabella (Female, UK)</option>
-                                                        <option value="bm_george">George (Male, UK)</option>
-                                                        <option value="bm_lewis">Lewis (Male, UK)</option>
-                                                    </select>
+                                                        <Select
+                                                            className="mt-1"
+                                                            value={config.kokoro_voice || 'af_heart'}
+                                                            onChange={e => setConfig({ ...config, kokoro_voice: e.target.value })}
+                                                        >
+                                                            <option value="af_heart">Heart (Female, US)</option>
+                                                            <option value="af_bella">Bella (Female, US)</option>
+                                                            <option value="af_nicole">Nicole (Female, US)</option>
+                                                            <option value="af_sarah">Sarah (Female, US)</option>
+                                                            <option value="af_sky">Sky (Female, US)</option>
+                                                            <option value="am_adam">Adam (Male, US)</option>
+                                                            <option value="am_michael">Michael (Male, US)</option>
+                                                            <option value="bf_emma">Emma (Female, UK)</option>
+                                                            <option value="bf_isabella">Isabella (Female, UK)</option>
+                                                            <option value="bm_george">George (Male, UK)</option>
+                                                            <option value="bm_lewis">Lewis (Male, UK)</option>
+                                                        </Select>
+                                                    </Field>
                                                     <p className="text-xs text-muted-foreground mt-1">
                                                         af=American Female, am=American Male, bf=British Female, bm=British Male
                                                     </p>
@@ -2452,27 +2470,26 @@ const Wizard = () => {
                                         </div>
                                         {config.local_tts_backend === 'kokoro' && (config.kokoro_mode || '').toLowerCase() === 'api' && (
                                             <div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <label className="text-sm font-medium">Kokoro Web API</label>
-                                                    <HelpTooltip
-                                                        content={
-                                                            <>
-                                                                <strong>Kokoro Web API URL</strong> — base URL of an OpenAI-compatible <code>audio/speech</code> endpoint.
-                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                    <li>Self-hosting is recommended for production reliability</li>
-                                                                    <li>The default points to a public demo endpoint</li>
-                                                                </ul>
-                                                            </>
-                                                        }
+                                                <Field
+                                                    label="Kokoro Web API"
+                                                    help={
+                                                        <>
+                                                            <strong>Kokoro Web API URL</strong> — base URL of an OpenAI-compatible <code>audio/speech</code> endpoint.
+                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                <li>Self-hosting is recommended for production reliability</li>
+                                                                <li>The default points to a public demo endpoint</li>
+                                                            </ul>
+                                                        </>
+                                                    }
+                                                >
+                                                    <TextInput
+                                                        type="text"
+                                                        className="mt-1"
+                                                        value={config.kokoro_api_base_url || ''}
+                                                        onChange={e => setConfig({ ...config, kokoro_api_base_url: e.target.value })}
+                                                        placeholder="https://voice-generator.pages.dev/api/v1"
                                                     />
-                                                </div>
-                                                <input
-                                                    type="text"
-                                                    className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                    value={config.kokoro_api_base_url || ''}
-                                                    onChange={e => setConfig({ ...config, kokoro_api_base_url: e.target.value })}
-                                                    placeholder="https://voice-generator.pages.dev/api/v1"
-                                                />
+                                                </Field>
                                                 <p className="text-xs text-muted-foreground mt-1">
                                                     Supports OpenAI-compatible `audio/speech` endpoint. Recommended to self-host for reliability.
                                                 </p>
@@ -2490,7 +2507,7 @@ const Wizard = () => {
                                                         }
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kokoro_api_key" label="Kokoro API Key"
                                                     value={config.kokoro_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kokoro_api_key: value })}
@@ -2511,76 +2528,73 @@ const Wizard = () => {
                                     <div className="space-y-3 p-4 bg-muted/30 rounded-lg border">
                                         <h4 className="font-medium text-sm text-muted-foreground uppercase tracking-wider">Large Language Model (LLM)</h4>
                                         <div>
-                                            <div className="flex items-center gap-1.5">
-                                                <label className="text-sm font-medium">Model</label>
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>Local LLM Model</strong> — the on-device language model used for reasoning.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li>Models within your RAM budget are listed first</li>
-                                                                <li>Phi-3 Mini is a good CPU-friendly default</li>
-                                                                <li>Larger models give better quality but slower replies</li>
-                                                            </ul>
-                                                        </>
-                                                    }
-                                                />
-                                            </div>
-                                            <select
-                                                className="w-full p-2 rounded-md border border-input bg-background mt-1"
-                                                value={config.local_llm_model}
-                                                onChange={e => setConfig({ ...config, local_llm_model: e.target.value })}
+                                            <Field
+                                                label="Model"
+                                                help={
+                                                    <>
+                                                        <strong>Local LLM Model</strong> — the on-device language model used for reasoning.
+                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                            <li>Models within your RAM budget are listed first</li>
+                                                            <li>Phi-3 Mini is a good CPU-friendly default</li>
+                                                            <li>Larger models give better quality but slower replies</li>
+                                                        </ul>
+                                                    </>
+                                                }
                                             >
-                                                {(() => {
-                                                    const systemRam = localAIStatus.ramGb || 0;
-                                                    const localModels = (modelCatalog?.llm || []).filter((m: any) => !m.requires_api_key);
-                                                    // Sort: models within RAM budget first, then over-budget models
-                                                    const sorted = [...localModels].sort((a: any, b: any) => {
-                                                        const aFits = !a.recommended_ram_gb || a.recommended_ram_gb <= systemRam;
-                                                        const bFits = !b.recommended_ram_gb || b.recommended_ram_gb <= systemRam;
-                                                        if (aFits && !bFits) return -1;
-                                                        if (!aFits && bFits) return 1;
-                                                        return 0;
-                                                    });
-                                                    return sorted.map((model: any) => {
-                                                        const exceedsRam = systemRam > 0 && model.recommended_ram_gb && model.recommended_ram_gb > systemRam;
-                                                        return (
-                                                            <option key={model.id} value={model.id}>
-                                                                {model.name}
-                                                                {model.cpu_recommended && !localAIStatus.gpuDetected ? ' • ⚡ CPU Recommended' : model.system_recommended ? ' • Recommended' : ''}
-                                                                {model.size_display ? ` • ${model.size_display}` : ''}
-                                                                {exceedsRam ? ` • ⚠ needs ${model.recommended_ram_gb}GB RAM` : ''}
-                                                                {!exceedsRam && model.description ? ` • ${model.description}` : ''}
-                                                            </option>
-                                                        );
-                                                    });
-                                                })()}
-                                                <option value="custom_gguf_url">Custom GGUF (URL)</option>
-                                            </select>
+                                                <Select
+                                                    className="mt-1"
+                                                    value={config.local_llm_model}
+                                                    onChange={e => setConfig({ ...config, local_llm_model: e.target.value })}
+                                                >
+                                                    {(() => {
+                                                        const systemRam = localAIStatus.ramGb || 0;
+                                                        const localModels = (modelCatalog?.llm || []).filter((m: any) => !m.requires_api_key);
+                                                        // Sort: models within RAM budget first, then over-budget models
+                                                        const sorted = [...localModels].sort((a: any, b: any) => {
+                                                            const aFits = !a.recommended_ram_gb || a.recommended_ram_gb <= systemRam;
+                                                            const bFits = !b.recommended_ram_gb || b.recommended_ram_gb <= systemRam;
+                                                            if (aFits && !bFits) return -1;
+                                                            if (!aFits && bFits) return 1;
+                                                            return 0;
+                                                        });
+                                                        return sorted.map((model: any) => {
+                                                            const exceedsRam = systemRam > 0 && model.recommended_ram_gb && model.recommended_ram_gb > systemRam;
+                                                            return (
+                                                                <option key={model.id} value={model.id}>
+                                                                    {model.name}
+                                                                    {model.cpu_recommended && !localAIStatus.gpuDetected ? ' • ⚡ CPU Recommended' : model.system_recommended ? ' • Recommended' : ''}
+                                                                    {model.size_display ? ` • ${model.size_display}` : ''}
+                                                                    {exceedsRam ? ` • ⚠ needs ${model.recommended_ram_gb}GB RAM` : ''}
+                                                                    {!exceedsRam && model.description ? ` • ${model.description}` : ''}
+                                                                </option>
+                                                            );
+                                                        });
+                                                    })()}
+                                                    <option value="custom_gguf_url">Custom GGUF (URL)</option>
+                                                </Select>
+                                            </Field>
                                             {config.local_llm_model === 'custom_gguf_url' && (
                                                 <div className="mt-3 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-md border border-blue-200 dark:border-blue-800 space-y-3">
                                                     <p className="text-sm text-blue-800 dark:text-blue-300">
                                                         Provide a direct URL to a llama.cpp-compatible `.gguf` file. This will be downloaded into `models/llm/`.
                                                     </p>
-                                                    <div className="space-y-2">
-                                                        <label className="text-xs font-medium text-blue-700 dark:text-blue-300">GGUF URL</label>
-                                                        <input
+                                                    <Field label="GGUF URL" className="space-y-2">
+                                                        <TextInput
                                                             type="text"
-                                                            className="w-full p-2 rounded-md border border-input bg-background"
                                                             value={config.local_llm_custom_url || ''}
                                                             onChange={e => setConfig({ ...config, local_llm_custom_url: e.target.value })}
                                                             placeholder="https://huggingface.co/.../resolve/main/model.Q4_K_M.gguf"
                                                         />
-                                                    </div>
+                                                    </Field>
                                                     <div className="space-y-2">
-                                                        <label className="text-xs font-medium text-blue-700 dark:text-blue-300">Filename (optional)</label>
-                                                        <input
-                                                            type="text"
-                                                            className="w-full p-2 rounded-md border border-input bg-background"
-                                                            value={config.local_llm_custom_filename || ''}
-                                                            onChange={e => setConfig({ ...config, local_llm_custom_filename: e.target.value })}
-                                                            placeholder="my-model.Q4_K_M.gguf"
-                                                        />
+                                                        <Field label="Filename (optional)">
+                                                            <TextInput
+                                                                type="text"
+                                                                value={config.local_llm_custom_filename || ''}
+                                                                onChange={e => setConfig({ ...config, local_llm_custom_filename: e.target.value })}
+                                                                placeholder="my-model.Q4_K_M.gguf"
+                                                            />
+                                                        </Field>
                                                         <p className="text-xs text-blue-600 dark:text-blue-400">
                                                             If blank, filename is inferred from the URL.
                                                         </p>
@@ -2691,127 +2705,119 @@ const Wizard = () => {
                 {step === 4 && (
                     <div className="space-y-4">
                         <h2 className="text-xl font-semibold mb-4">Agent Configuration</h2>
+                        {hasSavedTarget ? <SetupPanel location="wizard" canManage onBusyChange={setSetupBusy} onOperation={syncManagedBinding} />
+                            : <p className="rounded border p-3 text-sm">Finish saving your PBX connection settings before reviewing setup for this destination.</p>}
+                        {bindingUnknown && <div role="alert">The saved ARI login could not be verified. <Button variant="secondary" onClick={() => void syncManagedBinding()}>Reload saved ARI login</Button></div>}
+                        <fieldset disabled={setupBusy} className="min-w-0 space-y-4">
                         <div className="rounded-lg border p-4 space-y-3">
                             <label className="block text-sm font-medium">Where is Asterisk?
-                                <select aria-label="Deployment topology" className="block w-full p-2 mt-1 border rounded bg-background" value={config.deployment_topology} onChange={e => setConfig({ ...config, deployment_topology: e.target.value as 'same_host' | 'remote' })}>
+                                <Select aria-label="Deployment topology" className="block mt-1" value={config.deployment_topology} onChange={e => setConfig({ ...config, deployment_topology: e.target.value as 'same_host' | 'remote' })}>
                                     <option value="same_host">On the same machine as AVA</option>
                                     <option value="remote">On a separate machine</option>
-                                </select>
+                                </Select>
                             </label>
                             <p className="text-xs text-muted-foreground">Same-machine setup uses loopback for media. If Asterisk runs on another machine, choose “On a separate machine” and enter AVA&apos;s reachable media address, even when the ARI connection test passes. A LAN address can also belong to this machine; choose the actual deployment location.</p>
                             <label className="block text-sm font-medium">Audio transport
-                                <select aria-label="Audio transport" className="block w-full p-2 mt-1 border rounded bg-background" value={config.audio_transport} onChange={e => setConfig({ ...config, audio_transport: e.target.value as SetupConfig['audio_transport'] })}>
+                                <Select aria-label="Audio transport" className="block mt-1" value={config.audio_transport} onChange={e => setConfig({ ...config, audio_transport: e.target.value as SetupConfig['audio_transport'] })}>
                                     <option value="audiosocket">AudioSocket (TCP)</option>
                                     <option value="externalmedia">ExternalMedia (RTP/UDP)</option>
                                     {config.audio_transport === 'websocket' && <option value="websocket">Existing authenticated WebSocket setup</option>}
-                                </select>
+                                </Select>
                             </label>
                             {config.deployment_topology === 'remote' && config.audio_transport !== 'websocket' && <label className="block text-sm font-medium">AVA media IPv4 address reachable from Asterisk
-                                <input aria-label="AVA media IPv4 address" className="block w-full p-2 mt-1 border rounded bg-background" value={config.media_advertise_host || ''} onChange={e => setConfig({ ...config, media_advertise_host: e.target.value })} placeholder="e.g. 192.0.2.20" />
+                                <TextInput aria-label="AVA media IPv4 address" className="block mt-1" value={config.media_advertise_host || ''} onChange={e => setConfig({ ...config, media_advertise_host: e.target.value })} placeholder="e.g. 192.0.2.20" />
                                 <span className="text-xs text-muted-foreground">This is the AVA machine&apos;s LAN/VPN address, not the PBX address. The media listener will bind to all IPv4 interfaces; firewall it to the PBX only. ARI tests check call control, not two-way audio.</span>
                             </label>}
                             {config.audio_transport === 'websocket' && <p className="text-sm">Existing WebSocket authentication and listener settings are preserved. Manage them under Advanced Settings → Audio Transport.</p>}
                         </div>
                         <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Asterisk Host</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>Asterisk Host</strong> — IP or hostname where Asterisk is reachable from the AI engine.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li>Use <code>127.0.0.1</code> when Asterisk runs on the same host</li>
-                                                    <li>Use the LAN IP for a remote PBX</li>
-                                                    <li>If you enter a hostname, you'll be asked for the server IP separately (for RTP)</li>
-                                                </ul>
-                                            </>
-                                        }
-                                        link="https://docs.asterisk.org/Configuration/Interfaces/Asterisk-REST-Interface-ARI/Getting-Started-with-ARI/"
-                                        linkText="ARI docs"
-                                    />
-                                </div>
-                                <input
+                            <Field
+                                label="Asterisk Host"
+                                help={
+                                    <>
+                                        <strong>Asterisk Host</strong> — IP or hostname where Asterisk is reachable from the AI engine.
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li>Use <code>127.0.0.1</code> when Asterisk runs on the same host</li>
+                                            <li>Use the LAN IP for a remote PBX</li>
+                                            <li>If you enter a hostname, you'll be asked for the server IP separately (for RTP)</li>
+                                        </ul>
+                                    </>
+                                }
+                                helpLink="https://docs.asterisk.org/Configuration/Interfaces/Asterisk-REST-Interface-ARI/Getting-Started-with-ARI/"
+                                helpLinkText="ARI docs"
+                                className="space-y-2"
+                            >
+                                <TextInput
                                     type="text"
-                                    className="w-full p-2 rounded-md border border-input bg-background"
                                     value={config.asterisk_host}
                                     onChange={e => setConfig({ ...config, asterisk_host: e.target.value })}
                                 />
-                            </div>
-                            <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">ARI Username</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>ARI Username</strong> — the user defined in <code>ari.conf</code> on the Asterisk server.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li>Default in many configs is <code>asterisk</code></li>
-                                                    <li>Must have <code>read_only = no</code></li>
-                                                </ul>
-                                            </>
-                                        }
-                                    />
-                                </div>
-                                <input
+                            </Field>
+                            <Field
+                                label="ARI Username"
+                                help={
+                                    <>
+                                        <strong>ARI Username</strong> — the user defined in <code>ari.conf</code> on the Asterisk server.
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li>Default in many configs is <code>asterisk</code></li>
+                                            <li>Must have <code>read_only = no</code></li>
+                                        </ul>
+                                    </>
+                                }
+                                className="space-y-2"
+                            >
+                                <TextInput
                                     type="text"
-                                    className="w-full p-2 rounded-md border border-input bg-background"
                                     value={config.asterisk_username}
                                     onChange={e => setConfig({ ...config, asterisk_username: e.target.value })}
                                 />
-                            </div>
-                            <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">ARI Port</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>ARI Port</strong> — TCP port for the Asterisk REST Interface (HTTP server).
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li>Default is <code>8088</code> (HTTP) or <code>8089</code> (HTTPS)</li>
-                                                    <li>Set in <code>http.conf</code> via <code>bindport</code></li>
-                                                </ul>
-                                            </>
-                                        }
-                                    />
-                                </div>
-                                <input
+                            </Field>
+                            <Field
+                                label="ARI Port"
+                                help={
+                                    <>
+                                        <strong>ARI Port</strong> — TCP port for the Asterisk REST Interface (HTTP server).
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li>Default is <code>8088</code> (HTTP) or <code>8089</code> (HTTPS)</li>
+                                            <li>Set in <code>http.conf</code> via <code>bindport</code></li>
+                                        </ul>
+                                    </>
+                                }
+                                className="space-y-2"
+                            >
+                                <TextInput
                                     type="number"
-                                    className="w-full p-2 rounded-md border border-input bg-background"
                                     value={config.asterisk_port}
                                     onChange={e => setConfig({ ...config, asterisk_port: parseInt(e.target.value) || 8088 })}
                                 />
-                            </div>
-                            <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">ARI Scheme</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>ARI Scheme</strong> — transport for the ARI connection.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li><code>http</code> — plaintext, fine on a trusted LAN</li>
-                                                    <li><code>https</code> — TLS; required for remote/public links</li>
-                                                </ul>
-                                            </>
-                                        }
-                                    />
-                                </div>
-                                <select
-                                    className="w-full p-2 rounded-md border border-input bg-background"
+                            </Field>
+                            <Field
+                                label="ARI Scheme"
+                                help={
+                                    <>
+                                        <strong>ARI Scheme</strong> — transport for the ARI connection.
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li><code>http</code> — plaintext, fine on a trusted LAN</li>
+                                            <li><code>https</code> — TLS; required for remote/public links</li>
+                                        </ul>
+                                    </>
+                                }
+                                className="space-y-2"
+                            >
+                                <Select
                                     value={config.asterisk_scheme}
                                     onChange={e => setConfig({ ...config, asterisk_scheme: e.target.value })}
                                 >
                                     <option value="http">http</option>
                                     <option value="https">https</option>
-                                </select>
-                            </div>
+                                </Select>
+                            </Field>
                             {config.asterisk_scheme === 'https' && (
                                 <div className="space-y-2">
                                     <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
-                                        <input
-                                            type="checkbox"
-                                            className="w-4 h-4 rounded border border-input"
+                                        <Toggle
+                                            role="checkbox"
+                                            className="w-4 h-4"
                                             checked={config.asterisk_ssl_verify !== false}
                                             onChange={e => setConfig({ ...config, asterisk_ssl_verify: e.target.checked })}
                                         />
@@ -2822,31 +2828,28 @@ const Wizard = () => {
                                     </p>
                                 </div>
                             )}
-                            <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Stasis App Name</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>Stasis App Name</strong> — the application name used in your dialplan's <code>Stasis()</code> call.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li>Must match exactly between dialplan and AI engine</li>
-                                                    <li>Default: <code>asterisk-ai-voice-agent</code></li>
-                                                    <li>Only change if you already use this name for something else</li>
-                                                </ul>
-                                            </>
-                                        }
-                                        link="https://docs.asterisk.org/Configuration/Interfaces/Asterisk-REST-Interface-ARI/Getting-Started-with-ARI/"
-                                        linkText="ARI / Stasis docs"
-                                    />
-                                </div>
-                                <input
+                            <Field
+                                label="Stasis App Name"
+                                help={
+                                    <>
+                                        <strong>Stasis App Name</strong> — the application name used in your dialplan's <code>Stasis()</code> call.
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li>Must match exactly between dialplan and AI engine</li>
+                                            <li>Default: <code>asterisk-ai-voice-agent</code></li>
+                                            <li>Only change if you already use this name for something else</li>
+                                        </ul>
+                                    </>
+                                }
+                                helpLink="https://docs.asterisk.org/Configuration/Interfaces/Asterisk-REST-Interface-ARI/Getting-Started-with-ARI/"
+                                helpLinkText="ARI / Stasis docs"
+                                className="space-y-2"
+                            >
+                                <TextInput
                                     type="text"
-                                    className="w-full p-2 rounded-md border border-input bg-background"
                                     value={config.asterisk_app}
                                     onChange={e => setConfig({ ...config, asterisk_app: e.target.value })}
                                 />
-                            </div>
+                            </Field>
                         </div>
 
                         {/* Show Server IP field when using hostname for RTP security */}
@@ -2863,28 +2866,26 @@ const Wizard = () => {
                                     </div>
                                 </div>
                                 <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Asterisk Server IP Address</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Asterisk Server IP</strong> — the resolved IP of the Asterisk PBX, used for RTP packet validation.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>Required when the host is a name, not an IP</li>
-                                                        <li>Populates <code>allowed_remote_hosts</code> on the RTP listener</li>
-                                                        <li>Must be reachable from the AI engine container</li>
-                                                    </ul>
-                                                </>
-                                            }
+                                    <Field
+                                        label="Asterisk Server IP Address"
+                                        help={
+                                            <>
+                                                <strong>Asterisk Server IP</strong> — the resolved IP of the Asterisk PBX, used for RTP packet validation.
+                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                    <li>Required when the host is a name, not an IP</li>
+                                                    <li>Populates <code>allowed_remote_hosts</code> on the RTP listener</li>
+                                                    <li>Must be reachable from the AI engine container</li>
+                                                </ul>
+                                            </>
+                                        }
+                                    >
+                                        <TextInput
+                                            type="text"
+                                            placeholder="e.g., 192.168.1.100 or 203.0.113.50"
+                                            value={config.asterisk_server_ip || ''}
+                                            onChange={e => setConfig({ ...config, asterisk_server_ip: e.target.value })}
                                         />
-                                    </div>
-                                    <input
-                                        type="text"
-                                        placeholder="e.g., 192.168.1.100 or 203.0.113.50"
-                                        className="w-full p-2 rounded-md border border-input bg-background"
-                                        value={config.asterisk_server_ip || ''}
-                                        onChange={e => setConfig({ ...config, asterisk_server_ip: e.target.value })}
-                                    />
+                                    </Field>
                                     <p className="text-xs text-muted-foreground">
                                         This IP will be used for RTP packet validation (allowed_remote_hosts).
                                         {config.asterisk_scheme === 'https' && ' Using HTTPS/WSS for secure ARI connection.'}
@@ -2909,7 +2910,7 @@ const Wizard = () => {
                                     }
                                 />
                             </div>
-                            <SecretInput
+                            <ProviderSecretInput
                                 hideLabel name="asterisk_password" label="ARI Password"
                                 value={config.asterisk_password ?? ''}
                                 onChange={value => setConfig({ ...config, asterisk_password: value })}
@@ -2982,9 +2983,8 @@ const Wizard = () => {
                                     }
                                 />
                             </div>
-                            <input
+                            <TextInput
                                 type="text"
-                                className="w-full p-2 rounded-md border border-input bg-background"
                                 value={config.ai_name}
                                 onChange={e => setConfig({ ...config, ai_name: e.target.value })}
                                 placeholder="e.g., Sarah, Alex, Support Agent"
@@ -3012,9 +3012,8 @@ const Wizard = () => {
                                     }
                                 />
                             </div>
-                            <input
+                            <TextInput
                                 type="text"
-                                className="w-full p-2 rounded-md border border-input bg-background"
                                 value={config.ai_role}
                                 onChange={e => setConfig({ ...config, ai_role: e.target.value })}
                                 placeholder="e.g., You are a helpful customer service agent..."
@@ -3042,19 +3041,21 @@ const Wizard = () => {
                                     }
                                 />
                             </div>
-                            <p className="text-xs text-muted-foreground">The role and greeting are visible in configuration. Keep credentials in dedicated credential fields.</p>
-                            <textarea
-                                className="w-full p-2 rounded-md border border-input bg-background min-h-[80px]"
+                            <p className="text-xs text-muted-foreground">On a fresh installation, the wizard saves the role and greeting on the default agent. For an existing installation, edit the saved agent on the <Link to="/agents" className="text-primary underline">Agents page</Link>. Keep credentials in dedicated credential fields.</p>
+                            <TextArea
+                                className="min-h-[80px]"
                                 value={config.greeting}
                                 onChange={e => setConfig({ ...config, greeting: e.target.value })}
                                 placeholder="e.g., Hello! Thank you for calling. How can I help you today?"
                             />
                         </div>
+                        </fieldset>
                     </div>
                 )}
 
                 {step === 5 && (
                     <div className="space-y-6 text-center">
+                        <div className="text-left"><SetupPanel location="wizard" canManage onBusyChange={setSetupBusy} onOperation={syncManagedBinding} /></div>
                         {/* Show different header based on local server readiness */}
                         {config.provider === 'local' && (startingLocalServer || localAIStatus.serverStarted) && !localAIStatus.serverReady ? (
                             <>
@@ -3194,7 +3195,7 @@ const Wizard = () => {
                                                         showToast(res.data.message + (res.data.stderr ? `\n\nDetails: ${res.data.stderr.slice(0, 300)}` : ''), 'error');
                                                     }
                                                 } catch (err: any) {
-                                                    showToast(err.response?.data?.detail || err.message, 'error');
+                                                    showToast(serviceRefusalMessage(err.response?.data?.detail, err.message), 'error');
                                                 } finally {
                                                     setStartingEngine(false);
                                                 }
@@ -3269,6 +3270,7 @@ const Wizard = () => {
                                                             if (shouldRestart) {
                                                                 showToast('Restarting AI Engine...', 'success');
                                                                 const restartRes = await axios.post('/api/system/containers/ai_engine/restart?force=false&recreate=true');
+                                                                if (showServiceRecovery(restartRes.data)) return;
                                                                 if (restartRes.data?.status === 'warning') {
                                                                     const confirmForce = await confirm({
                                                                         title: 'Force Restart?',
@@ -3277,7 +3279,8 @@ const Wizard = () => {
                                                                         variant: 'destructive'
                                                                     });
                                                                     if (confirmForce) {
-                                                                        await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                                        const forcedRes = await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                                        if (showServiceRecovery(forcedRes.data)) return;
                                                                         showToast('AI Engine restarted!', 'success');
                                                                     } else {
                                                                         showToast('Restart skipped due to active calls.', 'warning');
@@ -3366,7 +3369,7 @@ const Wizard = () => {
                                                 showToast(res.data.message + (res.data.stderr ? `\n\nDetails: ${res.data.stderr.slice(0, 300)}` : ''), 'error');
                                             }
                                         } catch (err: any) {
-                                            showToast(err.response?.data?.detail || err.message, 'error');
+                                            showToast(serviceRefusalMessage(err.response?.data?.detail, err.message), 'error');
                                         } finally {
                                             setStartingEngine(false);
                                         }
@@ -3432,7 +3435,8 @@ const Wizard = () => {
                                             try {
                                                 showToast('Restarting AI Engine with new settings...', 'success');
                                                 const restartRes = await axios.post('/api/system/containers/ai_engine/restart?force=false&recreate=true');
-                                                if (restartRes.data?.status === 'warning') {
+                                                if (showServiceRecovery(restartRes.data)) return;
+                                                                if (restartRes.data?.status === 'warning') {
                                                     const confirmForce = await confirm({
                                                         title: 'Force Restart?',
                                                         description: `${restartRes.data.message}\n\nForce restart anyway? This may disconnect active calls.`,
@@ -3440,7 +3444,8 @@ const Wizard = () => {
                                                         variant: 'destructive'
                                                     });
                                                     if (confirmForce) {
-                                                        await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                        const forcedRes = await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                                        if (showServiceRecovery(forcedRes.data)) return;
                                                         showToast('AI Engine restarted with new settings!', 'success');
                                                     } else {
                                                         showToast('Restart skipped due to active calls. Restart later from the Dashboard.', 'warning');
@@ -3470,7 +3475,7 @@ const Wizard = () => {
                         )}
 
                         <SetupHandoff />
-                        <button type="button" className="text-sm underline" onClick={() => setStep(4)}>Edit setup settings</button>
+                        <button type="button" className="text-sm underline" disabled={setupBusy} onClick={() => setStep(4)}>Edit setup settings</button>
                         <p className="text-xs text-muted-foreground">Existing Agents keep their configured provider and conversation. Edit them in Agents; rerunning setup does not overwrite them.</p>
 
                     </div>
@@ -3491,7 +3496,7 @@ const Wizard = () => {
                         <button
                             onClick={() => setStep(step - 1)}
                             className="px-4 py-2 rounded-md border border-input hover:bg-accent hover:text-accent-foreground"
-                            disabled={loading}
+                            disabled={loading || setupBusy}
                         >
                             Back
                         </button>
@@ -3502,7 +3507,7 @@ const Wizard = () => {
                             onClick={handleNext}
                             disabled={
                                 !loaded || loadError || loading ||
-                                (step === 4 && localDownloadBusy) ||
+                                (step === 4 && (setupBusy || bindingUnknown || localDownloadBusy)) ||
                                 (step === 3 &&
                                     ((config.provider === 'local' &&
                                         (localDownloadBusy ||

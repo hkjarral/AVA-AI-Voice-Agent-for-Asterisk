@@ -18,6 +18,10 @@ fi
 
 mkdir -p "${DST_DIR}"
 
+for prompt in aava-phone-enter aava-phone-refused; do
+  install -m 0664 "${SRC_DIR}/${prompt}.ulaw" "${DST_DIR}/${prompt}.ulaw"
+done
+
 install -m 0664 "${CONSENT_SRC}" "${CONSENT_DST}"
 install -m 0664 "${VM_SRC}" "${VM_DST}"
 

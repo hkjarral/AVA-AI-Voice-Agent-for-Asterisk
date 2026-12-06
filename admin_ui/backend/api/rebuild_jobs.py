@@ -8,8 +8,10 @@ Similar pattern to download jobs in wizard.py.
 import copy
 import logging
 import os
+from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -115,41 +117,19 @@ def _backup_env_file() -> Optional[str]:
     env_path = os.path.join(PROJECT_ROOT, ".env")
     if not os.path.exists(env_path):
         return None
-    backup_path = os.path.join(PROJECT_ROOT, f".env.backup.{int(time.time())}")
+    backup_path = None
     try:
-        shutil.copy2(env_path, backup_path)
+        with open(env_path, "rb") as source, tempfile.NamedTemporaryFile(
+            "wb", dir=PROJECT_ROOT, prefix=".env.backup.", delete=False,
+        ) as backup:
+            backup_path = backup.name
+            shutil.copyfileobj(source, backup)
         return backup_path
     except Exception as e:
+        if backup_path:
+            Path(backup_path).unlink(missing_ok=True)
         logger.error("Failed to backup .env: %s", e)
         return None
-
-
-def _restore_env_backup(backup_path: str) -> bool:
-    env_path = os.path.join(PROJECT_ROOT, ".env")
-    try:
-        if backup_path and os.path.exists(backup_path):
-            shutil.copy2(backup_path, env_path)
-            os.remove(backup_path)
-            return True
-        return False
-    except Exception as e:
-        logger.error("Failed to restore .env backup: %s", e)
-        return False
-
-
-def _upsert_env(updates: Dict[str, str]) -> bool:
-    try:
-        from services.fs import upsert_env_vars
-
-        env_path = os.path.join(PROJECT_ROOT, ".env")
-        if not os.path.exists(env_path):
-            with open(env_path, "w", encoding="utf-8") as f:
-                f.write("# Auto-created by Admin UI (backend enable)\n")
-        upsert_env_vars(env_path, updates, header="Local AI backend enable")
-        return True
-    except Exception as e:
-        logger.error("Failed to update .env: %s", e)
-        return False
 
 
 def _build_args_for_backend(backend: str, env: Dict[str, str]) -> List[str]:
@@ -317,11 +297,12 @@ def _run_docker_build(job_id: str, service: str = "local_ai_server") -> bool:
     try:
         from api.system import (
             _compose_service_command,
-            _project_host_root_from_admin_ui_container,
+            _compose_operation_binding,
             _run_updater_ephemeral,
         )
 
-        host_root = _project_host_root_from_admin_ui_container()
+        binding = _compose_operation_binding(service)
+        host_root = binding["host_root"]
 
         job = get_rebuild_job(job_id)
         backend = (job.backend if job else "").strip().lower()
@@ -329,7 +310,7 @@ def _run_docker_build(job_id: str, service: str = "local_ai_server") -> bool:
         env = _read_env_file(env_path)
         build_args = _build_args_for_backend(backend, env)
         cmd = _compose_service_command(
-            service, build=True, build_only=True, no_cache=True, build_args=build_args,
+            service, build=True, build_only=True, no_cache=True, build_args=build_args, binding=binding,
         )
         _job_output(job_id, f"$ {cmd}")
 
@@ -482,7 +463,8 @@ def start_rebuild_job(backend: str) -> Dict[str, Any]:
     
     # Start rebuild in background thread (outside lock)
     try:
-        thread = threading.Thread(target=_rebuild_worker, args=(job.id, backend), daemon=True)
+        from services.config_actor import current_actor, run_as_actor
+        thread = threading.Thread(target=run_as_actor, args=(current_actor(), _rebuild_worker, job.id, backend), daemon=True)
         thread.start()
     except Exception as e:
         _job_output(job.id, f"❌ ERROR: failed to start rebuild worker: {e}")
@@ -499,27 +481,28 @@ def start_rebuild_job(backend: str) -> Dict[str, Any]:
 
 def _rebuild_worker(job_id: str, backend: str) -> None:
     """Background worker that performs the rebuild."""
+    from services.config_actor import current_actor
+    from services.config_state import file_hash, read_file
+    from services.config_writers import configuration_lock
+    from services.env_writes import rollback_env_file, upsert_env_vars
+
     backup_path = None
+    written_hash = None
     env_path = os.path.join(PROJECT_ROOT, ".env")
-    env_preexisting = os.path.exists(env_path)
-    
+    updates = {BACKEND_BUILD_ARGS[backend]: "true"}
     try:
-        # Phase 1: Backup
         _job_set_progress(job_id, phase="backup", percent=5, message="Creating backup...")
-        _job_output(job_id, "Creating backup of .env...")
-        backup_path = _backup_env_file()
-        if env_preexisting and not backup_path:
-            raise RuntimeError("Failed to back up existing .env; aborting rebuild")
-        if backup_path:
-            _job_output(job_id, f"Backup created: {backup_path}")
-        
-        # Phase 2: Update config
-        _job_set_progress(job_id, phase="updating", percent=10, message="Updating build configuration...")
-        _job_output(job_id, f"Setting {BACKEND_BUILD_ARGS[backend]}=true in .env...")
-        if not _upsert_env({BACKEND_BUILD_ARGS[backend]: "true"}):
-            raise Exception("Failed to update .env")
+        with configuration_lock:
+            backup_path = _backup_env_file()
+            if os.path.exists(env_path) and not backup_path:
+                raise RuntimeError("Failed to back up existing .env; aborting rebuild")
+            if backup_path:
+                _job_output(job_id, f"Backup created: {backup_path}")
+            _job_set_progress(job_id, phase="updating", percent=10, message="Updating build configuration...")
+            upsert_env_vars(env_path, updates, header="Local AI backend enable")
+            written_hash = file_hash(read_file(env_path))
         _job_output(job_id, "Build configuration updated successfully (.env)")
-        
+
         # Phase 3: Build
         _job_set_progress(job_id, phase="building", percent=15, message="Building container (this may take several minutes)...")
         _job_output(job_id, "Starting Docker build...")
@@ -562,23 +545,21 @@ def _rebuild_worker(job_id: str, backend: str) -> None:
         
         # Rollback
         rolled_back = False
-        if backup_path:
+        if written_hash is not None:
             _job_output(job_id, "Rolling back configuration...")
-            if _restore_env_backup(backup_path):
-                _job_output(job_id, "Configuration restored from backup")
-                _job_output(job_id, "Re-applying restored configuration...")
-                if _run_docker_up(job_id):
-                    rolled_back = True
-                else:
-                    _job_output(job_id, "⚠️ Rollback config restored, but service recreate failed")
-            else:
-                _job_output(job_id, "⚠️ Failed to restore backup - manual intervention may be needed")
-        elif not env_preexisting:
             try:
-                if os.path.exists(env_path):
-                    os.remove(env_path)
-                    _job_output(job_id, "Removed auto-created .env after failed rebuild")
-            except OSError as cleanup_err:
-                _job_output(job_id, f"⚠️ Failed to remove auto-created .env: {cleanup_err}")
-        
+                original = Path(backup_path).read_bytes().decode() if backup_path else None
+                rollback_env_file(env_path, original, written_hash, updates, actor=current_actor(),
+                                  summary="Local AI rebuild rolled back")
+                if backup_path:
+                    os.remove(backup_path)
+                    rolled_back = _run_docker_up(job_id)
+                else:
+                    rolled_back = True
+                _job_output(job_id, "Environment rollback completed")
+            except Exception:
+                _job_output(job_id, "Environment rollback failed; check the saved backup.")
+        elif backup_path and os.path.exists(backup_path):
+            os.remove(backup_path)
+
         _job_finish(job_id, completed=False, error=error_msg, rolled_back=rolled_back)

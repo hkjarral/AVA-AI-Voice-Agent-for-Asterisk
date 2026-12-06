@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/ToolForm.json';
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
@@ -87,6 +88,7 @@ describe('ToolForm — deferred transfer audio safety (issue #662)', () => {
         fireEvent.change(timeout, { target: { value: '0' } });
         fireEvent.change(quiet, { target: { value: '0' } });
         let lastCall = onChange.mock.calls[onChange.mock.calls.length - 1][0];
+        expect(lastCall).toEqual(savedPayload);
         expect(lastCall.transfer.deferred_audio_drain_timeout_sec).toBe(0);
         expect(lastCall.transfer.deferred_audio_drain_quiet_ms).toBe(0);
 
@@ -274,7 +276,8 @@ describe('ToolForm farewell delay deprecation (issue #677)', () => {
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
         expect(screen.queryByText('Farewell Hangup Delay (seconds)')).not.toBeInTheDocument();
-        expect(screen.getByText(/legacy farewell_hangup_delay_sec setting is deprecated and ignored/i)).toBeInTheDocument();
+        expect(screen.queryByText(/farewell_hangup_delay_sec/i)).not.toBeInTheDocument();
+        expect(screen.getByText(/Farewell audio drains before hangup/i)).toBeInTheDocument();
         fireEvent.change(screen.getByLabelText('Default Farewell Message'), { target: { value: 'Goodbye!' } });
         expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ farewell_hangup_delay_sec: 4 }));
     });
@@ -484,4 +487,26 @@ describe('ToolForm — live agent destination admission', () => {
         const select = screen.getByRole('combobox', { name: 'Live Agent Destination Key (Advanced)' }) as HTMLSelectElement;
         expect(Array.from(select.options).map(option => option.value)).toEqual(['', 'desk', 'support']);
     });
+});
+
+it('saves an opt-in dialplan destination with positive priority and excludes attended/live-agent modes', async()=>{
+    const onChange=vi.fn();
+    render(<ToolForm section="transfer" config={{transfer:{enabled:true,destinations:{}}}} onChange={onChange}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Add Destination'}));
+    fireEvent.change(screen.getByLabelText('Key (Name)'),{target:{value:'survey'}});
+    fireEvent.change(screen.getByLabelText('Type'),{target:{value:'dialplan'}});
+    expect(screen.queryByLabelText('Allow Attended Transfer')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Use As Live Agent Destination')).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Target Number'),{target:{value:'s'}});
+    fireEvent.change(screen.getByLabelText('Dialplan Context'),{target:{value:'survey-entry'}});
+    fireEvent.change(screen.getByLabelText('Dialplan priority'),{target:{value:'0'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save'}));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Dialplan priority'),{target:{value:'2'}});
+    fireEvent.click(screen.getByLabelText('Require caller opt-in'));
+    fireEvent.click(screen.getByRole('button',{name:'Save'}));
+    expect(onChange).toHaveBeenCalledOnce();
+    const saved=onChange.mock.calls[0][0].transfer.destinations.survey;
+    expect(saved).toMatchObject({type:'dialplan',target:'s',dialplan_context:'survey-entry',priority:2,requires_opt_in:true,attended_allowed:false});
+    expect(saved.live_agent).not.toBe(true);
 });

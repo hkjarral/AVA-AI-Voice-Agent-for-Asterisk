@@ -1,0 +1,6 @@
+{
+  "endpoint": "/api/config/yaml",
+  "body": {
+    "content": "audio_transport: audiosocket\nasterisk:\n  ws_ping_interval_sec: 22\n"
+  }
+}

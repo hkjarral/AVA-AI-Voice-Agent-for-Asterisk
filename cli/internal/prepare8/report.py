@@ -1478,11 +1478,19 @@ if __name__ == '__main__':
     raise SystemExit(_main())
 
 
+def migration_note_ids(readiness):
+    """Project a validated migration state without extending the manifest's closed notes list."""
+    state = readiness.get('account_migration')
+    if state in ('included', 'not_included'):
+        return ('account_migration_' + state,)
+    return ()
+
+
 def build_report_v2(observations, *, checked_at, generation, target, backup, record, can_record, target_note_ids=()):
     """Closed public preparation DTO; no receipt identities or binding inputs escape."""
     report=build_report(observations)
-    if tuple(target_note_ids) == ('account_migration_not_included',):
-        next(item for item in report['items'] if item['id'] == 'target')['actions'].append('account_migration_not_included')
+    if tuple(target_note_ids) in (('account_migration_not_included',), ('account_migration_included',)):
+        next(item for item in report['items'] if item['id'] == 'target')['actions'].append(target_note_ids[0])
     public_target={name:target.get(name) for name in ('state','ref','commit','reason')}
     public_backup={name:backup.get(name) for name in ('state','reason','path','completed_at','age_seconds','provenance')}
     public_record={name:record.get(name) for name in ('id','expires_at','state')}

@@ -41,6 +41,7 @@ async def _disconnect(request):
 
 
 def _selection():
+    from agents_store import DB_DEFAULT
     return (settings.PROJECT_ROOT, os.getenv('AGENTS_DB_PATH', DB_DEFAULT),
             auth.USERS_PATH, upgrade_prep.installed_engine_profile())
 

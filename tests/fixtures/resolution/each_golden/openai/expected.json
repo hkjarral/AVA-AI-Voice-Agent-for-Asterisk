@@ -1,0 +1,86 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "golden_desk",
+    "provider": "openai_realtime",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "ee43809ce6353489ce60b197b9b258c384eb141c89e8c74e11f5d5c6d5789089",
+    "greeting_source": "provider:openai_realtime",
+    "prompt_source": "provider:openai_realtime"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "golden_desk",
+    "agent": "golden_desk",
+    "provider": "openai_realtime",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "ee43809ce6353489ce60b197b9b258c384eb141c89e8c74e11f5d5c6d5789089",
+    "greeting_source": "provider:openai_realtime",
+    "prompt_source": "provider:openai_realtime"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "openai_realtime",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "ee43809ce6353489ce60b197b9b258c384eb141c89e8c74e11f5d5c6d5789089",
+    "greeting_source": "provider:openai_realtime",
+    "prompt_source": "provider:openai_realtime"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "GOLDEN-DESK",
+    "agent": "golden_desk",
+    "provider": "openai_realtime",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "ee43809ce6353489ce60b197b9b258c384eb141c89e8c74e11f5d5c6d5789089",
+    "greeting_source": "provider:openai_realtime",
+    "prompt_source": "provider:openai_realtime"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "openai_realtime",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "ee43809ce6353489ce60b197b9b258c384eb141c89e8c74e11f5d5c6d5789089",
+    "greeting_source": "provider:openai_realtime",
+    "prompt_source": "provider:openai_realtime"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "default",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "demo_openai",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  }
+]

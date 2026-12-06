@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/Wizard.json';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -11,7 +12,7 @@ import { saveWizardDraft } from '../utils/wizardDraft';
 vi.mock('axios');
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
 vi.mock('../components/SetupHandoff', () => ({ default: () => <div>Mock handoff</div> }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 type Reply = { data: unknown };
 const deferred = <T,>() => {
     let resolve!: (value: T) => void;
@@ -190,6 +191,7 @@ describe('Wizard recovery and cleanup', () => {
         await act(async () => { pending.resolve({ data: { completed: true } }); });
         fireEvent.click(screen.getByRole('button', { name: 'Finish Setup' }));
         await flush();
+        expect({ endpoint:'/api/wizard/save', body:vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/wizard/save')![1] }).toEqual(savedPayload);
         expect(axios.post).toHaveBeenCalledWith('/api/wizard/save', expect.objectContaining({ provider: 'openai_realtime' }));
     });
 

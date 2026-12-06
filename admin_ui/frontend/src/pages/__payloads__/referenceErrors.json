@@ -1,0 +1,36 @@
+{
+  "providerDelete": {
+    "status": 409,
+    "data": {
+      "detail": "In use by agents",
+      "agents": [
+        "Front Desk"
+      ]
+    }
+  },
+  "unknownProvider": {
+    "status": 422,
+    "data": {
+      "detail": "Unknown provider",
+      "field": "provider",
+      "value": "missing"
+    }
+  },
+  "pipelineDelete": {
+    "status": 409,
+    "data": {
+      "detail": "In use by agents",
+      "agents": [
+        "Front Desk"
+      ]
+    }
+  },
+  "unknownPipeline": {
+    "status": 422,
+    "data": {
+      "detail": "Unknown pipeline",
+      "field": "pipeline",
+      "value": "missing_pipeline"
+    }
+  }
+}

@@ -1,4 +1,6 @@
+import {ProviderFormSection, type ProviderSettingsTab} from './ProviderSettingsSections';
 import React from 'react';
+import { endpointCredentialProcedure, ProviderCredentialGuide } from './ProviderCredentialGuide';
 import ProviderCatalogNotice from './ProviderCatalogNotice';
 import { googleLLMManagesTemperature } from '../../../utils/googleLLMModels';
 import { FormInput, FormLabel, FormSelect } from '../../ui/FormComponents';
@@ -11,6 +13,24 @@ interface ModularSubtypeFormProps {
   subtype: ProviderSubtype;
   config: Record<string, any>;
   onChange: (key: string, value: any, related?: Record<string, any>) => void;
+}
+
+function inlineCredentialGuide(subtype: ProviderSubtype, field: SubtypeField, config: ModularSubtypeFormProps['config']) {
+  if (field.key === 'auth_token' && subtype.id === 'local')
+    return <ProviderCredentialGuide field="LOCAL_WS_AUTH_TOKEN"/>;
+  if (field.key !== 'api_key') return null;
+  if (subtype.id === 'google')
+    return <ProviderCredentialGuide procedure="Google Cloud Text-to-Speech"/>;
+  if (subtype.id === 'openai') {
+    const endpoints = subtype.fields.filter(item => ['stt_base_url', 'tts_base_url', 'tts_realtime_base_url'].includes(item.key));
+    const usesCustomEndpoint = endpoints.some(item => {
+      const legacy = item.key === 'tts_realtime_base_url' ? undefined : config.base_url;
+      return endpointCredentialProcedure(config[item.key] || legacy || item.default) !== 'OpenAI';
+    });
+    return <ProviderCredentialGuide procedure={usesCustomEndpoint ? 'your inference endpoint' : 'OpenAI'}/>;
+  }
+  const variable = field.placeholder?.match(/^\$\{([A-Z][A-Z0-9_]*)\}$/)?.[1];
+  return <ProviderCredentialGuide field={variable}/>;
 }
 
 const StringListInput = ({ field, value, onCommit }: {
@@ -163,6 +183,7 @@ const ModularSubtypeForm: React.FC<ModularSubtypeFormProps> = ({ subtype, config
           placeholder={field.placeholder || ''}
           tooltip={tooltip}
         />
+        {field.type === 'password' && inlineCredentialGuide(subtype, field, config)}
       </div>
     );
   };
@@ -175,7 +196,11 @@ const ModularSubtypeForm: React.FC<ModularSubtypeFormProps> = ({ subtype, config
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {subtype.fields.map(renderField)}
+        {subtype.fields.map(field => {
+          const key=field.key;
+          const tab:ProviderSettingsTab=/(?:url|endpoint|api_key|auth_token|region|project|credential)/.test(key)?'connection':/(?:encoding|sample_rate|audio_format|gain|rms|downsampl)/.test(key)?'audio':/(?:timeout|vad|keepalive|recovery|retry|eot|silence|padding)/.test(key)?'advanced':'models';
+          return <ProviderFormSection key={key} tab={tab}>{renderField(field)}</ProviderFormSection>;
+        })}
       </div>
       {subtype.id === 'openai' && String(config.chat_model ?? '').startsWith('gpt-6.2-') && <p className="text-xs text-amber-600" role="alert">GPT-6.2 supports conversation-only Chat Completions here. Agents or pipelines with tools are rejected because tool calling requires the Responses API. Reasoning effort none is unsupported; leave it empty or select a supported effort.</p>}
       {subtype.id === 'elevenlabs' && String(config.model_id ?? '').startsWith('eleven_v4') && <p className="text-xs text-muted-foreground">Eleven v4 uses stability and similarity. Style, speed, speaker boost and SSML do not apply. Test the selected voice on a real call.</p>}

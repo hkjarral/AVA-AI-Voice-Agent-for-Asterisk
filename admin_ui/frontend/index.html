@@ -9,7 +9,7 @@
   <script>
     // Apply saved theme before first paint to prevent flash
     (function() {
-      var t = localStorage.getItem('ava-theme') || 'system';
+      var t = localStorage.getItem('ava-theme') || 'light';
       var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
       if (dark) document.documentElement.classList.add('dark');
     })();

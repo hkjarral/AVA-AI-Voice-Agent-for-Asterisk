@@ -13,6 +13,7 @@ from websockets.asyncio.client import ClientConnection
 from structlog import get_logger
 
 import audioop
+from src.core.route_persona import local_prompt
 from ..config import LocalProviderConfig
 from ..audio.resampler import resample_audio
 from .base import AIProviderInterface, ProviderCapabilities, ProviderCapabilitiesMixin
@@ -34,6 +35,8 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
     """
     AI Provider that connects to the external Local AI Server via WebSockets.
     """
+    transcript_capability = "finals"
+
     def __init__(self, config: LocalProviderConfig, on_event: Callable[[Dict[str, Any]], None]):
         super().__init__(on_event)
         self.set_provider_identity(provider_key="local", provider_kind="local")
@@ -59,6 +62,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         self._agent_audio_done_tasks: Dict[str, asyncio.Task] = {}
         # Initial greeting text provided by engine/config (optional)
         self._initial_greeting: Optional[str] = None
+        self._stage_greeting_request_id: Optional[str] = None
         # Mode for local_ai_server: "full" or "stt" (for hybrid pipelines with cloud LLM)
         self._mode: str = getattr(config, 'mode', 'full') or 'full'
         # Track if server port is unavailable (not running at all)
@@ -558,6 +562,9 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                         "Dropping transfer-like tool call from local LLM (no transfer intent detected)",
                         call_id=call_id,
                         tools=dropped_transfer_tools,
+                    )
+                    logger.debug(
+                        "User preview", call_id=call_id,
                         user_preview=(user_text or "")[:80],
                     )
                 normalized_tool_calls = kept_tool_calls or None
@@ -605,6 +612,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                     "type": "agent_transcript",
                     "call_id": call_id,
                     "text": response_text,
+                    "stage_purpose": "model_reply",
                 }
             )
             logger.debug("Emitted agent transcript for history", call_id=call_id, text=response_text[:50])
@@ -837,6 +845,11 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                 effective_tool_name = effective_tool_name[len("local-"):]
         # Originating call_id wins; provider-global fallback only as last resort.
         effective_call_id = call_id or self._active_call_id
+        if effective_tool_name == "search_knowledge":
+            # local_ai_server accepts 4,000 serialized characters per tool result.
+            # Send complete quoted references within its limit.
+            from src.knowledge.projection import model_payload
+            result = model_payload(result, max_bytes=3900)
         payload = {
             "type": "tool_result",
             "protocol_version": PROTOCOL_VERSION,
@@ -1410,7 +1423,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         call_tool_registry = getattr(self, "_call_tool_registry", None)
         try:
             if isinstance(context, dict):
-                prompt = str(context.get("prompt") or context.get("instructions") or "").strip()
+                prompt = local_prompt(context, getattr(self.config, "instructions", None))
                 tools_raw = context.get("context_tools", context.get("tools"))
                 if isinstance(tools_raw, (list, tuple, set)):
                     allowed_tools = [str(x).strip() for x in tools_raw if str(x).strip()]
@@ -1427,7 +1440,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         self._effective_tool_policy = self._resolve_tool_policy(context=context)
         if not prompt:
             try:
-                prompt = str(getattr(self.config, "instructions", None) or "").strip()
+                prompt = local_prompt({}, getattr(self.config, "instructions", None))
             except Exception:
                 prompt = ""
         if prompt:
@@ -1850,6 +1863,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         encoding: str,
         sample_rate: Optional[int],
         source_mode: Optional[str] = None,
+        request_id: Optional[str] = None,
     ) -> None:
         if not audio_bytes or not self.on_event:
             return
@@ -1864,6 +1878,10 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
             "encoding": normalized_encoding,
             "sample_rate": effective_rate,
             "source_mode": source_mode,
+            "stage_purpose": (
+                "greeting" if request_id and request_id == self._stage_greeting_request_id
+                else "model_reply" if source_mode == "full" else None
+            ),
         })
 
         # A whole synthesized blob has been admitted. Playback drain remains engine-owned.
@@ -1902,9 +1920,11 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                 "type": "tts_request",
                 "call_id": call_id,
                 "text": greeting_text,
+                "request_id": uuid4().hex,
                 **self._tts_output_preferences(),
             }
 
+            self._stage_greeting_request_id = tts_message["request_id"]
             await self.websocket.send(json.dumps(tts_message))
             logger.info("Sent greeting TTS request to Local AI Server", call_id=call_id)
             
@@ -2131,6 +2151,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                         encoding=encoding,
                         sample_rate=sample_rate,
                         source_mode=meta.get("mode"),
+                        request_id=meta.get("request_id"),
                     )
                 # Handle JSON messages (TTS responses, etc.)
                 elif isinstance(message, str):
@@ -2228,6 +2249,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                                                 audio_bytes,
                                                 encoding=encoding,
                                                 sample_rate=sample_rate,
+                                                request_id=data.get("request_id"),
                                             )
                                             # Signal farewell TTS received for hangup coordination
                                             if text and text.lower() == "goodbye":
@@ -2418,6 +2440,9 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
             logger.info(
                 "Sent direct speech request to Local AI Server",
                 call_id=self._active_call_id,
+            )
+            logger.debug(
+                "Text preview", call_id=self._active_call_id,
                 text_preview=text[:80],
             )
             return True

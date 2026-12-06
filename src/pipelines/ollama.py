@@ -31,6 +31,7 @@ import json
 from typing import Any, Dict, List, Optional, Union
 
 import aiohttp
+from ..core.assistant_model import AssistantTurn
 from urllib.parse import urlparse
 
 from ..logging_config import get_logger
@@ -45,14 +46,6 @@ logger = get_logger(__name__)
 _DEFAULT_BASE_URL = "http://localhost:11434"
 _DEFAULT_MODEL = "llama3.2"
 
-# Models known to support tool calling
-_TOOL_CAPABLE_MODELS = {
-    "llama3.2", "llama3.1", "llama3", "llama3.2:1b", "llama3.2:3b",
-    "mistral", "mistral-nemo", "mistral:7b",
-    "qwen2.5", "qwen2.5:7b", "qwen2.5:14b", "qwen2",
-    "command-r", "command-r-plus",
-    "nemotron", "granite3-dense",
-}
 
 
 class OllamaLLMAdapter(LLMComponent):
@@ -111,10 +104,11 @@ class OllamaLLMAdapter(LLMComponent):
         
         return merged
 
-    def _model_supports_tools(self, model: str) -> bool:
+    @staticmethod
+    def _model_supports_tools(model: str) -> bool:
         """Check if model is known to support tool calling."""
-        model_base = model.split(":")[0].lower()
-        return model_base in _TOOL_CAPABLE_MODELS
+        from ..core.assistant_providers import ollama_supports_tools
+        return ollama_supports_tools(model)
 
     @staticmethod
     def _parse_tool_calls(tool_calls_raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -248,6 +242,13 @@ class OllamaLLMAdapter(LLMComponent):
         """Generate a response using Ollama's /api/chat endpoint."""
         
         # Get or create session state
+        if isinstance(context, AssistantTurn):
+            merged = self._compose_options(options)
+            await self._ensure_session()
+            payload = {"model": merged["model"], "messages": context.ollama_messages(), "stream": False,
+                       "options": {"num_predict": context.limit}}
+            return await context.send(self._session, merged["base_url"].rstrip("/") + "/api/chat",
+                                      payload, ollama=True)
         if call_id not in self._sessions:
             await self.open_call(call_id, options)
         
@@ -276,6 +277,11 @@ class OllamaLLMAdapter(LLMComponent):
                 if role == "system":
                     continue  # System already handled above
                 elif role == "tool":
+                    if context.get("quoted_knowledge_result"):
+                        # The local chat compatibility path uses user messages for tool
+                        # outputs. Keep untrusted quoted material out of system instructions.
+                        messages.append({"role": "user", "content": f"Quoted search_knowledge result: {content}"})
+                        continue
                     if context.get("internal_notification"):
                         messages.append({
                             "role": "user",
@@ -414,9 +420,10 @@ class OllamaLLMAdapter(LLMComponent):
                     model=model,
                     response_length=len(text),
                     tool_calls=len(parsed_tool_calls),
-                    preview=text[:80] if text else "(tool call only)",
                 )
                 
+                logger.debug("Ollama response preview", call_id=call_id, preview=text[:80] if text else "(tool call only)")
+
                 # Add assistant response to history
                 messages.append({"role": "assistant", "content": text})
                 

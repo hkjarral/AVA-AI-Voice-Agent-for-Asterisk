@@ -73,7 +73,7 @@ describe('LogsPage polling', () => {
     expect((screen.getByTitle('Refresh Now') as HTMLButtonElement).disabled).toBe(true);
 
     await act(async () => {
-      fireEvent.change(screen.getByTitle('Logs View'), { target: { value: 'troubleshoot' } });
+      fireEvent.click(screen.getByRole('tab', { name: 'Troubleshoot' }));
       await Promise.resolve();
     });
 

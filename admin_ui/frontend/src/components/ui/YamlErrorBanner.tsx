@@ -24,14 +24,14 @@ export const YamlErrorBanner = ({ error, showSnippet = true }: YamlErrorBannerPr
                 </div>
                 <button
                     onClick={() => window.location.reload()}
-                    className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-red-500 text-white hover:bg-red-600 font-medium"
+                    className="flex items-center text-xs px-3 py-2 rounded transition-colors bg-red-500 text-white hover:bg-red-600 font-medium"
                 >
                     Reload
                 </button>
             </div>
             
             {error.line && (
-                <div className="text-sm">
+                <div className="text-sm tabular-nums">
                     <span className="font-medium">Location:</span> Line {error.line}
                     {error.column && <>, Column {error.column}</>}
                 </div>
@@ -53,7 +53,7 @@ export const YamlErrorBanner = ({ error, showSnippet = true }: YamlErrorBannerPr
             )}
             
             <div className="text-sm text-red-600 dark:text-red-300 mt-2">
-                <strong>How to fix:</strong> Go to <a href="/yaml" className="underline hover:text-red-500">Raw YAML</a> to edit and fix the syntax error, then reload this page.
+                <strong className="font-semibold">How to fix:</strong> Go to <a href="/yaml" className="underline hover:text-red-500">Raw YAML</a> to edit and fix the syntax error, then reload this page.
             </div>
         </div>
     );

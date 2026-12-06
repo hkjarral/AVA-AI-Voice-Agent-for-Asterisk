@@ -369,7 +369,25 @@ func prepareMajorUpdate(root, ref, commit string) (*preparationAdmission, error)
 	if major < 8 {
 		return nil, nil
 	}
+	if major > 8 {
+		return nil, errors.New("this updater does not support the selected future major release")
+	}
 	if updatePlan {
+		return nil, nil
+	}
+	// The 7.x census is a bridge into 8. Existing 8.x installations retain
+	// normal update safety; a future major still requires explicit admission.
+	sourceCommand := exec.Command("git", "-c", "safe.directory="+root, "rev-parse", "HEAD")
+	sourceCommand.Dir = root
+	sourceOutput, sourceErr := sourceCommand.Output()
+	if sourceErr != nil {
+		return nil, errors.New("cannot verify the current update source")
+	}
+	sourceMajor, sourceErr := preparationTarget(root, strings.TrimSpace(string(sourceOutput)))
+	if sourceErr != nil {
+		return nil, errors.New("cannot verify the current update source")
+	}
+	if sourceMajor == 8 && major == 8 {
 		return nil, nil
 	}
 	if envBool("AAVA_UPDATE_FORCE_ACTIVE_CALLS") {
@@ -492,6 +510,9 @@ func init() {
 				unavailable = true
 			}
 			for _, action := range item.Actions {
+				if action == "account_migration_included" {
+					fmt.Fprintln(cmd.OutOrStdout(), "After the upgrade, sign in with your existing recovery admin account, change its password when prompted, then create and sign in with a named administrator account. No account changes are needed before the upgrade.")
+				}
 				if action == "account_migration_not_included" {
 					fmt.Fprintln(cmd.OutOrStdout(), "8.0 keeps your current admin account; create a named user for each person after the upgrade.")
 				}

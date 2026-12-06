@@ -1,9 +1,28 @@
 from __future__ import annotations
 
+from ipaddress import ip_address
+
 import os
 from typing import Any, Dict, Optional, Tuple
 
 from constants import DEBUG_AUDIO_FLOW, _level_name
+
+def listener_observation(listener):
+    """Report an actual listener without publishing host addresses."""
+    ports, scopes = set(), set()
+    for sock in getattr(listener, "sockets", ()) or ():
+        try:
+            host, port = sock.getsockname()[:2]
+            addr = ip_address(host)
+        except (OSError, ValueError):
+            continue
+        ports.add(port)
+        scopes.add("all" if addr.is_unspecified else "loopback" if addr.is_loopback else "specific")
+    if len(ports) != 1:
+        return {}
+    scope = next(s for s in ("all", "specific", "loopback") if s in scopes)
+    return {"scope": scope, "port": ports.pop()}
+
 
 def _stt_language(server) -> Optional[str]:
     backend = server.stt_backend

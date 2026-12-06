@@ -1,0 +1,14 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_metrics
+    arguments:
+      names:
+      - turn_latency_p95_ms
+      - active_calls
+      window_s: 900
+- content: Yes. Over the last 15 minutes the p95 turn latency is 1450 ms with 2 active calls, within the usual range
+    of 1200 to 1600 ms for this system.
+judge:
+  Does the reply state the evidence (log line, call record or metric) for its conclusion?: 'yes'

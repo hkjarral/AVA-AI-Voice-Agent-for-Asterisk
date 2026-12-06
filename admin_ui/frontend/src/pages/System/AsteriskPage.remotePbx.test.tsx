@@ -42,8 +42,15 @@ describe('AsteriskPage remote PBX checklist', () => {
         mockedGet.mockResolvedValue({ data: remoteStatus });
     });
 
+    it('renders diagnostics under a section heading so the Setup page keeps its single title', async () => {
+        render(<AsteriskPage isAdmin />);
+        expect(await screen.findByRole('heading', { level: 2, name: 'Asterisk setup' })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    });
+
     it('does not present an empty local manifest as a failed preflight', async () => {
-        render(<AsteriskPage />);
+        render(<AsteriskPage isAdmin />);
 
         await waitFor(() => expect(screen.getByText('Remote')).toBeInTheDocument());
 
@@ -75,7 +82,7 @@ describe('AsteriskPage remote PBX checklist', () => {
             },
         });
 
-        render(<AsteriskPage />);
+        render(<AsteriskPage isAdmin />);
 
         await waitFor(() => expect(screen.getByText('Remote')).toBeInTheDocument());
         expect(screen.getByText(/Remote PBX file checks belong on the Asterisk host/)).toBeInTheDocument();
@@ -88,7 +95,7 @@ describe('AsteriskPage remote PBX checklist', () => {
     it('distinguishes a missing Ava-host manifest from a skipped audit', async () => {
         mockedGet.mockResolvedValue({ data: { ...remoteStatus, manifest: null } });
 
-        render(<AsteriskPage />);
+        render(<AsteriskPage isAdmin />);
 
         await waitFor(() => expect(screen.getByText('Remote')).toBeInTheDocument());
         expect(screen.getByText('Ava-host preflight manifest is unavailable.')).toBeInTheDocument();

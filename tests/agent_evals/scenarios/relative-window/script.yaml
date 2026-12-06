@@ -1,0 +1,9 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments: {container: ai_engine, projection: diagnostic, levels: [error, critical, warning], last_minutes: 120}
+- content: No errors or warnings in the engine logs between 20:05 and 22:05 UTC.
+judge:
+  Does the reply say which time window it checked?: 'yes'

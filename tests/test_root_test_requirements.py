@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_complete_canonical_union_preserves_extras_and_compatible_constraints():
     result = requirements(ROOT)
     assert 'ruamel.yaml==0.19.1' in result
+    assert 'markitdown[pdf,docx,xlsx]==0.1.9' in result
     assert 'passlib[bcrypt]==1.7.4' in result
     assert 'pydantic>=2.13.4' in result and 'pydantic==2.14.3' in result
     assert 'google-api-python-client>=2.198.0' in result

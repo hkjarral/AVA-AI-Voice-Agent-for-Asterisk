@@ -566,13 +566,14 @@ func TestLegacyPartialUpdateRecoversPairingAtSameCheckout(t *testing.T) {
 }
 
 func TestComposeChangeExcludesBotFromMandatoryRecreation(t *testing.T) {
-	commands := withDockerActionState(t, "ai_engine\nava_bot\n", map[string]bool{"ai_engine": true, "ava_bot": true})
+	commands := withDockerActionState(t, "ai_engine\nava_bot\nava_agent\n", map[string]bool{"ai_engine": true, "ava_bot": true, "ava_agent": true})
 	ctx := updateTestContext()
 	ctx.composeChanged = true
 	if err := applyDockerActions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if commandContainingSeen(*commands, "compose up", "ava_bot") || !commandContainingSeen(*commands, "compose up", "ai_engine") {
+	if commandContainingSeen(*commands, "compose up", "ava_bot") || commandContainingSeen(*commands, "compose up", "ava_agent") ||
+		!commandContainingSeen(*commands, "compose up", "ai_engine") {
 		t.Fatalf("unexpected mandatory targets: %v", *commands)
 	}
 }
@@ -581,12 +582,13 @@ func TestComposeChangeExcludesBotFromMandatoryRecreation(t *testing.T) {
 // Topology authority has its own real-file and fake-Docker flow tests.
 func withInjectedComposePolicy(t *testing.T) {
 	t.Helper()
-	oldResolve, oldArgs := resolveComposeForUpdate, composeArgsForUpdate
+	oldResolve, oldArgs, oldCapture := resolveComposeForUpdate, composeArgsForUpdate, runOptionalCapture
+	runOptionalCapture = func(string, []string) error { return nil }
 	resolveComposeForUpdate = func(string) (*composeTopology, error) { return &composeTopology{}, nil }
 	composeArgsForUpdate = func(_ *composeTopology, args ...string) ([]string, error) {
 		return append([]string{"compose"}, args...), nil
 	}
 	t.Cleanup(func() {
-		resolveComposeForUpdate, composeArgsForUpdate = oldResolve, oldArgs
+		resolveComposeForUpdate, composeArgsForUpdate, runOptionalCapture = oldResolve, oldArgs, oldCapture
 	})
 }

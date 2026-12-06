@@ -259,21 +259,30 @@ async def test_recursive_playlist_is_rejected_before_opening_nested_inputs(monke
 
 @pytest.mark.asyncio
 async def test_decoder_timeout_reaps_child(monkeypatch, tmp_path):
-    pid_file = tmp_path / "child.pid"
     decoder = tmp_path / "slow-decoder"
     decoder.write_text(
-        "#!/usr/bin/env python3\nimport os,time\n"
-        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"#!{sys.executable}\nimport time\n"
         "time.sleep(60)\n"
     )
     decoder.chmod(0o700)
+    spawn = speech.asyncio.create_subprocess_exec
+    processes = []
+
+    async def capture_process(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(speech.asyncio, "create_subprocess_exec", capture_process)
     monkeypatch.setattr(speech.imageio_ffmpeg, "get_ffmpeg_exe", lambda: str(decoder))
     monkeypatch.setattr(speech, "_DECODE_TIMEOUT_SECONDS", 0.5)
     with pytest.raises(HTTPException) as timed_out:
         await speech._decode_to_pcm16(b"short")
     assert timed_out.value.detail == "audio_decode_timeout"
+    assert len(processes) == 1
+    assert processes[0].returncode is not None
     with pytest.raises(ProcessLookupError):
-        os.kill(int(pid_file.read_text()), 0)
+        os.kill(processes[0].pid, 0)
 
 
 class _WebSocketReply:

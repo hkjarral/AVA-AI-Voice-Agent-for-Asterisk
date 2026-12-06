@@ -8,7 +8,7 @@ logger = structlog.get_logger(__name__)
 
 async def continue_to_dialplan(*, context: ToolExecutionContext, target: str,
     description: str, transfer_type: str, dialplan_context: str, transfer_state: str,
-    priority: int = 1, require_valid_target: bool = False,
+    priority: int = 1, require_valid_target: bool = False, attempt_id: Optional[str] = None,
     claim_ownership: Optional[Callable[[dict], Awaitable[bool]]] = None,
     release_ownership: Optional[Callable[[dict], Awaitable[bool]]] = None,
     before_dispatch: Optional[Callable[[], Awaitable[None]]] = None,
@@ -18,6 +18,15 @@ async def continue_to_dialplan(*, context: ToolExecutionContext, target: str,
     target = str(target).strip()
     # Bind identity before any target-validation await. Channel IDs may re-enter.
     session = expected_session if expected_session is not None else await context.get_session()
+    attempt_id = (attempt_id or expected_deferred_id or (expected_completion_action or {}).get("id")
+                  or context.tool_call_id)
+
+    def record_stage(state, evidence, *, source=None):
+        recorder = getattr(session, "stage_events", None)
+        if recorder is None:
+            return False
+        return recorder.transfer(transfer_type, state, evidence=evidence, source=source, attempt_id=attempt_id)
+
     dispatch_state = dispatch_state if dispatch_state is not None else {}
     dispatch_state["started"] = False
     target_exists: Optional[bool] = None
@@ -41,6 +50,10 @@ async def continue_to_dialplan(*, context: ToolExecutionContext, target: str,
             )
 
     if target_exists is False or (require_valid_target and target_exists is not True):
+        current = await context.get_session()
+        if target_exists is False and current is session and session is not None and not session.cleanup_in_progress and not session.cleanup_completed:
+            record_stage("requested", "dialplan handoff requested")
+            record_stage("failed", "dialplan target absent", source="asterisk")
         logger.error(
             "Transfer dialplan target does not exist",
             call_id=context.call_id,
@@ -110,6 +123,7 @@ async def continue_to_dialplan(*, context: ToolExecutionContext, target: str,
                 return {"status": "failed", "ownership_lost": True}
         if on_dispatch_started is not None:
             on_dispatch_started()  # Synchronous; no await between metadata and the POST.
+        record_stage("requested", "dialplan handoff requested")
     except asyncio.CancelledError:
         await release_preparation()
         raise
@@ -144,6 +158,17 @@ async def continue_to_dialplan(*, context: ToolExecutionContext, target: str,
     if settled is not None:
         settled.set()
     handoff_indeterminate = handed_off is not True and handed_off is not False
+
+    if handed_off is True:
+        current_attempt = record_stage("pbx_accepted", "dialplan continue accepted")
+        if (current_attempt and session.transfer_active and session.transfer_state == transfer_state
+                and session.transfer_target == description):
+            session.transfer_destination = description
+        flush = getattr(getattr(context.ari_client, "engine", None), "_flush_late_stage_hangup", None)
+        if flush and session is not None:
+            flush(session)
+    elif handed_off is False:
+        record_stage("failed", "dialplan continue rejected", source="asterisk")
 
     if handed_off is True:
         logger.info(

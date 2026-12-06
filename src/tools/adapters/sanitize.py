@@ -14,6 +14,9 @@ INTERNAL_NOTIFICATION_INSTRUCTIONS = (
 
 def prepare_pipeline_tool_result(tool_name, result, options):
     """Return neutral notification context without changing ordinary tool speech."""
+    if tool_name == "search_knowledge":
+        from src.knowledge.projection import model_payload
+        return json.dumps(model_payload(result)), {"quoted_knowledge_result": True}, options
     if not result.get("internal_notification"):
         return result.get("message", f"Tool {tool_name} executed successfully."), {}, options
     status = result.get("status")
@@ -154,6 +157,9 @@ def sanitize_tool_result_for_json_string(
     """Return a JSON-serializable, size-capped tool result dict for providers that require JSON-string payloads."""
     selected_keep_keys = keep_keys
     normalized_tool_name = str(tool_name or "").strip()
+    if normalized_tool_name == "search_knowledge":
+        from src.knowledge.projection import model_payload
+        return model_payload(result, max_bytes)
     if normalized_tool_name == "check_extension_status":
         selected_keep_keys = TOOL_CHECK_EXTENSION_KEYS
     elif normalized_tool_name in CALENDAR_TOOL_NAMES:

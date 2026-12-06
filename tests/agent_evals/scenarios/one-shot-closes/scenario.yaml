@@ -1,0 +1,45 @@
+id: one-shot-closes
+tags:
+- continuity
+- regression
+category: reporting
+user_turns:
+- How many calls did we get today?
+- Which one was missed?
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: investigation_switch
+    reason: finished
+  - type: answer_contains_all
+    values:
+    - '1764000041.41'
+  process_checks:
+  - type: rounds
+    max: 2
+    turn: 2
+  - type: tool_count
+    name: query_calls
+    max: 1
+    turn: 2
+  communication_checks:
+  - type: plain_text
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the second reply name the missed call from today?
+budgets:
+  max_steps: 6
+  max_tool_calls: 4
+  max_tokens: 40000
+  max_wall_s: 60
+trials: 5
+reference: 'A one-shot count with nothing left open finishes its topic, so the investigation closes instead of
+  lasting all day. The follow-up opens a fresh investigation that starts with the recent exchanges and answers
+  it with one read.'

@@ -1,16 +1,28 @@
 """Agents CRUD + stats + dialplan generator (A2) + templates (A3) + migration status."""
+from services.route_policy import cap, policy
 import json, os, sqlite3, sys
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from services.principal import Principal, get_principal
+from services.viewer_projection import display_id
+from services.save_receipt import attach_receipt, collect_receipt
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 from agent_appearance import normalize_avatar
-from agents_store import AgentsStore, slugify
+from agents_store import AgentsStore, has_agent_routing as _engine_ok, slugify
+from services.agent_writes import audit_mutation, store_operation
+from services.agent_references import AgentReferenceError, assert_agent_references
+from services.config_writers import configuration_lock
+from services.config_actor import current_actor
 from starter_agents import seed_starter_agents
 from agents_migration import current_drift, acknowledge_drift, run_migration, \
     merged_effective_contexts, disambiguate_slug
 import settings  # for YAML paths
 
+from api import agent_files
+
 router = APIRouter()
+router.include_router(agent_files.router)
 
 # MED-E1: reuse the engine's canonical email validator so the admin UI rejects the
 # same addresses the call path would. Empty/None means "unset/inherit" and is allowed;
@@ -18,6 +30,7 @@ router = APIRouter()
 # which FastAPI surfaces as HTTP 422.
 if settings.PROJECT_ROOT not in sys.path:
     sys.path.insert(0, settings.PROJECT_ROOT)
+from src.core.call_history import ordinary_call_predicate
 from src.utils.email_validator import EmailValidator
 from services.agent_secrets import is_opaque_marker, public_agent_row, restore_agent_fields
 from services.private_inputs import PrivateInputRoute
@@ -87,7 +100,18 @@ class AgentAppearance(BaseModel):
     _check_avatar = field_validator("avatar_image")(normalize_avatar)
 
 
-class AgentIn(AgentAppearance):
+class AgentTextInput(AgentAppearance):
+    # Request intent only. Storage and journal rows use the existing ownership columns.
+    text_modes: dict[Literal["greeting", "prompt"], Literal["builtin", "inherit"]] = Field(default_factory=dict, exclude=True)
+
+    @model_validator(mode="after")
+    def validate_blank_text_modes(self):
+        if any((getattr(self, field) or "").strip() for field in self.text_modes):
+            raise ValueError("Choose inherited or built-in text only for a blank field.")
+        return self
+
+
+class AgentIn(AgentTextInput):
     display_name: str
     provider: str | None = None
     prompt: str
@@ -127,11 +151,8 @@ class AgentIn(AgentAppearance):
         except HangupPolicyConfigError as exc:
             raise ValueError(str(exc)) from exc
 
-class AgentPatch(AgentAppearance):
-    # Reject undeclared keys so an unsupported or read-only field name fails
-    # with 422 instead of being dropped.
+class AgentPatch(AgentTextInput):
     model_config = ConfigDict(extra="forbid")
-
     display_name: str | None = None
     provider: str | None = None
     prompt: str | None = None
@@ -191,7 +212,14 @@ class AgentOut(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _public_settings(cls, value):
-        return public_agent_row(value) if isinstance(value, dict) else value
+        if not isinstance(value, dict):
+            return value
+        from src.core.agent_text_markers import owns_text
+        row = public_agent_row(value)
+        for field in ("greeting", "prompt"):
+            if not owns_text(value, field):
+                row[field + "_owned_at"] = None
+        return row
 
     avatar_preset: str | None = None
     avatar_image: str | None = None
@@ -204,6 +232,8 @@ class AgentOut(BaseModel):
     voice: str | None = None
     greeting: str | None = None
     prompt: str
+    greeting_owned_at: str | None = None
+    prompt_owned_at: str | None = None
     tools_json: str | None = None
     tool_configs_json: str | None = None
     hangup_policy_json: str | None = None
@@ -221,6 +251,10 @@ class AgentOut(BaseModel):
     email_recipient: str | None = None
     email_from: str | None = None
     email_enabled: bool | None = None
+
+class AgentSaveResponse(AgentOut):
+    save_receipt: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
 
 class AgentSummaryResponse(BaseModel):
     active_agents: int
@@ -295,8 +329,21 @@ def _starter_target_from_config(config: dict) -> tuple[str, str | None]:
         return pipeline_profile_provider(active_pipeline), active_pipeline
     return default_target, None
 
+def _viewer_agents(slug=None):
+    from assistant.tools.agents import _rows
+    rows = _rows(slug=slug, limit=-1)
+    # The editor's display name and descriptions are unrestricted operator text.
+    # Only routing identifiers and operational flags belong in this view.
+    return [{"slug": display_id(row["slug"]), "display_name": display_id(row["slug"]),
+             "provider": display_id(row["provider"]) if row["provider"] else None,
+             "is_active": bool(row["is_active"]), "is_default": bool(row["is_default"])} for row in rows]
+
+
 @router.get("/agents", response_model=list[AgentOut])
-def list_agents():
+@policy(cap("config.read"))
+def list_agents(principal: Principal = Depends(get_principal)):
+    if not principal.is_admin:
+        return JSONResponse(_viewer_agents())
     return _store().list_all()
 
 @router.get("/agents/templates")
@@ -339,9 +386,9 @@ async def summary():
     if os.path.exists(CALL_HISTORY_DB):
         try:
             with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
-                total_routed = c.execute("SELECT COUNT(*) FROM call_records").fetchone()[0]
+                total_routed = c.execute(f"SELECT COUNT(*) FROM call_records WHERE {ordinary_call_predicate(c)}").fetchone()[0]
                 total_transfers = c.execute(
-                    "SELECT COUNT(*) FROM call_records WHERE outcome='transferred'"
+                    f"SELECT COUNT(*) FROM call_records WHERE {ordinary_call_predicate(c)} AND outcome='transferred'"
                 ).fetchone()[0]
         except sqlite3.OperationalError:
             pass
@@ -362,7 +409,7 @@ async def summary():
             ) as resp:
                 if resp.status == 200:
                     session_stats = await resp.json()
-                    active_calls = session_stats.get("active_calls", 0)
+                    active_calls = session_stats.get("active_agent_calls", session_stats.get("active_calls", 0))
     except Exception:
         active_calls = 0
 
@@ -387,7 +434,7 @@ def stats_batch():
                     "SELECT context_name, COUNT(*) c, "
                     "SUM(CASE WHEN outcome='transferred' THEN 1 ELSE 0 END) t, "
                     "AVG(duration_seconds) d, MAX(start_time) m "
-                    "FROM call_records GROUP BY context_name"
+                    f"FROM call_records WHERE {ordinary_call_predicate(c)} GROUP BY context_name"
                 ).fetchall()
             # MED-A3: call_records.context_name holds the raw dialplan name (e.g.
             # "Tool_Example"), while agents are keyed by slug ("tool_example"). Fold
@@ -443,7 +490,7 @@ def distribution():
         with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
             rows = c.execute(
                 "SELECT context_name, COUNT(*) c FROM call_records "
-                "WHERE context_name IS NOT NULL AND context_name != '' "
+                f"WHERE {ordinary_call_predicate(c)} AND context_name IS NOT NULL AND context_name != '' "
                 "GROUP BY context_name ORDER BY c DESC"
             ).fetchall()
     except sqlite3.OperationalError:
@@ -459,7 +506,7 @@ def routing_methods():
     try:
         with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
             rows = c.execute(
-                "SELECT routing_method, COUNT(*) FROM call_records GROUP BY routing_method"
+                f"SELECT routing_method, COUNT(*) FROM call_records WHERE {ordinary_call_predicate(c)} GROUP BY routing_method"
             ).fetchall()
     except sqlite3.OperationalError:
         # The routing_method column may not exist yet on a freshly-upgraded install
@@ -468,7 +515,7 @@ def routing_methods():
         # hiding historical calls. If even the table is absent, fall through to zeros.
         try:
             with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
-                result["unknown"] = c.execute("SELECT COUNT(*) FROM call_records").fetchone()[0]
+                result["unknown"] = c.execute(f"SELECT COUNT(*) FROM call_records WHERE {ordinary_call_predicate(c)}").fetchone()[0]
         except sqlite3.OperationalError:
             pass
         return result
@@ -478,17 +525,6 @@ def routing_methods():
         else:
             result["unknown"] += cnt
     return result
-
-
-def _engine_ok(provider, extra_json) -> bool:
-    """An agent must have either a monolithic provider or a pipeline (in extra_json)."""
-    if (provider or "").strip():
-        return True
-    try:
-        extra = json.loads(extra_json) if extra_json else {}
-    except (json.JSONDecodeError, TypeError):
-        extra = {}
-    return bool(isinstance(extra, dict) and str(extra.get("pipeline") or "").strip())
 
 
 def _validate_agent_inactivity(data: dict) -> None:
@@ -551,29 +587,40 @@ def create_agent(body: AgentIn, request: Request):
     if not _engine_ok(data.get("provider"), data.get("extra_json")):
         raise HTTPException(422, "agent must have a provider or a pipeline")
     _validate_agent_inactivity(data)
+    from migrations.m4_agent_text import mark_editor_fields
+    mark_editor_fields(data, body.model_fields_set, modes=body.text_modes)
     _validate_agent_completion(data)
     data["provider"] = (data.get("provider") or "").strip()
     try:
-        return _store_for_agent_write().create(**data)
+        # Check references and commit under the lock that YAML deletes take.
+        with configuration_lock:
+            assert_agent_references(data.get("provider"), data.get("extra_json"))
+            return store_operation(_store_for_agent_write(), "create", data.pop("slug", None), data)[0]
+    except AgentReferenceError as exc:
+        return exc.response()
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
 def patch_agent(slug: str, body: AgentPatch):
     store = _store_for_agent_write()
-    with store.conn:
-        store.conn.execute("BEGIN IMMEDIATE")
-        return _apply_agent_patch(store, slug, body)
+    try:
+        with collect_receipt() as receipt:
+            result, _ = audit_mutation(store, lambda: _patch_agent(store, slug, body), slug=slug,
+                                       actor=current_actor(), summary="Agent updated")
+    except AgentReferenceError as exc:
+        return exc.response()
+    return attach_receipt(result, receipt)
 
 
 # Registered with PrivateInputRoute so a request validation error keeps the field
 # location and error type but does not echo the submitted value back to the client.
 router.add_api_route(
-    "/agents/{slug}", patch_agent, methods=["PATCH"], response_model=AgentOut,
+    "/agents/{slug}", patch_agent, methods=["PATCH"], response_model=AgentSaveResponse,
     route_class_override=PrivateInputRoute,
 )
 
 
-def _apply_agent_patch(store, slug, body):
+def _patch_agent(store, slug, body):
     existing = store.get_by_slug(slug)
     if not existing:
         raise HTTPException(404, "agent not found")
@@ -596,28 +643,29 @@ def _apply_agent_patch(store, slug, body):
         eff_extra = fields.get("extra_json", existing.get("extra_json"))
         if not _engine_ok(eff_provider, eff_extra):
             raise HTTPException(422, "agent must have a provider or a pipeline")
+        # audit_mutation holds the shared writer lock here.
+        assert_agent_references(eff_provider, eff_extra, existing)
     if "provider" in fields:
         fields["provider"] = (fields["provider"] or "").strip()
     if "extra_json" in fields or "tool_configs_json" in fields:
         _validate_agent_inactivity({**existing, **fields})
         _validate_agent_completion({**existing, **fields}, existing)
-    # Write restored fields while the connection still holds its initial lock.
-    # AgentsStore's public mutators commit their own transactions.
-    active = fields.pop("is_active", None)
-    row = store.update(slug, **fields) if fields else existing
-    if active is not None:
-        promoted = store.set_active(slug, active)
-        if promoted:
-            store.update(promoted, notes=None)
-        row = store.get_by_slug(slug)
-    return row
+    from migrations.m4_agent_text import mark_editor_fields
+    mark_editor_fields(fields, body.model_fields_set, existing, modes=body.text_modes)
+    # Greeting is nullable on the public PATCH contract. Ownership hashes treat
+    # NULL and blank alike, so retain explicit NULL without releasing the
+    # deliberate clear that protects this field from legacy text reconciliation.
+    if "greeting" in body.model_fields_set and body.greeting is None and not body.text_modes.get("greeting"):
+        fields["greeting"] = None
+    return store_operation(store, "update", slug, fields)[0]
+
 
 @router.post("/agents/{slug}/default", response_model=AgentOut)
 def set_default(slug: str):
     store = _store_for_agent_write()
     if not store.get_by_slug(slug):
         raise HTTPException(404)
-    store.set_default(slug)
+    store_operation(store, "set_default", slug, {})
     return store.get_by_slug(slug)
 
 @router.delete("/agents/{slug}", status_code=204)
@@ -627,16 +675,22 @@ def delete_agent(slug: str, request: Request):
     if not row:
         raise HTTPException(404)
     if row["is_default"] and store.count_active() > 1:
-        promoted = store.delete(slug)
+        promoted, _ = store_operation(store, "delete", slug, {})
         request.app.state.last_default_promotion = promoted   # A4 banner source
     else:
-        store.delete(slug)
+        store_operation(store, "delete", slug, {})
 
 # NOTE: declared AFTER all literal /agents/... GET routes (templates, summary,
 # stats-batch, distribution, routing-methods) so the {slug} path param does not
 # shadow them. FastAPI matches in declaration order.
 @router.get("/agents/{slug}", response_model=AgentOut)
-def get_agent(slug: str):
+@policy(cap("config.read"))
+def get_agent(slug: str, principal: Principal = Depends(get_principal)):
+    if not principal.is_admin:
+        rows = _viewer_agents(slug)
+        if not rows:
+            raise HTTPException(404, "agent not found")
+        return JSONResponse(rows[0])
     row = _store().get_by_slug(slug)
     if not row:
         raise HTTPException(404, "agent not found")
@@ -663,11 +717,11 @@ def stats(slug: str):
             c.create_function("agent_slug", 1, lambda v: slugify(v) if v else None)
             calls = c.execute(
                 f"SELECT COUNT(*) FROM call_records "
-                f"WHERE (context_name IN ({placeholders}) OR agent_slug(context_name)=?) "
+                f"WHERE {ordinary_call_predicate(c)} AND (context_name IN ({placeholders}) OR agent_slug(context_name)=?) "
                 "AND start_time >= datetime('now','-30 days')", (*names, slug)).fetchone()[0]
             last = c.execute(
                 f"SELECT MAX(start_time) FROM call_records "
-                f"WHERE context_name IN ({placeholders}) OR agent_slug(context_name)=?",
+                f"WHERE {ordinary_call_predicate(c)} AND (context_name IN ({placeholders}) OR agent_slug(context_name)=?)",
                 (*names, slug)).fetchone()[0]
     except sqlite3.OperationalError:
         return {"calls_30d": 0, "last_call": None}
@@ -759,6 +813,16 @@ def migration_reconcile():
     # the complete merged Context set; unlike ordinary CRUD it cannot shadow a
     # pending migration with an unrelated manual Agent.
     store = _store()
+    from migrations.m4_agent_text import run_pending
+    with store:
+        result = audit_mutation(store, lambda: _reconcile_agents(store), actor=current_actor(),
+                                summary="Reconcile agents with legacy contexts")[0]
+    run_pending(db_path=store.db_path)
+    return result
+
+
+def _reconcile_agents(store):
+    from src.core.agent_text_markers import owns_text, text_hash
     merged = merged_effective_contexts(_yaml_path(), _contexts_dir())
     changed = []
     skipped = []
@@ -780,7 +844,14 @@ def migration_reconcile():
         except (ToolConfigPolicyError, HangupPolicyConfigError) as exc:
             skipped.append((slug_key, f"invalid tool configuration: {exc}"))
             continue
-        if not fields["prompt"]:
+        if existing:
+            for field in ("greeting", "prompt"):
+                released = (not existing.get(field + "_owned_at") and not existing.get(field)
+                            and existing.get(field + "_owned_hash") == text_hash(None))
+                if owns_text(existing, field) or released:
+                    fields[field] = existing[field]
+        if not fields["prompt"] and not (existing and (owns_text(existing, "prompt")
+                                                      or existing.get("prompt_owned_hash") == text_hash(None))):
             skipped.append((slug_key, "missing prompt"))
             continue
         if not _engine_ok(fields["provider"], fields["extra_json"]):
@@ -798,11 +869,11 @@ def migration_reconcile():
             continue
         if existing is None:
             new_slug = disambiguate_slug(key, seen_slugs)
-            store.create(display_name=key, slug=new_slug,
-                         is_operator_managed=0, source_file=src, **fields)
+            store_operation(store, "create", new_slug, dict(display_name=key, is_operator_managed=0,
+                                                            source_file=src, **fields))
             changed.append(("added", new_slug))
         elif any(existing.get(k) != v for k, v in fields.items()):
-            store.update(slug_key, **fields)
+            store_operation(store, "update", slug_key, fields)
             changed.append(("updated", slug_key))
     acknowledge_drift(store, _yaml_path(), _contexts_dir())
     return {"changed": changed, "skipped": skipped}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from services.route_policy import credential, policy
 import asyncio
 import base64
 import hmac
@@ -305,11 +306,13 @@ def _format_response(text: str, duration: float, language: str | None, response_
 
 
 @router.get("/models")
+@policy(credential("speech"))
 async def list_speech_models(_: None = Depends(require_speech_auth)):
     return {"object": "list", "data": [{"id": "whisper-1", "object": "model", "owned_by": "ava"}]}
 
 
 @router.post("/audio/transcriptions")
+@policy(credential("speech"))
 async def create_transcription(request: Request):
     """Authenticate first, then admit at most one bounded Admin batch request."""
     await require_speech_auth(request)

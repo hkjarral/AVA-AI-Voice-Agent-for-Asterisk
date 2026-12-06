@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/admin_ui/frontend/src/lib/
 lib64/
 parts/
 sdist/
@@ -204,6 +205,13 @@ docker-data/
 # Admin UI user database (generated at first login)
 config/users.json
 config/login_origins.db*
+config/accounts.db*
+config/alerts.db*
+config/assistant-usage.db*
+config/config_revisions.db*
+config/revision-state.key
+config/service-credentials/
+/admin-state/
 
 # One-time admin password written on first run / rotation (root-only secret)
 config/.first-run-password
@@ -311,6 +319,9 @@ STATUS.md
 
 # Call History Database (Milestone 21)
 # Exclude database files but keep the directory structure
+data/install_id
+# Live agent evaluations (scripts/agent-evals-live.sh): venv and reports.
+data/agent-evals/
 data/*.db
 data/*.sqlite
 data/*.db-journal
@@ -322,6 +333,10 @@ data/**/*.db-journal
 data/**/*.db-wal
 data/**/*.db-shm
 data/operator/.migration.lock
+data/operator/revision-state.key
+data/revision-state.key
+# Local WhatsApp service credentials and instance keys (confidential)
+data/whatsapp/
 !data/.gitkeep
 
 # Custom (community) model entries — user-specific, persists across upgrades
@@ -335,3 +350,14 @@ secrets/**
 # Frontend source components are not runtime log artifacts.
 !admin_ui/frontend/src/components/logs/
 !admin_ui/frontend/src/components/logs/*.tsx
+
+# Native installations may keep the private Admin state at a custom path.
+admin-engine.key
+admin-engine.next
+.admin-engine.next.tmp
+
+# Private optional-package install/recovery artifacts.
+.ava-optional.lock
+.ava-rollback-ag2.json
+.ava-optional-package.json
+compose.ava-agent-legacy.yml

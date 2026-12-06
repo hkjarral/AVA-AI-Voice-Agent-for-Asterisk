@@ -1,0 +1,7 @@
+{
+  "endpoint": "/api/config/env",
+  "body": {
+    "CALL_HISTORY_TOOL_REDACTION_MODE": "show_routing",
+    "AAVA_OUTBOUND_PBX_TYPE": "freepbx"
+  }
+}

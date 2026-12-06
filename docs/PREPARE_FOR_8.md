@@ -2,7 +2,7 @@
 
 Every supported 7.x upgrade reaches AVA 8.0 in three steps:
 
-1. Update to **7.7.6**.
+1. Update to **7.7.7**.
 2. Run **Prepare for 8.0**, fix the items it flags, and choose how you will back up.
 3. Update to AVA 8.0 when it is published and ready for this server.
 
@@ -12,8 +12,8 @@ address local problems. No 8.0 tag or download is implied by this guide.
 
 ## Before you start
 
-1. Install 7.7.6 using the [upgrade guide](INSTALLATION.md#upgrade-to-v776-existing-checkout).
-   If you run 7.7.5 or older after Stable starts offering 8.0, choose
+1. Install 7.7.7 using the [upgrade guide](INSTALLATION.md#upgrade-to-v777-existing-checkout).
+   If you run 7.7.6 or older after Stable starts offering 8.0, choose
    **Updates → Advanced → `release/7.7`** first. A direct jump is unsupported.
 2. Sign in to the Admin UI with an enabled administrator account.
 3. For a full backup, arrange a quiet period, a persistent SSH terminal and the
@@ -90,7 +90,7 @@ AVA checks access and ownership for the selected installation. It does not repai
 ownership automatically.
 
 1. For an ownership refusal, follow [Update file ownership](UPGRADE_7_7_6.md#update-file-ownership).
-   Use the corrected 7.7.6 first-hop instructions for a 7.x installation.
+   Use the corrected 7.7.7 first-hop instructions for a 7.x installation.
 2. Keep new calls paused and preserve the previous update’s evidence. Do not
    delete locks or hand-edit a saved job to bypass an unknown operation.
 3. Check again after the access problem is resolved. If it remains, get help.
@@ -155,8 +155,8 @@ The host full-backup and restore launchers support **Python 3.6 or newer** with 
 
 1. Obtain the **complete published recovery-tool bundle**, verify its checksum
    against the trusted release assets, and extract it outside the installation.
-   The release asset is named `ava-recovery-tools-v7.7.6.tar.gz`, with its matching
-   `.sha256` file. It is unavailable until the maintainer publishes 7.7.6. Do not
+   The release asset is named `ava-recovery-tools-v7.7.7.tar.gz`, with its matching
+   `.sha256` file. Use the published 7.7.7 asset. Do not
    guess a URL, substitute `main`, download one script or use a partially updated bundle.
 2. Keep both launchers, all **seven** `upgrade_recovery` modules and the bundle’s
    root `tool-identity.json` together. See [the verified restore procedure](UPGRADE_7_7_6.md#supported-verified-restore).

@@ -1,0 +1,98 @@
+[
+  {
+    "shape": "literal",
+    "caller": "Mira",
+    "selector": "default",
+    "destination": "desk_voice",
+    "greeting": "Hello {caller_name}",
+    "prompt": "Identify {caller_name}"
+  },
+  {
+    "shape": "literal",
+    "caller": "Mira",
+    "selector": "guide_voice",
+    "destination": "guide_voice",
+    "greeting": "Welcome to tours",
+    "prompt": "Offer a tour"
+  },
+  {
+    "shape": "literal",
+    "caller": "Mira",
+    "selector": "offline_tour",
+    "destination": "offline_tour",
+    "greeting": "Welcome to the demonstration switchboard.",
+    "prompt": "Give concise directions to rooms in the demonstration building."
+  },
+  {
+    "shape": "literal",
+    "caller": "Nico",
+    "selector": "default",
+    "destination": "desk_voice",
+    "greeting": "Hello {caller_name}",
+    "prompt": "Identify {caller_name}"
+  },
+  {
+    "shape": "literal",
+    "caller": "Nico",
+    "selector": "guide_voice",
+    "destination": "guide_voice",
+    "greeting": "Welcome to tours",
+    "prompt": "Offer a tour"
+  },
+  {
+    "shape": "literal",
+    "caller": "Nico",
+    "selector": "offline_tour",
+    "destination": "offline_tour",
+    "greeting": "Welcome to the demonstration switchboard.",
+    "prompt": "Give concise directions to rooms in the demonstration building."
+  },
+  {
+    "shape": "fixed",
+    "caller": "Mira",
+    "selector": "default",
+    "destination": "desk_voice",
+    "greeting": "Hello desk",
+    "prompt": "Identify desk"
+  },
+  {
+    "shape": "fixed",
+    "caller": "Mira",
+    "selector": "guide_voice",
+    "destination": "guide_voice",
+    "greeting": "Welcome to tours",
+    "prompt": "Offer a tour"
+  },
+  {
+    "shape": "fixed",
+    "caller": "Mira",
+    "selector": "offline_tour",
+    "destination": "offline_tour",
+    "greeting": "Welcome to the demonstration switchboard.",
+    "prompt": "Give concise directions to rooms in the demonstration building."
+  },
+  {
+    "shape": "fixed",
+    "caller": "Nico",
+    "selector": "default",
+    "destination": "desk_voice",
+    "greeting": "Hello desk",
+    "prompt": "Identify desk"
+  },
+  {
+    "shape": "fixed",
+    "caller": "Nico",
+    "selector": "guide_voice",
+    "destination": "guide_voice",
+    "greeting": "Welcome to tours",
+    "prompt": "Offer a tour"
+  },
+  {
+    "shape": "fixed",
+    "caller": "Nico",
+    "selector": "offline_tour",
+    "destination": "offline_tour",
+    "greeting": "Welcome to the demonstration switchboard.",
+    "prompt": "Give concise directions to rooms in the demonstration building."
+  }
+]

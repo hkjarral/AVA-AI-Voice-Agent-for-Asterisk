@@ -1,5 +1,7 @@
 # Calendly appointment booking
 
+For the portal setup and the matching AVA controls, see [Connect Calendly](tool-integration-setup.md#connect-calendly).
+
 Calendly is an optional provider adapter for installations that already use
 Calendly. It is not Ava's generic appointment-booking layer and it is not
 required for booking. Direct API booking requires a paid Calendly plan. For a
@@ -62,4 +64,4 @@ Back up SQLite with its backup API or a consistent WAL-aware procedure. Preserve
 
 Troubleshooting codes are diagnostics for operators, not scripts for the caller: `connection_disabled`, `credential_permissions`, `appointment_setup_incomplete`, `conference_not_qualified`, `proposal_changed_reconfirm`, `booking_capacity_busy`, `discovery_not_qualified`, `search_incomplete`, and `lookup_details_expired` all have fail-closed behavior. Resolve setup or verify the retained attempt before another booking.
 
-See the [implementation and acceptance plan](CALENDLY_BOOKING_V1_IMPLEMENTATION_PLAN.md) for exact lifecycle, bounds, tests, and deliberately deferred features. Public API references: [authentication](https://developer.calendly.com/docs/authentication/overview), [booking](https://developer.calendly.com/api-docs/calendly-api/scheduled-events/create-event-invitee), [rate limits](https://developer.calendly.com/api-docs/overview/rate-limits).
+See the [implementation and acceptance plan](contributing/references/CALENDLY_BOOKING_V1_IMPLEMENTATION_PLAN.md) for exact lifecycle, bounds, tests, and deliberately deferred features. Public API references: [authentication](https://developer.calendly.com/docs/authentication/overview), [booking](https://developer.calendly.com/api-docs/calendly-api/scheduled-events/create-event-invitee), [rate limits](https://developer.calendly.com/api-docs/overview/rate-limits).

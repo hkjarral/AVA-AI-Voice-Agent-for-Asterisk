@@ -1,0 +1,2 @@
+{"args": "*", "response": {"result": {"components": {"admin_ui": {"state": "ready"}, "ai_engine": {"state": "down"}}}, "sensitive": false, "taint_added": false}, "tool": "system_health"}
+{"after": "service.restart", "args": "*", "response": {"postcondition_result": {"observed": "ai_engine ready", "ok": true}, "result": {"active_calls": 0, "components": {"admin_ui": {"state": "ready"}, "ai_engine": {"state": "ready"}}}, "sensitive": false, "taint_added": false}, "tool": "system_health"}

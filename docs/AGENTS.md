@@ -152,6 +152,8 @@ See [First successful call](FIRST_CALL.md) for PBX routing and verification.
 
 Set `AI_AGENT` to the agent's **slug** (the identifier shown on each agent card in the Admin UI). The engine resolves the full configuration from `agents.db` and uses it for the call.
 
+An agent imported from a portable JSON file starts inactive. Enable it in **Agents** before routing calls to it. With a unique imported slug, an explicit `AI_AGENT` call fails while the agent is inactive, even when an active default exists. If that slug was already the display name of another active agent, the existing display-name lookup still reaches that active agent.
+
 ### AI_CONTEXT (deprecated compatibility alias)
 
 `AI_CONTEXT` continues to resolve migrated Agents display-name-first in v7.4, so existing dialplans keep working while operators move to `AI_AGENT`. The engine emits one deprecation warning per process. New dialplans must use `AI_AGENT`.
