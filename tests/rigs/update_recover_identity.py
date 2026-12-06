@@ -1,13 +1,15 @@
-"""Disposable first-hop build-identity boundary using the target recovery script.
+"""Disposable release-floor build-identity boundary using the target recovery script.
 
-Actual v7.7.5 source, actual target CLI bootstrap, normal Compose build/recreate.
+Actual v7.7.7 source, actual target CLI bootstrap, normal Compose build/recreate.
 Only Admin runs; engine/LocalAI and provider calls are absent. --skip-check is
-fixture-only: this qualifies build identity, not calls or owner box acceptance.
+fixture-only: this qualifies build identity, not the separately gated 8.0
+crossing, calls or owner box acceptance.
 """
 import argparse
 import hashlib
 import json
 import os
+import selectors
 from pathlib import Path
 import shutil
 import socket
@@ -18,6 +20,73 @@ import time
 from urllib.error import URLError, HTTPError
 from urllib.request import urlopen, Request
 from urllib.parse import urlencode
+
+
+BASELINE_REF = 'v7.7.7'
+BASELINE_COMMIT = 'f9fe1ff72e965af9d472dc8c9d1091a41bbb599a'
+INCOMING_MAIN_COMMIT = 'b5713907f578fb89f59111822e213022d487b23a'
+PUBLIC_SOURCE = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git'
+
+
+def select_baseline(git, origin):
+    try:
+        observed = git(origin,'rev-parse','--verify',BASELINE_REF+'^{commit}')
+    except RuntimeError:
+        git(origin,'fetch','--depth=3',PUBLIC_SOURCE,'refs/tags/'+BASELINE_REF+':refs/tags/'+BASELINE_REF)
+        observed = git(origin,'rev-parse','--verify',BASELINE_REF+'^{commit}')
+    if observed != BASELINE_COMMIT:
+        raise RuntimeError('Released baseline tag does not match the pinned commit')
+    try:
+        git(origin,'merge-base','--is-ancestor',BASELINE_COMMIT,INCOMING_MAIN_COMMIT)
+    except RuntimeError:
+        git(origin,'fetch','--depth=3',PUBLIC_SOURCE,INCOMING_MAIN_COMMIT)
+        git(origin,'merge-base','--is-ancestor',BASELINE_COMMIT,INCOMING_MAIN_COMMIT)
+    return observed
+
+
+def build_baseline_admin(run, install, image):
+    run('docker','build','-t',image,'-f',str(install/'admin_ui/Dockerfile'),
+        '--build-arg','AAVA_BUILD_COMMIT=','--build-arg','AAVA_BUILD_VERSION=',str(install),timeout=1800)
+
+
+def bounded_docker_evidence(*args, limit=16384, seconds=5):
+    process = subprocess.Popen(['docker',*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    output=bytearray();deadline=time.monotonic()+seconds
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout,selectors.EVENT_READ)
+            while len(output)<limit:
+                remaining=deadline-time.monotonic()
+                if remaining<=0 or not selector.select(remaining):break
+                chunk=os.read(process.stdout.fileno(),min(4096,limit-len(output)))
+                if not chunk:break
+                output.extend(chunk)
+    finally:
+        if process.poll() is None:process.kill()
+        process.wait(timeout=5)
+        process.stdout.close()
+    return output.decode('utf-8',errors='replace')
+
+
+def admin_failure_diagnostics(project, created=False, read=bounded_docker_evidence):
+    not_collected={'ownership':'unconfirmed; startup diagnostics not collected'}
+    if not created:
+        return not_collected
+    try:
+        observed=read('inspect','--format','{{.Id}} {{index .Config.Labels "com.docker.compose.project"}}','admin_ui',limit=512).split()
+        if len(observed)!=2 or observed[1]!=project or len(observed[0])!=64 or any(c not in '0123456789abcdef' for c in observed[0]):
+            return not_collected
+        container_id=observed[0]
+        return {'ownership':'fixture_project','container_id':container_id,
+            'state':read('inspect','--format','{{json .State}}',container_id,limit=4096),
+            'logs':read('logs','--tail','80',container_id)}
+    except Exception:
+        return not_collected
+
+
+def admin_state_metadata(run):
+    code="import json,os,stat; p='/var/lib/ava-admin'; s=os.stat(p); print(json.dumps(dict(uid=s.st_uid,mode=oct(stat.S_IMODE(s.st_mode)),empty=not os.listdir(p))))"
+    return json.loads(run('docker','exec','admin_ui','python3','-c',code))
 
 
 def create_admin_state_volume(run, name, owner):
@@ -61,6 +130,7 @@ def qualify(args):
     project='identity-'+area.name.rsplit('-',1)[-1]
     state_volume=project+'-admin-state'
     state_created=False
+    fixture_container_created=False
     image='ava-admin-identity:'+project
     compose=install/'docker-compose.identity-rig.yml'
     compose_args=['docker','compose','--project-directory',str(install),'-p',project,'-f',str(compose)]
@@ -86,16 +156,14 @@ def qualify(args):
         target=git(source,'rev-parse','HEAD');facts['target_commit']=target
         run('git','-c','safe.directory='+str(source),'clone','--bare','--no-local',str(source),str(origin))
         git(origin,'update-ref','refs/heads/release/7.7',target)
-        # The mirror need not carry public release tags. Fetch only this fixed
-        # source tag into the disposable origin; never alter the CI checkout.
-        try:old=git(origin,'rev-parse','--verify','v7.7.5^{commit}')
-        except RuntimeError:
-            git(origin,'fetch','--depth=1','https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git',
-                'refs/tags/v7.7.5:refs/tags/v7.7.5')
-            old=git(origin,'rev-parse','--verify','v7.7.5^{commit}')
+        # Fetch only fixed public objects when the private shallow mirror lacks them.
+        old=select_baseline(git,origin)
+        facts['baseline_ref']=BASELINE_REF
+        facts['major_upgrade_acceptance']=False
+        facts['incoming_main_commit']=INCOMING_MAIN_COMMIT
         facts['source_commit']=old
         run('git','clone','--no-local',str(origin),str(install))
-        git(install,'checkout','-B','source-7.7.5',old)
+        git(install,'checkout','-B','source-7.7.7',old)
         # The fetched target copy is used externally; the old on-disk copy is
         # deliberately retained until the normal updater checks out its target.
         script.write_text(git(origin,'show',target+':scripts/update-recover.sh')+'\n')
@@ -120,8 +188,7 @@ def qualify(args):
         facts['phase']='unqualified_baseline'
         # This reproduces the old builder's empty metadata; it is fixture setup,
         # not an extra recovery rebuild. The post-hop build must be the CLI's.
-        run('docker','build','-t',image,'-f',str(source/'admin_ui/Dockerfile'),
-            '--build-arg','AAVA_BUILD_COMMIT=','--build-arg','AAVA_BUILD_VERSION=',str(source),timeout=1800)
+        build_baseline_admin(run,install,image)
         assert identity(image)=={},'Fixture must start with an unavailable immutable descriptor'
         facts['baseline_descriptor']={}
         seed=source/'admin_ui/backend/tests/rigs/prepare8_packaged.py'
@@ -137,7 +204,7 @@ def qualify(args):
         git(install,'checkout','--','config/ai-agent.yaml')
         users=install/'config/users.json'
         os.chown(users,1000,1000);users.chmod(0o600)
-        # Golden 7.7.5 defaults to Local AI. This hosted-only fixture selects a
+        # Golden 7.7.7 defaults to Local AI. This hosted-only fixture selects a
         # real existing provider through normal ignored operator configuration;
         # it must not authorize or start the absent Local AI service.
         local=install/'config/ai-agent.local.yaml'
@@ -167,6 +234,7 @@ def qualify(args):
         facts['index_before_startup']=original_index
         facts['phase']='unqualified_baseline_start'
         run(*compose_args,'up','-d','--no-build','--pull','never','admin_ui')
+        fixture_container_created=True
         for attempt in range(120):
             try:
                 with urlopen('http://127.0.0.1:'+str(port)+'/health',timeout=2) as response:
@@ -178,6 +246,8 @@ def qualify(args):
         assert facts['index_after_startup']==original_index,('Admin startup changed index fields',
             {key:[original_index[key],facts['index_after_startup'][key]] for key in original_index if original_index[key]!=facts['index_after_startup'][key]})
         assert identity('admin_ui',running=True)=={}
+        facts['baseline_admin_state']=admin_state_metadata(run)
+        assert facts['baseline_admin_state']['empty'], 'Released baseline must not populate future Admin state'
         url='http://127.0.0.1:'+str(port)
         def api(path, *, method='GET', token=None, payload=None, form=None):
             headers={}
@@ -261,6 +331,8 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
                 raise AssertionError(('Target fixture login failed',status))
             except (URLError,TimeoutError):time.sleep(.5)
         else:raise RuntimeError('Target Admin did not become ready')
+        facts['target_admin_state']=admin_state_metadata(run)
+        assert facts['target_admin_state']['uid']==1000 and facts['target_admin_state']['mode']=='0o700', 'Target image must retain its private Admin state metadata'
         facts['handoff_state_permissions']={}
         for relative in ('.agent','.agent/updates','.agent/updates/jobs',
                          '.agent/updates/control.lock','.agent/updates/update.lock'):
@@ -376,6 +448,9 @@ for name in ('fixture-stopped-runner-metadata.json','fixture-root-runner-metadat
         print(json.dumps({'passed':True,'qualified_descriptor':True,'python_modules':7,'shell_entrypoints':2,'target_commit':target}))
     except BaseException as error:
         facts['error']=str(error)[-4096:]
+        facts['admin_failure_diagnostics']=admin_failure_diagnostics(project,fixture_container_created)
+        with log.open('a') as stream:
+            stream.write('\nAdmin failure diagnostics before teardown:\n'+json.dumps(facts['admin_failure_diagnostics'])+'\n')
         raise
     finally:
         # Only this fixture project, image tag and temporary files are removed.
