@@ -1,5 +1,5 @@
 import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import {PageHeader} from '../../components/ui/PageHeader';
@@ -8,16 +8,19 @@ import {useYamlSettings} from '../../hooks/useYamlSettings';
 import { AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
 import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
 import { BargeInFields } from './BargeInFields';
-import { useRestartRequired } from '../../hooks/useRestartRequired';
+import { useRestartRequired, type ConfigState } from '../../hooks/useRestartRequired';
 
 const BargeInPage = () => {
-    const { restartRequired, refetch } = useRestartRequired();
+    const [partialReloadRestart, setPartialReloadRestart] = useState(false);
+    const acceptConfigState = useCallback((state: ConfigState) => {if (!state.restart_required) setPartialReloadRestart(false);}, []);
+    const { restartRequired, applyRequired, recommendedApplyMethod, stateStale, refetch } = useRestartRequired(acceptConfigState);
+    const hotReload = !restartRequired && !(partialReloadRestart && stateStale) && applyRequired && recommendedApplyMethod === 'hot_reload';
     const [restartingEngine, setRestartingEngine] = useState(false);
-    const [applyMethod, setApplyMethod] = useState<string>('restart');
 
 
-    const {form, config, yamlError, setConfig} = useYamlSettings(response => {
-        setApplyMethod(response.recommended_apply_method || 'restart');
+
+    const {form, config, yamlError, setConfig} = useYamlSettings(() => {
+
         void refetch();
     });
 
@@ -25,11 +28,11 @@ const BargeInPage = () => {
         setRestartingEngine(true);
         try {
             // Prefer hot-reload (no dropped calls) when the backend says it suffices (MED-R1).
-            if (applyMethod === 'hot_reload') {
+            if (hotReload) {
                 const response = await axios.post('/api/system/containers/ai_engine/reload');
 
                 if (response.data?.restart_required) {
-                    setApplyMethod('restart');
+                    setPartialReloadRestart(true);
                     await refetch();
                     toast.warning('Hot reload applied partially', { description: response.data.message || 'Restart AI Engine to fully apply changes' });
                     return;
@@ -73,7 +76,7 @@ const BargeInPage = () => {
             }
         } catch (error: unknown) {
             const failure = error as { response?: { data?: { detail?: unknown } }; message?: string };
-            const actionLabel = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
+            const actionLabel = hotReload ? 'hot reload' : 'restart';
             toast.error(`Failed to ${actionLabel} AI Engine`, { description: serviceRefusalMessage(failure.response?.data?.detail, failure.message || 'Request failed') });
         } finally {
             setRestartingEngine(false);
@@ -99,13 +102,15 @@ const BargeInPage = () => {
         </div>
     );
 
-    const bannerMessage = applyMethod === 'hot_reload'
+    const preGreeting = config.barge_in?.pre_greeting_input_suppress_ms;
+    const preGreetingError = preGreeting !== undefined && (typeof preGreeting !== 'number' || !Number.isInteger(preGreeting) || preGreeting < 0 || preGreeting > 10000);
+    const bannerMessage = hotReload
         ? 'Changes saved. Apply Changes to hot reload AI Engine without dropping active calls.'
         : 'Changes to barge-in configurations require an AI Engine restart to take effect.';
 
     return (
         <div className="space-y-6">
-            {restartRequired && (
+            {(restartRequired || applyRequired || partialReloadRestart) && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2" />
@@ -122,15 +127,16 @@ const BargeInPage = () => {
                             <RefreshCw className="w-3 h-3 mr-1.5" />
                         )}
                         {restartingEngine
-                            ? (applyMethod === 'hot_reload' ? 'Applying...' : 'Restarting...')
-                            : (applyMethod === 'hot_reload' ? 'Apply Changes' : 'Restart AI Engine')}
+                            ? (hotReload ? 'Applying...' : 'Restarting...')
+                            : (hotReload ? 'Apply Changes' : 'Restart AI Engine')}
                     </button>
                 </div>
             )}
 
+            {stateStale && <p className="text-sm text-muted-foreground">Status refresh failed; showing the last known action.</p>}
             <PageHeader title="Barge-in Settings" description="Configure how callers can interrupt the AI agent during responses." actions={
-                <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
-                    onSave={form.save} onReset={form.reset}/>
+                <SaveBar disabledReason={preGreetingError ? "Pre-Greeting Input Suppress (ms): Enter a whole number from 0 to 10000 ms." : undefined} disabled={preGreetingError} dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
+                    onSave={() => {if (!preGreetingError) void form.save();}} onReset={form.reset}/>
             }/>
 
             <BargeInFields config={config} updateBargeInConfig={updateBargeInConfig}/>

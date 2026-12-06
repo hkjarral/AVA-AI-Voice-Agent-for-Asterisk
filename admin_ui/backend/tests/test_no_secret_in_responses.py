@@ -361,6 +361,11 @@ async def _scan_docker_success(app, token, client, report):
                 boundaries.enter_context(patch("docker.from_env", return_value=client))
                 if path.endswith("/disk-usage"):
                     boundaries.enter_context(patch("subprocess.run", side_effect=docker_df))
+                if path.endswith("/plan"):
+                    # Isolate the external resource observation; retain the real
+                    # preview policy, route, serialization and secret scan.
+                    boundaries.enter_context(patch("services.update_preflight._measurement_key", return_value=None))
+                    boundaries.enter_context(patch("services.update_preflight._probe", return_value={}))
                 if path.endswith("/branches") or path.endswith("/plan"):
                     output = f"abc\trefs/heads/{PUBLIC}" if path.endswith("/branches") else json.dumps({"target": PUBLIC})
                     boundaries.enter_context(patch("api.system._run_updater_ephemeral", return_value=(0, output)))

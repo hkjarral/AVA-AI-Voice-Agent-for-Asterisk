@@ -313,7 +313,12 @@ def archive_inventory(path):
 
 
 def archive_sqlite(path):
-    # Only apply calls this: all validation writes are private disposable regular files.
+    # All validation writes are private disposable regular files, on TMPDIR.
+    with tarfile.open(str(path), "r:*") as archive:
+        members = archive.getmembers()
+        size = sum(member.size for member in members if member.isfile())
+    common.check_workspace_space(Path(path).parent, 0,
+                                 2 * size + len(members) * 4096 + 16 * 1024 * 1024)
     with tempfile.TemporaryDirectory(prefix="ava-volume-verify-") as directory:
         root = Path(directory)
         with tarfile.open(str(path), "r:*") as archive:
@@ -355,15 +360,9 @@ def save(runtime, plan, backup):
     for volume in plan["volumes"]:
         before = runtime.volume_inventory(volume, plan["helper_image_id"])
         validate_inventory(before)
-        required = (
-            3 * sum(entry.get("size", 0) for entry in before["entries"])
-            + len(before["entries"]) * 4096
-            + 16 * 1024 * 1024
-        )
-        if shutil.disk_usage(str(root)).free < required:
-            raise common.Refused(
-                "Recovery storage lacks room for the actual named-volume archive and private SQLite verification copies."
-            )
+        size = sum(entry.get("size", 0) for entry in before["entries"])
+        overhead = len(before["entries"]) * 8192 + 16 * 1024 * 1024
+        common.check_workspace_space(root, size + overhead, 2 * size + overhead)
         target = root / volume["archive"]
         runtime.volume_export(volume, plan["helper_image_id"], target)
         observed = archive_inventory(target)

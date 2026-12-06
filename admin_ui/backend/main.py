@@ -381,6 +381,10 @@ include_admin_router(phone_pairing.router, prefix="/api/system", tags=["system"]
 include_admin_router(call_ava.router, prefix="/api/call-ava", tags=["system"])
 include_admin_router(v1.router, prefix="/api/v1", tags=["v1"])
 include_admin_router(speech.router)
+from api import upgrade_first_start
+include_admin_router(upgrade_first_start.router, prefix="/api/system", tags=["system"])
+from api import upgrade_prep as upgrade_prep_api
+include_admin_router(upgrade_prep_api.router, prefix="/api/upgrade-prep", tags=["preparation"])
 
 # Protected routes
 include_admin_router(changes.router, prefix="/api/changes", tags=["changes"])

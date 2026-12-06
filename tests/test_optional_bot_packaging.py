@@ -132,6 +132,22 @@ def test_optional_release_failure_cannot_skip_mandatory_image_publication():
     assert workflow.index("Build and push AVA Bot") > workflow.index("Build and push updater")
 
 
+
+def test_optional_preview_failure_is_nonfatal_and_reported(tmp_path):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-images.yml").read_text())
+    steps = workflow["jobs"]["build-and-push"]["steps"]
+    bot = next(step for step in steps if step.get("id") == "bot_preview")
+    assert bot["continue-on-error"] is True
+    assert bot["with"]["tags"] == "${{ steps.meta.outputs.ava_bot_tags }}"
+    report = next(step for step in steps if step.get("name") == "Report unpublished AVA Bot preview")
+    assert report["if"] == "${{ steps.bot_preview.outcome == 'failure' }}"
+    assert report["env"]["PREVIEW_TAG"] == "${{ steps.meta.outputs.tag }}"
+    summary = tmp_path / "summary"
+    subprocess.run(["bash", "-eu", "-c", report["run"]], check=True,
+        env={**os.environ, "PREVIEW_TAG": "v8.0.0", "GITHUB_STEP_SUMMARY": str(summary)})
+    assert summary.read_text() == "AVA Bot preview image not published for v8.0.0; core images are complete\n"
+
+
 def test_rollback_excludes_optional_bot_from_core_targets():
     runner = (ROOT / "updater/run.sh").read_text()
     assert 'NF && $0 != "ava_bot" && $0 != "ava_agent" && !seen' in runner

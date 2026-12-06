@@ -222,6 +222,7 @@ prune_job_logs() { :; }
     script += function(runner, "compose_selection_sha", "bound_compose") + "\n"
     script += function(runner, "bound_compose", "bound_compose_build") + "\n"
     script += function(runner, "compose_running_services", "ensure_dirs") + "\n"
+    script += function(runner, "read_update_interruption_facts", "write_job_state") + "\n"
     script += function(runner, "write_job_state", "run_plan") + "\n"
     script += function(runner, "run_update", "run_rollback") + "\nrun_update\n"
     env = dict(

@@ -1,3 +1,4 @@
+import {useEffect, useState} from 'react';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { FormInput, FormSwitch } from '../../components/ui/FormComponents';
 import type { useYamlSettings } from '../../hooks/useYamlSettings';
@@ -15,6 +16,11 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
             ? bargeInConfig.provider_fallback_min_ms_by_provider
             : {};
 
+    const preGreeting = bargeInConfig.pre_greeting_input_suppress_ms;
+    const error = preGreeting !== undefined && (typeof preGreeting !== 'number' || !Number.isInteger(preGreeting) || preGreeting < 0 || preGreeting > 10000)
+        ? 'Enter a whole number from 0 to 10000 ms.' : undefined;
+    const [advancedOpen, setAdvancedOpen] = useState(false);
+    useEffect(() => {if (error) setAdvancedOpen(true);}, [error]);
     return <>
             <ConfigSection
                 title="Barge-in"
@@ -77,12 +83,17 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
                 description="Additional knobs for provider-owned vs pipeline modes."
             >
                 <div>
-                    <details className="space-y-4">
+                    <details className="space-y-4" open={advancedOpen} onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
                         <summary className="cursor-pointer text-sm font-medium">Show advanced settings</summary>
                         <div className="space-y-8 pt-4">
                             <div className="space-y-4">
                                 <div className="text-sm font-medium">Protection windows</div>
                                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                                    <div><FormInput label="Pre-Greeting Input Suppress (ms)" type="number" min={0} max={10000} step={1} aria-invalid={Boolean(error)}
+                                        value={preGreeting === undefined ? 8000 : typeof preGreeting === 'number' ? preGreeting : String(preGreeting ?? '')}
+                                        onChange={event => {const raw = event.target.value; updateBargeInConfig('pre_greeting_input_suppress_ms', /^\d+$/.test(raw) ? Number(raw) : raw);}}
+                                        tooltip="Suppress caller input before the greeting starts. Zero disables the guard. Does not delay the greeting." />
+                                        {error && <p role="alert">{error}</p>}</div>
                                     <FormInput
                                         label="Initial Protection (ms)"
                                         type="number"

@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from services.principal import Principal, get_principal
 from services.viewer_projection import display_id
 from services.save_receipt import attach_receipt, collect_receipt
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 from agent_appearance import normalize_avatar
 from agents_store import AgentsStore, has_agent_routing as _engine_ok, slugify
@@ -33,6 +33,7 @@ if settings.PROJECT_ROOT not in sys.path:
 from src.core.call_history import ordinary_call_predicate
 from src.utils.email_validator import EmailValidator
 from services.agent_secrets import is_opaque_marker, public_agent_row, restore_agent_fields
+from services.private_inputs import PrivateInputRoute
 from src.tools.runtime_config import (
     ToolConfigPolicyError,
     dump_agent_tool_configs,
@@ -151,6 +152,7 @@ class AgentIn(AgentTextInput):
             raise ValueError(str(exc)) from exc
 
 class AgentPatch(AgentTextInput):
+    model_config = ConfigDict(extra="forbid")
     display_name: str | None = None
     provider: str | None = None
     prompt: str | None = None
@@ -173,6 +175,14 @@ class AgentPatch(AgentTextInput):
 
     _check_emails = field_validator("email_recipient", "email_from")(
         _validate_patch_email)
+
+    @field_validator("display_name", "prompt")
+    @classmethod
+    def _reject_null_required(cls, value, info):
+        """Reject an explicit null for a NOT NULL column, since omitting the field leaves it unchanged."""
+        if value is None:
+            raise ValueError(f"{info.field_name} cannot be null. Omit the field to leave it unchanged.")
+        return value
 
     @field_validator("tool_configs_json")
     @classmethod
@@ -591,7 +601,6 @@ def create_agent(body: AgentIn, request: Request):
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
-@router.patch("/agents/{slug}", response_model=AgentSaveResponse)
 def patch_agent(slug: str, body: AgentPatch):
     store = _store_for_agent_write()
     try:
@@ -601,6 +610,14 @@ def patch_agent(slug: str, body: AgentPatch):
     except AgentReferenceError as exc:
         return exc.response()
     return attach_receipt(result, receipt)
+
+
+# Registered with PrivateInputRoute so a request validation error keeps the field
+# location and error type but does not echo the submitted value back to the client.
+router.add_api_route(
+    "/agents/{slug}", patch_agent, methods=["PATCH"], response_model=AgentSaveResponse,
+    route_class_override=PrivateInputRoute,
+)
 
 
 def _patch_agent(store, slug, body):

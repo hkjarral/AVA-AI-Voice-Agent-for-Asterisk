@@ -1,0 +1,17 @@
+[
+  "name: Sales\nprovider: local\nprompt: synthetic-private-prompt",
+  "name: \"on\"\npipeline: fixture",
+  "name: on\nprovider: local",
+  "name: \"  \"\nprovider: local",
+  "provider: local",
+  "[synthetic-private-source]",
+  "name: [",
+  "name: Sales\nprovider: local\nprovider: other",
+  "",
+  "null",
+  "name: Sales\n---\nname: Support",
+  "name: Sales\n---",
+  "name: demo_project_expert\ndescription: \"AI agent that answers questions about the Asterisk AI Voice Agent project\"\nprovider: local",
+  "defaults: &retired {description: \"AI agent that answers questions about the Asterisk AI Voice Agent project\"}\n<<: *retired\nname: demo_project_expert\ndescription: operator description\nprovider: local",
+  "name: Other\n_retired_demo: true\nprovider: local"
+]

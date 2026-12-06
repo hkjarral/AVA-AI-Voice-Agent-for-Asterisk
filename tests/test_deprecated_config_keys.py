@@ -15,7 +15,13 @@ FAMILIES = ("local", "deepgram", "openai", "google", "elevenlabs", "cambai", "fi
 DUMP = """import hashlib,json,sys
 from src.config import load_config
 cfg=load_config(sys.argv[1])
-canonical=json.dumps(cfg.model_dump(mode='json'),sort_keys=True,separators=(',',':'))
+values=cfg.model_dump(mode='json')
+# Released Google pre-greeting protection is the sole approved dump delta.
+assert values['barge_in'].pop('pre_greeting_input_suppress_ms')==8000
+historical=json.dumps(values,sort_keys=True,separators=(',',':'))
+assert hashlib.sha256(historical.encode()).hexdigest()=='ea57f2f3f196119a6fc2ce2b904ee1dc905a70e5c766bc0c94aebbcdeabe613c'
+values['barge_in']['pre_greeting_input_suppress_ms']=8000
+canonical=json.dumps(values,sort_keys=True,separators=(',',':'))
 print(hashlib.sha256(canonical.encode()).hexdigest())"""
 
 
@@ -45,7 +51,7 @@ def test_published_compatibility_dump(tmp_path):
     result = subprocess.run([sys.executable, "-c", DUMP, str(path)], cwd=tmp_path, check=True,
                             env={"PYTHONPATH":str(ROOT), "ASTERISK_ARI_USERNAME":"fixture",
                                  "ASTERISK_ARI_PASSWORD":"fixture"}, capture_output=True,text=True)
-    assert result.stdout.strip().splitlines()[-1] == 'ea57f2f3f196119a6fc2ce2b904ee1dc905a70e5c766bc0c94aebbcdeabe613c'
+    assert result.stdout.strip().splitlines()[-1] == 'a9cf25a14e6c5844ffa702dd9be9d2e05d5090ba68f453099d01031e6e0ad202'
 
 
 @pytest.mark.asyncio

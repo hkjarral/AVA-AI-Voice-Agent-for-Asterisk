@@ -6,20 +6,38 @@ name: "Trivy"
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
     paths:
       - 'Dockerfile'
       - 'requirements.txt'
+      - 'updater/**'
+      - 'cli/**'
+      - 'scripts/build_prepare8_identity.py'
+      - 'scripts/ava-upgrade-backup.sh'
+      - 'scripts/ava-restore-7x.sh'
+      - 'scripts/upgrade_recovery/**'
+      - 'admin_ui/Dockerfile'
+      - 'admin_ui/backend/requirements.txt'
+      - 'admin_ui/frontend/package*.json'
       - 'local_ai_server/Dockerfile'
       - 'local_ai_server/Dockerfile.gpu'
       - 'local_ai_server/requirements*.txt'
       - '.github/workflows/trivy.yml'
   pull_request:
-    branches: [main]
+    branches: [main, 'release/*']
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'Dockerfile'
       - 'requirements.txt'
+      - 'updater/**'
+      - 'cli/**'
+      - 'scripts/build_prepare8_identity.py'
+      - 'scripts/ava-upgrade-backup.sh'
+      - 'scripts/ava-restore-7x.sh'
+      - 'scripts/upgrade_recovery/**'
+      - 'admin_ui/Dockerfile'
+      - 'admin_ui/backend/requirements.txt'
+      - 'admin_ui/frontend/package*.json'
       - 'local_ai_server/Dockerfile'
       - 'local_ai_server/Dockerfile.gpu'
       - 'local_ai_server/requirements*.txt'
@@ -72,6 +90,22 @@ jobs:
       if: github.event_name == 'schedule'
       run: docker build -t local-ai-server-full:${{ github.sha }} ./local_ai_server
 
+    - name: Build updater image
+      run: |
+        cli_version="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
+        source_commit="$(git rev-parse HEAD)"
+        docker build -f updater/Dockerfile -t updater:${{ github.sha }} \
+          --build-arg AAVA_CLI_VERSION="$cli_version" \
+          --build-arg AAVA_SOURCE_SHA="$source_commit" .
+
+    - name: Build Admin image
+      run: |
+        build_version="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
+        source_commit="$(git rev-parse HEAD)"
+        docker build -f admin_ui/Dockerfile -t admin-ui:${{ github.sha }} \
+          --build-arg AAVA_BUILD_VERSION="$build_version" \
+          --build-arg AAVA_BUILD_COMMIT="$source_commit" .
+
     - name: Scan ai-engine image
       uses: aquasecurity/trivy-action@v0.36.0
       with:
@@ -113,6 +147,46 @@ jobs:
         ignore-unfixed: true
         timeout: '30m'
 
+    - name: Scan updater image
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'updater:${{ github.sha }}'
+        format: 'sarif'
+        output: 'trivy-updater.sarif'
+        severity: 'CRITICAL,HIGH,MEDIUM'
+        vuln-type: 'os,library'
+        scanners: 'vuln,secret,config'
+        exit-code: '0'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Scan Admin image
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'admin-ui:${{ github.sha }}'
+        format: 'sarif'
+        output: 'trivy-admin-ui.sarif'
+        severity: 'CRITICAL,HIGH,MEDIUM'
+        vuln-type: 'os,library'
+        scanners: 'vuln,secret,config'
+        exit-code: '0'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Upload Admin results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v4
+      if: always()
+      with:
+        sarif_file: 'trivy-admin-ui.sarif'
+        category: 'trivy-admin-ui'
+
+    - name: Upload updater results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v4
+      if: always()
+      with:
+        sarif_file: 'trivy-updater.sarif'
+        category: 'trivy-updater'
+
     - name: Upload ai-engine results to GitHub Security tab
       uses: github/codeql-action/upload-sarif@v4
       if: always()
@@ -141,6 +215,74 @@ jobs:
         name: trivy-results-${{ github.sha }}
         path: |
           trivy-ai-engine.sarif
+          trivy-updater.sarif
+          trivy-admin-ui.sarif
           trivy-local-ai-server.sarif
           trivy-local-ai-server-full.sarif
         retention-days: 30
+
+    # Merge gate. The SARIF scans above keep exit-code 0 so the Security tab
+    # always receives the full CRITICAL/HIGH/MEDIUM inventory, unfixed findings
+    # included. These steps fail the job only for a CRITICAL vulnerability that
+    # already has a fixed version available.
+    - name: Gate ai-engine image on fixable CRITICAL vulnerabilities
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'ai-engine:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Gate local-ai-server image on fixable CRITICAL vulnerabilities
+      if: github.event_name != 'schedule'
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'local-ai-server:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Gate local-ai-server full image on fixable CRITICAL vulnerabilities
+      if: github.event_name == 'schedule'
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'local-ai-server-full:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '30m'
+
+    - name: Gate updater image on fixable CRITICAL vulnerabilities
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'updater:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Gate Admin image on fixable CRITICAL vulnerabilities
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'admin-ui:${{ github.sha }}'
+        format: 'table'
+        severity: 'CRITICAL'
+        vuln-type: 'os,library'
+        scanners: 'vuln'
+        exit-code: '1'
+        ignore-unfixed: true
+        timeout: '15m'

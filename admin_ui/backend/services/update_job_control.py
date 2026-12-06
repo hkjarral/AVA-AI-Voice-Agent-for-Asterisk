@@ -17,6 +17,14 @@ class Blocked(RuntimeError):
     """Public, fixed recovery guidance; never raw Docker exception text."""
 
 
+class Busy(Blocked):
+    """A kernel lease or observed runner still owns updater work."""
+
+
+class MatchingRunningJob(Blocked):
+    """Exact inspected job, installation and active container state agree."""
+
+
 class OutcomeUnknown(RuntimeError):
     """The durable replacement happened but its final sync could not be proved."""
 
@@ -28,39 +36,67 @@ def state_hash(job: dict) -> str:
 
 @contextmanager
 def file_lock(path: Path, reason: str, *, create: bool = False):
+    """Open lock authority through nofollow dirfds; never follow or repair links."""
+    path = Path(os.path.abspath(path))
+    parent_fd = fd = None
+    witnesses = []
     try:
+        parent_fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        for component in path.parent.parts[1:]:
+            if create:
+                try:
+                    os.mkdir(component, mode=0o750, dir_fd=parent_fd)
+                except FileExistsError:
+                    pass
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            witnesses.append((os.dup(parent_fd), component, os.fstat(next_fd)))
+            os.close(parent_fd)
+            parent_fd = next_fd
         if create:
-            path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o660)
+                fd = os.open(path.name, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660, dir_fd=parent_fd)
             except FileExistsError:
-                fd = os.open(path, os.O_RDONLY)
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
         else:
-            fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        raise Blocked('AVA could not check who is using the updater. 1. Check the installation folder permissions on the server. 2. Refresh Recent Runs.') from None
-    try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+        identity = os.fstat(fd)
+        if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
+            raise OSError()
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, OSError):
-            raise Blocked(reason) from None
+            raise Busy(reason) from None
+        current = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
+            raise OSError()
+        for parent, component, observed in witnesses:
+            current = os.stat(component, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (observed.st_dev, observed.st_ino):
+                raise OSError()
         yield
+    except OSError:
+        raise Blocked('AVA could not check who is using the updater. 1. Check the installation folder permissions on the server. 2. Refresh Recent Runs.') from None
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
+        for parent, _, _ in witnesses:
+            os.close(parent)
 
 
-def serialized_submission(function=None, *, before_lease=None):
+def serialized_submission(function=None, *, before_lease=None, root_from=None):
     """Hold a cross-process lease through preparation and runner creation.
 
     The API may supply its shared async preflight before even creating the lease
     file. Its exact service check still belongs before durable job reservation.
     """
     if function is None:
-        return lambda endpoint: serialized_submission(endpoint, before_lease=before_lease)
+        return lambda endpoint: serialized_submission(endpoint, before_lease=before_lease, root_from=root_from)
     @wraps(function)
     async def wrapped(*args, **kwargs):
         from fastapi import HTTPException
-        root = Path(os.getenv('PROJECT_ROOT', '/app/project'))
+        root = Path(root_from() if root_from is not None else os.getenv('PROJECT_ROOT', '/app/project'))
         if before_lease is not None:
             await before_lease()
         try:
@@ -117,6 +153,43 @@ def _prove_installation(client, root: Path, host_root: str, deadline: float, *, 
         raise Blocked('Docker is unavailable, so AVA cannot tell whether the update stopped. 1. Restore the Docker connection shown on Home. 2. Refresh Recent Runs.') from None
 
 
+def _matching_running(attrs, job_id: str, host_root: str) -> bool:
+    env = dict(item.split('=', 1) for item in attrs.get('Config', {}).get('Env', [])
+               if isinstance(item, str) and '=' in item)
+    name = str(attrs.get('Name', '')).lstrip('/')
+    state = attrs.get('State', {})
+    return bool(env.get('AAVA_UPDATE_JOB_ID') == job_id and env.get('PROJECT_ROOT') == host_root
+                and name in {'aava-update-' + job_id[:12], 'aava-rollback-' + job_id[:12]}
+                and re.fullmatch(r'[0-9a-f]{64}', str(attrs.get('Id', '')))
+                and state.get('Status') == 'running' and state.get('Running') is True
+                and all(state.get(flag) is False for flag in ('Paused', 'Restarting', 'Dead'))
+                and type(state.get('Pid')) is int and state['Pid'] > 0)
+
+
+def _observe_matching_runner(client, root: Path, host_root: str, job: dict, deadline: float) -> bool:
+    daemon = _prove_installation(client, root, host_root, deadline, recorded_daemon=job.get('runner_daemon_id'))
+    try:
+        rows = client.containers.list(all=True, limit=1001, sparse=True,
+            filters={'name': '^/?aava-(update|rollback)-' + job['job_id'][:12] + '$'})
+        _within_budget(deadline)
+        if len(rows) > 1000:
+            raise Blocked('Docker returned too many containers to verify this job safely.')
+        for container in rows:
+            _within_budget(deadline)
+            if hasattr(container, 'reload'):
+                container.reload()
+            _within_budget(deadline)
+            if _matching_running(container.attrs, job['job_id'], host_root):
+                if _prove_installation(client, root, host_root, deadline, recorded_daemon=job.get('runner_daemon_id')) != daemon:
+                    raise Blocked('The Docker connection changed while AVA checked this job.')
+                return True
+        return False
+    except Blocked:
+        raise
+    except Exception:
+        raise Blocked('Docker could not verify this job’s current runner. Refresh this job.') from None
+
+
 def _prove_no_runners(client, job_id: str, host_root: str, deadline: float):
     try:
         _within_budget(deadline)
@@ -143,7 +216,8 @@ def _prove_no_runners(client, job_id: str, host_root: str, deadline: float):
             matching = (env.get('AAVA_UPDATE_JOB_ID') == job_id or
                         name in {'aava-update-' + job_id[:12], 'aava-rollback-' + job_id[:12]})
             if matching:
-                raise Blocked('Docker still has a container for this job and it could run again. 1. Follow the job in Recent Runs until Docker removes the container. 2. If it stays there, follow the host checks in Interrupted updates.')
+                error = MatchingRunningJob if _matching_running(attrs, job_id, host_root) else Blocked
+                raise error('Docker still has a container for this job and it could run again. 1. Follow the job in Recent Runs until Docker removes the container. 2. If it stays there, follow the host checks in Interrupted updates.')
             runner = (name.startswith(('aava-update-', 'aava-rollback-')) or
                       env.get('AAVA_UPDATE_MODE') in {'run', 'rollback'})
             if runner:
@@ -151,7 +225,7 @@ def _prove_no_runners(client, job_id: str, host_root: str, deadline: float):
                 project = env.get('PROJECT_ROOT')
                 if project is None or project == host_root:
                     if state not in {'exited', 'dead'}:
-                        raise Blocked('Another update may still be using this installation. 1. Follow its progress in Recent Runs. 2. If you cannot identify it, follow the host steps in Interrupted updates.')
+                        raise Busy('Another update may still be using this installation. 1. Follow its progress in Recent Runs. 2. If you cannot identify it, follow the host steps in Interrupted updates.')
     except Blocked:
         raise
     except Exception:
@@ -222,7 +296,7 @@ def _quiet_starting_files(path: Path, job: dict) -> dict:
 
 
 def cancel_stopped_job(root: Path, host_root: str, job_id: str, expected_state: str,
-                       *, actor: str, client) -> dict:
+                       *, actor: str, client, verify_only: bool = False, deadline=None) -> dict:
     if not re.fullmatch(r'[0-9a-f]{32}', job_id) or not re.fullmatch(r'[0-9a-f]{64}', expected_state):
         raise Blocked('AVA could not identify the job you selected. 1. Refresh Recent Runs. 2. Select the job again.')
     directory = root / '.agent/updates'
@@ -243,7 +317,7 @@ def cancel_stopped_job(root: Path, host_root: str, job_id: str, expected_state: 
         activity = _quiet_starting_files(path, job) if starting else None
         with file_lock(directory / 'update.lock',
                        'An update or rollback is using this installation. 1. Wait for it to finish. 2. Refresh Recent Runs and try again.', create=starting):
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + 8 if deadline is None else deadline
             daemon = _prove_installation(client, root, host_root, deadline, recorded_daemon=job.get('runner_daemon_id'))
             _prove_no_runners(client, job_id, host_root, deadline)
             _prove_no_runners(client, job_id, host_root, deadline)
@@ -254,6 +328,8 @@ def cancel_stopped_job(root: Path, host_root: str, job_id: str, expected_state: 
             if starting and _quiet_starting_files(path, job) != activity:
                 raise Blocked("This job changed while AVA was checking Docker. 1. Follow the job in Recent Runs. 2. Try again after 10 quiet minutes.")
             _within_budget(deadline)
+            if verify_only:
+                return job
             now = datetime.now(timezone.utc).isoformat()
             result = dict(job, status='cancelled', finished_at=now,
                           failure_reason='An administrator cancelled this job after AVA checked that the updater had stopped.',
@@ -261,3 +337,30 @@ def cancel_stopped_job(root: Path, host_root: str, job_id: str, expected_state: 
                                         'daemon_id': daemon, 'runner_absent': True})
             _atomic_write(path, result)
             return result
+
+
+def reconcile_job(root: Path, host_root: str, job_id: str, expected_state: str, *, client) -> dict:
+    """Observe under the same leases and proofs, without changing a job record."""
+    checked = datetime.now(timezone.utc).isoformat()
+    try:
+        if not re.fullmatch(r'[0-9a-f]{32}', job_id):
+            raise Blocked('AVA could not identify the job you selected. Refresh Recent Runs.')
+        saved = read_job(root / '.agent/updates/jobs' / (job_id + '.json'), job_id)
+        if saved.get('status') in {'success', 'failed', 'validation_failed', 'cancelled'}:
+            return {'state': 'terminal', 'status': saved['status'], 'can_cancel': False,
+                    'checked_at': checked, 'detail': 'This update has a saved terminal result.'}
+        deadline = time.monotonic() + 8
+        if _observe_matching_runner(client, root, host_root, saved, deadline):
+            return {'state': 'running', 'can_cancel': False, 'checked_at': checked,
+                    'detail': 'AVA observed the matching updater still running. Follow this job’s output.'}
+        job = cancel_stopped_job(root, host_root, job_id, expected_state,
+                                 actor='', client=client, verify_only=True, deadline=deadline)
+        if job.get('status') in {'success', 'failed', 'validation_failed', 'cancelled'}:
+            return {'state': 'terminal', 'status': job['status'], 'can_cancel': False,
+                    'checked_at': checked, 'detail': 'This update has a saved terminal result.'}
+        return {'state': 'stopped', 'can_cancel': job.get('status') in {'starting', 'running'},
+                'checked_at': checked, 'detail': 'AVA checked that no updater is running for this job.'}
+    except MatchingRunningJob as error:
+        return {'state': 'running', 'can_cancel': False, 'checked_at': checked, 'detail': str(error)}
+    except Blocked as error:
+        return {'state': 'unknown', 'can_cancel': False, 'checked_at': checked, 'detail': str(error)}

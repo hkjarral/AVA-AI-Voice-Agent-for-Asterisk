@@ -12,6 +12,7 @@ import socket
 import struct
 import time
 import uuid
+import unicodedata
 import audioop
 import base64
 import json
@@ -21,7 +22,7 @@ from weakref import WeakValueDictionary
 from collections import deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable
+from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable, NamedTuple
 
 # Simple audio capture system removed - not used in production
 
@@ -190,6 +191,11 @@ class _PipelinePlaybackInterrupted(RuntimeError):
     """The caller interrupted a pipeline stream while its producer was backpressured."""
 
 
+class _PipelineAudioFrame(NamedTuple):
+    audio: bytes
+    speech_generation: Optional[int]
+
+
 class _PipelineUtteranceBuffer:
     """Bound speech uploads using canonical PCM16 frames, retaining short preroll."""
 
@@ -200,36 +206,70 @@ class _PipelineUtteranceBuffer:
         self.preroll = bytearray()
         self.audio = bytearray()
         self.speech_ms = self.quiet_ms = 0
+        self.pending_provenance = deque()
+        self.preroll_provenance = deque(maxlen=10)
+        self.audio_provenance_known = True
+        self.audio_speech_generation = None
+        self.flushed_speech_generation = None
+        self.completed_generations = []
 
-    def feed(self, audio):
+    def feed(self, audio, speech_generation=None):
         self.pending.extend(audio)
+        if audio:
+            self.pending_provenance.append([len(audio), speech_generation])
         ready = []
+        self.completed_generations = []
         # 20 ms, PCM16 mono at 16 kHz. Frame-sized energy avoids averaging
         # short speech away when the transport batches several frames.
         while len(self.pending) >= 640:
             frame = bytes(self.pending[:640])
             del self.pending[:640]
+            remaining = 640
+            frame_generation = None
+            frame_known = True
+            while remaining:
+                length, generation = self.pending_provenance[0]
+                take = min(length, remaining)
+                frame_known = frame_known and generation is not None
+                frame_generation = generation
+                remaining -= take
+                if take == length:
+                    self.pending_provenance.popleft()
+                else:
+                    self.pending_provenance[0][0] -= take
             speech = audioop.rms(frame, 2) >= self.threshold
             if not self.audio and not speech:
                 self.preroll.extend(frame)
                 del self.preroll[:-6400]  # 200 ms
+                self.preroll_provenance.append(frame_known)
                 continue
             if not self.audio:
                 self.audio.extend(self.preroll)
                 self.preroll.clear()
+                self.audio_provenance_known = all(self.preroll_provenance)
+                self.preroll_provenance.clear()
             self.audio.extend(frame)
+            self.audio_provenance_known = self.audio_provenance_known and frame_known
+            if speech:
+                # A silence-closing frame can straddle the first samples of a
+                # newer utterance. Do not let that newer epoch bless old speech.
+                self.audio_speech_generation = frame_generation
             self.speech_ms += 20 if speech else 0
             self.quiet_ms = 0 if speech else self.quiet_ms + 20
             if self.quiet_ms >= self.silence_ms or len(self.audio) >= 480000:  # 15 s
                 utterance = self.flush()
                 if utterance:
                     ready.append(utterance)
+                    self.completed_generations.append(self.flushed_speech_generation)
         return ready
 
     def flush(self):
         audio = bytes(self.audio) if self.speech_ms >= 120 else b""
+        self.flushed_speech_generation = self.audio_speech_generation if self.audio_provenance_known else None
         self.audio.clear()
         self.speech_ms = self.quiet_ms = 0
+        self.audio_speech_generation = None
+        self.audio_provenance_known = True
         return audio
 
 # Modular STT uses one canonical, headerless audio bus. Transport-specific
@@ -1927,6 +1967,151 @@ class Engine:
         diag = session.audio_diagnostics.setdefault("google_post_tts_protection", {})
         diag["frames"] = int(diag.get("frames", 0)) + 1
         diag["duration_ms"] = float(diag.get("duration_ms", 0)) + len(pcm) * 1000.0 / (2 * max(1, rate))
+
+    def _pre_greeting_input_window_ms(self) -> int:
+        """Return the configured pre-greeting window in ms.
+
+        An absent value, or one that ``int()`` cannot convert, counts as 0, and a
+        negative value is clamped to 0.
+        """
+        cfg = getattr(getattr(self, "config", None), "barge_in", None)
+        try:
+            return max(0, int(getattr(cfg, "pre_greeting_input_suppress_ms", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _ms_since_session_start(session: CallSession) -> Optional[float]:
+        """Return monotonic milliseconds since the session's call start, or None without one.
+
+        A call start that ``float()`` cannot convert raises, and callers handle it.
+        """
+        started = float(getattr(session, "start_monotonic", 0.0) or 0.0)
+        if started <= 0.0:
+            return None
+        return (time.monotonic() - started) * 1000.0
+
+    def _google_pre_greeting_decision(self, session: CallSession) -> Tuple[bool, str]:
+        """Decide whether to withhold caller input from engine-gated Google before the greeting.
+
+        Engine gating engages on the first playback token, so caller audio received
+        between call start and the first playback otherwise reaches Google without
+        gating. Google's server VAD can treat that audio as an interruption and
+        discard the in-progress greeting generation, which no local guard can
+        recover. Protection applies only to engine-gated Google sessions with a
+        configured greeting, only while no playback has started, and only within
+        ``barge_in.pre_greeting_input_suppress_ms`` of the monotonic call start, so a
+        greeting that never arrives cannot leave the call deaf.
+
+        Returns ``(protected, reason)``. When ``protected`` is False, ``reason`` comes
+        from the first of these checks that applies, in this order: a release reason
+        already recorded for the call, ``greeting_started`` when any playback has
+        started, ``not_applicable`` when the session does not use engine-gated
+        Google, ``not_applicable`` when the window is 0, no greeting is configured,
+        or the call start is unknown or later than now, and ``window_expired`` when
+        the window has elapsed. A check that raises also returns ``not_applicable``
+        and is logged at most once per call.
+
+        After the guard has engaged, the frame classifier records the reason
+        returned for the first frame after the guard stops applying as the release
+        reason, and the first check then returns it for every later frame, so a
+        released guard never re-engages for the same call. If the first playback
+        has started by that frame, the release reason is ``greeting_started`` even
+        when the window has also elapsed or the session no longer uses engine-gated
+        Google.
+        """
+        try:
+            diag = session.audio_diagnostics.get("google_pre_greeting_protection") or {}
+            if diag.get("released"):
+                return False, str(diag["released"])
+            if float(getattr(session, "tts_started_ts", 0.0) or 0.0) > 0.0:
+                return False, "greeting_started"
+            if not self._google_owns_input_gating(session):
+                return False, "not_applicable"
+            window_ms = self._pre_greeting_input_window_ms()
+            if window_ms <= 0:
+                return False, "not_applicable"
+            # Setup uses the same rule: without a configured greeting the provider
+            # is already listening, so the caller's first words must reach it.
+            provider = getattr(self, "_call_providers", {}).get(session.call_id)
+            greeting = getattr(getattr(provider, "config", None), "greeting", "")
+            if not str(greeting or "").strip():
+                return False, "not_applicable"
+            elapsed_ms = self._ms_since_session_start(session)
+            if elapsed_ms is None or elapsed_ms < 0.0:
+                return False, "not_applicable"
+            if elapsed_ms >= window_ms:
+                return False, "window_expired"
+            return True, ""
+        except Exception:
+            # Malformed session state declines protection rather than failing ingress.
+            self._log_pre_greeting_check_failure(session)
+            return False, "not_applicable"
+
+    @staticmethod
+    def _log_pre_greeting_check_failure(session: CallSession) -> None:
+        """Log a failed pre-greeting check at debug level, at most once per call.
+
+        Call only from the handler of the failed check, so ``exc_info`` carries its
+        exception. The check runs on every caller frame, so a session whose state
+        keeps failing would otherwise log about 50 lines per second. The logged flag
+        is kept in the session's ``audio_diagnostics`` under
+        ``google_pre_greeting_check_failed``, which ends with the session and is not
+        part of ``RCA_CALL_END``. If the flag cannot be read or recorded, nothing is
+        logged and nothing is raised, so caller ingress continues.
+        """
+        try:
+            diagnostics = session.audio_diagnostics
+            if diagnostics.get("google_pre_greeting_check_failed"):
+                return
+            diagnostics["google_pre_greeting_check_failed"] = True
+        except Exception:
+            return
+        logger.debug(
+            "Google pre-greeting protection check failed",
+            call_id=getattr(session, "call_id", None),
+            exc_info=True,
+        )
+
+    def _google_pre_greeting_frame_protected(self, session: CallSession, pcm: bytes, rate: int) -> bool:
+        """Classify one caller frame and keep the per-call pre-greeting diagnostics.
+
+        Counts each protected frame, logs engagement on the first protected frame,
+        and, once the guard has engaged, records and logs the release reason on the
+        first frame after it stops applying. Each line is logged at most once per
+        call. Returns whether this frame is protected.
+        """
+        protected, reason = self._google_pre_greeting_decision(session)
+        diag = session.audio_diagnostics.get("google_pre_greeting_protection")
+        if protected:
+            if diag is None:
+                diag = {"frames": 0, "duration_ms": 0.0}
+                session.audio_diagnostics["google_pre_greeting_protection"] = diag
+                logger.info(
+                    "Google pre-greeting input protection engaged",
+                    call_id=session.call_id,
+                    window_ms=self._pre_greeting_input_window_ms(),
+                    elapsed_ms=int(round(self._ms_since_session_start(session) or 0.0)),
+                )
+            diag["frames"] = int(diag.get("frames", 0)) + 1
+            diag["duration_ms"] = float(diag.get("duration_ms", 0)) + len(pcm) * 1000.0 / (2 * max(1, rate))
+            return True
+        if diag is None or diag.get("released"):
+            return False
+        try:
+            elapsed_ms = self._ms_since_session_start(session)
+        except (TypeError, ValueError):
+            elapsed_ms = None
+        diag["released"] = reason
+        logger.info(
+            "Google pre-greeting input protection released",
+            call_id=session.call_id,
+            reason=reason,
+            elapsed_ms=int(round(elapsed_ms)) if elapsed_ms is not None else None,
+            frames=int(diag.get("frames", 0)),
+            duration_ms=int(round(float(diag.get("duration_ms", 0)))),
+        )
+        return False
 
     async def _note_provider_output_start(self, call_id: str, session: Optional[CallSession] = None) -> None:
         """Observe real caller-facing provider audio without changing AEC gating."""
@@ -7264,7 +7449,8 @@ class Engine:
                 provider_kind=self._get_provider_kind(self.config.default_provider) or self.config.default_provider,
                 audio_capture_enabled=True,  # FIX #1: Start with capture enabled, only disable when TTS actually starts
                 status="connected",
-                start_time=datetime.now(timezone.utc)  # Track call start time (UTC for consistent storage)
+                start_time=datetime.now(timezone.utc),  # Track call start time (UTC for consistent storage)
+                start_monotonic=time.monotonic(),
             )
             # Every AI conversation has an independent durable History key,
             # including first entry. Do not rely on a best-effort PBX variable.
@@ -7427,7 +7613,6 @@ class Engine:
                     logger.debug("Failed to read outbound channel vars", call_id=caller_channel_id, exc_info=True)
             
             # Record call start time for duration tracking
-            import time
             _call_start_times[caller_channel_id] = time.time()
             logger.debug("Recorded call start time", call_id=caller_channel_id)
             
@@ -9267,6 +9452,291 @@ class Engine:
                     exc_info=True,
                 )
             raise
+
+    # A commitment to transfer now: "I'll put you through", "I'm connecting you", "Transferring you to ...".
+    # Reports ("I tried to transfer you") have no commitment in front of the verb and don't match.
+    _TRANSFER_PROMISE_RE = re.compile(
+        r"(?:\b(?:i'll|i will|i'm going to|i am going to|let me|i'm|i am|we'll|we will|we're|we are)\s+"
+        r"(?:now\s+|just\s+|go ahead and\s+)?"
+        r"|^(?:(?:ok(?:ay)?|sure|right|great|no problem|certainly|of course|alright|thanks)[,!.]?\s+)*)"
+        r"(?:put(?:ting)?\s+you\s+through|transfer(?:ring)?\s+you|connect(?:ing)?\s+you)\b",
+        re.IGNORECASE,
+    )
+    # A sentence with one of these is a refusal, an offer or a condition, never a statement that a transfer is
+    # happening: "I can't transfer you to Sam", "Would you like me to connect you to Sam?", "If you like, I can ...".
+    _TRANSFER_NOT_PROMISE_RE = re.compile(
+        r"(?:n't|\b(?:not|cannot|unable|unfortunately|would you|do you|shall i|should i|can i|could i"
+        r"|i can|i could|want me|if|unless|until|after|before|provided|assuming|once|when"
+        r"|tried|attempted|earlier|already|previously)\b)",
+        re.IGNORECASE,
+    )
+    _TRANSFER_PROMISE_TARGET_RE = re.compile(
+        r"\s+(?:to|with)\s+(?P<destination>.+?)"
+        r"(?:[\s,]+(?:right now|now|straight away|right away))*[.!]*\s*",
+        re.IGNORECASE,
+    )
+    _TRANSFER_POLITE_SENTENCE_RE = re.compile(
+        r"\s*(?:thanks|thank you|thanks for waiting|thank you for waiting|please|ok(?:ay)?|sure(?: thing)?"
+        r"|right|great|no problem|certainly|of course|alright)"
+        r"[,.!]*\s*", re.IGNORECASE,
+    )
+    _CALLER_GREETING_SENTENCE_RE = re.compile(
+        r"\s*(?:hi|hello|hey)(?:,?\s+(?:it's|this is|my name is)\s+"
+        r"[a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2})?[,.!]*\s*", re.IGNORECASE,
+    )
+    # Only a direct connection request authorizes recovery. Capture the whole
+    # destination phrase so "get me the Sales report" cannot authorize Sales,
+    # and do not accept a quoted/reported request embedded in other narration.
+    _CALLER_TRANSFER_REQUEST_RE = re.compile(
+        r"\s*(?:(?:hi|hello|hey|ok(?:ay)?|yes|sure)[,\s]+)*(?:please,?\s+)?"
+        r"(?:(?:(?:can|could|would|will)\s+you\s+)?(?:please,?\s+)?"
+        r"(?:transfer me to|put me through to|connect me (?:to|with)|get me)"
+        r"|(?:(?:can|could|may)\s+i\s+|i(?:'d| would)\s+like\s+to\s+|i\s+(?:want|need)\s+to\s+)"
+        r"(?:please,?\s+)?(?:speak|talk)\s+(?:to|with))\s+"
+        r"(?P<destination>.+?)(?:\s*(?:,\s*)?(?:please|thanks|thank you|now|right now|straight away|right away))*"
+        r"[.!?]*\s*",
+        re.IGNORECASE,
+    )
+    # ... and didn't refuse, cancel or only ask about it ("avoid transferring me", "when is Sales open?").
+    _CALLER_TRANSFER_REFUSAL_RE = re.compile(
+        r"(?:n't|\b(?:not|no|never|stop|cancel|without|avoid|rather|instead|if|unless|once|until|after|before"
+        r"|provided|assuming|tomorrow|later|what|when|where|why|how|which"
+        r"|hours|open|opening|close|closed|closing|address|number|email|tell me|available)\b)",
+        re.IGNORECASE,
+    )
+    TRANSFER_RECOVERY_STOP_WAIT_SEC = 1.0  # after stopping a promise still playing at the deadline
+    TRANSFER_RECOVERY_SPEECH_START_TIMEOUT_SEC = 8.0
+    TRANSFER_RECOVERY_CLARIFICATION = "Sorry, who would you like me to put you through to?"
+    TRANSFER_RECOVERY_FAILED = "Sorry, I couldn't connect you. Would you like me to try again or help with something else?"
+
+    @staticmethod
+    def _transfer_promise_sentence(text: str) -> str:
+        """A candidate commitment with only polite surrounding sentences, or ''."""
+        sentences = re.split(r"(?<=[.!?])\s+", str(text or "").replace("\u2019", "'").strip())
+        for index, sentence in enumerate(sentences):
+            sentence = sentence.strip()
+            if (
+                sentence
+                and not sentence.endswith("?")
+                and Engine._TRANSFER_PROMISE_RE.search(sentence)
+            ):
+                # Substantive surrounding text can qualify, report or retract
+                # the commitment. Keep this recovery gate conservative.
+                surrounding = sentences[:index] + sentences[index + 1:]
+                if any(s.strip() and not Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(s) for s in surrounding):
+                    return ""
+                return sentence
+        return ""
+
+    @staticmethod
+    def _named_transfer_destinations(text: str, transfer_cfg: Dict[str, Any]) -> List[str]:
+        """Configured destination keys named in ``text`` (by key or description, as whole words)."""
+
+        said = f" {Engine._norm_destination_text(text)} "
+        return sorted(
+            key
+            for key, names in Engine._transfer_destination_names(transfer_cfg).items()
+            if any(f" {name} " in said for name in names)
+        )
+
+    @staticmethod
+    def _norm_destination_text(value: Any) -> str:
+        text = unicodedata.normalize("NFC", str(value or "")).casefold()
+        return " ".join("".join(
+            c if unicodedata.category(c)[0] in "LNM" else " " for c in text
+        ).split())
+
+    @staticmethod
+    def _transfer_destination_names(transfer_cfg: Dict[str, Any]) -> Dict[str, set]:
+        """Each configured destination key -> the normalised names it goes by (key, description, without "the")."""
+        names = {}
+        for key, dest in (transfer_cfg.get("destinations") or {}).items():
+            if not isinstance(dest, dict):
+                continue
+            description = Engine._norm_destination_text(dest.get("description"))
+            names[str(key)] = {
+                n for n in (Engine._norm_destination_text(key), description, description.removeprefix("the ")) if n
+            }
+        return names
+
+    @staticmethod
+    def _exact_transfer_destinations(text: str, transfer_cfg: Dict[str, Any]) -> List[str]:
+        """All keys named by the complete phrase; substring mentions are not destinations."""
+        argument = Engine._norm_destination_text(text)
+        return sorted(
+            key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
+            if argument in names or argument.removeprefix("the ") in names
+        )
+
+    @staticmethod
+    def _transfer_recovery_destination(
+        caller_text: str,
+        reply_text: str,
+        transfer_cfg: Any,
+        allowed_tools: Any,
+    ) -> Optional[str]:
+        """The destination key that opt-in structured transfer recovery may ask the model to call, or None.
+
+        Eligible only when ``tools.transfer.structured_recovery.enabled`` is set, blind_transfer is allowed for
+        the call, a sentence of the reply states a transfer (not a question, refusal, offer or condition) naming
+        exactly one configured destination, and the caller's own utterance names that same destination and no
+        other, asks to be connected to it in the same sentence ("put me through to Sales"), and neither refuses
+        nor only asks about it. The assistant's promise alone never authorises a transfer.
+        """
+        if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
+            return None
+        if not transfer_cfg.get("defer_until_playback_complete", True):
+            return None
+        if str(transfer_cfg.get("deferred_strategy") or "drain_then_dial").strip().lower() != "drain_then_dial":
+            return None
+        recovery = transfer_cfg.get("structured_recovery")
+        if not (isinstance(recovery, dict) and recovery.get("enabled")):
+            return None
+        if "blind_transfer" not in set(allowed_tools or []):
+            return None
+        promise = Engine._transfer_promise_sentence(reply_text)
+        if not promise:
+            return None
+        commitment = Engine._TRANSFER_PROMISE_RE.search(promise)
+        prefix = promise[:commitment.start()].strip()
+        if prefix and not Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(prefix):
+            return None
+        target = Engine._TRANSFER_PROMISE_TARGET_RE.fullmatch(promise[commitment.end():])
+        if not target:
+            return None
+        # Bind the destination to the transfer verb, not an incidental mention
+        # such as "to a supervisor while Sales reviews your account".
+        promised = Engine._exact_transfer_destinations(target["destination"], transfer_cfg)
+        if len(promised) != 1 or Engine._named_transfer_destinations(promise, transfer_cfg) != promised:
+            return None
+        start, end = target.span("destination")
+        outside_destination = promise[:commitment.end() + start] + promise[commitment.end() + end:]
+        if Engine._TRANSFER_NOT_PROMISE_RE.search(outside_destination):
+            return None
+        caller_text = str(caller_text or "").replace("\u2019", "'")
+        asked = False
+        caller_sentences = re.split(r"(?<=[.!?])\s+", caller_text)
+        outside_requests = list(caller_sentences)
+        for index, sentence in enumerate(caller_sentences):
+            request = Engine._CALLER_TRANSFER_REQUEST_RE.fullmatch(sentence)
+            if request and Engine._exact_transfer_destinations(request["destination"], transfer_cfg) == promised:
+                surrounding = caller_sentences[:index] + caller_sentences[index + 1:]
+                if any(s.strip() and not (
+                    Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(s)
+                    or Engine._CALLER_GREETING_SENTENCE_RE.fullmatch(s)
+                ) for s in surrounding):
+                    return None
+                asked = True
+                start, end = request.span("destination")
+                outside_requests[index] = sentence[:start] + sentence[end:]
+        if (
+            not asked
+            or Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised
+            or Engine._CALLER_TRANSFER_REFUSAL_RE.search(" ".join(outside_requests))
+        ):
+            return None
+        return promised[0]
+
+    @staticmethod
+    def _validated_transfer_recovery_call(
+        raw_calls: Any,
+        destination: str,
+        transfer_cfg: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """The blind_transfer call to execute, only if the recovery returned exactly one valid call to ``destination``."""
+        if not isinstance(raw_calls, list) or len(raw_calls) != 1 or not isinstance(raw_calls[0], dict):
+            return None
+        call = raw_calls[0]
+        if call.get("name") != "blind_transfer":
+            return None
+        try:
+            args = json.loads(call.get("arguments") or "")
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if not isinstance(args, dict) or not isinstance(args.get("destination"), str):
+            return None
+        if Engine._exact_transfer_destinations(args["destination"], transfer_cfg) != [destination]:
+            return None
+        return {
+            "id": f"transfer-recovery-{uuid.uuid4().hex[:12]}",
+            "name": "blind_transfer",
+            "parameters": {"destination": destination},
+            "type": "function",
+        }
+
+    async def _pipeline_transfer_recovery(
+        self,
+        *,
+        call_id: str,
+        session: CallSession,
+        pipeline: Any,
+        transcript_text: str,
+        context_for_llm: Dict[str, Any],
+        llm_options: Dict[str, Any],
+        response_text: str,
+        finish_reason: Optional[str],
+        newer_input: Callable[[], bool],
+    ) -> Optional[Dict[str, Any]]:
+        """Opt-in recovery for a reply that states a transfer but carries no tool call.
+
+        Returns ``{"tool_call": ...}`` for the normal tool path to execute, ``{"clarify": text}`` when recovery
+        failed closed and the call is still current, ``{"stale": True}`` when the caller spoke again or the call
+        moved on meanwhile (nothing may be said or done for this turn), or None when not eligible.
+        """
+        recover = getattr(getattr(pipeline, "llm_adapter", None), "recover_tool_call", None)
+        if recover is None or finish_reason != "stop":
+            return None
+        transfer_cfg = (self._tool_config_for_session(session).get("tools") or {}).get("transfer")
+        destination = self._transfer_recovery_destination(
+            transcript_text, response_text, transfer_cfg, (llm_options or {}).get("tools")
+        )
+        if not destination:
+            return None
+        recovery_cfg = transfer_cfg.get("structured_recovery") or {}
+        try:
+            timeout_sec = max(0.5, float(recovery_cfg.get("timeout_sec", 8)))
+        except (TypeError, ValueError):
+            timeout_sec = 8.0
+        logger.warning(
+            "Reply stated a transfer without a tool call; requesting a structured blind_transfer",
+            call_id=call_id,
+            destination=destination,
+        )
+        try:
+            raw_calls = await asyncio.wait_for(
+                recover(call_id, transcript_text, context_for_llm, llm_options, "blind_transfer"), timeout_sec
+            )
+        except asyncio.TimeoutError:
+            raw_calls = None
+        except Exception:
+            logger.warning("Transfer recovery request failed", call_id=call_id, exc_info=True)
+            raw_calls = None
+
+        latest = await self.session_store.get_by_call_id(call_id)
+        stale = (
+            newer_input()
+            or latest is None
+            or not self._pipeline_output_allowed(call_id, latest, stage="transfer-recovery")
+            or getattr(latest, "conversation_id", None) != getattr(session, "conversation_id", None)
+            or bool(getattr(latest, "caller_stasis_ended", False))
+            or bool(getattr(latest, "pending_deferred_transfer", None))
+            or bool(getattr(latest, "current_action", None))
+            or bool(getattr(latest, "completion_action", None))
+        )
+        if stale:
+            logger.info("Transfer recovery result discarded: the call moved on", call_id=call_id)
+            return {"stale": True}
+        tool_call = self._validated_transfer_recovery_call(raw_calls, destination, transfer_cfg)
+        if tool_call:
+            logger.info("Transfer recovery produced blind_transfer", call_id=call_id, destination=destination)
+            return {"tool_call": tool_call}
+        logger.warning(
+            "Transfer recovery failed closed; asking the caller to confirm",
+            call_id=call_id,
+            destination=destination,
+            returned=len(raw_calls) if isinstance(raw_calls, list) else None,
+        )
+        return {"clarify": str(recovery_cfg.get("clarification") or self.TRANSFER_RECOVERY_CLARIFICATION)}
 
     @staticmethod
     def _is_pipeline_farewell_without_tool(
@@ -11119,6 +11589,7 @@ class Engine:
             # While listening, TALK_DETECT is direct evidence that the caller is
             # present even though there is no playback to interrupt.
             if bool(getattr(session, "audio_capture_enabled", True)) and not bool(getattr(session, "tts_playing", False)):
+                session.pipeline_speech_generation += 1
                 await self._no_input_note_input_state(call_id, True, "asterisk:talk_detect")
                 return
 
@@ -11192,6 +11663,7 @@ class Engine:
                         protection_ms=post_guard_ms,
                     )
                 else:
+                    session.pipeline_speech_generation += 1
                     await self._no_input_note_input_state(
                         call_id, True, "asterisk:talk_detect"
                     )
@@ -11249,7 +11721,8 @@ class Engine:
                                     tq = getattr(self, "_pipeline_transcript_queues", {}).get(call_id)
                                     if tq:
                                         try:
-                                            tq.put_nowait(transcript)
+                                            # Plain flush text has no verified audio provenance.
+                                            self._queue_pipeline_transcript(session, transcript, None)
                                         except asyncio.QueueFull:
                                             pass
                                     else:
@@ -12081,6 +12554,7 @@ class Engine:
                     upstream_squelch_frames=int(((getattr(session, "vad_state", {}) or {}).get("upstream_squelch", {}) or {}).get("frames", 0)),
                     upstream_squelch_suppressed_frames=int(((getattr(session, "vad_state", {}) or {}).get("upstream_squelch", {}) or {}).get("suppressed_frames", 0)),
                     google_post_tts_protection=dict(session.audio_diagnostics.get("google_post_tts_protection", {})),
+                    google_pre_greeting_protection=dict(session.audio_diagnostics.get("google_pre_greeting_protection", {})),
                     websocket_input_rejections=dict(getattr(session, "websocket_input_rejections", {})),
                 )
             except Exception:
@@ -12786,7 +13260,8 @@ class Engine:
                             except (TypeError, ValueError, IndexError):
                                 pcm16 = pcm_bytes
                         if pcm16:
-                            q.put_nowait(pcm16)
+                            self._note_pipeline_input_audio(session, pcm16)
+                            q.put_nowait(self._pipeline_audio_item(session, pcm16))
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping AudioSocket frame", call_id=caller_channel_id)
@@ -12859,14 +13334,20 @@ class Engine:
                     session.barge_in_candidate_ms = 0
                     session.barge_start_ts = 0.0
                     self._note_google_protected_frame(session, pcm_bytes, pcm_rate)
-                if needs_gating and (not session.audio_capture_enabled or post_tts_protected):
+                pre_greeting_protected = self._google_pre_greeting_frame_protected(session, pcm_bytes, pcm_rate)
+                input_protected = post_tts_protected or pre_greeting_protected
+                if needs_gating and (not session.audio_capture_enabled or input_protected):
                     # Send silence instead of blocking so Google Live's continuous
                     # input timing and VAD state remain stable.
                     logger.debug(
                         "🔇 GATING ACTIVE - Sending silence frame for Google Live (TTS playing)",
                         call_id=caller_channel_id,
                         audio_capture_enabled=session.audio_capture_enabled,
-                        protection_reason="post_tts" if post_tts_protected else "tts_playback",
+                        protection_reason=(
+                            "post_tts" if post_tts_protected
+                            else "pre_greeting" if pre_greeting_protected
+                            else "tts_playback"
+                        ),
                     )
                     pcm_bytes = b'\x00' * len(pcm_bytes)
 
@@ -12999,8 +13480,8 @@ class Engine:
                         frame_num=frame_num,
                         frame_bytes=len(audio_bytes),
                         pcm_bytes=len(pcm_bytes),
-                        gating_active=needs_gating and (not session.audio_capture_enabled or post_tts_protected),
-                        is_silence=needs_gating and (not session.audio_capture_enabled or post_tts_protected),
+                        gating_active=needs_gating and (not session.audio_capture_enabled or input_protected),
+                        is_silence=needs_gating and (not session.audio_capture_enabled or input_protected),
                         squelch_applicable=squelch_applicable,
                         squelch_suppressed=squelch_suppressed,
                         squelch_speech_evidence=squelch_speech_evidence,
@@ -13074,7 +13555,7 @@ class Engine:
                 # Provider-owned mode: local VAD fallback may flush local output (never cancels provider).
                 # Keep the frame's classification across send_audio's await;
                 # expiry must not admit protected echo to the local detector.
-                if not post_tts_protected and not full_duplex_barge_in:
+                if not input_protected and not full_duplex_barge_in:
                     try:
                         await self._maybe_provider_barge_in_fallback(
                             session,
@@ -13458,7 +13939,8 @@ class Engine:
                             except (TypeError, ValueError, IndexError):
                                 pcm16 = pcm_bytes
                         if pcm16:
-                            q.put_nowait(pcm16)
+                            self._note_pipeline_input_audio(session, pcm16)
+                            q.put_nowait(self._pipeline_audio_item(session, pcm16))
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping AudioSocket frame", call_id=caller_channel_id)
@@ -14230,6 +14712,25 @@ class Engine:
                 return
 
             provider = (getattr(self, "_call_providers", {}) or {}).get(call_id)
+            # Grok may have finished generating while its transfer handoff is
+            # still queued locally. Local VAD/TalkDetect and delayed provider
+            # events must preserve the same tail as Grok's speech-start path.
+            # Cancellation and failure recovery clear the pending action and
+            # use their own explicit output cleanup, so they remain effective.
+            if isinstance(provider, GrokProvider) and await provider.should_preserve_transfer_playback(session):
+                logger.info(
+                    "Preserving buffered Grok transfer handoff during platform barge-in",
+                    call_id=call_id,
+                    source=source,
+                    action_id=session.pending_deferred_transfer.get("id"),
+                )
+                return
+            # Publish the accepted interruption before playback cleanup can
+            # yield. A pipeline recovery request may finish while stop/drain
+            # is still pending, before STT has a replacement transcript.
+            import time
+            session.last_barge_in_ts = time.time()
+            session.barge_in_count = int(getattr(session, "barge_in_count", 0) or 0) + 1
             local_provider_notified = False
             local_turn_interrupted = bool(
                 getattr(session, "tts_playing", False)
@@ -14356,11 +14857,8 @@ class Engine:
 
             # Reset candidate window and record observability.
             try:
-                import time
                 now = time.time()
                 session.barge_in_candidate_ms = 0
-                session.last_barge_in_ts = now
-                session.barge_in_count = int(getattr(session, "barge_in_count", 0) or 0) + 1
                 session.audio_diagnostics["barge_in_last_source"] = source
                 session.audio_diagnostics["barge_in_last_reason"] = reason
                 session.audio_diagnostics["barge_in_last_ts"] = float(session.last_barge_in_ts)
@@ -14881,7 +15379,8 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
-                        q.put_nowait(pcm_16k)  # Canonical modular STT bus.
+                        self._note_pipeline_input_audio(session, pcm_16k)
+                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
                         logger.debug("Transport audio routed to pipeline queue", call_id=caller_channel_id, source=source, bytes=len(pcm_16k))
                     except Exception as exc:
                         logger.warning("Pipeline queue full or unavailable", call_id=caller_channel_id, source=source, error=str(exc))
@@ -14939,6 +15438,16 @@ class Engine:
                     session.barge_start_ts = 0.0
                     gating_mode = "silence"
                     self._note_google_protected_frame(session, pcm_16k, pcm_sample_rate)
+                # Classify only frames that can reach the provider. Frames that arrive
+                # before the provider session is active are dropped below and must not
+                # count as protected or log engagement, matching AudioSocket.
+                pre_greeting_protected = False
+                if getattr(session, "provider_session_active", False):
+                    pre_greeting_protected = self._google_pre_greeting_frame_protected(
+                        session, pcm_16k, pcm_sample_rate
+                    )
+                if pre_greeting_protected:
+                    gating_mode = "silence"
 
                 if gating_mode == "silence":
                     # Send SILENCE instead of dropping to maintain Google Live's stream
@@ -14946,7 +15455,11 @@ class Engine:
                         "🔇 GATING ACTIVE - Sending silence frame for Google Live (TTS playing)",
                         call_id=caller_channel_id,
                         provider=provider_name,
-                        protection_reason="post_tts" if post_tts_protected else "tts_playback",
+                        protection_reason=(
+                            "post_tts" if post_tts_protected
+                            else "pre_greeting" if pre_greeting_protected
+                            else "tts_playback"
+                        ),
                     )
                     # Replace audio with silence (zero-filled PCM16)
                     pcm_16k = b'\x00' * len(pcm_16k)
@@ -15010,7 +15523,8 @@ class Engine:
                     logger.debug("Continuous-input transport forward error", call_id=caller_channel_id, source=source, error=str(exc))
 
                 # Provider-owned mode: local VAD fallback may flush local output (never cancels provider).
-                if not post_tts_protected and not self._google_live_full_duplex_barge_in(provider_name, provider):
+                if (not post_tts_protected and not pre_greeting_protected
+                        and not self._google_live_full_duplex_barge_in(provider_name, provider)):
                     try:
                         await self._maybe_provider_barge_in_fallback(
                             session,
@@ -15142,7 +15656,8 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
-                        q.put_nowait(pcm_16k)
+                        self._note_pipeline_input_audio(session, pcm_16k)
+                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping transport frame", call_id=caller_channel_id, source=source)
@@ -18137,6 +18652,46 @@ class Engine:
                 text="I'm sorry, I couldn't complete that response. Could you ask again?"
             )
 
+    def _note_pipeline_input_audio(self, session: CallSession, pcm16: bytes) -> None:
+        """Fence recovery on accepted speech-energy audio before STT finalizes.
+
+        Called after transport/echo gating, before queueing to STT. Reuse the
+        configured pipeline barge-in energy threshold; silence must not void a
+        recovery just because streaming STT receives continuous PCM.
+        """
+        try:
+            cfg = getattr(self.config, "barge_in", None)
+            guard_ms = max(0, int(getattr(cfg, "post_tts_end_protection_ms", 0)))
+            ended = float(getattr(session, "tts_ended_ts", 0.0) or 0.0)
+            if guard_ms and ended and (time.time() - ended) * 1000 < guard_ms:
+                return
+            threshold = max(1, int(getattr(cfg, "pipeline_energy_threshold", 300)))
+            if pcm16 and audioop.rms(pcm16, 2) >= threshold:
+                session.pipeline_speech_generation += 1
+        except (TypeError, ValueError, audioop.error):
+            pass
+
+    def _pipeline_audio_item(self, session: CallSession, pcm16: bytes):
+        transfer = (self._tool_config_for_session(session).get("tools") or {}).get("transfer") or {}
+        recovery = transfer.get("structured_recovery") if isinstance(transfer, dict) else None
+        if not isinstance(recovery, dict) or not recovery.get("enabled"):
+            return pcm16
+        # Only source frames of at most 20 ms prove an exact boundary for the
+        # utterance segmenter. Batched/residual/legacy audio remains dialogue
+        # input but cannot authorize an automatic recovery.
+        return _PipelineAudioFrame(pcm16, session.pipeline_speech_generation if len(pcm16) <= 640 and len(pcm16) % 2 == 0 else None)
+
+    def _queue_pipeline_transcript(self, session: CallSession, text: str, speech_generation: Optional[int]) -> None:
+        session.pipeline_transcript_generation += 1
+        item = (text, speech_generation, session.pipeline_transcript_generation)
+        queue = self._pipeline_transcript_queues.get(session.call_id)
+        if queue is None:
+            return
+        if queue.full():
+            queue.get_nowait()
+            logger.warning("Pipeline transcript backlog full; dropping oldest transcript", call_id=session.call_id)
+        queue.put_nowait(item)
+
     async def _ensure_pipeline_runner(self, session: CallSession, *, forced: bool = False) -> None:
         """Create per-call queue and start pipeline runner if not already started."""
         call_id = session.call_id
@@ -18691,9 +19246,11 @@ class Engine:
             if not inbound_queue:
                 return
 
-            buffer_queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue(maxsize=200)
+            buffer_queue: asyncio.Queue[Optional[_PipelineAudioFrame]] = asyncio.Queue(maxsize=200)
             # Reuse queue created by _ensure_pipeline_runner, or create if missing
-            transcript_queue: asyncio.Queue[Optional[str]] = self._pipeline_transcript_queues.get(call_id) or asyncio.Queue(maxsize=8)
+            # STT finals carry the speech epoch at queue time; legacy internal
+            # producers may still enqueue plain strings or the None sentinel.
+            transcript_queue: asyncio.Queue[Any] = self._pipeline_transcript_queues.get(call_id) or asyncio.Queue(maxsize=8)
             self._pipeline_transcript_queues[call_id] = transcript_queue
 
             use_streaming = bool(stt_options.get("streaming", True))
@@ -18718,7 +19275,7 @@ class Engine:
                 except Exception:
                     logger.debug("Streaming STT info log failed", exc_info=True)
 
-            async def enqueue_buffer(item: Optional[bytes]) -> None:
+            async def enqueue_buffer(item: Optional[_PipelineAudioFrame]) -> None:
                 if item is None:
                     await buffer_queue.put(None)
                     return
@@ -18741,7 +19298,8 @@ class Engine:
                         if chunk is None:
                             await enqueue_buffer(None)
                             break
-                        await enqueue_buffer(chunk)
+                        item = chunk if isinstance(chunk, _PipelineAudioFrame) else _PipelineAudioFrame(chunk, None)
+                        await enqueue_buffer(item)
                 except asyncio.CancelledError:
                     pass
 
@@ -18756,7 +19314,7 @@ class Engine:
                                 energy_threshold=stt_options.get("segment_energy_threshold", 600),
                                 silence_ms=stt_options.get("segment_silence_ms", 600), max_utterance_ms=15000)
 
-                async def process_audio(audio_chunk: bytes) -> None:
+                async def process_audio(audio_chunk: bytes, speech_generation: Optional[int]) -> None:
                     transcript = ""
                     try:
                         transcript = await pipeline.stt_adapter.transcribe(
@@ -18780,25 +19338,12 @@ class Engine:
                         self._last_transcript_ts[call_id] = time.time()
                     except Exception:
                         pass
-                    try:
-                        transcript_queue.put_nowait(transcript)
-                    except asyncio.QueueFull:
-                        try:
-                            dropped = transcript_queue.get_nowait()
-                            logger.warning(
-                                "Pipeline transcript backlog full; dropping oldest transcript",
-                                call_id=call_id,
-                            )
-                            logger.debug(
-                                "Dropped preview", call_id=call_id,
-                                dropped_preview=(dropped or "")[:80] if dropped else "",
-                            )
-                        except asyncio.QueueEmpty:
-                            pass
-                        await transcript_queue.put(transcript)
+                    self._queue_pipeline_transcript(session, transcript, speech_generation)
 
                 async def stt_worker() -> None:
                     local_buf = bytearray()
+                    source_epoch = None
+                    provenance_known = True
                     utterances = _PipelineUtteranceBuffer(stt_options) if utterance_buffering else None
                     try:
                         while True:
@@ -18807,20 +19352,25 @@ class Engine:
                                 if utterances:
                                     final = utterances.flush()
                                     if final:
-                                        await process_audio(final)
+                                        await process_audio(final, utterances.flushed_speech_generation)
                                 if local_buf:
-                                    await process_audio(bytes(local_buf))
+                                    await process_audio(bytes(local_buf), source_epoch if provenance_known else None)
                                 await transcript_queue.put(None)
                                 break
+                            frame_known = frame.speech_generation is not None
+                            provenance_known = provenance_known and frame_known
+                            source_epoch = frame.speech_generation
                             if utterances:
-                                for utterance in utterances.feed(frame):
-                                    await process_audio(utterance)
+                                ready = utterances.feed(frame.audio, frame.speech_generation)
+                                for utterance, epoch in zip(ready, utterances.completed_generations):
+                                    await process_audio(utterance, epoch)
                                 continue
-                            local_buf.extend(frame)
+                            local_buf.extend(frame.audio)
                             if len(local_buf) < commit_bytes:
                                 continue
-                            await process_audio(bytes(local_buf))
+                            await process_audio(bytes(local_buf), source_epoch if provenance_known else None)
                             local_buf.clear()
+                            provenance_known = True
                     except asyncio.CancelledError:
                         pass
 
@@ -18847,7 +19397,7 @@ class Engine:
                                         )
                                     local_buf.clear()
                                 break
-                            local_buf.extend(frame)
+                            local_buf.extend(frame.audio)
                             if len(local_buf) < commit_bytes:
                                 continue
                             chunk = bytes(local_buf)
@@ -18877,7 +19427,9 @@ class Engine:
                                     session.stage_events.mark("user_transcript_first_final", source="provider")
                                 # Record time when a final transcript arrives
                                 self._last_transcript_ts[call_id] = time.time()
-                                transcript_queue.put_nowait(final)
+                                # Plain streaming finals carry no source-audio
+                                # proof. Keep ordinary dialogue; do not recover.
+                                self._queue_pipeline_transcript(session, final, None)
                                 logger.debug(
                                     "Pipeline STT final enqueued for dialog",
                                     call_id=call_id,
@@ -18889,7 +19441,7 @@ class Engine:
                                     transcript_queue.get_nowait()
                                 except asyncio.QueueEmpty:
                                     pass
-                                await transcript_queue.put(final)
+                                self._queue_pipeline_transcript(session, final, None)
                     except asyncio.CancelledError:
                         pass
                     except Exception as exc:
@@ -18907,7 +19459,11 @@ class Engine:
 
             async def dialog_worker() -> None:
                 pending_segments: List[str] = []
+                pending_speech_generation = None
+                pending_transcript_generation = None
+                caller_transcripts = 0  # every caller transcript taken from the queue; tells a turn it was superseded
                 flush_task: Optional[asyncio.Task] = None
+                running_flush_turns: set[asyncio.Task] = set()
                 accumulation_timeout = float(
                     (pipeline.llm_options or {}).get("aggregation_timeout_sec", 2.0)
                 )
@@ -18923,8 +19479,47 @@ class Engine:
                             flush_task.cancel()
                     flush_task = None
 
-                async def run_turn(transcript_text: str) -> None:
+                async def run_turn(transcript_text: str, queued_speech_generation: Optional[int], queued_transcript_generation: Optional[int]) -> None:
                     nonlocal conversation_history
+                    turn_transcripts = caller_transcripts
+                    turn_interruptions = int(getattr(session, "barge_in_count", 0) or 0)
+                    turn_speech = queued_speech_generation
+
+                    def newer_input() -> bool:
+                        return (
+                            caller_transcripts != turn_transcripts
+                            or not transcript_queue.empty()
+                            or int(getattr(session, "barge_in_count", 0) or 0) != turn_interruptions
+                            or session.pipeline_speech_generation != turn_speech
+                            or queued_transcript_generation != session.pipeline_transcript_generation
+                        )
+
+                    async def speak_recovery_text(clarification: str, *, record_caller: bool = False) -> bool:
+                        def clarification_current() -> bool:
+                            return not newer_input() and self._pipeline_output_allowed(
+                                call_id, session, stage="transfer-recovery-speech"
+                            )
+
+                        if not clarification_current():
+                            return False
+                        if record_caller:
+                            conversation_history.append(_ts_msg("user", transcript_text))
+                            session.conversation_history = list(conversation_history)
+                            await self.session_store.upsert_call(session)
+
+                        async def record_started_clarification() -> None:
+                            conversation_history.append(_ts_msg("assistant", clarification))
+                            session.conversation_history = list(conversation_history)
+                            await self.session_store.upsert_call(session)
+
+                        return await self._speak_pipeline_transfer_announcement(
+                            call_id, pipeline, clarification, {},
+                            owner_check=clarification_current,
+                            on_playback_started=record_started_clarification,
+                        )
+
+                    recovered = False
+                    recovery_stream_drained = False
                     if not self._pipeline_output_allowed(
                         call_id, session, stage="turn-start"
                     ):
@@ -19264,7 +19859,68 @@ class Engine:
                                 tools_cfg = (
                                     self._tool_config_for_session(session).get("tools") or {}
                                 )
-                                if self._is_pipeline_farewell_without_tool(
+                                recovery = await self._pipeline_transfer_recovery(
+                                    call_id=call_id,
+                                    session=session,
+                                    pipeline=pipeline,
+                                    transcript_text=transcript_text,
+                                    context_for_llm=context_for_llm,
+                                    llm_options=llm_options,
+                                    response_text=response_text,
+                                    finish_reason=getattr(
+                                        pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                    ).pop(call_id, None),
+                                    newer_input=newer_input,
+                                ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
+                                if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
+                                    # Both dispatch and clarification must wait for
+                                    # the actual promise stream, not a text estimate.
+                                    done_by = time.monotonic() + len(response_text) * 0.08 + 3.0
+                                    playback = self.streaming_playback_manager
+                                    playing = playback.is_stream_active(call_id, stream_id)
+                                    while playing and time.monotonic() < done_by:
+                                        if newer_input():
+                                            return
+                                        await asyncio.sleep(0.05)
+                                        playing = playback.is_stream_active(call_id, stream_id)
+                                    if playing:
+                                        # Still playing at the deadline: stop it and confirm it ended before new audio.
+                                        try:
+                                            stopped = await asyncio.wait_for(
+                                                playback.stop_streaming_playback(call_id),
+                                                self.TRANSFER_RECOVERY_STOP_WAIT_SEC,
+                                            )
+                                        except asyncio.TimeoutError:
+                                            stopped = False
+                                        if not stopped:
+                                            logger.warning(
+                                                "Transfer recovery clarification skipped: playback stop was not confirmed",
+                                                call_id=call_id,
+                                            )
+                                            return
+                                        stopped_by = time.monotonic() + self.TRANSFER_RECOVERY_STOP_WAIT_SEC
+                                        while playing and time.monotonic() < stopped_by:
+                                            playing = playback.is_stream_active(call_id, stream_id)
+                                            if playing:
+                                                await asyncio.sleep(0.05)
+                                        if playing:
+                                            logger.warning(
+                                                "Transfer recovery clarification skipped: the promise is still playing",
+                                                call_id=call_id,
+                                            )
+                                            return
+                                    recovery_stream_drained = True
+
+                                if recovery and recovery.get("tool_call"):
+                                    # The reply was already spoken and recorded: execute without replaying it.
+                                    tool_calls = [recovery["tool_call"]]
+                                    recovered = True
+                                elif recovery and recovery.get("clarify"):
+                                    await speak_recovery_text(recovery["clarify"])
+                                    return
+                                elif recovery and recovery.get("stale"):
+                                    return
+                                elif self._is_pipeline_farewell_without_tool(
                                     transcript_text,
                                     response_text,
                                     resolve_hangup_policy(tools_cfg),
@@ -19279,7 +19935,8 @@ class Engine:
                                         reason="pipeline_farewell_without_tool",
                                         call_outcome="agent_hangup",
                                     )
-                                return
+                                if not tool_calls:
+                                    return
 
                             # Fall through to tool execution below if tool calls were found
                         else:
@@ -19330,6 +19987,30 @@ class Engine:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
 
+                        if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
+                            recovery = await self._pipeline_transfer_recovery(
+                                call_id=call_id,
+                                session=session,
+                                pipeline=pipeline,
+                                transcript_text=transcript_text,
+                                context_for_llm=context_for_llm,
+                                llm_options=llm_options,
+                                response_text=response_text,
+                                finish_reason=(llm_result.metadata or {}).get("finish_reason")
+                                if not (llm_result.metadata or {}).get("had_tool_calls") else None,
+                                newer_input=newer_input,
+                            ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
+                            if recovery and recovery.get("stale"):
+                                # The promise was never spoken and a newer turn owns the call: say and record nothing.
+                                return
+                            if recovery and recovery.get("tool_call"):
+                                tool_calls = [recovery["tool_call"]]
+                                recovered = True
+                            elif recovery and recovery.get("clarify"):
+                                # Use the same ownership/history fence as the streamed
+                                # path; the generic serial path records text before TTS.
+                                await speak_recovery_text(recovery["clarify"], record_caller=True)
+                                return
                     if response_text or tool_calls:
                         session.stage_events.mark("model_output_first", source="provider")
 
@@ -19480,6 +20161,15 @@ class Engine:
                         call_id, session, stage="pre-output"
                     ):
                         return
+
+                    if recovered and not _streaming_handled:
+                        # An unspoken recovered promise needs the same synthesis,
+                        # startup and history fence as recovery clarification.
+                        if not await speak_recovery_text(response_text, record_caller=True):
+                            return
+                        _streaming_handled = True
+                        if newer_input():
+                            return
 
                     # Update conversation history (skip if streaming path already did this)
                     if not _streaming_handled:
@@ -19691,13 +20381,20 @@ class Engine:
                                 await asyncio.sleep(len(response_text) * 0.08)
                             except Exception:
                                 pass
-                        elif _streaming_handled and response_text:
+                        elif _streaming_handled and response_text and not recovery_stream_drained:
                             try:
                                 # Streaming path played audio without setting playback_id;
                                 # estimate wait from response length so caller hears farewell
                                 await asyncio.sleep(len(response_text) * 0.08)
                             except Exception:
                                 pass
+
+                        if recovered and newer_input():
+                            logger.info(
+                                "Recovered transfer dropped: the caller spoke during the playback wait",
+                                call_id=call_id,
+                            )
+                            return
 
                         from src.tools.context import ToolExecutionContext
                         tool_registry = self._tool_registry_for_session(session)
@@ -19721,6 +20418,11 @@ class Engine:
                             # Both streaming and serial paths persist this caller turn
                             # before tool execution, even when assistant text follows it.
                             user_input_recorded=True,
+                            recovery_input_fence={
+                                "pipeline_speech_generation": turn_speech,
+                                "pipeline_transcript_generation": queued_transcript_generation,
+                                "barge_in_count": turn_interruptions,
+                            } if recovered else None,
                         )
 
                         for tool_call in tool_calls:
@@ -19801,16 +20503,35 @@ class Engine:
                                         deferred_action = None
 
                                     if deferred_action:
+                                        if recovered and await self._cancel_stale_recovery_action(
+                                            call_id, session, deferred_action, fence=tool_ctx.recovery_input_fence
+                                        ):
+                                            return
                                         transfer_message = str(result.get("message") or "").strip()
                                         if transfer_message:
-                                            try:
+                                            async def record_handoff_started():
                                                 append_history(session, "assistant", transfer_message, history=conversation_history)
                                                 session.conversation_history = list(conversation_history)
                                                 await self.session_store.upsert_call(session)
-                                            except Exception:
-                                                logger.debug("Failed to record deferred transfer message", call_id=call_id, exc_info=True)
-
-                                            await self._speak_pipeline_transfer_announcement(call_id, pipeline, transfer_message, deferred_action)
+                                            if not recovered:
+                                                try:
+                                                    await record_handoff_started()
+                                                except Exception:
+                                                    logger.debug("Failed to record deferred transfer message", call_id=call_id, exc_info=True)
+                                            if recovered:
+                                                await self._speak_pipeline_transfer_announcement(
+                                                    call_id, pipeline, transfer_message, deferred_action,
+                                                    owner_check=lambda: not newer_input() and self._pipeline_output_allowed(
+                                                        call_id, session, stage="recovered-handoff"
+                                                    ),
+                                                    on_playback_started=record_handoff_started,
+                                                )
+                                            else:
+                                                await self._speak_pipeline_transfer_announcement(call_id, pipeline, transfer_message, deferred_action)
+                                        if recovered and await self._cancel_stale_recovery_action(
+                                            call_id, session, deferred_action, fence=tool_ctx.recovery_input_fence
+                                        ):
+                                            return
 
                                         if deferred_action.get("handoff"):
                                             pending = getattr(session, "pending_deferred_transfer", None)
@@ -19851,6 +20572,9 @@ class Engine:
                                     # Handle terminal transfers (blind + live-agent handoff).
                                     if canonical_tool in ("blind_transfer", "live_agent_transfer") and result.get("status") == "success":
                                         logger.info("Transfer successful, ending turn loop", tool=name, canonical_tool=canonical_tool)
+                                        return
+                                    if recovered and canonical_tool == "blind_transfer":
+                                        await speak_recovery_text(self.TRANSFER_RECOVERY_FAILED)
                                         return
                                     
                                     # Handle non-terminal tools (e.g., request_transcript)
@@ -20235,6 +20959,9 @@ class Engine:
                                             tool_call_id=function_call_id,
                                             exc_info=True,
                                         )
+                                if recovered and name == "blind_transfer":
+                                    await speak_recovery_text(self.TRANSFER_RECOVERY_FAILED)
+                                    return
 
                 async def maybe_respond(force: bool, from_flush: bool = False) -> None:
                     nonlocal pending_segments, flush_task
@@ -20275,12 +21002,21 @@ class Engine:
                                 words=words,
                             )
                             return
+                    speech_generation = pending_speech_generation
+                    transcript_generation = pending_transcript_generation
+                    pending_segments.clear()  # consume only this turn's segments
                     if from_flush:
                         flush_task = None
+                        turn_task = asyncio.current_task()
+                        running_flush_turns.add(turn_task)
                     else:
                         await cancel_flush()
-                    await run_turn(aggregated)
-                    pending_segments.clear()
+                        turn_task = None
+                    try:
+                        await run_turn(aggregated, speech_generation, transcript_generation)
+                    finally:
+                        if turn_task is not None:
+                            running_flush_turns.discard(turn_task)
 
                 async def schedule_flush() -> None:
                     nonlocal flush_task
@@ -20301,13 +21037,27 @@ class Engine:
                         if transcript is None:
                             await maybe_respond(force=True)
                             break
+                        if isinstance(transcript, tuple):
+                            if len(transcript) == 3:
+                                transcript, queued_speech_generation, queued_transcript_generation = transcript
+                            else:
+                                transcript, queued_speech_generation = transcript
+                                queued_transcript_generation = None
+                        else:
+                            queued_speech_generation = queued_transcript_generation = None
                         normalized = (transcript or "").strip()
                         if not normalized:
                             if pending_segments and flush_task is None:
                                 await schedule_flush()
                             continue
+                        caller_transcripts += 1
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
                         await self._no_input_note_processing(call_id, True)
+                        if not pending_segments:
+                            pending_speech_generation = queued_speech_generation
+                        elif pending_speech_generation is not None:
+                            pending_speech_generation = queued_speech_generation
+                        pending_transcript_generation = queued_transcript_generation
                         pending_segments.append(normalized)
                         await maybe_respond(force=False)
                         if pending_segments:
@@ -20324,6 +21074,14 @@ class Engine:
                     raise
                 finally:
                     await cancel_flush()
+                    # A fired timer releases its slot so newer input can have
+                    # its own timer. Retain ownership of its running turn until
+                    # it exits, and drain it before the runner releases adapters.
+                    turns = list(running_flush_turns)
+                    for task in turns:
+                        task.cancel()
+                    if turns:
+                        await asyncio.gather(*turns, return_exceptions=True)
 
             async def dialog_supervisor() -> None:
                 restart_count = 0
@@ -24220,7 +24978,17 @@ class Engine:
         
         return result
 
-    async def _speak_pipeline_transfer_announcement(self, call_id, pipeline, message, action):
+    async def _speak_pipeline_transfer_announcement(
+        self, call_id, pipeline, message, action, *,
+        owner_check: Optional[Callable[[], bool]] = None,
+        on_playback_started: Optional[Callable[[], Awaitable[None]]] = None,
+    ):
+        """Play an announcement; return whether its end was confirmed.
+
+        Recovery clarification supplies a turn fence through synthesis and ARI
+        startup, and records speech only after playback actually starts. Deferred
+        transfers retain their existing handoff ownership and return contract.
+        """
         from src.core.transfer_handoff import Announcement
         handoff = action.get("handoff")
         state = None
@@ -24229,10 +24997,16 @@ class Engine:
             self._transfer_handoffs[call_id] = state
 
         deadline = time.monotonic() + handoff["finish_timeout_sec"] if handoff else None
+        startup_deadline = deadline
+        if not handoff and owner_check is not None:
+            startup_deadline = time.monotonic() + self.TRANSFER_RECOVERY_SPEECH_START_TIMEOUT_SEC
         playback_id = None
 
         def remaining():
             return max(0.001, deadline - time.monotonic())
+
+        def startup_remaining():
+            return max(0.001, startup_deadline - time.monotonic())
 
         async def synthesize():
             audio = bytearray()
@@ -24242,7 +25016,11 @@ class Engine:
             return bytes(audio)
 
         try:
-            audio = await asyncio.wait_for(synthesize(), remaining()) if handoff else await synthesize()
+            audio = await asyncio.wait_for(synthesize(), startup_remaining()) if startup_deadline is not None else await synthesize()
+            if owner_check is not None and not owner_check():
+                if state:
+                    state.cancel()
+                return False
             if handoff:
                 latest = await self.session_store.get_by_call_id(call_id)
                 pending = getattr(latest, "pending_deferred_transfer", None)
@@ -24251,9 +25029,12 @@ class Engine:
                     return False
             if audio:
                 audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, audio)
-                startup = self.playback_manager.play_audio(call_id, audio, "pipeline-transfer")
-                playback_id = await asyncio.wait_for(startup, remaining()) if handoff else await startup
+                playback_options = {"owner_check": owner_check} if owner_check is not None else {}
+                startup = self.playback_manager.play_audio(call_id, audio, "pipeline-transfer", **playback_options)
+                playback_id = await asyncio.wait_for(startup, startup_remaining()) if startup_deadline is not None else await startup
                 if playback_id:
+                    if on_playback_started is not None:
+                        await on_playback_started()
                     if handoff:
                         latest = await self.session_store.get_by_call_id(call_id)
                         pending = getattr(latest, "pending_deferred_transfer", None)
@@ -24342,6 +25123,9 @@ class Engine:
         async def still_owned():
             latest = await self.session_store.get_by_call_id(call_id)
             pending = getattr(latest, "pending_deferred_transfer", None)
+            if latest and isinstance(pending, dict) and pending.get("id") == action_id:
+                if await self._cancel_stale_recovery_action(call_id, latest, pending):
+                    return False
             return bool(latest and not latest.cleanup_in_progress and not latest.cleanup_completed
                         and isinstance(pending, dict) and pending.get("id") == action_id)
         # A completion can race the adapter preparing its result. Allow one
@@ -24682,6 +25466,32 @@ class Engine:
                 state.cancel()
                 self._transfer_handoffs.pop(call_id, None)
 
+    async def _cancel_stale_recovery_action(self, call_id, session, action, *, fence=None) -> bool:
+        from src.core.models import recovery_input_matches
+        pending = getattr(session, "pending_deferred_transfer", None)
+        if fence is None:
+            fence = action.get("_recovery_fence")
+        if isinstance(pending, dict) and pending.get("id") == action.get("id"):
+            fence = pending.get("_recovery_fence", fence)
+        if fence is None:
+            return False
+        # Once shared ARI dispatch has claimed the leg, its existing accepted /
+        # rejected / indeterminate protocol owns rollback and cleanup.
+        if session.handoff_action_id or getattr(session, "transfer_active", False):
+            return False
+        if not isinstance(pending, dict) or pending.get("id") != action.get("id"):
+            return True
+        if recovery_input_matches(session, fence):
+            return False
+        cancelled = await self.session_store.cancel_deferred_transfer(session, pending["id"])
+        if cancelled:
+            state = getattr(self, "_transfer_handoffs", {}).get(call_id)
+            if state and state.action_id == pending["id"]:
+                state.cancel()
+                self._transfer_handoffs.pop(call_id, None)
+            logger.info("Recovered transfer cancelled by newer caller input", call_id=call_id)
+        return True
+
     async def _commit_pending_deferred_transfer_for_call_inner(
         self,
         call_id: str,
@@ -24720,6 +25530,8 @@ class Engine:
                     expected_action_id=expected_action_id,
                     latest_action_id=action_id,
                 )
+                return None
+            if await self._cancel_stale_recovery_action(call_id, session, action):
                 return None
             if action.get("_preparing"):
                 # This completion belongs to an earlier reply. The provider's
@@ -24777,6 +25589,8 @@ class Engine:
                 logger.debug("Deferred transfer local handoff skipped", call_id=call_id)
 
             drained = await self._wait_for_deferred_transfer_audio_drain(call_id)
+            if await self._cancel_stale_recovery_action(call_id, session, action):
+                return None
             if not drained:
                 return await self._abort_deferred_transfer_after_drain_timeout(
                     call_id,
@@ -24817,8 +25631,11 @@ class Engine:
                 config=self._tool_config_for_session(session),
                 tool_registry=self._tool_registry_for_session(session),
                 provider_name=provider_name,
+                recovery_input_fence=latest_action.get("_recovery_fence"),
             )
             result = await commit_pending_deferred_transfer(context)
+            if await self._cancel_stale_recovery_action(call_id, session, latest_action):
+                return None
             if result:
                 logger.info(
                     "Deferred transfer commit result",

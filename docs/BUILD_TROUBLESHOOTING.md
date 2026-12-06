@@ -103,3 +103,40 @@ generic DNS snippet or restart the host's running containers as an installation 
 Docker contracts: [builder/context selection](https://docs.docker.com/build/builders/),
 [Compose build/export](https://docs.docker.com/reference/cli/docker/compose/build/),
 [Bake entitlements and image loading](https://docs.docker.com/reference/cli/docker/buildx/bake/).
+
+## Update storage capacity
+
+The update preview and Prepare for 8.0 list the selected build components, their allowance, backup contribution and each limiting filesystem by mount point. Available space on the Dashboard or Docker's data-root alone does not establish containerd capacity. Docker's data-root and an external containerd image store may reside on different filesystems; relocating one does not relocate the other. See [Docker daemon data directory](https://docs.docker.com/engine/daemon/#daemon-data-directory).
+
+Review the mount with insufficient space before confirmation. The remedy is to grow the filesystem that holds `/var/lib`: follow [grow the filesystem that holds /var/lib](#grow-the-filesystem-that-holds-varlib) below. On FreePBX 17 that is the `/var` logical volume (19 GiB by default), which also holds the distro containerd store even when Docker's data-root is elsewhere. The storage probe only accepts a containerd store on the same filesystem as `/var/lib`, so moving the store to another filesystem is not a supported fix. Do not move a live store, edit an unverified path or delete rollback images to bypass the guard. Verify the actual mounted store and rerun preflight afterward.
+
+For a verified 7.x → 7.7.x hop, unavailable external-store proof is a warning; that capacity is unknown, not sufficient. Independently measured insufficient capacity remains blocking. For the later 8.0 hop, that proof is mandatory. From the **7.7.x installation directory**, the administrator reviews and runs `sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage` on the native Linux Docker host. Reprepare after Docker/containerd restarts or storage mount changes. This script is absent in 7.7.5: on the first hop, fetch it from the target release ref as described in [prepare external storage before the first hop](UPGRADE_7_7_6.md#prepare-external-storage-before-the-first-hop), and use the [source 7.7.5 CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback) for blocked first-hop discovery.
+
+The build allowance for all three services with the qualified default CPU Local AI profile is **17 GiB**: 2 GiB base headroom + 3 GiB engine + 4 GiB Admin + 8 GiB Local AI. GPU, custom or unrecognized Local AI profiles retain a 16 GiB component, making the all-service allowance **25 GiB**. Only selected service components are charged. This is a planning allowance, not a universal minimum or a promise that every GPU/custom build will fit.
+
+Cold and cached-warm builds were measured on native Ubuntu 26.04, AMD64, Docker 29.4.2 using filesystem free-space (`statvfs`) samples every 0.5 seconds. Existing images and build cache were retained; no pruning was used. Peak additional filesystem usage for the cold selected-service builds was:
+
+| Component | Sampled cold peak increase | Build allowance |
+| --- | ---: | ---: |
+| Engine | 1.614 GiB | 3 GiB |
+| Admin | 3.013 GiB | 4 GiB |
+| Local AI, qualified default CPU profile | 6.350 GiB | 8 GiB |
+| Sum of service peaks | 10.977 GiB | 15 GiB, plus 2 GiB base headroom |
+
+Cached-warm repeats added at most 4 MiB in the sampled free-space measurements. The engine and Admin coefficients leave margins over their observed cold peaks. The default CPU Local AI allowance leaves 1.650 GiB above its sampled peak. The lower allowance applies only when the selected build can be qualified against that measured profile; GPU, custom, other-architecture or unrecognized builds keep the larger allowance because they were not measured. Subsecond peaks, other architectures, downloaded models and custom layouts are not established by these measurements; allow additional space where needed.
+
+Backup space is charged additionally on the filesystem that holds it, with shared-filesystem accounting avoiding duplicate charges. Existing rollback images and cache already occupy the measured filesystem: their size is reflected in available free space and is not charged a second time. Retain rollback images; the allowance is not an instruction to prune them.
+
+### Grow the filesystem that holds /var/lib
+
+Use this when the update preview or Prepare for 8.0 reports too little space on the filesystem that holds `/var/lib` (the containerd store and the probe's marker both live there). On FreePBX 17 this is the `/var` logical volume, 19 GiB by default. Every step below runs online, with calls and services still up; nothing needs to be stopped. Take a backup of the server first, and never move or copy the live containerd store to another disk: the probe will refuse a store that is not on the `/var/lib` filesystem.
+
+1. Check how much is missing. Run `df -h /var/lib` and compare the available figure with the required figure shown in the update preview. Grow by at least the difference; a few extra GiB leaves room for rollback images.
+2. Grow the virtual disk in your hypervisor (VMware, Proxmox, Hyper-V, cloud console). Then run `lsblk` and `sudo pvs` to find the disk (for example `/dev/sda`), the partition that holds the LVM physical volume (for example `/dev/sda2`, or an extended partition `/dev/sda2` containing a logical partition `/dev/sda5`) and the volume group name.
+3. Grow the partition with `growpart` (package `cloud-guest-utils` on Debian and Ubuntu, `cloud-utils-growpart` on RHEL-based systems). For a single partition: `sudo growpart /dev/sda 2`. For an extended partition with a logical partition inside it, grow the extended partition first, then the logical one: `sudo growpart /dev/sda 2` followed by `sudo growpart /dev/sda 5`. Use the numbers from step 2.
+4. Tell LVM the physical volume is bigger: `sudo pvresize /dev/sda5` (or the partition from step 2).
+5. Grow the logical volume that holds `/var`. Find it with `df -h /var` (for example `/dev/mapper/<vg>-var`), then run `sudo lvextend -L +<size>G /dev/<vg>/<lv>` with the size from step 1.
+6. Grow the filesystem to fill the volume. Check the type with `df -Th /var`. For ext4: `sudo resize2fs /dev/<vg>/<lv>`. For xfs: `sudo xfs_growfs /var`.
+7. Confirm with `df -h /var/lib`, then from the AVA installation directory run `sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage` again (on the first hop, fetch the probe as described in [prepare external storage before the first hop](UPGRADE_7_7_6.md#prepare-external-storage-before-the-first-hop)) and re-run the update preview or Prepare for 8.0.
+
+If any step fails, stop and ask your server administrator or [get help](../README.md#community-and-support) with the exact command and message. Do not delete rollback images, update jobs or backups to make room.

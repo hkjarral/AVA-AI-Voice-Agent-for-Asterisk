@@ -29,7 +29,7 @@ function mockApi() {
         if (url === '/api/system/updates/status') return { data: { local: { branch: 'main', head_sha: '05cf7d6' + '0'.repeat(33), describe: 'v8.0.0', deployed_tag: 'v8.0.0' },
             remote: { latest_tag: 'v8.0.1', latest_tag_sha: 'b'.repeat(40) }, update_available: true, changelog_latest: '## 8.0.1\n- fixes' } };
         if (url === '/api/system/updates/history') return { data: { jobs: history } };
-        if (url === '/api/system/updates/plan') return { data: { plan: { ref: config?.params?.ref, relation: 'behind', dirty: false, active_calls: impactCalls ?? 0, active_calls_reachable: true,
+        if (url === '/api/system/updates/plan') return { data: { plan: { ref: config?.params?.ref, preparation_required: false, relation: 'behind', dirty: false, active_calls: impactCalls ?? 0, active_calls_reachable: true,
             services_rebuild: ['ai_engine'], services_restart: ['admin_ui'], changed_file_count: 12 } } };
         if (url === '/api/system/updates/updater-image/status') return { data: { status: { status: 'idle' } } };
         if (url === '/api/system/updates/rollback-point') return { data: rollbackPoint };

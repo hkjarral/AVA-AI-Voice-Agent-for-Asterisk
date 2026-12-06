@@ -5616,14 +5616,30 @@ def _read_update_job(job_id: str) -> tuple[dict, str, str]:
     job: dict
     if os.path.exists(state_path):
         try:
-            with open(state_path, "r", encoding="utf-8") as f:
-                job = json.load(f) or {}
+            import stat
+            metadata = os.lstat(state_path)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
+                raise ValueError("Unsupported update record")
+            with open(state_path, "rb") as f:
+                raw = f.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("Oversized update record")
+            job = json.loads(raw)
+            if (not isinstance(job, dict) or job.get("job_id", job_id) != job_id
+                    or not isinstance(job.get("status"), str) or not job["status"]):
+                raise ValueError("Unrecognized update record")
+            # Reject non-JSON numbers and invalid Unicode before either hashing
+            # or serializing the public projection.
+            json.dumps(job, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except Exception:
-            job = {"job_id": job_id, "status": "unknown"}
+            job = {"job_id": job_id, "status": "unknown", "record_unavailable": True,
+                   "recovery_guide": "UPGRADE_7_7_6.md#unreadable-update-record"}
     else:
         job = {"job_id": job_id, "status": "running"}
     job.setdefault("job_id", job_id)
     job["control_version"] = update_job_control.state_hash(job)
+    # Runner evidence is a current server observation, never saved authority.
+    job.pop("runner_reconciliation", None)
     job["recorded_status"] = job.get("status")
 
     if _is_update_job_stale(job, state_path=state_path, log_path=log_path):
@@ -5643,6 +5659,20 @@ def _unfinished_update_message(job: dict) -> str:
         "2. If it stopped making progress, choose Cancel this update and allow rollback. "
         "AVA checks that the updater has stopped. A job still marked Starting needs 10 quiet minutes first."
     )
+def _needs_update_reconciliation(job: dict, explicit: bool) -> bool:
+    status = str(job.get("recorded_status") or job.get("status") or "unknown").lower()
+    if job.get("record_unavailable") or status in _UPDATE_TERMINAL_STATUSES:
+        return False
+    if explicit or status == "starting":
+        return True
+    if status == "running":
+        heartbeat = _parse_update_dt(job.get("heartbeat_at"))
+        try:
+            age = time.time() - heartbeat.timestamp()
+            return heartbeat.tzinfo is None or not 0 <= age <= 30
+        except (AttributeError, ValueError, OverflowError, OSError):
+            return True
+    return False
 
 
 def _find_active_update_job() -> Optional[dict]:
@@ -5990,6 +6020,10 @@ def _current_project_head_sha() -> Optional[str]:
                 capture_output=True,
                 text=True,
                 timeout=1.5,
+                # The current checkout identity cannot come from an unrelated
+                # Git directory/index/config supplied by the process environment.
+                env={**{k:v for k,v in os.environ.items() if not k.startswith("GIT_")},
+                     "GIT_OPTIONAL_LOCKS":"0", "GIT_CONFIG_NOSYSTEM":"1", "GIT_CONFIG_GLOBAL":os.devnull},
             )
             if proc.returncode == 0:
                 sha = (proc.stdout or "").strip()
@@ -6226,8 +6260,9 @@ def _ensure_updater_image_for_sha(
             except Exception:
                 pass
 
-            from services.update_preflight import check as check_update_preflight
-            check_update_preflight(host_project_root)
+            # Updates measure resources at API admission, before any helper pull/build.
+            # This builder also serves restarts and Local AI rebuilds, whose supported
+            # hosts must not inherit the Web update-only Docker/storage requirements.
             build_root = os.getenv("PROJECT_ROOT", "/app/project")
             build_context = build_root
             cleanup_context: Optional[str] = None
@@ -6251,8 +6286,22 @@ def _ensure_updater_image_for_sha(
                 "--label",
                 f"aava.updater.source={source_label}",
             ]
-            cli_version = source_ref.strip() if source_ref else ((source_sha or "local-dev")[:12])
-            args.extend(["--build-arg", f"AAVA_CLI_VERSION={cli_version}"])
+            # Version metadata and the built-in binary share the identical build ARG.
+            # Resolve it from the actual build context, never the selected ref name.
+            cli_version = "dev"
+            try:
+                with open(os.path.join(build_context, "admin_ui/backend/main.py"), "r", encoding="utf-8") as stream:
+                    version_source = stream.read(256 * 1024 + 1)
+                from services.upgrade_prep_gate import extract_source_version
+                if len(version_source) <= 256 * 1024:
+                    cli_version = extract_source_version(version_source) or "dev"
+            except OSError:
+                pass
+            actual_source_sha = source_sha or _current_project_head_sha()
+            args.extend(["--build-arg", f"AAVA_CLI_VERSION={cli_version}",
+                         "--build-arg", f"AAVA_SOURCE_SHA={actual_source_sha or 'unknown'}"])
+            if actual_source_sha:
+                args.extend(["--label", f"aava.updater.sha={actual_source_sha}"])
             if source_ref:
                 args.extend(["--label", f"aava.updater.ref={source_ref}", "--label", f"aava.updater.sha={source_sha}"])
             args.extend(["-f", "updater/Dockerfile", "-t", safe_tag, "."])
@@ -6296,6 +6345,7 @@ def _ensure_updater_image_for_ref(
     prefer_pull_ref: Optional[str],
     allow_build: bool,
     source_ref: Optional[str] = None,
+    resolved_source_sha: Optional[str] = None,
 ) -> str:
     """
     Ensure the updater image exists locally under `local_tag`.
@@ -6306,7 +6356,7 @@ def _ensure_updater_image_for_ref(
     client = docker.from_env()
     if not prefer_pull_ref:
         if allow_build:
-            source_sha = _resolve_update_ref_sha(source_ref or "") if source_ref else None
+            source_sha = resolved_source_sha or (_resolve_update_ref_sha(source_ref or "") if source_ref else None)
             tag = _updater_image_tag_for_sha(source_sha) if source_sha else local_tag
             return _ensure_updater_image_for_sha(
                 host_project_root,
@@ -6444,6 +6494,53 @@ def _checkout_owner_command(command: str) -> str:
     )
 
 
+def _run_updater_container(client, image: str, *, pinned=False, verify_identity=False, **kwargs):
+    """A qualified immutable helper must never trigger the SDK's implicit pull fallback."""
+    if pinned:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise ValueError("Invalid pinned updater image")
+        container = client.containers.create(image, **kwargs)
+        if verify_identity and getattr(container, "attrs", {}).get("Image") != image:
+            container.remove(force=False)
+            raise HTTPException(409, "The created retry runner does not match its verified image; it was not started.")
+        container.start()
+        return container
+    return client.containers.run(image, **kwargs)
+
+
+def _release_tag_command(value):
+    """Fixed release-object fetch/read; never a build, checkout or arbitrary ref."""
+    keys = {'operation', 'tag', 'head_sha', 'target_sha'}
+    if (not isinstance(value, dict) or set(value) != keys
+            or value['operation'] not in ('compare', 'changelog')
+            or not isinstance(value['tag'], str) or _parse_semver_tag(value['tag']) is None
+            or any(not isinstance(value[key], str) or re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', value[key]) is None
+                   for key in ('head_sha', 'target_sha'))):
+        raise ValueError('Release comparison requires an exact stable tag and commit identities')
+    tag = value['tag']
+    body = (
+        'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS; '
+        'cd "$PROJECT_ROOT"; '
+        'git -c safe.directory="$PROJECT_ROOT" fetch -q origin '
+        + shlex.quote('refs/tags/'+tag+':refs/tags/'+tag) + '; '
+        + 'target='+shlex.quote(value['target_sha'])+'; '
+        + 'fetched=$(git -c safe.directory="$PROJECT_ROOT" rev-parse --verify '
+        + shlex.quote('refs/tags/'+tag+'^{commit}')+'); '
+        + '[ "$fetched" = "$target" ] || { echo "Release tag changed while checking; refresh Updates" >&2; exit 2; }; '
+    )
+    if value['operation'] == 'compare':
+        body += ('head='+shlex.quote(value['head_sha'])+'; '
+            'git -c safe.directory="$PROJECT_ROOT" cat-file -e "$head^{commit}" >/dev/null 2>&1 || { echo unknown; exit 0; }; '
+            'if [ "$head" = "$target" ]; then echo equal; exit 0; fi; '
+            'git -c safe.directory="$PROJECT_ROOT" merge-base --is-ancestor "$head" "$target" >/dev/null 2>&1 && { echo behind; exit 0; }; '
+            'git -c safe.directory="$PROJECT_ROOT" merge-base --is-ancestor "$target" "$head" >/dev/null 2>&1 && { echo ahead; exit 0; }; '
+            'echo diverged; exit 0')
+    else:
+        body += ('git -c safe.directory="$PROJECT_ROOT" cat-file -e "$target:CHANGELOG.md" >/dev/null 2>&1 || exit 0; '
+                 'git -c safe.directory="$PROJECT_ROOT" show "$target:CHANGELOG.md"')
+    return _checkout_owner_command(body)
+
+
 def _run_updater_ephemeral(
     host_project_root: str,
     *,
@@ -6455,6 +6552,9 @@ def _run_updater_ephemeral(
     allow_build: bool = True,
     prepared_image: Optional[str] = None,
     require_local_image: bool = False,
+    resolved_source_sha: Optional[str] = None,
+    read_only_remote: bool = False,
+    release_tag_read: Optional[dict] = None,
 ) -> tuple[int, str]:
     """
     Run the updater image as a short-lived container and return (exit_code, stdout/stderr).
@@ -6465,6 +6565,11 @@ def _run_updater_ephemeral(
 
     if require_local_image and (not prepared_image or not re.fullmatch(r"sha256:[0-9a-f]{64}", prepared_image)):
         raise HTTPException(409, "Retry requires its verified immutable local runner image.")
+    if release_tag_read is not None:
+        if command is not None or read_only_remote or (env or {}).get("AAVA_UPDATE_MODE"):
+            raise ValueError("Release fetch cannot be combined with another operation")
+        command = _release_tag_command(release_tag_read)
+    remote_git = read_only_remote or release_tag_read is not None
     if prepared_image:
         tag = _validate_docker_image_ref(prepared_image)
     else:
@@ -6477,11 +6582,12 @@ def _run_updater_ephemeral(
             prefer_pull_ref=prefer_pull_ref,
             allow_build=allow_build,
             source_ref=source_ref,
+            resolved_source_sha=resolved_source_sha,
         )
 
     env = dict(env or {})
     env.setdefault("BUILDX_BUILDER", os.environ.get("BUILDX_BUILDER") or "default")
-    client = docker.from_env()
+    client = docker.from_env(timeout=min(5, timeout_sec)) if remote_git else docker.from_env()
     name = f"aava-update-ephemeral-{uuid.uuid4().hex[:10]}"
 
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -6494,18 +6600,36 @@ def _run_updater_ephemeral(
         host_docker_sock: {"bind": "/var/run/docker.sock", "mode": "rw"},
     }
 
+    remote_options = {}
+    if remote_git:
+        # Discovery runs in the native Linux host network, where Admin already
+        # runs. Neither scope needs a Docker socket. Only exact release-object
+        # fetch/read operations can write Git metadata; discovery stays read-only.
+        # Other ephemeral operations retain their existing networking and mounts.
+        queries = {_checkout_owner_command('set -euo pipefail; cd "$PROJECT_ROOT"; git -c safe.directory="$PROJECT_ROOT" ls-remote ' + suffix)
+                   for suffix in ('--heads origin', "--tags origin 'refs/tags/v*'")}
+        if read_only_remote and (command not in queries or env.get("AAVA_UPDATE_MODE")):
+            raise ValueError("Read-only discovery requires a fixed Git query")
+        daemon = client.info()
+        if daemon.get("OSType") != "linux" or any(name in str(daemon.get("OperatingSystem", "")).lower() for name in ("desktop", "orbstack")):
+            raise ValueError("Native Linux discovery is unavailable")
+        volumes = {host_project_root: {"bind": host_project_root, "mode": "ro" if read_only_remote else "rw"}}
+        remote_options = {"network_mode": "host"}
+
     # Inherit the daemon's configured resolvers/proxy environment. Public DNS
     # overrides can break private or restricted networks and cannot repair the
     # separate BuildKit daemon's registry/metadata resolution.
 
     try:
-        create = client.containers.create if require_local_image else client.containers.run
         if command:
             # NOTE: docker-py will split string commands (like a shell), which breaks `bash -lc "<cmd>"`
             # by making only the first token the `-c` argument (often `set`), and the remainder positional args.
             # Always pass the command as a single argv element so bash receives it as one string.
-            container = create(
-                tag,
+            container = _run_updater_container(
+                client, tag,
+                pinned=bool(prepared_image and re.fullmatch(r"sha256:[0-9a-f]{64}", prepared_image)),
+                verify_identity=require_local_image,
+                **remote_options,
                 command=[command],
                 entrypoint=["bash", "-lc"],
                 environment=env,
@@ -6514,18 +6638,16 @@ def _run_updater_ephemeral(
                 detach=True,
             )
         else:
-            container = create(
-                tag,
+            container = _run_updater_container(
+                client, tag,
+                pinned=bool(prepared_image and re.fullmatch(r"sha256:[0-9a-f]{64}", prepared_image)),
+                verify_identity=require_local_image,
                 environment=env,
                 volumes=volumes,
                 name=name,
                 detach=True,
             )
 
-        if require_local_image:
-            if getattr(container, "attrs", {}).get("Image") != tag:
-                raise HTTPException(409, "The created retry runner does not match its verified image; it was not started.")
-            container.start()
 
         wait_error: Optional[Exception] = None
         status = 1
@@ -6536,18 +6658,37 @@ def _run_updater_ephemeral(
             # Treat wait timeout/transport issues as a controlled non-zero exit so callers can degrade gracefully.
             wait_error = e
             status = 124
+            if remote_git:
+                # Streaming logs otherwise follow a still-running ls-remote
+                # forever after its wait deadline. Stop the owned query first.
+                try:
+                    container.kill()
+                except Exception:
+                    pass
 
         try:
             # Successful plan responses must remain stdout-only because stdout is JSON.
             # On failure, stderr is the actionable diagnostic and must not be discarded.
-            logs = (container.logs(stdout=True, stderr=capture_stderr) or b"").decode("utf-8", errors="replace")
-            if status != 0 and not capture_stderr:
+            if remote_git:
+                raw_logs = bytearray()
+                for chunk in container.logs(stdout=True, stderr=True, stream=True, follow=False):
+                    raw_logs.extend(chunk[:1024*1024+1-len(raw_logs)])
+                    if len(raw_logs)>1024*1024:
+                        status = 125
+                        raw_logs = bytearray(b"Remote query output exceeded its limit")
+                        break
+                logs = raw_logs.decode("utf-8", errors="replace")
+            else:
+                logs = (container.logs(stdout=True, stderr=capture_stderr) or b"").decode("utf-8", errors="replace")
+            if status != 0 and not capture_stderr and not remote_git:
                 stderr_logs = (container.logs(stdout=False, stderr=True) or b"").decode(
                     "utf-8", errors="replace"
                 )
                 if stderr_logs:
                     logs = f"{logs.rstrip()}\n{stderr_logs}" if logs.strip() else stderr_logs
         except Exception as log_err:
+            if remote_git and status == 0:
+                status = 125
             logs = f"[updater] Failed to read logs: {_sanitize_for_log(str(log_err))}"
 
         if wait_error is not None:
@@ -6645,7 +6786,19 @@ def _update_plan_failure_detail(
     """Build an actionable plan error without polluting successful plan JSON."""
     import shlex
 
-    output = (updater_output or "Updater exited without an error message").strip()
+    # A precise runner guard is a distinct recovery case. Do not attach the
+    # legacy generic command block to it or reclassify unrelated failures.
+    ownership_refusal = re.search(
+        r"(?:^|\r?\n)(ERR: checkout owner UID [0-9]+ differs from "
+        r"(?:Git metadata|updater state) owner UID (?:[0-9]+|unknown) "
+        r"at [^\r\n]+; use host CLI recovery)(?:\r?\n|$)",
+        updater_output or "",
+    )
+    if ownership_refusal:
+        return ownership_refusal.group(1)
+    # Child diagnostics can contain credentialed origin URLs or private config.
+    # Keep the fixed recovery guidance without reflecting source bytes.
+    output = _remote_query_failure(1, updater_output)[1]
     quoted_root = shlex.quote(host_root)
     quoted_ref = shlex.quote(ref)
     release_ref = (ref or "").strip()
@@ -6678,14 +6831,30 @@ def _update_plan_failure_detail(
             '"$AAVA_CLI_SRC/repo" || { echo "Failed to fetch selected CLI source; '
             'update not attempted" >&2; exit 2; }\n'
             'mkdir -p "$AAVA_CLI_SRC/out" || exit 2\n'
+            """if [ -f "$AAVA_CLI_SRC/repo/scripts/build_prepare8_identity.py" ] \
+  && [ -f "$AAVA_CLI_SRC/repo/updater/Dockerfile" ] \
+  && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "$AAVA_CLI_SRC/repo/updater/Dockerfile"; then
+  AAVA_CLI_SOURCE_SHA="$(cd -- "$AAVA_CLI_SRC/repo" && git rev-parse --verify 'HEAD^{commit}')" \
+    && AAVA_CLI_SOURCE_VERSION="$(python3 "$AAVA_CLI_SRC/repo/scripts/build_prepare8_identity.py" --root "$AAVA_CLI_SRC/repo" --print-source-release)" \
+    && AAVA_CLI_PLATFORM="$(sudo docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+    && { [ "$AAVA_CLI_PLATFORM" = linux/amd64 ] || [ "$AAVA_CLI_PLATFORM" = linux/arm64 ]; } \
+    && sudo bash "$AAVA_CLI_SRC/repo/cli/internal/buildpolicy/compose-build.sh" --docker-build --platform "$AAVA_CLI_PLATFORM" \
+      --target cli-artifact --output "type=local,dest=$AAVA_CLI_SRC/out" \
+      --build-arg "AAVA_CLI_VERSION=$AAVA_CLI_SOURCE_VERSION" \
+      --build-arg "AAVA_SOURCE_SHA=$AAVA_CLI_SOURCE_SHA" \
+      -f "$AAVA_CLI_SRC/repo/updater/Dockerfile" "$AAVA_CLI_SRC/repo" \
+    || { echo "Failed to build CLI from selected ref; verify Docker 23+ and BuildKit local output support; update not attempted" >&2; exit 2; }
+else
+"""
             'sudo docker run --rm -v "$AAVA_CLI_SRC/repo/cli:/src:ro" '
             '-v "$AAVA_CLI_SRC/out:/out" -w /src -e HOME=/tmp '
             '-e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod '
-            '-e AAVA_CLI_VERSION="$AAVA_CLI_REF" golang:1.22-bookworm '
+            '-e AAVA_CLI_VERSION="$AAVA_CLI_REF" golang:1.26-bookworm '
             "bash -c 'go mod download && CGO_ENABLED=0 go build -buildvcs=false "
             '-ldflags "-X main.version=$AAVA_CLI_VERSION" -o /out/agent ./cmd/agent\' '
             '|| { echo "Failed to build CLI from selected ref; update not attempted" '
             ">&2; exit 2; }\n"
+            'fi\n'
             'sudo install -m 0755 "$AAVA_CLI_SRC/out/agent" /usr/local/bin/agent '
             '|| { echo "Failed to install selected-ref CLI; update not attempted" '
             ">&2; exit 2; }\n"
@@ -6860,12 +7029,27 @@ def _update_plan_failure_detail(
     )
 
 
+def _remote_query_failure(code, output):
+    """Classify fixed evidence; never return remote URLs, credentials or stderr."""
+    text = (output or "")[:65536].lower()
+    if code == 124:
+        return "timeout", "The update-source check timed out on the host network. Check the server's connection, then retry."
+    if "could not resolve" in text or "temporary failure in name resolution" in text:
+        return "resolver_unavailable", "The server could not resolve the update source on the host network. Check the server's DNS configuration, then retry."
+    if any(value in text for value in ("authentication failed", "permission denied (publickey)", "could not read username", "repository not found")):
+        return "authentication_failed", "The update source refused access. Check this installation's origin and Git credentials on the server."
+    if any(value in text for value in ("failed to connect", "network is unreachable", "connection timed out", "connection refused")):
+        return "connection_unavailable", "The server could not connect to the update source on the host network. Check routing and the server firewall, then retry."
+    return "remote_unavailable", "The update source could not be checked. Check origin access from the installation owner's host shell, then retry."
+
+
 class UpdateStatusResponse(BaseModel):
     local: dict
     remote: Optional[dict] = None
     update_available: Optional[bool] = None
     changelog_latest: Optional[str] = None
     error: Optional[str] = None
+    remote_diagnostic: Optional[str] = None
 
 
 def _extract_changelog_section(changelog_md: str, version: str) -> Optional[str]:
@@ -7074,6 +7258,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --tags origin 'refs/tags/v*'"
             ),
+            read_only_remote=True,
             timeout_sec=15,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -7088,7 +7273,8 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             "remote": None,
             "update_available": None,
             "changelog_latest": None,
-            "error": "Remote unavailable (offline or blocked)",
+            "error": _remote_query_failure(code2, out2)[1],
+            "remote_diagnostic": _remote_query_failure(code2, out2)[0],
         }
         try:
             import time
@@ -7124,25 +7310,14 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
     tag = latest["tag"]
     tag_sha = latest["sha"]
 
-    # Values are data, even after strict tag selection.
-    tag_refspec = shlex.quote(f"refs/tags/{tag}:refs/tags/{tag}")
-    rel_cmd = (
-        "cd \"$PROJECT_ROOT\"; "
-        f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
-        f"head={shlex.quote(head_sha.strip())}; target={shlex.quote(str(tag_sha or '').strip())}; "
-        "git -c safe.directory=\"$PROJECT_ROOT\" cat-file -e \"$target^{commit}\" >/dev/null 2>&1 || { echo unknown; exit 0; }; "
-        "if [ \"$head\" = \"$target\" ]; then echo equal; exit 0; fi; "
-        "git -c safe.directory=\"$PROJECT_ROOT\" merge-base --is-ancestor \"$head\" \"$target\" >/dev/null 2>&1 && { echo behind; exit 0; }; "
-        "git -c safe.directory=\"$PROJECT_ROOT\" merge-base --is-ancestor \"$target\" \"$head\" >/dev/null 2>&1 && { echo ahead; exit 0; }; "
-        "echo diverged; exit 0"
-    )
+    release_objects = dict(tag=tag, head_sha=head_sha, target_sha=tag_sha)
 
     try:
         code3, out3 = await asyncio.to_thread(
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=_checkout_owner_command(rel_cmd),
+            release_tag_read=dict(release_objects, operation="compare"),
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -7165,7 +7340,8 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
         error = "Local branch diverged from latest release (run plan for details)"
     else:
         update_available = None
-        error = "Unable to compare local version to remote (offline or missing objects)"
+        error = ("Comparison needs the release tag fetched to this installation. " + _remote_query_failure(code3, out3)[1]
+                 if code3 != 0 else "The fetched release could not be compared with this checkout. Refresh Updates and check the installation owner's Git checkout.")
 
     changelog_latest = None
     try:
@@ -7173,12 +7349,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=_checkout_owner_command(
-                "set -euo pipefail; "
-                "cd \"$PROJECT_ROOT\"; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" show {shlex.quote(tag + ':CHANGELOG.md')} 2>/dev/null || true"
-            ),
+            release_tag_read=dict(release_objects, operation="changelog"),
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -7232,6 +7403,7 @@ def _remember_update_preview(ref: str, include_ui: bool, plan: dict) -> None:
 class UpdateBranchesResponse(BaseModel):
     branches: list[str]
     error: Optional[str] = None
+    remote_diagnostic: Optional[str] = None
 
 
 @router.get("/updates/branches", response_model=UpdateBranchesResponse)
@@ -7251,6 +7423,7 @@ async def updates_branches(build_updater: bool = False):
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --heads origin"
             ),
+            read_only_remote=True,
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -7258,7 +7431,7 @@ async def updates_branches(build_updater: bool = False):
     except HTTPException:
         code, out = 1, ""
     if code != 0:
-        return UpdateBranchesResponse(branches=[], error="Remote branches unavailable (offline or blocked)")
+        return UpdateBranchesResponse(branches=[], error=_remote_query_failure(code, out)[1], remote_diagnostic=_remote_query_failure(code, out)[0])
 
     branches: list[str] = []
     for line in (out or "").splitlines():
@@ -7281,6 +7454,8 @@ async def updates_branches(build_updater: bool = False):
 
 
 from services.update_preflight import forecast as capacity_forecast
+from contextvars import ContextVar
+_resolved_update_target = ContextVar('resolved_update_target', default=None)
 
 
 @router.get("/updates/plan", response_model=UpdatePlanResponse)
@@ -7300,8 +7475,30 @@ async def updates_plan(
     ref = _validate_git_ref(ref)
     local_changes = _validate_update_local_changes(local_changes)
     from services.update_preflight import preview as preview_update_preflight
-    preview_head = await asyncio.to_thread(_current_project_head_sha)
-    await asyncio.to_thread(preview_update_preflight, host_root, context=(ref, include_ui, checkout, local_changes, retry_job_id, preview_head))
+    from services import upgrade_prep_gate
+    target = _resolved_update_target.get()
+    if target is None or target['ref'] != ref:
+        target = await upgrade_prep_gate.update_target(os.getenv("PROJECT_ROOT", "/app/project"), ref)
+    resources = await asyncio.to_thread(preview_update_preflight, host_root,
+        context=(ref, include_ui, checkout, local_changes),
+        source_commit=_current_project_head_sha(), target_commit=target["commit"])
+    prepared_image = None
+    bridge = await upgrade_prep_gate.bridge_required(os.getenv("PROJECT_ROOT", "/app/project"), target)
+    if bridge:
+        prepared_image = target.get("source_helper_image_id")
+        if not prepared_image:
+            source_commit = await _update_docker_io(_current_project_head_sha)
+            helper = await _update_docker_io(upgrade_prep_gate.source_helper, source_commit)
+            if helper is not None:
+                prepared_image = helper["image_id"]
+        if not prepared_image:
+            # Keep the exact target visible without inventing a successful plan.
+            return UpdatePlanResponse(plan={
+                "target_version": target["version"], "target_commit": target["commit"],
+                "planning_status": "unavailable", "preparation_required": True,
+                "preparation_message": upgrade_prep_gate.UNAVAILABLE,
+            })
+
     retry_binding = None
     retry_image = None
     if retry_job_id is not None:
@@ -7332,6 +7529,7 @@ async def updates_plan(
         "AAVA_UPDATE_INCLUDE_UI": "true" if include_ui else "false",
         "AAVA_UPDATE_REMOTE": "origin",
         "AAVA_UPDATE_REF": ref,
+        "AAVA_UPDATE_RESOLVED_SHA": target["commit"] or "",
         "AAVA_UPDATE_CHECKOUT": "true" if checkout else "false",
         "AAVA_UPDATE_LOCAL_CHANGES": local_changes,
     }
@@ -7355,7 +7553,8 @@ async def updates_plan(
         capture_stderr=False,
         prefer_pull_ref=_updater_prefer_pull_ref_for_update_target(ref),
         allow_build=True,
-        prepared_image=retry_image,
+        resolved_source_sha=target["commit"],
+        prepared_image=retry_image or prepared_image,
         require_local_image=retry_binding is not None,
     )
     if code != 0 and retry_binding is not None:
@@ -7378,6 +7577,9 @@ async def updates_plan(
     import json
     try:
         plan = json.loads(out)
+        plan["target_version"] = target["version"]
+        plan["target_commit"] = target["commit"]
+        plan.setdefault("resource_preflight", {"capacity": resources.get("capacity"), "warnings": resources.get("warnings", [])})
     except Exception:
         raise HTTPException(status_code=500, detail="Updater returned invalid JSON")
     try:
@@ -7397,13 +7599,19 @@ async def updates_plan(
         plan["retry_runner_image"] = retry_image
     else:
         _remember_update_preview(ref, include_ui, plan)
+    plan["preparation_required"] = bridge
     return UpdatePlanResponse(plan=plan)
 
 
-async def _update_submission_preflight():
-    """Run before a submission-control lease needs to create its lock file."""
+async def _update_submission_preliminary():
+    """Only defer unavailable external proof until the exact target is resolved."""
     from services.update_preflight import check as check_update_preflight
+    await asyncio.to_thread(check_update_preflight, _project_host_root_from_admin_ui_container(), preliminary=True)
 
+
+async def _update_submission_preflight():
+    """Measure resources before creating the submission-control lease."""
+    from services.update_preflight import check as check_update_preflight
     await asyncio.to_thread(check_update_preflight, _project_host_root_from_admin_ui_container())
 
 
@@ -7442,16 +7650,84 @@ def _write_update_job_marker(job_id: str, payload: dict) -> None:
         os.close(directory_fd)
 
 
-def _record_runner_daemon(job_id: str, client) -> None:
+async def _finish_update_io(work):
+    """Finish bounded SDK work even if a request disconnects repeatedly."""
+    while True:
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            if work.cancelled():
+                raise
+
+
+async def _update_docker_io(function, *args, discard=None, **kwargs):
+    # Keep the caller's lease/client alive until its worker has actually ended.
+    # No detached task may later launch a runner or use an already closed client.
+    work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        try:
+            value = await _finish_update_io(work)
+            if discard is not None:
+                await _finish_update_io(asyncio.create_task(asyncio.to_thread(discard, value)))
+        except Exception:
+            pass
+        raise
+
+
+def _close_update_client(client):
+    if hasattr(client, "close"):
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _record_runner_daemon(job_id: str, daemon_id: str) -> None:
     """Bind new reservations before launch, while the submission lease is held."""
     from pathlib import Path
     path = Path(_updates_jobs_dir()) / (job_id + ".json")
     payload = update_job_control.read_job(path, job_id)
-    daemon_id = client.info().get("ID")
     if not isinstance(daemon_id, str) or not daemon_id:
         raise RuntimeError("Cannot verify runner daemon identity")
     payload["runner_daemon_id"] = daemon_id
     _write_update_job_marker(job_id, payload)
+
+
+async def _prepare_update_runner_client(job_id: str):
+    probe = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
+    try:
+        observed = await _update_docker_io(probe.info)
+        daemon_id = observed.get("ID")
+        if not isinstance(daemon_id, str) or not daemon_id:
+            raise RuntimeError("Cannot verify runner daemon identity")
+    finally:
+        await _update_docker_io(_close_update_client, probe)
+    # A short readiness-probe timeout must not govern create/start. Those SDK
+    # requests use their ordinary timeout, including after an image build.
+    client = await _update_docker_io(docker.from_env, discard=_close_update_client)
+    try:
+        launch_daemon = await _update_docker_io(client.info)
+        if launch_daemon.get("ID") != daemon_id:
+            raise RuntimeError("Runner Docker daemon changed before launch")
+        await _update_docker_io(_record_runner_daemon, job_id, daemon_id)
+        return client
+    except BaseException:
+        await _update_docker_io(_close_update_client, client)
+        raise
+
+
+def _reserve_update_job(job_id=None, payload=None):
+    """Keep the local lock and durable spool I/O together in one worker."""
+    with _update_job_lock():
+        active_job = _find_active_update_job()
+        if active_job:
+            raise HTTPException(409,
+                f"Another update job is already running: {active_job.get('job_id') or 'unknown'}")
+        if payload is not None:
+            _write_update_job_marker(job_id, payload)
+
 
 
 def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed", exit_code: int = 1) -> None:
@@ -7481,7 +7757,7 @@ def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed",
 
 
 @router.post("/updates/run", response_model=UpdateRunResponse)
-@update_job_control.serialized_submission(before_lease=_update_submission_preflight)
+@update_job_control.serialized_submission(before_lease=_update_submission_preliminary)
 async def updates_run(body: UpdateRunRequest):
     host_root = _project_host_root_from_admin_ui_container()
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -7490,76 +7766,85 @@ async def updates_run(body: UpdateRunRequest):
     ref = _validate_git_ref(body.ref or "main")
     local_changes = _validate_update_local_changes(body.local_changes)
     cli_path = _validate_cli_install_path(body.cli_install_path)
-    with _update_job_lock():
-        active_job = _find_active_update_job()
-        if active_job:
-            raise HTTPException(409, _unfinished_update_message(active_job))
+    from services import upgrade_prep_gate
+    replay_job_id = await upgrade_prep_gate.replay_update(os.getenv("PROJECT_ROOT", "/app/project"), body.model_dump())
+    if replay_job_id:
+        return UpdateRunResponse(job_id=replay_job_id)
+    target = await upgrade_prep_gate.update_target(os.getenv("PROJECT_ROOT", "/app/project"), ref)
+    preparation = await upgrade_prep_gate.admit_update(os.getenv("PROJECT_ROOT", "/app/project"), target, body.model_dump())
+    if preparation and preparation.get("replay_job_id"):
+        return UpdateRunResponse(job_id=preparation["replay_job_id"])
+    if preparation:
+        target = dict(target, source_helper_image_id=preparation["updater_image_id"])
+    await _update_docker_io(_reserve_update_job)
     retry_image = None
-    if body.retry is not None:
-        from services import update_build_retry as build_retry
-        try:
-            source = build_retry.validate(os.getenv("PROJECT_ROOT", "/app/project"), body.retry, sha)
-            if ref != source.get("ref") or body.include_ui != bool(source.get("include_ui")) or body.checkout or local_changes != "abort" or body.force_active_calls or body.update_cli_host or body.cli_install_path:
-                raise build_retry.Refusal("Retry must retain the recorded ref/components, stop on local changes, and keep checkout, host CLI changes and active-call override disabled.")
-            preview = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=False,
-                local_changes="abort", retry_job_id=body.retry.source_job_id)
-            build_retry.validate_plan(body.retry, preview.plan)
-            if preview.plan.get("retry_binding") != body.retry.model_dump():
-                raise build_retry.Refusal("The reviewed retry binding changed.")
-            retry_image = preview.plan["retry_runner_image"]
-        except build_retry.Refusal as e:
-            raise HTTPException(409, str(e)) from e
-    else:
-        preview = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=body.checkout, local_changes=local_changes)
-    from services.update_preflight import check as check_update_preflight
-    await asyncio.to_thread(check_update_preflight, host_root, preview.plan.get("services_rebuild", []))
-    job_id = uuid.uuid4().hex
-
-    with _update_job_lock():
-        active_job = _find_active_update_job()
-        if active_job:
-            raise HTTPException(
-                status_code=409,
-                detail=_unfinished_update_message(active_job),
-            )
+    target_token = _resolved_update_target.set(target)
+    try:
         if body.retry is not None:
+            from services import update_build_retry as build_retry
             try:
-                build_retry.validate(os.getenv("PROJECT_ROOT", "/app/project"), body.retry, _current_project_head_sha())
+                source = build_retry.validate(os.getenv("PROJECT_ROOT", "/app/project"), body.retry, sha)
+                if ref != source.get("ref") or body.include_ui != bool(source.get("include_ui")) or body.checkout or local_changes != "abort" or body.force_active_calls or body.update_cli_host or body.cli_install_path:
+                    raise build_retry.Refusal("Retry must retain the recorded ref/components, stop on local changes, and keep checkout, host CLI changes and active-call override disabled.")
+                preview = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=False,
+                    local_changes="abort", retry_job_id=body.retry.source_job_id)
+                build_retry.validate_plan(body.retry, preview.plan)
+                if preview.plan.get("retry_binding") != body.retry.model_dump():
+                    raise build_retry.Refusal("The reviewed retry binding changed.")
+                retry_image = preview.plan["retry_runner_image"]
             except build_retry.Refusal as e:
                 raise HTTPException(409, str(e)) from e
-        try:
-            from datetime import datetime, timezone
+        else:
+            preview = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=body.checkout, local_changes=local_changes)
+    finally:
+        _resolved_update_target.reset(target_token)
+    from services.update_preflight import check as check_update_preflight
+    await asyncio.to_thread(check_update_preflight, host_root, preview.plan.get("services_rebuild", []), source_commit=sha, target_commit=target["commit"])
+    job_id = uuid.uuid4().hex
 
-            log_path = os.path.join(_updates_jobs_dir(), f"{job_id}.log")
-            payload = {
-                "job_id": job_id,
-                "status": "starting",
-                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "finished_at": None,
-                "include_ui": bool(body.include_ui),
-                "exit_code": None,
-                "log_path": log_path,
-                "ref": ref,
-                "checkout": bool(body.checkout),
-                "local_changes": local_changes,
-                "update_cli_host": bool(body.update_cli_host),
-                "cli_install_path": cli_path,
-                "repo_root": host_root,
-                "force_active_calls": bool(body.force_active_calls),
-            }
-            if body.retry is not None:
-                payload["retry"] = body.retry.model_dump()
-                payload["retry_from_job_id"] = body.retry.source_job_id
-            _write_update_job_marker(job_id, payload)
-        except Exception as e:
-            logger.exception("Failed to reserve update job: %s", e)
-            raise HTTPException(status_code=500, detail="Failed to reserve update job")
+    try:
+        from datetime import datetime, timezone
+
+        log_path = os.path.join(_updates_jobs_dir(), f"{job_id}.log")
+        payload = {
+            "job_id": job_id,
+            "status": "starting",
+            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "finished_at": None,
+            "include_ui": bool(body.include_ui),
+            "exit_code": None,
+            "log_path": log_path,
+            "ref": ref,
+            "checkout": bool(body.checkout),
+            "local_changes": local_changes,
+            "update_cli_host": bool(body.update_cli_host),
+            "cli_install_path": cli_path,
+            "repo_root": host_root,
+            "force_active_calls": bool(body.force_active_calls),
+        }
+        if body.retry is not None:
+            build_retry.validate(os.getenv("PROJECT_ROOT", "/app/project"), body.retry, _current_project_head_sha())
+            payload["retry"] = body.retry.model_dump()
+            payload["retry_from_job_id"] = body.retry.source_job_id
+        if preparation:
+            payload.update(preparation)
+        payload["resolved_target_commit"] = target["commit"]
+        await _update_docker_io(_reserve_update_job, job_id, payload)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Failed to reserve update job: %s", e)
+        raise HTTPException(status_code=500, detail="Failed to reserve update job")
     # Stable releases can use published updater images; branch/main/custom targets build
     # the updater from local source so branch-specific updater changes are exercised.
     prefer_pull = _updater_prefer_pull_ref_for_update_target(ref)
     try:
         if retry_image is not None:
             tag = retry_image
+        elif preparation:
+            # The major-hop gate qualified this source helper by immutable ID.
+            # Target code is applied by SHA; it never replaces the admitting tool.
+            tag = _validate_docker_image_ref(preparation["updater_image_id"])
         else:
             tag = await asyncio.to_thread(
                 _ensure_updater_image_for_ref,
@@ -7568,16 +7853,16 @@ async def updates_run(body: UpdateRunRequest):
                 prefer_pull_ref=prefer_pull,
                 allow_build=True,
                 source_ref=None if prefer_pull else ref,
+                resolved_source_sha=target["commit"],
             )
     except HTTPException as e:
-        _mark_update_job_failed(job_id, str(e.detail))
+        await _update_docker_io(_mark_update_job_failed, job_id, str(e.detail))
         raise
     except Exception as e:
         logger.exception("Failed to prepare updater image: %s", e)
-        _mark_update_job_failed(job_id, "Failed to prepare updater image")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to prepare updater image")
         raise HTTPException(status_code=500, detail="Failed to prepare updater image") from e
 
-    client = docker.from_env()
     name = f"aava-update-{job_id[:12]}"
 
     volumes = {
@@ -7593,6 +7878,7 @@ async def updates_run(body: UpdateRunRequest):
         "AAVA_UPDATE_INCLUDE_UI": "true" if body.include_ui else "false",
         "AAVA_UPDATE_REMOTE": "origin",
         "AAVA_UPDATE_REF": ref,
+        "AAVA_UPDATE_RESOLVED_SHA": target["commit"],
         "AAVA_UPDATE_CHECKOUT": "true" if body.checkout else "false",
         "AAVA_UPDATE_LOCAL_CHANGES": local_changes,
         "AAVA_UPDATE_UPDATE_CLI_HOST": "true" if body.update_cli_host else "false",
@@ -7602,55 +7888,42 @@ async def updates_run(body: UpdateRunRequest):
     if body.retry is not None:
         import json
         env["AAVA_UPDATE_RETRY_BINDING"] = json.dumps(body.retry.model_dump(), separators=(",", ":"))
+    if preparation:
+        env["AAVA_UPDATE_PREP_RECORD_ID"] = preparation["prep_record_id"]
+        env["AAVA_UPDATE_PREP_MODE"] = preparation["prep_mode"]
     if cli_path:
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_path
 
     try:
-        _record_runner_daemon(job_id, client)
+        client = await _prepare_update_runner_client(job_id)
     except Exception:
-        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to verify runner daemon before launch")
         raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
 
-    known_not_started = False
     try:
-        if body.retry is not None:
-            created = client.containers.create(
-                tag,
-                environment=env,
-                volumes=volumes,
-                name=name,
-                detach=True,
-                auto_remove=True,
-            )
-            if getattr(created, "attrs", {}).get("Image") != tag:
-                try:
-                    created.remove(force=False)
-                except Exception:
-                    # Retain the reservation if actual daemon state is uncertain.
-                    raise
-                known_not_started = True
-                raise HTTPException(409, "The created retry runner does not match its approved image; it was not started.")
-            created.start()
-        else:
-            client.containers.run(
-                tag,
-                environment=env,
-                volumes=volumes,
-                name=name,
-                detach=True,
-                auto_remove=True,
-            )
+        await _update_docker_io(_run_updater_container,
+            client, tag,
+            pinned=bool(preparation or body.retry is not None),
+            verify_identity=body.retry is not None,
+            environment=env,
+            volumes=volumes,
+            name=name,
+            detach=True,
+            auto_remove=True,
+        )
+    except HTTPException as error:
+        # Immutable-image mismatch is proved before start, so this is a
+        # definite failed launch rather than an unknown Docker receipt.
+        await _update_docker_io(_mark_update_job_failed, job_id, str(error.detail))
+        raise
     except Exception:
-        if known_not_started:
-            _mark_update_job_failed(job_id, "Retry runner image mismatch; the unstarted container was removed")
-            raise HTTPException(409, "The created retry runner did not match its approved image. It was removed without starting; review this failed job before any new request.") from None
-        # Docker may have created the runner before its reply was lost. Never
-        # release the reservation or overwrite a result the runner already wrote.
         logger.warning("Update runner receipt is uncertain for job %s", job_id)
         raise HTTPException(
             status_code=503,
             detail=f"Runner startup is unconfirmed for job {job_id}. Follow this job in System → Updates → Recent Runs before any retry. The existing reservation is retained until actual completion or verified cancellation.",
         ) from None
+    finally:
+        await _update_docker_io(_close_update_client, client)
 
     return UpdateRunResponse(job_id=job_id)
 
@@ -7769,74 +8042,77 @@ async def updates_rollback(body: UpdateRollbackRequest):
     update_cli_host = bool(src_job.get("update_cli_host", True))
     cli_install_path = _validate_cli_install_path(src_job.get("cli_install_path"))
     force_active_calls = bool(body.force_active_calls)
+    from services.update_preflight import check as check_update_preflight
+    saved_plan = src_job.get("plan") or {}
+    rollback_services = [service for service in saved_plan.get("services_rebuild", ())
+                         if include_ui or service != "admin_ui"]
+    restarts = [service for service in saved_plan.get("services_restart", ())
+                if include_ui or service != "admin_ui"]
+    if not rollback_services and not restarts:
+        rollback_services = ["ai_engine"] + (["admin_ui"] if include_ui else [])
+        try:
+            def local_ai_exists():
+                client = docker.from_env(timeout=2)
+                try:
+                    existing = client.containers.list(all=True,
+                        filters={"label": "com.docker.compose.service=local_ai_server"})
+                    return any(any(mount.get("Source") == host_root for mount in container.attrs.get("Mounts", []))
+                               or container.attrs.get("Config", {}).get("Labels", {}).get("com.docker.compose.project.working_dir") == host_root
+                               for container in existing)
+                finally:
+                    close = getattr(client, "close", None)
+                    if close is not None:
+                        close()
+            if await _update_docker_io(local_ai_exists) or "local_ai_server" in (src_job.get("pre_update_running_services") or []):
+                rollback_services.append("local_ai_server")
+        except Exception as error:
+            raise HTTPException(409, "Cannot verify the previous version's images. Check the Docker connection on Home, then retry.") from error
+    await asyncio.to_thread(check_update_preflight, host_root, rollback_services)
 
     source_status = await asyncio.to_thread(_rollback_source_status, src_job)
     if not source_status["available"]:
         raise HTTPException(status_code=409, detail=source_status["reason"])
-    from services.update_preflight import check as check_update_preflight
-    saved_plan = src_job.get("plan") or {}
-    rollback_images = [s for s in saved_plan.get("services_rebuild", ()) if include_ui or s != "admin_ui"]
-    restarts = [s for s in saved_plan.get("services_restart", ()) if include_ui or s != "admin_ui"]
-    if not rollback_images and not restarts:
-        rollback_images = ['ai_engine'] + (['admin_ui'] if include_ui else [])
-        try:
-            existing = docker.from_env().containers.list(all=True, filters={'label':'com.docker.compose.service=local_ai_server'})
-            if any(any(m.get('Source') == host_root for m in c.attrs.get('Mounts', [])) or c.attrs.get('Config', {}).get('Labels', {}).get('com.docker.compose.project.working_dir') == host_root for c in existing):
-                rollback_images.append('local_ai_server')
-        except Exception as e:
-            raise HTTPException(409, 'Cannot verify the rollback image set. Check the Docker connection on Home, then retry.') from e
-    await asyncio.to_thread(check_update_preflight, host_root, rollback_images)
     job_id = uuid.uuid4().hex
 
-    with _update_job_lock():
-        active_job = _find_active_update_job()
-        if active_job:
-            raise HTTPException(
-                status_code=409,
-                detail=_unfinished_update_message(active_job),
-            )
-        source_status = await asyncio.to_thread(_rollback_source_status, src_job)
-        if not source_status["available"]:
-            raise HTTPException(status_code=409, detail=source_status["reason"])
-        try:
-            log_path = os.path.join(jobs_dir, f"{job_id}.log")
-            payload = {
-                "job_id": job_id,
-                "type": "rollback",
-                "rollback_from_job_id": from_job_id,
-                "status": "starting",
-                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "finished_at": None,
-                "include_ui": include_ui,
-                "update_cli_host": update_cli_host,
-                "cli_install_path": cli_install_path,
-                "exit_code": None,
-                "log_path": log_path,
-                "repo_root": host_root,
-                "force_active_calls": force_active_calls,
-            }
-            if pre_update_branch:
-                payload["ref"] = pre_update_branch
-                payload["pre_update_branch"] = pre_update_branch
-                payload["pre_update_sha"] = source_status["expected_sha"]
-            if backup_dir_rel:
-                payload["backup_dir_rel"] = backup_dir_rel
-            _write_update_job_marker(job_id, payload)
-        except Exception as e:
-            logger.exception("Failed to reserve rollback job: %s", e)
-            raise HTTPException(status_code=500, detail="Failed to reserve rollback job")
+    try:
+        log_path = os.path.join(jobs_dir, f"{job_id}.log")
+        payload = {
+            "job_id": job_id,
+            "type": "rollback",
+            "rollback_from_job_id": from_job_id,
+            "status": "starting",
+            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "finished_at": None,
+            "include_ui": include_ui,
+            "update_cli_host": update_cli_host,
+            "cli_install_path": cli_install_path,
+            "exit_code": None,
+            "log_path": log_path,
+            "repo_root": host_root,
+            "force_active_calls": force_active_calls,
+        }
+        if pre_update_branch:
+            payload["ref"] = pre_update_branch
+            payload["pre_update_branch"] = pre_update_branch
+        if backup_dir_rel:
+            payload["backup_dir_rel"] = backup_dir_rel
+        await _update_docker_io(_reserve_update_job, job_id, payload)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Failed to reserve rollback job: %s", e)
+        raise HTTPException(status_code=500, detail="Failed to reserve rollback job")
 
     try:
         tag = await asyncio.to_thread(_ensure_updater_image_for_ref, host_root, tag, prefer_pull_ref=None, allow_build=True)
     except HTTPException as e:
-        _mark_update_job_failed(job_id, str(e.detail))
+        await _update_docker_io(_mark_update_job_failed, job_id, str(e.detail))
         raise
     except Exception as e:
         logger.exception("Failed to prepare updater image for rollback: %s", e)
-        _mark_update_job_failed(job_id, "Failed to prepare updater image")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to prepare updater image")
         raise HTTPException(status_code=500, detail="Failed to prepare updater image") from e
 
-    client = docker.from_env()
     name = f"aava-rollback-{job_id[:12]}"
 
     volumes = {
@@ -7859,13 +8135,13 @@ async def updates_rollback(body: UpdateRollbackRequest):
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_install_path
 
     try:
-        _record_runner_daemon(job_id, client)
+        client = await _prepare_update_runner_client(job_id)
     except Exception:
-        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to verify runner daemon before launch")
         raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
 
     try:
-        client.containers.run(
+        await _update_docker_io(client.containers.run,
             tag,
             environment=env,
             volumes=volumes,
@@ -7874,13 +8150,13 @@ async def updates_rollback(body: UpdateRollbackRequest):
             auto_remove=True,
         )
     except Exception:
-        # Docker may have created the runner before its reply was lost. Never
-        # release the reservation or overwrite a result the runner already wrote.
         logger.warning("Rollback runner receipt is uncertain for job %s", job_id)
         raise HTTPException(
             status_code=503,
             detail=f"Runner startup is unconfirmed for job {job_id}. Follow this job in System → Updates → Recent Runs before any retry. The existing reservation is retained until actual completion or verified cancellation.",
         ) from None
+    finally:
+        await _update_docker_io(_close_update_client, client)
 
     return UpdateRollbackResponse(job_id=job_id)
 
@@ -7909,18 +8185,17 @@ async def updates_cancel(job_id: str, body: UpdateCancelRequest,
     client = None
     try:
         root = Path(os.getenv("PROJECT_ROOT", "/app/project"))
-        # The record supplies a claimed host root, not authority. The bounded
-        # Docker proof checks the actual Admin bind mount before any write.
         original = update_job_control.read_job(root / ".agent/updates/jobs" / (canonical_id + ".json"), canonical_id)
         host_root = original.get("repo_root")
         if not isinstance(host_root, str) or not os.path.isabs(host_root):
-            raise update_job_control.Blocked("This job has no verified installation identity. Use the documented host recovery procedure; no job was cancelled.")
-        client = docker.from_env(timeout=2)
-        result = await asyncio.to_thread(
-            update_job_control.cancel_stopped_job,
-            root, host_root,
-            canonical_id, body.expected_state, actor=person.id, client=client,
-        )
+            raise update_job_control.Blocked("This job has no verified installation identity. No job was marked stopped.")
+        client = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
+        def cancel_and_audit():
+            result = update_job_control.cancel_stopped_job(root, host_root, canonical_id,
+                body.expected_state, actor=person.id, client=client)
+            logger.info("Update job %s marked stopped by operator %s", canonical_id, _sanitize_for_log(person.name))
+            return result
+        result = await _update_docker_io(cancel_and_audit)
         return UpdateJobResponse(job=result)
     except update_job_control.Blocked as error:
         raise HTTPException(409, str(error)) from None
@@ -7929,13 +8204,31 @@ async def updates_cancel(job_id: str, body: UpdateCancelRequest,
     except HTTPException:
         raise
     except Exception:
-        raise HTTPException(409, "Runner verification is unavailable. Restore Docker and installation access, then refresh; no job was cancelled.") from None
+        raise HTTPException(409, "Runner verification is unavailable. Refresh this job; no stopped state was confirmed.") from None
     finally:
-        if client is not None and hasattr(client, "close"):
-            try:
-                client.close()
-            except Exception:
-                logger.debug("Could not close runner verification client")
+        if client is not None:
+            await _update_docker_io(_close_update_client, client)
+
+
+async def _reconcile_update_job(job: dict) -> dict:
+    from pathlib import Path
+    client = None
+    try:
+        host_root = job.get("repo_root")
+        if not isinstance(host_root, str) or not os.path.isabs(host_root):
+            raise ValueError("unverified installation")
+        client = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
+        result = await _update_docker_io(
+            update_job_control.reconcile_job, Path(os.getenv("PROJECT_ROOT", "/app/project")),
+            host_root, job["job_id"], job["control_version"], client=client,
+        )
+    except Exception:
+        result = {"state": "unknown", "can_cancel": False,
+                  "detail": "AVA cannot confirm whether this update stopped. Check Docker access and refresh this job."}
+    finally:
+        if client is not None:
+            await _update_docker_io(_close_update_client, client)
+    return result
 
 
 class UpdateJobLogResponse(BaseModel):
@@ -8185,8 +8478,145 @@ async def updates_impact(
     }
 
 
+def _interruption_journal_matches(root, expected):
+    """Observe root-private journal metadata only; never open its contents."""
+    import stat
+    from pathlib import Path
+    from services.upgrade_prep_gate import file_identity
+    if (not isinstance(expected,list) or len(expected)!=9
+            or any(not isinstance(v,str) or re.fullmatch(r'0|[1-9][0-9]{0,19}',v) is None for v in expected)):
+        return False
+    descriptors=[]
+    try:
+        root=Path(root)
+        fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);descriptors.append(fd)
+        edges=[]
+        for name in ('.agent','updates'):
+            before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+            if not stat.S_ISDIR(before.st_mode) or before.st_mode&2:return False
+            child=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd);descriptors.append(child)
+            if file_identity(before)!=file_identity(os.fstat(child)):return False
+            edges.append((fd,name,child,before));fd=child
+        metadata=os.stat('pending-docker.json',dir_fd=fd,follow_symlinks=False)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink!=1 or metadata.st_mode&0o077 or metadata.st_size>16384:
+            return False
+        if [str(v) for v in file_identity(metadata)]!=expected:return False
+        for parent,name,child,before in edges:
+            if file_identity(before)!=file_identity(os.fstat(child)) or file_identity(before)!=file_identity(os.stat(name,dir_fd=parent,follow_symlinks=False)):return False
+        return file_identity(os.fstat(descriptors[0]))==file_identity(root.lstat())
+    except (OSError,ValueError,TypeError):
+        return False
+    finally:
+        for fd in reversed(descriptors):os.close(fd)
+
+
+def _validated_interruption_projection(value, host, target, ref, checkout):
+    if (not isinstance(value,dict) or type(value.get('version')) is not int or value['version'] != 1
+            or value.get('target_sha') != target):
+        return None
+    for key in ('base_sha','actual_sha'):
+        if not isinstance(value.get(key),str) or re.fullmatch(r'[a-f0-9]{40}',value[key]) is None:
+            return None
+    if value['actual_sha'] != _current_project_head_sha():
+        return None
+    pending = {}
+    for key in ('rebuild','restart'):
+        services = value.get(key)
+        if (not isinstance(services,list) or len(services)>3 or len(set(services))!=len(services)
+                or any(service not in ('ai_engine','admin_ui','local_ai_server') for service in services)):
+            return None
+        pending[key] = services
+    actual = value['actual_sha']
+    command = ('cd '+shlex.quote(host)+' && test "$(git --git-dir=.git --work-tree=. rev-parse HEAD)" = '+shlex.quote(actual)
+        +' && AAVA_UPDATE_RESOLVED_SHA='+shlex.quote(target)
+        +' agent update --remote origin --ref '+shlex.quote(ref)
+        +' --checkout='+('true' if checkout else 'false')
+        +' --local-changes=abort --rebuild=auto --include-ui=true --self-update=false')
+    return dict(source_before=value['base_sha'],source_after=actual,pending_docker=pending,finish_command=command)
+
+
+def _interrupted_update_observation(root, job):
+    """Project bound pending work for a failed job, without granting retry authority.
+
+    The journal's command is deliberately ignored. The displayed command is
+    reconstructed from validated identities and retains the CLI's own guards.
+    """
+    import json
+    import stat
+    from pathlib import Path
+    from services.upgrade_prep_gate import file_identity
+    if job.get("status") not in ("failed", "validation_failed"):
+        return None
+    descriptors = []
+    try:
+        host = _project_host_root_from_admin_ui_container()
+        if job.get("repo_root") != host or not isinstance(host, str) or not os.path.isabs(host):
+            return None
+        target = job.get("resolved_target_commit")
+        if not isinstance(target, str) or re.fullmatch(r"[a-f0-9]{40}", target) is None:
+            return None
+        ref = _validate_git_ref(job.get("ref"))
+        checkout = job.get("checkout")
+        if type(checkout) is not bool:
+            return None
+        facts = job.get("interrupted_update_facts")
+        if facts is not None:
+            if (not isinstance(facts,dict) or set(facts)!={'schema_version','target_commit','source_before','source_after','pending_docker','journal_identity'}
+                    or not isinstance(facts.get('pending_docker'),dict) or set(facts['pending_docker'])!={'rebuild','restart'}):
+                return None
+            # Facts were published by the existing checkout-owner runner into
+            # its readable result. Admin never opens a root-private journal.
+            value = dict(version=facts['schema_version'],target_sha=facts['target_commit'],
+                base_sha=facts['source_before'],actual_sha=facts['source_after'],**facts['pending_docker'])
+            if not _interruption_journal_matches(root,facts['journal_identity']):
+                return None
+            result = _validated_interruption_projection(value, host, target, ref, checkout)
+            return result if _interruption_journal_matches(root,facts['journal_identity']) else None
+        root = Path(root)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        descriptors.append(fd)
+        edges = []
+        for name in (".agent", "updates"):
+            before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(before.st_mode) or before.st_mode & 2:
+                return None
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            descriptors.append(child)
+            if file_identity(before) != file_identity(os.fstat(child)):
+                return None
+            edges.append((fd, name, child, before))
+            fd = child
+        name = "pending-docker.json"
+        before = os.stat(name,dir_fd=fd,follow_symlinks=False)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 16384
+                or before.st_uid != os.geteuid() or before.st_mode & 0o077):
+            return None
+        journal = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        descriptors.append(journal)
+        if file_identity(before) != file_identity(os.fstat(journal)):
+            return None
+        raw = os.read(journal,16385)
+        from services.upgrade_prep_gate import canonical
+        value = canonical('record')._decode(raw)
+        if file_identity(before) != file_identity(os.fstat(journal)) or file_identity(before) != file_identity(os.stat(name,dir_fd=fd,follow_symlinks=False)):
+            return None
+        for parent, name, child, metadata in edges:
+            if file_identity(metadata) != file_identity(os.fstat(child)) or file_identity(metadata) != file_identity(os.stat(name,dir_fd=parent,follow_symlinks=False)):
+                return None
+        if file_identity(os.fstat(descriptors[0])) != file_identity(root.lstat()):
+            return None
+        return _validated_interruption_projection(value, host, target, ref, checkout)
+    except Exception:
+        # Optional observation must not hide the durable failed-job result
+        # when Docker, Git or a concurrently replaced source is unavailable.
+        logger.info("update_recovery_observation=unavailable")
+        return None
+    finally:
+        for descriptor in reversed(descriptors):os.close(descriptor)
+
+
 @router.get("/updates/jobs/{job_id}", response_model=UpdateJobResponse)
-async def updates_job(job_id: str):
+async def updates_job(job_id: str, reconcile: bool = False):
     job_id_raw = (job_id or "").strip()
     if not job_id_raw:
         raise HTTPException(status_code=400, detail="Invalid job_id format")
@@ -8202,6 +8632,20 @@ async def updates_job(job_id: str):
         raise HTTPException(status_code=404, detail="Update job not found")
 
     job, _state_path, log_path = _read_update_job(job_id)
+    if job.get("record_unavailable"):
+        job["runner_reconciliation"] = {"state": "unknown", "can_cancel": False,
+            "detail": "This saved update record cannot be read. Keep it and its locks unchanged; follow the host recovery checks."}
+    elif _needs_update_reconciliation(job, reconcile):
+        observation = await _reconcile_update_job(job)
+        if observation.get("state") == "terminal":
+            refreshed, _state_path, log_path = _read_update_job(job_id)
+            if refreshed.get("recorded_status") == observation.get("status"):
+                job = refreshed
+            else:
+                job["runner_reconciliation"] = {"state": "unknown", "can_cancel": False,
+                    "detail": "The saved result changed while AVA checked it. Refresh this job."}
+        else:
+            job["runner_reconciliation"] = observation
 
     tail = None
     if os.path.exists(log_path):
@@ -8212,6 +8656,12 @@ async def updates_job(job_id: str):
     if isinstance(job.get("build_failure"), dict):
         from services.update_build_retry import availability
         job["build_retry"] = await asyncio.to_thread(availability, os.getenv("PROJECT_ROOT", "/app/project"), job_id, _current_project_head_sha())
+    # Never reuse a saved/provided projection; this is a current, bounded read.
+    job.pop("interrupted_update", None)
+    interruption = await _update_docker_io(_interrupted_update_observation, os.getenv("PROJECT_ROOT", "/app/project"), job)
+    job.pop("interrupted_update_facts", None)
+    if interruption is not None:
+        job["interrupted_update"] = interruption
     return UpdateJobResponse(job=job, log_tail=tail)
 
 

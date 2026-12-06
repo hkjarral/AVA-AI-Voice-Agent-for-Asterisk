@@ -45,7 +45,7 @@ def test_release_selection_keeps_valid_numeric_order_and_annotated_tag(peeled_fi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["head", "target", "tag"])
-async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp_path, field):
+async def test_status_release_contract_rejects_injected_values_before_shell(monkeypatch, tmp_path, field):
     root = tmp_path / "project"
     root.mkdir()
     binary = tmp_path / "bin"
@@ -59,13 +59,17 @@ async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp
     head = "x';touch${IFS}injected;#" if field == "head" else "a" * 40
     target = "x';touch${IFS}injected;#" if field == "target" else "b" * 40
     calls = []
+    shell_calls = []
 
-    def helper(_root, *, command, **_kwargs):
+    def helper(_root, *, command=None, release_tag_read=None, **_kwargs):
         calls.append(command)
+        if release_tag_read is not None:
+            command=system._release_tag_command(release_tag_read)
         if len(calls) == 1:
             return 0, f"main\n{head}\nv0.0.1\nv0.0.1\n"
         if len(calls) == 2:
             return 0, f"{target}\trefs/tags/v0.0.2\n"
+        shell_calls.append(command)
         result = subprocess.run(["bash", "-c", command], cwd=root, capture_output=True, text=True,
                                 env={**os.environ, "PROJECT_ROOT": str(root),
                                      "PATH": str(binary) + os.pathsep + os.environ["PATH"]})
@@ -75,12 +79,18 @@ async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp
     monkeypatch.setattr(system, "_run_updater_ephemeral", helper)
     monkeypatch.setattr(system, "_UPDATES_STATUS_CACHE", {})
     if field == "tag":
-        # Quoting remains a defense even if a future selector returns an opaque tag.
+        # Even a broken selector cannot pass an opaque tag to the release reader.
         monkeypatch.setattr(system, "_select_latest_v_tag", lambda _text: {"tag": HOSTILE_TAGS[0], "sha": target})
-    result = await system.updates_status(check_remote=True, build_updater=True, force=True)
-    assert len(calls) == 4
+    with pytest.raises(ValueError, match='^Release comparison requires an exact stable tag and commit identities$'):
+        await system.updates_status(check_remote=True, build_updater=True, force=True)
+    # Local status and tag discovery are synthetic replies. The comparison
+    # rejects its data before constructing/executing any shell command, and
+    # neither a changelog request nor an offline cache entry hides the error.
+    assert len(calls) == 3
+    assert calls[-1] is None
+    assert shell_calls == []
+    assert not system._UPDATES_STATUS_CACHE
     assert not (root / "injected").exists()
-    assert result.error == "Unable to compare local version to remote (offline or missing objects)"
 
 
 def _git(root, *args):
@@ -177,8 +187,9 @@ async def test_remote_status_and_changelog_preserve_git_ownership(monkeypatch, t
         def wait(self, timeout):
             return {"StatusCode": self.result.returncode}
 
-        def logs(self, *, stdout=True, stderr=True):
-            return (self.result.stdout if stdout else b"") + (self.result.stderr if stderr else b"")
+        def logs(self, *, stdout=True, stderr=True, stream=False, follow=False):
+            raw=(self.result.stdout if stdout else b"") + (self.result.stderr if stderr else b"")
+            return iter([raw]) if stream else raw
 
         def remove(self, force):
             pass
@@ -193,6 +204,9 @@ async def test_remote_status_and_changelog_preserve_git_ownership(monkeypatch, t
 
     class Docker:
         containers = Containers()
+
+        def info(self):
+            return {"OSType":"linux","OperatingSystem":"Debian"}
 
         def close(self):
             pass
@@ -210,7 +224,7 @@ async def test_remote_status_and_changelog_preserve_git_ownership(monkeypatch, t
         monkeypatch.setattr(system, "_ensure_updater_image_for_ref", lambda *_a, **_k: image)
         monkeypatch.setattr(system, "_docker_sock_host_path_from_admin_ui_container", lambda: "/unused/socket")
         monkeypatch.setattr(system, "_UPDATES_STATUS_CACHE", {})
-        monkeypatch.setattr(system.docker, "from_env", lambda: Docker())
+        monkeypatch.setattr(system.docker, "from_env", lambda **kwargs: Docker())
         result = await system.updates_status(check_remote=True, build_updater=True, force=True)
         assert run('test ! -e "$PROJECT_ROOT/injected"').returncode == 0
         assert result.error is None

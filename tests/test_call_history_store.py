@@ -1,4 +1,5 @@
 import os
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -490,3 +491,87 @@ async def test_call_measures_fall_back_to_stored_average_for_pre_8_0_calls(tmp_p
     assert rows["none"]["median_latency_ms"] is None
     assert rows["nan"]["median_latency_ms"] is None
     assert all("avg_turn_latency_ms" not in row for row in rows.values())
+
+
+@pytest.mark.asyncio
+async def test_transcript_search_matches_spoken_text_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    from src.core.call_history import CallHistoryStore, CallRecord
+
+    db_path = str(tmp_path / "search.db")
+    store = CallHistoryStore(db_path=db_path)
+    now = datetime.now(timezone.utc)
+    spoken = {
+        "es": "Quiero cancelar mi suscripción",
+        "de": "Die Straße ist GESPERRT",
+        "ru": "Мне нужна помощь",
+        "hi": "मुझे मदद चाहिए",
+        "zh": "我想预约",
+        "en": 'He said "yes" to 50% off',
+    }
+    for call_id, text in spoken.items():
+        assert await store.save(CallRecord(
+            call_id=call_id,
+            start_time=now,
+            end_time=now,
+            conversation_history=[{"role": "user", "content": text, "timestamp": 1.0}],
+        )) is True
+
+    # Rows that are not a well-formed transcript must be skipped, not fail the query.
+    broken = [None, "", "not json", '[{"content": "trunc', '{"content": "x"}', "7", '["x", {"content": 7}]']
+    # Nesting deeper than the JSON decoder's recursion limit.
+    broken.append("[" * 100_000 + "]" * 100_000)
+    conn = sqlite3.connect(db_path)
+    with conn:
+        for index, raw in enumerate(broken):
+            conn.execute(
+                "INSERT INTO call_records (id, call_id, start_time, end_time, conversation_history)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (f"broken-{index}", f"broken-{index}", now.isoformat(), now.isoformat(), raw),
+            )
+        # Bytes that are not valid UTF-8, stored with TEXT type.
+        conn.execute(
+            "INSERT INTO call_records (id, call_id, start_time, end_time, conversation_history)"
+            " VALUES ('bad-bytes', 'bad-bytes', ?, ?, CAST(X'5B22FF225D' AS TEXT))",
+            (now.isoformat(), now.isoformat()),
+        )
+    conn.close()
+
+    async def ids(term):
+        listed = await store.list(transcript_search=term, include_details=False)
+        assert await store.count(transcript_search=term) == len(listed)
+        assert (await store.get_stats(transcript_search=term))["total_calls"] == len(listed)
+        return sorted(r.call_id for r in listed)
+
+    assert await ids("suscripción") == ["es"]
+    assert await ids("SUSCRIPCIÓN") == ["es"]
+    assert await ids("strasse") == ["de"]
+    assert await ids("помощь") == ["ru"]
+    assert await ids("मदद") == ["hi"]
+    assert await ids("预约") == ["zh"]
+    assert await ids('said "yes"') == ["en"]
+    assert await ids("Cancelar") == ["es"]
+    # LIKE wildcards are ordinary characters.
+    assert await ids("50%") == ["en"]
+    assert await ids("_") == []
+    # JSON keys and values that were never spoken do not match.
+    for term in ("role", "content", "user", "timestamp"):
+        assert await ids(term) == [], term
+
+
+@pytest.mark.asyncio
+async def test_operator_transcript_matches_use_decoded_spoken_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    from src.core.call_history import CallHistoryStore, CallRecord
+    store = CallHistoryStore(db_path=str(tmp_path / "operator-search.db"))
+    now = datetime.now(timezone.utc)
+    assert await store.save(CallRecord(call_id="spoken", start_time=now, end_time=now,
+        conversation_history=[{"role": "user", "content": "Die Straße: 50%"}]))
+    for term in ("STRASSE", "50%"):
+        record = await store.get_by_call_id("spoken")
+        rows = await store.call_measures(record_ids=[record.id], search=term)
+        assert [(r["call_id"], r["transcript_match"]) for r in rows] == [("spoken", 1)]
+    for term in ("role", "content", "user", "_"):
+        record = await store.get_by_call_id("spoken")
+        rows = await store.call_measures(record_ids=[record.id], search=term)
+        assert rows[0]["transcript_match"] == 0

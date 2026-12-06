@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 import uuid
 from typing import Any, Dict, Optional
@@ -55,8 +56,11 @@ async def store_pending_deferred_transfer(
     action: Dict[str, Any],
     *,
     session=None,
-) -> None:
+) -> tuple[str, Optional[Dict[str, Any]]]:
     session = session if session is not None else await context.get_session()
+    fence = getattr(context, "recovery_input_fence", None)
+    if fence is not None:
+        action["_recovery_fence"] = dict(fence)
     from src.tools.handoff_config import resolve_handoff, normalize_local_handoff_providers
     from src.config.provider_instances import provider_kind
     transfer = context.get_config_value("tools.transfer") or {}
@@ -82,15 +86,23 @@ async def store_pending_deferred_transfer(
         handoff["owner"] = ("engine" if local and kind in local and not session.pipeline_name
                             and action.get("source_tool") != "leave_voicemail" else "provider")
         action["handoff"] = handoff
+    store = context.session_store
     from src.core.session_store import SessionStore
-    if isinstance(context.session_store, SessionStore):
-        if not await context.session_store.store_deferred_transfer(session, action):
-            raise RuntimeError("Call no longer admits a deferred transfer")
+    admission = "armed"
+    if isinstance(store, SessionStore):
+        admission = await store.store_deferred_transfer(session, action)
+        if admission not in {"armed", "updated"}:
+            return admission, session.pending_deferred_transfer
+    elif callable(inspect.getattr_static(store, "arm_deferred_transfer", None)):
+        status, pending = await store.arm_deferred_transfer(session, action)
+        if status != "armed":
+            return status, pending
     else:
         session.pending_deferred_transfer = dict(action)
-        await context.session_store.upsert_call(session)
+        await store.upsert_call(session)
+    pending = session.pending_deferred_transfer
     recorder = getattr(session, "stage_events", None)
-    if recorder and action.get("source_tool") != "leave_voicemail" and action.get("transfer_type"):
+    if admission == "armed" and recorder and action.get("source_tool") != "leave_voicemail" and action.get("transfer_type"):
         recorder.transfer(action["transfer_type"], "requested", evidence="deferred transfer armed", attempt_id=action["id"])
     logger.info(
         "Deferred transfer armed",
@@ -102,6 +114,7 @@ async def store_pending_deferred_transfer(
         target=action.get("target"),
         dialplan_context=action.get("dialplan_context"),
     )
+    return "armed", pending
 
 
 def build_deferred_transfer_result(

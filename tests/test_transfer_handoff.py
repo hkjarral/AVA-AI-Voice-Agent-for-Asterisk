@@ -337,6 +337,57 @@ async def test_store_handoff_preserves_attended_recording_prompt_and_snapshot():
     assert action["handoff"]["message"].startswith(MESSAGE)
 
 
+async def test_store_handoff_reports_duplicate_and_conflicting_owners():
+    from src.tools.telephony.deferred_transfer import store_pending_deferred_transfer
+
+    engine = _build_engine()
+    session = await _armed_session(engine, "status-compat")
+    context = SimpleNamespace(
+        get_session=AsyncMock(return_value=session),
+        get_config_value=lambda _key: {},
+        provider_name="google_live",
+        call_id=session.call_id,
+        session_store=engine.session_store,
+    )
+
+    duplicate = {**session.pending_deferred_transfer, "id": "duplicate"}
+    status, pending = await store_pending_deferred_transfer(context, duplicate)
+    assert status == "duplicate"
+    assert pending is session.pending_deferred_transfer
+
+    conflict = {**duplicate, "id": "conflict", "target": "6001"}
+    status, pending = await store_pending_deferred_transfer(context, conflict)
+    assert status == "conflict"
+    assert pending is session.pending_deferred_transfer
+
+
+async def test_store_handoff_ignores_dynamic_mock_capabilities():
+    from src.tools.telephony.deferred_transfer import store_pending_deferred_transfer
+
+    session = SimpleNamespace(pipeline_name=None, pending_deferred_transfer=None)
+    store = AsyncMock()
+    context = SimpleNamespace(
+        get_session=AsyncMock(return_value=session),
+        get_config_value=lambda _key: {},
+        provider_name="google_live",
+        call_id="mock-store",
+        session_store=store,
+    )
+    action = {
+        "id": "mock-store-action",
+        "source_tool": "blind_transfer",
+        "transfer_type": "extension",
+        "target": "6000",
+        "dialplan_context": "from-internal",
+    }
+
+    status, pending = await store_pending_deferred_transfer(context, action)
+
+    assert status == "armed"
+    assert pending == action
+    store.upsert_call.assert_awaited_once_with(session)
+
+
 def test_tool_generation_rejects_bad_announcement_before_publish():
     from src.tools.runtime_config import ToolRuntimeGeneration
     with pytest.raises(ValueError, match="message is required"):
@@ -587,7 +638,7 @@ async def test_grok_native_tool_execution_preserves_private_handoff_until_wire(m
 
 
 @pytest.mark.parametrize("configured", [False, True], ids=["default", "configured"])
-@pytest.mark.parametrize("sequence", ["tool-first", "speech-first", "slow-tool", "paced", "filler", "interrupted", "interrupted-at-send", "interrupted-at-notification", "failed"])
+@pytest.mark.parametrize("sequence", ["tool-first", "speech-first", "slow-tool", "paced", "filler", "interrupted", "interrupted-at-send", "interrupted-at-notification", "talk-over", "failed"])
 async def test_grok_blind_transfer_result_and_drain(configured, sequence, monkeypatch):
     from src.config import GrokProviderConfig
     from src.tools.adapters.grok import GrokToolAdapter
@@ -603,7 +654,7 @@ async def test_grok_blind_transfer_result_and_drain(configured, sequence, monkey
     message = MESSAGE if configured else "Transferring you to Support agent now."
     session = await _armed_session(engine, "grok-transfer")
     session.pending_deferred_transfer = None
-    _record_stream_starts(engine, monkeypatch)
+    streams = _record_stream_starts(engine, monkeypatch)
     draining = asyncio.Event()
     release = asyncio.Event()
 
@@ -617,7 +668,11 @@ async def test_grok_blind_transfer_result_and_drain(configured, sequence, monkey
     commit = AsyncMock(return_value={"status": "success"})
     monkeypatch.setattr(deferred_transfer, "commit_pending_deferred_transfer", commit)
 
+    handoff_audio = []
+
     async def on_event(event):
+        if event["type"] == "AgentAudio":
+            handoff_audio.append(event["data"])
         if (sequence == "interrupted-at-notification"
                 and event["type"] in {"DeferredTransferArmed", "HandoffToolResultSent"}):
             # Model a caller interruption while the result callback awaits admission.
@@ -696,7 +751,7 @@ async def test_grok_blind_transfer_result_and_drain(configured, sequence, monkey
         release_tool.set()
     await asyncio.wait_for(asyncio.gather(*tool_tasks), 1)
     wire = [json.loads(call.args[0]) for call in send.await_args_list]
-    needs_reply = sequence not in {"speech-first", "slow-tool", "paced"}
+    needs_reply = sequence not in {"speech-first", "slow-tool", "paced", "talk-over"}
     assert [event["type"] for event in wire] == (
         ["conversation.item.create", "response.create"] if needs_reply else ["conversation.item.create"]
     )
@@ -718,6 +773,37 @@ async def test_grok_blind_transfer_result_and_drain(configured, sequence, monkey
         await provider._handle_event({"type": "response.done", "response": {"id": "reply"}})
     await asyncio.wait_for(draining.wait(), 1)
     commit.assert_not_awaited()
+    if sequence == "talk-over":
+        # The response and tool result are complete, but the caller has not
+        # heard the queued handoff yet. Speech must not turn a flush into drain.
+        engine._call_providers[session.call_id] = provider
+        session.media_rx_confirmed = True
+        # Segment completion hands the queue to the streaming manager and
+        # removes the engine's producer reference before playback finishes.
+        queue = streams[0][1]
+        stream = {"audio_source_queue": queue, "buffered_bytes": len(b"".join(handoff_audio))}
+        engine.streaming_playback_manager.active_streams[session.call_id] = stream
+        queued_chunks = queue.qsize()
+        assert queued_chunks > 0 and handoff_audio
+        stop = AsyncMock()
+        monkeypatch.setattr(engine.streaming_playback_manager, "stop_streaming_playback", stop)
+        truncate = AsyncMock()
+        monkeypatch.setattr(provider, "truncate_assistant_audio", truncate)
+        for _ in range(3):
+            await provider._handle_event({"type": "input_audio_buffer.speech_started"})
+            await provider._handle_event({"type": "input_audio_buffer.speech_stopped"})
+        assert engine.streaming_playback_manager.active_streams[session.call_id] is stream
+        assert stream["buffered_bytes"] == len(b"".join(handoff_audio))
+        assert queue.qsize() == queued_chunks
+        stop.assert_not_awaited()
+        truncate.assert_not_awaited()
+        commit.assert_not_awaited()
+        played = []
+        while not queue.empty():
+            chunk = queue.get_nowait()
+            if chunk is not None:
+                played.append(chunk)
+        assert b"".join(played) == b"".join(handoff_audio)
     release.set()
     await asyncio.gather(*engine._call_bg_tasks.get(session.call_id, ()))
     commit.assert_awaited_once()

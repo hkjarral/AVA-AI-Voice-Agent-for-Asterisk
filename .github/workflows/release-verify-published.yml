@@ -1,0 +1,32 @@
+name: Verify Published Release
+
+# Run by hand after both tag workflows have finished and the four GHCR index
+# digests and two tag-workflow URLs have been filled into the release notes'
+# "Post-publication verification" section. Point it at the branch or commit
+# that carries those filled-in notes with an empty [Unreleased] section (for
+# example the release branch), not at a main head that already has new changes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_ref:
+        description: "Branch, tag or commit carrying the completed post-publication facts (for example release/7.7)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify published release documentation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_ref }}
+          persist-credentials: false
+
+      - name: Verify post-publication facts
+        run: python3 scripts/check_release_docs.py --verify-published

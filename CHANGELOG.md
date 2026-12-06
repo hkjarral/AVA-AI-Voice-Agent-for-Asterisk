@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Preserve transfer attempt identity and 8.0 lifecycle events while integrating 7.7.7 call recovery; operator transcript match indicators decode spoken text consistently with Call History search.
 - AVA Bot verifies placed outbound calls against their complete history identity and keeps the conversation focused on the approved message without unsolicited service intake.
 - AVA Bot explains outbound call quotation keys and can repair a rejected quotation format from the supplied operator details before preparing an approval card.
 - AVA Bot binds delivered call-edit prompts to their chat message so field choices and Keep current wording controls work in chat.
@@ -976,6 +977,128 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
 - Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
 - Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
+## [7.7.7] - 2026-12-05
+
+7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.
+It fixes the defects found while taking a FreePBX 17 server through the 7.7.5 →
+7.7.6 first hop (#942, #943, #944, #945, #946, #947, merged on `release/7.7` as
+#941, #950, #951, #952), changes the Deepgram Voice Agent default Think model so
+function tools work out of the box (#953), bumps one development-only
+dependency (#954), and carries three fixes from Abhishek Sharma: `agent setup`
+keeps untouched `.env` values intact (#957, reported privately), applies the
+chosen audio transport and AudioSocket port (#956), and Call History transcript
+search finds non-English text (#955, merged as #958). There is no data migration
+and no new service; the Compose layout is unchanged. See the
+[upgrade and migration notes](docs/MIGRATION.md#v776-to-v777) and the
+[validation matrix](docs/baselines/golden/v7.7.7-validation-matrix.md).
+
+### Changed
+
+- Deepgram Voice Agent: the default `think_model` is now `gpt-4o-mini` instead of `gpt-5.6-luna`, which failed on calls that use function tools (the upstream chat-completions endpoint rejects `reasoning_effort` together with `tools`). Existing configs that set `think_model` explicitly are unchanged; `gpt-5.6-luna` stays selectable.
+- Storage-capacity refusals and the troubleshooting, Prepare for 8.0 and installation guides no longer suggest relocating the containerd store, which the storage probe refuses. They now tell operators to grow the filesystem that holds `/var/lib` (the `/var` volume on FreePBX 17) and include a numbered online procedure (#945).
+
+### Fixed
+
+- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan --plan-json` also emits `resource_preflight.warnings` as `[]` instead of omitting the key, so the preview shape is explicit on clean hosts (#941).
+- `agent update --ref vX.Y.Z` now resolves annotated release tags to the commit they point at before the storage preflight and the final summary, so the 7.x-to-7.7.6 first-hop exemption applies on containerd-image-store hosts and "Updated: a -> b" names the checked-out commit instead of the tag object. (#943)
+- `agent update` removes `.agent/updates/update.lock` when the run completes or fails, instead of leaving a file that names the finished process; a crashed run still leaves the lock for stale-lock reconciliation. (#946)
+- Prepare for 8.0 no longer leaves Agents and settings, active calls and backup at "Not observed" on slower or busy hosts, or at "Not checked (input changed)" when a run does finish. The observation child now has an 8 s budget instead of 2 s, the engine listener check parses each configuration file once with the C loader instead of three times, a read-only SQLite open as root that only re-owns `agents.db-wal` is no longer treated as a changed input, and an incomplete child logs a bounded tail of its stderr at WARNING so the cause is visible. `agent prepare-8` shares the SQLite fix. (#947)
+- The update-preflight probe accepts any 7.7.x target from 7.7.6 on as the stepping-stone hop from 7.x, so the first hop to 7.7.7 on hosts with the containerd image store gets the same unverified-capacity warning as 7.7.6 instead of a refusal (#943).
+- The "External containerd capacity is not verified" refusal now says to fetch `probe.py` from the target release ref before running it, since a 7.7.5 checkout does not contain it, and the upgrade guide has a numbered fetch-and-run block for the first hop (#944).
+- The Admin UI's update-ownership recovery template and the matching first-hop block in the 7.7.6 upgrade guide accept any 7.7.6-or-later 7.7.x release or RC tag (and pin a selected `v7.7.7`), instead of refusing every tag but `v7.7.6`.
+- `agent setup` now applies the audio transport and AudioSocket port you pick. It wrote them only to `.env`, while the engine reads YAML first. Setup now shows the values from YAML and saves a changed choice to `config/ai-agent.local.yaml`. (#956)
+- Call History transcript search finds non-English text and phrases containing quotes, and no longer matches stored field names such as `role` or `content`. Existing records need no migration. (#955, merged as #958)
+
+### Security
+
+- Admin UI frontend: bumped the development-only `cross-spawn` dependency from 7.0.6 to 7.1.2 in `package-lock.json` to resolve three Dependabot alerts. Development-time only; the shipped Admin UI image contains no copy of it.
+- `agent setup` no longer rewrites `.env` values it did not change, so quoted passwords such as `"correct horse #7"` or `'pa$word-x'` keep their quotes and read back unchanged in Docker Compose and the engine. A changed value now goes to the last active `KEY=` line (a commented `#KEY=` template line is used only when there is no active one), values with spaces, `#`, quotes, `$`, backticks or backslashes are quoted so both parsers read them back, and the few forms that cannot be quoted safely are refused with a message instead of being saved. Reported privately with a patch and tests by Abhishek Sharma (GitHub abhisheksharma001). Lines an earlier setup run already rewrote are not repaired; check them by hand.
+
+## [7.7.6] - 2026-12-05
+
+7.7.6 is the stepping stone to AVA 8.0. Every 7.x server reaches 8.0 by updating
+to 7.7.6 first, running **Prepare for 8.0**, and then updating to 8.0 once it is
+published. Released from verified main `8bcf8dd2`, covering 18 merged PRs after
+v7.7.5 (#905, #907, #908, #910, #916, #917, #918, #919, #923, #924, #927, #928,
+#929, #930, #932, #933, #937 and #940) plus the 8.0 preparation work. There is no data
+migration and no new service; the Compose layout is unchanged from 7.7.5. See the
+[upgrade and migration notes](docs/MIGRATION.md#v775-to-v776),
+[Prepare for 8.0](docs/PREPARE_FOR_8.md) and
+[validation matrix](docs/baselines/golden/v7.7.6-validation-matrix.md).
+
+Validation: 14 live calls on `8bcf8dd2` (seven providers and pipelines, each on AudioSocket and ExternalMedia) passed; the remaining matrix rows were not run for this release and are disclosed in the [release notes](docs/releases/v7.7.6.md). The 7.7.5 → 7.7.6 Updates-page hop on the FreePBX 17 box is recorded after the tag.
+
+### Added
+
+- **Prepare for 8.0** on the Updates page: a bounded check of server and storage, installation access, accounts, Agents and settings, active calls, backup and AVA 8.0 availability, each with Pass, Attention or Needs action, a plain reason and what to do next. It writes temporary test files and may start short measurement containers; it never changes settings, accounts or calls.
+- `agent prepare-8` runs the same checks from the server's command line and shows the same results as the page.
+- The Prepare for 8.0 backup step shows a command to run on the server; AVA's host backup tool stops the services, saves and verifies a private copy, restarts the services, and leaves a completion record that the page verifies. A verified backup stays valid for 24 hours.
+- Operators who back up another way (for example a virtual machine snapshot) can record "Your own backup (not verified by AVA)" instead; backup is recommended, never required.
+- AVA saves the preparation result right before an update to 8.0 starts; it is valid for 15 minutes and for the server exactly as checked. Until 8.0 is published, the page says "AVA 8.0 is not available yet."
+- `agent update --skip-prepare` skips only the check that AVA 8.0 is published and ready for this server. All other checks still apply, including accounts/configuration, source, admission, calls and ownership; the unsupported skip is recorded.
+- Updates can mark an interrupted update as stopped after AVA verifies again that its runner is gone; this releases the reservation without stopping containers, restoring files or deleting the job or its backup.
+- Conversation completion destinations for `hangup_call.next_step`, with global and per-Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers. Existing calls keep the farewell-and-hangup default (#905).
+- OpenAI Realtime full-agent providers support opt-in Semantic VAD with eagerness, and input noise reduction with optional strength, in the Admin UI, save validation and runtime. Server VAD defaults and other providers are unchanged (#927).
+- MCP servers can opt in to `share_error_text: true` to append server-provided error text to the generic `message` for an `isError` result, letting the LLM act on reasons such as "ask the caller for their name first". The appended text is normalized and trimmed to 300 characters. The default message is unchanged; raw nested `result` content can still reach the model with sharing disabled, so this setting is not a privacy boundary (#932).
+- Optional structured transfer recovery for modular pipelines using the OpenAI-compatible Chat Completions LLM adapter, off by default (`tools.transfer.structured_recovery.enabled`). Recovery requires a direct, unconditional connection request whose complete destination phrase matches the unconditional promise's transfer target, rather than an incidental destination mention. One non-streaming request offers and requires only `blind_transfer`; exactly one valid call must resolve uniquely to that destination. Failure attempts a clarification without retrying, subject to confirmed playback ownership in both response modes; history records it only after playback starts. Accepted interruptions invalidate recovery before STT finalizes or playback cleanup finishes. Cleanup cancels and awaits running aggregation-flush turns before releasing their adapters. The adapter reports `finish_reason` for streamed and non-streamed responses (#931, #933).
+
+### Changed
+
+- Web updates and the host `agent` CLI now use the same updater helper and CLI that AVA 8.0 uses, packaged with its runtime evidence and recovery modules, while keeping the 7.x Compose layout.
+- Update and rollback admission check Docker, storage layout, available resources and installation ownership before mutation. Ordinary service restarts and Local AI rebuilds do not inherit these update-only requirements.
+- Normal Web updates check the update plan before reserving a job, so a permission failure, timeout or cancelled preview cannot leave a starting job behind or launch a runner.
+- Recovery help and the ownership recovery templates point to the reviewed `release/7.7` branch or selected corrected 7.7.6 tag for the first hop and a corrected 8.x tag for the major hop.
+- Command-line recovery now refuses early, before it changes anything, when the host `python3` cannot copy a running database and the installation has Agents, Call History or Calendly data to preserve. This affects CentOS 7 and Sangoma Linux 7, whose built-in `python3` is 3.6; the refusal also applies to `--plan-only`. See [host Python for database preservation](docs/UPGRADE_7_7_6.md#host-python-for-database-preservation). The separate full-backup and restore tools are unaffected and still support Python 3.6.
+- `PATCH /api/agents/{slug}` rejects fields the Agent schema does not define with HTTP 422 and saves nothing; the Admin UI is unaffected, but API clients that echo a whole Agent record must drop read-only fields (#916).
+- OpenAI Realtime no longer offers the unsupported Push to Talk option (#927).
+- CI prepares Go modules on cold runners, resolves the complete cross-stack test dependencies, and uses portable test fixtures.
+- CI, Regression Hardening and Trivy workflows now also run on `release/*` branches and on pull requests into them; the Trivy job fails on a CRITICAL vulnerability that has a fix available (SARIF uploads are unchanged); a manual **Verify Published Release** workflow runs `check_release_docs.py --verify-published`; and `--release` rejects placeholders left in the current `CHANGELOG.md` release section.
+
+### Fixed
+
+- Host recovery, update preflight and preparation preserve Python 3.6 compatibility and support older host Git. Full-backup and restore launchers check the basic Python/SQLite prerequisite before changing state; recovery separately checks online-backup capability when databases need preserving. Prepare offers a read-only host check without treating container Python as host evidence.
+- Rollback guidance requires restoring a matching pre-upgrade snapshot and data instead of downgrading code over migrated data.
+- Admin pins the compatible OpenTelemetry API so fresh dependency installs do not break HTTP requests in FastAPI telemetry.
+- Update previews show component and mount-specific storage capacity before confirmation; first-hop guidance fetches the target-versioned recovery script to install the selected CLI and qualify rebuilt Admin’s preparation identity.
+- CLI resource checks run correctly on Linux when the embedded preflight exceeds the operating system’s single-argument limit.
+- CLI recovery verifies Admin’s writer identity and checkout mounts before sharing update directories, names the receiving group, and protects records from deletion by other group members while retaining Admin’s interrupted-job controls. Root-owned installations can save preparation selections; backups and private preparation records retain their access limits.
+- Ownership recovery leads with a guarded repair for an isolated `.git/index` mismatch. Preparation commands and recovery literals have visible code styling, and Advanced separates maintenance branches from development/automation refs without hiding either.
+- Read-only remote discovery uses the native Linux host network without changing networking for unrelated updater operations; target fixes do not retroactively repair an older installed Updates page.
+- Unavailable external-containerd proof warns for a verified 7.x → 7.7.6 hop; 8.0 still requires proof, and verified insufficient capacity still blocks either hop. The all-service build allowance is 17 GiB for the qualified default CPU Local AI profile, or 25 GiB for GPU/custom/unknown profiles, plus backup space. Both Updates and Prepare show component and mount-specific figures.
+- Updates preserve existing branch fetch mappings, treat upstream tracking as best-effort and retain source identity, pending Docker work and a guarded finish command after failure. Saved failed-job results remain accessible from Recent Runs.
+- Prepare for 8.0 observes ownership, accounts, settings and calls independently, so one missing engine observation does not erase other readable evidence. Mutation admission and source/receipt binding remain fail closed.
+
+- Prepare for 8.0 records the time after its checks finish, preventing an intermittent save refusal when a check crosses a second boundary.
+- Unverified-backup guidance offers recovery help or an operator-managed backup without treating backup verification as an upgrade requirement.
+- Google Live calls with a greeting no longer go silent when the caller speaks before the greeting starts: AVA holds caller audio until playback begins, for up to `barge_in.pre_greeting_input_suppress_ms` (default 8000 ms, 0 turns it off, **Advanced → Barge-in**) (#919).
+- The Barge-in page no longer offers an out-of-date restart after a status refresh confirms that no restart is needed (#919).
+- Local AI Kokoro voices loaded from the local model folder use the GPU when CUDA is available, with a logged CPU fallback, removing seconds of delay per sentence (#929).
+- Local AI speech is filtered before it is converted to telephone audio, so "s" and "sh" sounds no longer sound lisped on calls (#928).
+- Configuration exports fail without a ZIP when the Agents database cannot be copied safely, instead of silently leaving Agents out, and report whether Agents were included (#924).
+- `PATCH /api/agents/{slug}` returns HTTP 422 instead of 500 when `display_name` or `prompt` is sent as `null` (#917).
+- Grok keeps a completed blind-transfer handoff when the caller speaks, until playback finishes (#910).
+- Deferred blind transfers stop safely when the transfer is refused, including when call ownership changes while the transfer is being prepared (#908).
+- Google Live sessions that use MCP tools no longer fail at setup because of tool schema format (#907).
+- Check updates runs Git as the installation owner without replacing the Git index, recognizes unchanged binary files, and accepts only complete stable release tags.
+- An update whose browser connection was lost keeps its saved intent; Recent Runs shows whether it is running, stopped or unconfirmed instead of allowing a second update.
+- Command-line preparation reads the Agents database used by the running installation, checks the fetched update target, and leaves a failed-job result after a known admission refusal so a fresh attempt can proceed.
+- Update and rollback launches keep normal Docker timeouts after a short readiness check, and saving job records no longer slows the Admin UI.
+- Automatic transfer recovery now requires verified source-audio provenance and the guarded deferred dialplan path. Unsupported STT results retain ordinary dialogue. Recovery preserves original tool-entry presence, validates function-call response types/shapes, requires confirmed serial promise playback, and retains caller-input ownership through the final routing claim. Unicode route qualifiers are preserved (#933).
+- Structured transfer recovery rejects retracted requests/promises, preserves destination names such as "After Hours", and invalidates on accepted listening speech before STT finalizes. Recovered serial promises use playback ownership/history fences; malformed nested arguments clarify safely, and failed recovered transfers speak a fixed failure response without exposing routing diagnostics or retrying (#933).
+- Recovery rejects script recitations, keeps the queued transcript's speech snapshot through aggregation, and ignores protected post-TTS echo without changing STT delivery. Recovered tools wait for actual promise stream completion or confirmed stop. Recovery synthesis/startup has an independent eight-second deadline (#933).
+- Kokoro with a local model folder now uses `voices/<voice>.pt` from that folder when it exists. Previously the bare voice name made `KPipeline` download the voice from HuggingFace in every new container, so on a slow or offline link the first greeting after a rebuild timed out (#930).
+- Prepare completion loads the receipt binding from the packaged Admin layout; host preparation expands configuration placeholders on Python 3.6, and update pairing/build identity checks support older Git.
+- Automatic recovery stops when an existing database snapshot fails instead of proceeding without preserved data. Full-backup and restore checks honor configured engine health endpoints and retain safe endpoint diagnostics on refusal, account for temporary verification storage, and clean up owned staging volumes after a refused restore.
+
+### Security
+
+- Build the updater and released CLI with Go 1.26, force fixed Debian zlib/libzstd/PAM runtime package floors, and use Admin `urllib3>=2.8.0,<3` after compatibility review. The recorded arm64 candidate scan verified the runtime fixes; standalone release artifacts still require tag-build verification.
+- Include the updater and Admin images in CI Trivy build/scan/SARIF coverage, trigger scans for Admin frontend dependency changes, and preserve their scan artifacts.
+- The Admin UI keeps `agents.db` and its `-wal` and `-shm` files readable only by their owner where the system allows it, and checks and changes permissions on the same file even if a link is swapped during opening (#918).
+- Backup guidance keeps Agents data owner-only and uses verified private database snapshots in host backup examples (#923).
+- Host recovery refuses shared files and unsafe links before it changes file ownership.
+- The backup completion record contains no secrets or backup contents and does not loosen the permissions of the private backup.
+- The maintainer approved a fresh v7.7.6-only residual security exception, with remediation review due 2026-12-31 or the next stable tag, whichever comes first. The validation matrix retains exact scanned local image IDs and limits. New-candidate Admin confirmation and a tag-time rescan remain required; no previous waiver carries forward.
 
 ## [7.7.5] - 2026-11-25
 
@@ -1037,150 +1160,15 @@ Grok/noise reports. See [verified contributor roles](CONTRIBUTORS.md).
 - Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
 
 ### Added
-- Administrators can review two specific recorded failures in a fresh assistant request. The assistant sees the affected setting and its current values before proposing a change, and each proposal still requires approval.
-
-- Proposal approval regression coverage now exercises issued credentials, competing server processes, and restart after the agent write commits.
-
-- Show the field-level diff and apply advice in Ask, with revision-bound decisions and links to Undo after approval.
-
-- Review and edit a described agent before creation, or start from a manual template and test the draft.
-
-- Allow an authorized administrator to request an agent or settings draft from a qualified model and inspect each proposed field.
-
-- Verify administrator and viewer responses for portable agent files, typed tests and model qualification in the release checks.
-
-- Export a portable agent file and preview its configuration before importing it as a new inactive agent.
-
-- Open a keyboard-accessible typed agent test from the editor or agent list and inspect proposed tool actions.
-
-- Test agent replies and preview tool requests with a bounded text-only turn from the configured provider.
-
-- Recognize the OpenAI gpt-6-luna qualification after all 36 synthetic explanation cases passed.
-
-- Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
-
-- Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
-
-- Add an opt-in isolated Docker rehearsal for upgrade, rollback and re-upgrade, including old-writer edits and grouped audit history.
-
-- Expose agent text usage to administrators, retain hidden YAML values on structured saves, and apply first-install wizard text to starter agents.
-
-- Share call routing and persona selection with an offline resolution snapshot that checks agent selection and inherited greetings across configuration changes.
-
-- Home offers recovery controls after a ten-second health timeout, retries on demand and shows a visible keyboard focus outline on Live System Topology.
-
-- Ask AVA opens from the header and preserves questions entered through search. Viewer Home and topology tests cover the exact read-only requests.
-
-- Regression checks inventory the settings editors and their separate apply, create and account actions.
-
-- Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.
-
-- Home brings active alerts, call trends, agent health, recent calls and a live setup checklist into one view. Provider readiness uses fresh validation evidence, and missing observations remain visible. The existing topology view is still available.
-
-- Track recurring Home alerts as distinct episodes and share them with the system health API. An unavailable status source keeps an incident open until a later observation confirms recovery.
-
-- Add a shared settings save bar with unsaved-change confirmation, keyboard shortcuts, revision links and per-service apply advice.
-
-- Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.
-
-- Add shared keyboard-accessible form, navigation and table components with accessibility checks in both themes.
-
-- Add contrast-tested brand, surface and status colors for light and dark themes.
-
-- Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
-
-- Add viewer navigation, read-only call inspection and Ask AVA. Operators can see the evidence and limitations behind a call explanation when a model is unavailable.
-
-- Add a versioned, read-only API with scoped call and configuration endpoints, capability-filtered OpenAPI and a generated integration guide.
-
-- Administrators can issue, rotate by replacement, and revoke scoped API credentials in Users. Retrying a password reset preserves subsequent password changes.
-
-- Add typed, read-only assistant tools for Agent inventory, health, effective runtime settings and revision history. Older engines and stale health readings return an explicit unavailable result.
-
-- Add the read-tool HTTP adapter for authenticated assistant and gateway services and a contributor guide for registering and testing typed tools.
-
-- Give an Agent Knowledge folders containing business hours, prices and policies. The Knowledge page supports Markdown notes, document previews, question testing and source inspection. Imported documents enter search only after acceptance. Table rows keep their column labels. Folders, source labels and effective dates help resolve conflicting sources.
-
-- Ask AVA can search accepted notes under the operator’s current permissions. Hosted ElevenLabs Agents have setup steps for the local prompt and hosted client tool. The Knowledge authoring guide covers supported files, folder grants and how to add a search backend.
-
-- Confidential backups can include accepted notes and folder order. Operators can review the vault size, restore a backup and confirm which folder agents should search. Support bundles omit knowledge files and passages.
 
 - Shared, sourced provider model/voice catalogs with generated Admin UI data,
   lifecycle labels and a deterministic CI gate covering runtime defaults,
   sample configuration, model/voice compatibility and catalog drift.
-
 - Opt-in OpenAI modular Realtime TTS, Deepgram Flux TTS and multilingual Flux
   STT, model-aware Groq Arabic voices, Google Live Extended Thinking with
   explicit tool restrictions, and all 54 Kokoro voice/language choices.
 
-
 ### Changed
-
-- Connection checks now distinguish listener, login and reachability observations, and identify checks that still need PBX evidence. The dashboard checklist preserves successful calls separately from the PBX self-test.
-
-- Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
-
-- Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.
-
-- Show the full dotted setting name when an agent overrides a legacy configuration value.
-
-- Verify that external edits made during a rollback appear in authenticated Change History after re-upgrade.
-
-- Keep local model chat formatting and the voice preamble editable on LLM Defaults while retaining existing custom values and masked credentials.
-
-- Point the Telnyx provider setup guide to the current official model catalog.
-
-- Document agent text ownership, conditional inheritance and rollback, and update operator-facing links to relocated reference material.
-
-- Show route-dependent agent text before adoption, keep inherited legacy settings editable where used, and put provider keys, ARI access and agent inactivity settings at their editing locations.
-
-- Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.
-
-- Assistant settings use the shared editor save flow. Home alerts respect scoped health access, follow Admin state relocation, and stay outside Docker build contexts. Session changes in another tab protect the new login during password renewal.
-
-- Home gives alerts the full available row on larger screens once the installation checklist closes.
-
-- Restart events stay visible until acknowledgment or 24 hours. Provider alerts follow deployed routes and resolve on removal. Reading alerts uses stored observations while the background evaluator refreshes them.
-
-- Home and the command palette always link to Live System Topology. Administrators can reach the existing guarded recovery actions when the health request fails.
-
-- Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
-
-- The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.
-
-- Frontend lint checks cover the settings action inventory and MCP status refresh.
-
-- Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
-
-- Audio profile cards keep names, badges and touch actions visible on narrow screens.
-
-- Agent filters, settings help and tool assignments now use consistent operator-facing names. Dialplan contexts, model context windows and legacy configuration keys retain their technical names.
-
-- Pipeline settings now share the save, discard and retry behaviour of the other resource editors.
-
-- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery, operator access forms, change history filters, documentation search, terminal command entry, system updates, pipeline component selection and agent search and access editors.
-
-- Use shared form controls in Tool settings, HTTP tools, Calendly, remote agent tools, Pushover, transfer announcements and the setup wizard.
-
-- The agent editor tracks staged images and unsaved settings together. Creating an agent opens its edit URL, and subsequent saves show its change-history revision.
-
-- Use shared labelled controls for provider settings including Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local, Ollama, OpenAI, OpenAI Realtime, Telnyx, connection recovery, output resampling, provider credentials.
-
-- MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
-
-- Update the Admin navigation for desktop, keyboard and mobile use while preserving existing routes. The command palette offers the assistant alongside matching pages.
-
-- Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
-
-- Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
-
-- Operators can explain a call when the assistant is off, its quota is exhausted or its ledger is unavailable. Stage observations retain their call-relative times in model requests.
-
-- The Knowledge guide explains its shared data mount and when a saved folder selection takes effect on calls.
-
-- Knowledge ships enabled. A new Agent can use it once you select its Knowledge folders. In a test using OpenAI `gpt-6-luna`, Knowledge found the expected passage for 87 of 99 answerable questions (88%, below the 90% target). The Agent stated an unsupported fact on 0 of 23 unanswerable questions. Everyday caller wording accounted for many misses. Add that wording to a note’s aliases and use **Test a question** to check the result. Google was attempted. The two newest Flash models tried did not answer, and the third reached the test key’s rate limit. The project has a release measurement for OpenAI only. Other supported providers remain available.
-
-- Knowledge matches common spoken quantities, word forms and note aliases. The inspector shows why a passage was selected, including references from other permitted notes.
 
 - Show the origin of a stored tool URL and provide a Replace control for supplying a new complete destination. Agent and setup forms identify where to store credentials.
 
@@ -1193,32 +1181,23 @@ Grok/noise reports. See [verified contributor roles](CONTRIBUTORS.md).
 - Begin loading the Providers page when its sidebar link receives pointer or keyboard focus.
 
 - Call history applies each schema migration transactionally, retries concurrent startup, and continues recording on compatible newer schemas.
-
 - The Admin UI shows whether a credential is stored and lets operators replace it without loading the old value into the browser.
-
 - `GET /api/config/env` returns `{"set": true}` for a stored credential and `{"set": false}` for an empty one. Omit untouched credentials on save. See the [Admin API migration notes](docs/MIGRATION.md#upcoming-admin-api-changes).
-
 - Refresh new-provider model defaults and remove retired suggestions while
   preserving explicit operator pins. Synchronize provider forms and the
   options API with the runtime catalog. See [provider migration and call
   acceptance](docs/Provider-Catalog-Updates.md).
-
 - Explicit modular speech provider instances now own their settings and
   credentials; disabled or invalid role blocks cannot inherit a shared
   full-provider adapter. ElevenLabs output choices match implemented decoders.
 
-
 ### Performance
 
-- Add session-scoped Admin page queries with request deduplication, stale-data recovery and invalidation when the signed-in user or grants change.
-
 - Load Admin UI pages on demand, show navigation while checking setup, compress large responses, and cache fingerprinted build assets across visits.
-
 
 ### Removed
 
 - Remove the unused external-media prototype, retired configuration components, HealthWidget and three superseded Local AI backend classes.
-
 
 ### Fixed
 
@@ -1240,151 +1219,6 @@ Grok/noise reports. See [verified contributor roles](CONTRIBUTORS.md).
   when its end arrives during output, processing, or suspension.
 
 - Persist confirmed VICIdial terminal results before retrying a late Call History write. Clearing the log file path while file logging is enabled restores the standard path.
-- Transfer briefing warnings omit the briefing text. Speech, prompt and greeting previews in the engine and provider adapters are recorded only at DEBUG.
-- Routine speech-recognition logs and hang-up guard warnings now report transcript length. The caller transcript preview is available at DEBUG level.
-- MiniMax reply previews and speech-synthesis text previews now appear only at DEBUG. Routine pipeline events keep the text length and request metadata. Connection Check explains how to reconnect two different Knowledge folders.
-
-- If syncing the directory fails after an atomic replacement, the helper reports the published hash and uncertain durability. Reload and read-back failures preserve the same rollback evidence.
-
-- Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
-
-- Ask AVA, typed Agent tests and connection checks explain the loopback requirement on split-host installations. Admin restores its existing public key on an empty replacement trust volume. Agent file imports now require the ETag from the reviewed preview.
-
-- The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
-
-- The internal setting review rechecks its recorded evidence while preserving the existing call stages API and read-tool response for integrations.
-
-- Portable agent export preserves ordinary prose or gives a field-specific refusal. Import shows every applied tool and policy setting and asks for a fresh review when the prepared configuration changes.
-
-- Typed tests now refuse a modular component used as a standalone agent engine before selecting a provider or generating a greeting.
-
-- The proposal card displays objects containing a missing field as ordinary JSON unless they exactly match the server’s unset marker.
-
-- Startup now defers external environment history while YAML needs repair. Explicit recovery edits can still preserve or remove private values through the editor.
-
-- Agent creation proposals show and bind activation and default routing before approval. Revisions record their editor, reject unchanged edits and preserve accepted decisions through expiration.
-
-- Preserve the first owning-leg hangup signal so a later cleanup cannot claim an already-ending call.
-
-- List only confirmed pending proposal IDs and bound duplicate and distinct drafts within each Ask request.
-
-- Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
-
-- Retain the explicit built-in text choice when importing an agent with an empty greeting or prompt.
-
-- Resolve inherited text through an available standalone engine and apply editor email validation to portable agent imports.
-
-- Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
-
-- Preserve caller-specific templates, channel overrides and outbound context in route previews, and verify their text against actual engine selection and provider configuration.
-
-- Keep the agent database available during startup while configuration is assessed, and recheck concurrent edits before migrations write.
-
-- Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
-
-- Preserve quotes, backslashes and delimiters in installer persona settings and carry them through repeat setup to the new default agent.
-
-- Select the amd64 image when rehearsing upgrades on development machines with a different native architecture.
-
-- Reconcile old agent edits by field fingerprint, preserve deliberate external clears and record them in Change History while retaining undo for normal operator edits.
-
-- Report deprecated call configuration at engine startup, preserve legacy provider VAD and Telnyx alias behavior, and remove obsolete settings guidance.
-
-- Honor field clears performed during rollback before the Admin service reconciles changes, while distinguishing intentional empty greetings and prompts saved by current editors.
-
-- Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.
-
-- Track greeting and prompt ownership independently, preserve per-route inheritance where migration would change a call, and report shadowed settings.
-
-- Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
-
-- Editor test fixtures are type-checked so a missing provider recording fails the frontend build.
-
-- Long configuration paths and conflicting values now wrap inside the Change History panel at mobile widths.
-
-- Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.
-
-- Keep system metrics readable on narrow screens and let keyboard users scroll the complete topology diagram.
-
-- Home gives the priority alert description a full row on a phone so an operator can read the problem beside its action.
-
-- Home distinguishes verified provider credentials from throttling and denied access, including when the setup Wizard runs with Pydantic 1.
-
-- If a proxy returns a sign-in page or an endpoint returns an incomplete response, Home keeps the other sections visible and offers a retry.
-
-- Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
-
-- Keep Call History, scheduling, Docker, logs and models usable at narrow viewport widths.
-
-- An earlier rejected write no longer reports an error on a newly opened resource.
-
-- A temporarily missing agent database or call history keeps the current health alert open until fresh evidence arrives.
-
-- Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.
-
-- Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.
-
-- Environment settings preserve multiline prompts and TLS verification values when edited through the shared controls.
-
-- Improve accessibility for campaign and tool labels, agent editor labels and creation, template editor contrast and raw YAML recovery controls.
-
-- Home exposes one main landmark when opened in the navigation shell.
-
-- Provider settings retain edits during background refresh, show the registered revision on save, and warn when another edit has changed the saved provider.
-
-- Audio profile editing retains the draft on failure, checks the saved profile before writing, and links the confirmed revision after saving.
-
-- Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
-
-- LLM Defaults tracks YAML and environment settings in one draft. A partial write keeps unsaved work available for retry and preserves credential masking.
-
-- Preserve request payloads while updating the controls for model settings, log filters and call scheduling.
-
-- Raw Configuration now tracks unsaved YAML edits, confirms repairs, and replaces edited secrets with the server’s masked representation on save.
-
-- Cached Agents, Call History and Change History reads retain the last successful result during a refresh failure. Settings saves can require confirmation and replace the local draft with its persisted representation.
-
-- Audio Transport keeps the saved and edited transport settings distinct and blocks invalid WebSocket edits before saving.
-
-- Streaming Settings uses the shared save bar. Invalid greeting limits prevent submission by button or keyboard, and reopening an unchanged page avoids another write.
-
-- Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
-
-- Admin tests isolate generated first-run passwords and local account state in a disposable directory.
-
-- Closing Ask AVA cancels its outstanding work. Explanations require evidence from the selected call, and subsequent rounds keep the original provider, model and endpoint.
-
-- Ordinary pipeline response logs retain counts and timing while answer previews require DEBUG logging. Knowledge recovery and upload labels use plain language, and the guide explains when external file edits reach calls and how to rebuild the index.
-
-- If the engine image lacks Knowledge retrieval support, granted Agents retain an unavailable-reference instruction without a search tool. Startup and grant-aware Home health explain the rebuild; dashboard-owned ElevenLabs prompts remain protected from overrides.
-
-- The hourly Knowledge check reads note contents while operators can continue saving. It reconciles changed files against the current vault, search index and change history before publishing.
-
-- Knowledge checks document isolation before accepting an upload. On unsupported hosts, setup, upgrade checks and the Knowledge page explain how to paste a note or enable file import. Missing notes, storage problems and stale edit versions now include a recovery step.
-
-- Calls keep working after a source-only engine update. Connection Check explains how to rebuild an older engine image to enable Knowledge. A call skips a deleted source immediately, and routine pipeline logs omit private tool results and spoken answers.
-
-- AVA warns when Admin and the engine see different Knowledge folders. An unavailable index leaves calls running. A changed, deleted or restored note is checked again before editing; conflicting saves preserve a recoverable copy.
-
-- Knowledge explains how to compare a draft with the latest saved note and how to check that a restored folder is searchable. Google typed Agent tests preserve the association between each tool result and its model turn.
-
-- Update regression checks for independent call-record persistence and the asynchronous release of the active-pipeline delete control.
-
-- Administrators can accept the current files after a failed backup restore. Change History preserves the failed import and records recovery outcomes. Once missing history is reconciled, the warning clears and a permanent gap entry records the interval. Base-file formatting changes no longer create an empty revision.
-
-- Confirm file playback from Asterisk before reporting greeting or reply audio, distinguish non-failing tool outcomes, and forward configured proxy and certificate settings to MCP stdio servers.
-
-- Save call records even when turn data or optional diagnostics are malformed. Isolate individual reporting failures from a database outage and apply PostgreSQL timeouts on poolers that reject connection options.
-
-- Change History preserves YAML-native values, reports journal gaps without losing normal saves, records the effective apply advice, and observes changes to the base configuration. Grouped backup imports recover after an interrupted write and report the file state of each target.
-
-- Protect revision fingerprints with an installation key, restrict database file permissions, and refuse undo when a list has changed or a revision belongs to a migration.
-
-- Preserve the operator identity when setup and repair jobs write configuration from worker threads. Configuration reads and writes no longer block the asynchronous Admin handlers on their journal lock.
-
-- Record reply playback across turns on continuous streams, preserve caller and PBX hangup evidence during teardown, and distinguish pending and skipped tool results from failures.
-
-- Call export quarantines individual invalid records, bounds database waits, and preserves call history during queue failures. MCP subprocesses inherit launch settings and explicitly configured variables. Masked reporting retains at most two digits of short telephone numbers.
 
 - The setup wizard resolves environment references in the ARI port and preserves credential edits made while saving. SMTP verification accepts equivalent numeric ports.
 
@@ -1395,137 +1229,9 @@ Grok/noise reports. See [verified contributor roles](CONTRIBUTORS.md).
 - Check OpenAI Realtime TTS model access during pipeline readiness. Buffer
   caller utterances for OpenAI REST transcription and clean up playback
   when a pipeline greeting fails before or during audio.
-
 - Handle Deepgram Flux v2 final turn messages and reasoning-model Think
   settings. Complete queued Google Extended Thinking audio at interaction
   IDLE without ending an interaction on an intermediate utterance.
-
-
-### Security
-
-- The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
-
-- PBX discovery refuses to bind the Docker control socket or a configuration directory containing the Admin socket source, including installations with custom socket paths.
-
-- PBX helper requests use the running Admin image, a fixed isolated entrypoint and an attached private stream. Detection mounts configuration read-only and helper logging is disabled.
-
-- Bound Asterisk control-socket operations and verify their replies with command-specific parsers.
-
-- Signed Admin requests now authenticate the body fingerprint before accepting uploads. The engine rejects pre-start timestamps and verifies IPv4-mapped loopback connections.
-
-- New installations give only Admin write access to the engine trust volume. Administrators can inspect and restore pairing under System → Docker.
-
-- Admin now provisions the engine signing pair on startup while retaining access to system settings if pairing is unavailable.
-
-- Packaged engine control requests fail closed when the verifier volume is absent, writable, or contains a key other identities can edit.
-
-- Assistant completions and typed tests use the installation’s private Admin signer with loopback-only delivery and recoverable key rotation.
-
-- The engine checks an installation signature, timestamp and single-use nonce before running an assistant completion or typed Agent test.
-
-- Pending proposals from a different installation or an unverified pre-release journal are superseded with a visible reason. Concurrent expiry and rejection preserve a single terminal decision.
-
-- Assistant qualification now binds the provider kind, model and canonical endpoint to the evaluated configuration. Changing a destination closes the proposal gate until that configuration qualifies.
-
-- Protect structural environment aliases, legacy tool policies and saved credentials when editing configuration. Tool previews mask credentials before shortening their output.
-
-- Password re-entry tracks the verified session across equivalent tokens. Login throttling derives bounded account and network labels once per request, and export logs encode control characters.
-
-- Check the reviewed revision inside the agent write transaction, recheck administrator authority before applying, and omit rejected input values from proposal errors.
-
-- Use bounded scans for credential-bearing tokens, keyed login-throttle indices and single-field export audit labels.
-
-- Bind approval to the displayed version and content hash, apply through Change History, and reconcile interrupted decisions without repeating an edit.
-
-- Store the proposed field changes, reasons and base revision in private Admin history, and invalidate pending drafts when their target changes.
-
-- Return a value-free error for agent file operations when the installed configuration cannot be read.
-
-- Extend the configuration disclosure inventory to cover resolved agent identifiers and text ownership timestamps.
-
-- Tell operators that configuration ZIPs may contain agent data while import preserves the target installation’s agent database.
-
-- Omit credential fields from agent recovery YAML by default. Use --include-secrets for full recovery, with a warning on standard error.
-
-- Administrative tests keep local account and alert data in temporary storage, and the direct-install alert database is excluded from Git.
-
-- Open tabs now pick up account switches and logouts. A late rejection from the previous login leaves the current session intact.
-
-- Moving admin state preserves recent assistant requests and active reservations. Local assistant usage files are excluded from Git and the container build context.
-
-- After the recovery password changes, the UI clears the revoked session, explains the next sign-in and returns to the login screen. Named accounts retain their renewed session.
-
-- Failed logins now share a response and throttle behavior when the host recovery store is unreadable. Valid named accounts retain access.
-
-- Ask AVA requires an administrator-selected provider and enforces per-user and installation-wide limits. Explain Call keeps the observed finding and discloses what reached the provider. Read tools preserve call IDs and report transcript windows, omitted items and shortened fields.
-
-- Suspend scoped tokens when their issuer loses access. Password changes end recovery sessions, account restores require fresh authentication, and change history distinguishes the recovery administrator from named operators by immutable identity.
-
-- Preserve named accounts and service credentials when a direct installation enables private Admin storage. Verify live-status push credentials in constant time. Pin the access matrix and the original v1 schema so future changes must preserve their contracts.
-
-- Detect stale access edits when multiple operators manage an account. Retrying an old form cannot silently undo a later change to grants, login status or password.
-
-- Password-confirmed credential backups can restore named accounts and scoped API tokens in one recoverable import. Restoring access ends prior named sessions, issues fresh service credentials and records grouped changes.
-
-- Move revision history and login origins into private Admin storage on upgrade. Interrupted moves resume after verification. Lost journal keys produce an audit entry and prevent unsafe historical undo. Engine migration markers no longer need a journal key.
-
-- Store new Admin credentials on an Admin-only Compose volume. Installation, preflight and connection checks identify a missing mount or incorrect permissions.
-
-- Administrator protection now counts usable logins when a legacy name shadows a named account. Users shows the recovery login’s enabled state.
-
-- Limit viewer and delegated reads to published routing and revision metadata, including filters and pagination. Explicitly granted call content and administrator detail stay available.
-
-- Dedicated speech and engine endpoints refuse issued AVA credentials at principal resolution with HTTP 403 while continuing to accept their existing configured keys.
-
-- Enforce access policy on every Admin route, including service-only tools and administrator documentation. Viewer reads expose limited call and configuration metadata; per-call logs require content access.
-
-- Give the assistant and gateway separate, rotatable local credentials. Gateway tools recheck the delegated account; live status streams recheck session grants.
-
-- Assistant revision tools report when journal privacy upgrades are pending. Call comparisons remain available during upgrades and indicate when revision history could not be read.
-
-- Keep connection passwords, reporting database locations and opaque legacy Agent settings private in revision history and assistant reads. Agent edits use the same stored-value checks and journal transaction when retaining credential placeholders.
-
-- Complete the call-history schema read before competing startup migrations open their write transactions.
-
-- Preserve active SQLite locks and wait for concurrent WAL initialization when opening Change History.
-
-- Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
-
-- Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
-
-- Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
-
-- Local AI connection checks report model readiness without returning the WebSocket URL or provider-supplied text.
-
-- Preserve stored Agent credentials when a malformed JSON edit contains an escaped placeholder. Keep existing call metadata names compatible, mask sensitive names on reads, and record the call even when an enrichment field is rejected.
-
-- Protect stored Agent credentials across reads, edits and support downloads. Editors retain unchanged values and preserve older opaque settings. The recovery YAML command now accepts `--redact` and warns before exporting credentials.
-
-- Mask connection passwords and provider query values, protect campaign media URLs, and mask secret fields in lead and call metadata on operator reads and exports. Calendar discovery errors expose diagnostic categories without echoing provider inputs.
-
-- Provider verification recognizes equivalent environment references and checks saved configuration before resolving a retained credential.
-
-- Retained provider and MCP credentials are bound to the saved endpoint or stdio command. Destination-change errors identify the credential fields to replace.
-
-- Treat stored webhook and tool URLs as complete credentials. Retained secrets require the same scheme, host and port. Templates and arguments use structural redaction while ordinary prose and public environment values remain visible.
-
-- Added structural redaction coverage for tool URLs, template assignments, command arguments and public editor values.
-
-- After 20 failed logins to an account within 15 minutes, restrict new attempts to recently authenticated client addresses for 15 minutes. Apply the signed-in session password budget to password changes and backup downloads.
-
-- When redirects are enabled for Admin UI HTTP tool tests, check the scheme, hostname and effective port of every hop before forwarding the request.
-
-- Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
-
-- Mask embedded credentials in URLs, templates, headers, provider settings and tool previews. Signed placeholders preserve secrets when settings move to the same destination. Credential file paths stay editable, and deleting an environment credential requires JSON null.
-
-- Mask inline credentials in the YAML editor and structured configuration responses. Saving a placeholder preserves the stored value at its original location.
-
-- Environment, wizard and tool responses hide stored credentials, including webhook URLs and operator-named credential variables.
-
-- Protect login attempts by account and client address without locking a known operator out because of failures elsewhere. Backup password checks have a separate session budget. Configure trusted reverse proxies with `AAVA_TRUSTED_PROXIES`.
-
-- Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
 
 ## [7.7.4] - 2026-11-22
 

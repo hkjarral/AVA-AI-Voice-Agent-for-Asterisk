@@ -412,6 +412,50 @@ until caller-facing playback drains. Generation completion alone does not prove
 that buffered audio has finished playing (#849). This applies to Vertex and
 Developer API without enabling long-response playback.
 
+Playback gating starts with the first playback, normally the greeting. Before that
+point, caller audio on these sessions is forwarded to Google unless the
+pre-greeting guard withholds it. Google's server VAD can treat forwarded audio as
+an interruption, and Google then cancels and discards the in-progress greeting
+generation. No local guard can recover audio that was never generated, so the
+caller can be left in silence. When a greeting is configured,
+`barge_in.pre_greeting_input_suppress_ms` (default 8000, range 0 to
+10000, 0 disables) sends silence in place of caller audio on AudioSocket and the
+shared ExternalMedia/WebSocket input path from call start until the first playback
+begins. Frames that arrive before the Google session is active are dropped, as
+before, and are not counted as protected. Playback gating then takes over without
+a gap. The value is a ceiling measured from call start on a monotonic clock, so
+wall-clock adjustments do not move it. The default covers the time some Google
+endpoints take to produce the first greeting audio, which can be several seconds
+on Developer API native-audio preview models. When the first playback starts
+within the window, the guard releases at that point, so the full value is reached
+only when no playback starts within it. When the value elapses, real caller audio
+resumes even if Google never produced a greeting, and the guard does not re-engage
+for that call. Withholding caller audio in this interval cannot cut off the agent,
+because the agent has not spoken yet. A caller who speaks before the greeting is
+not heard, however, and may need to repeat themselves after the greeting.
+
+The engine logs `Google pre-greeting input protection engaged` when the guard first
+silences a frame and `Google pre-greeting input protection released` on the first
+frame after it ends, each at most once per call. The release line carries a `reason`
+of `greeting_started`, `window_expired` or `not_applicable`. The reason reflects the
+state at that first frame. If the first playback has started by then, the reason is
+`greeting_started` even when the window has also elapsed or the session no longer
+uses engine-managed Google gating. Otherwise the reason is `not_applicable` when the
+guard no longer applies to the session, for example because the session no longer
+uses that gating or a hot reload set the window to 0, and `window_expired` when the
+guard still applies but its window has elapsed. Once the guard has engaged,
+`RCA_CALL_END` carries the protected frame count and duration under
+`google_pre_greeting_protection`, plus the release reason once the guard has
+released. The counters are present even when the call ends while the guard is
+engaged. For a call where the guard never engaged, that entry is empty. Configure it
+in **Advanced → Barge-in → Show advanced settings → Pre-Greeting Input Suppress
+(ms)**. Sessions without a configured greeting keep real caller audio, because
+Google is already listening for the caller's first words.
+
+This is a global Barge-in setting, so the provider form and setup wizard do not
+duplicate its control. Wizard provider saves preserve the effective base/local
+value, including 0 to disable it. An absent key keeps the engine's 8000 ms default.
+
 `barge_in.post_tts_end_protection_ms` also applies to these sessions on AudioSocket
 and the shared ExternalMedia/WebSocket input path (#850). The engine substitutes
 silence at the normal frame rate, then resumes real caller audio. Confirmed drain
@@ -424,10 +468,24 @@ an early reply. Accepted mid-call barge-in resumes caller input without a new
 post-playback mute. Later turns retain the existing interruption ownership.
 
 Gemini 3.8 native full-duplex deliberately keeps real caller audio flowing during
-and after output. The engine input guard does not apply in that mode. Other native
-continuous-input providers are unchanged. Configure the existing global field in
-**Advanced → Barge-in → Post-TTS Protection (ms)**; Save Changes and restart the
-AI Engine after active calls finish. No new setting or default change is required.
+and after output. Neither engine input guard applies in that mode. Other native
+continuous-input providers are unchanged. Configure the post-playback guard in
+**Advanced → Barge-in → Post-TTS Protection (ms)**.
+
+Both fields belong to the `barge_in` section, which the AI Engine can hot reload.
+When a save changes only Barge-in settings, the Admin UI recommends a hot reload:
+Save Changes, then Apply Changes, and the AI Engine loads the new values without a
+restart and without dropping calls. If an earlier change already requires a
+restart, the Admin UI offers Restart AI Engine instead. The engine reads both
+values from its current configuration on every caller frame, so a hot reload
+also changes them for calls in progress, starting with the next frame. For a call
+still inside its pre-greeting window, the window is measured from that call's
+start against the new value. A larger value extends protection, a value at or
+below the time already elapsed releases it with `window_expired`, and 0 releases
+it with `not_applicable`. A guard that has already released stays released. A
+call that had not engaged the guard, for example because the value was 0,
+engages it at the next frame if no playback has started and the new window has
+not elapsed.
 
 ### Hangup Fallback Tuning
 

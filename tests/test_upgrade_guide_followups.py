@@ -27,15 +27,18 @@ def test_ignored_inventory_and_future_build_space_are_explained_separately(tmp_p
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
     g = 1024**3
-    for services, expected in [
-        (["ai_engine", "admin_ui"], 14),
-        (["ai_engine", "admin_ui", "local_ai_server"], 30),
+    for services, expected, documented in [
+        (["ai_engine", "admin_ui"], 11, 14),
+        (["ai_engine", "admin_ui", "local_ai_server"], 27, 30),
     ]:
         assert (
             probe.requirements(services)["disk"]
             + probe.snapshot_allowance(str(tmp_path))
             == expected * g
         )
+        # The manual pre-backup guide retains conservative headroom over the
+        # released automatic build+snapshot floor, rather than promising less.
+        assert expected <= documented
 
 
 def test_saved_counts_point_to_actual_unfiltered_ui_totals():
@@ -91,7 +94,7 @@ def test_assistant_build_and_patch_checkpoints_precede_their_writes():
         "variables defined in" in text
         and "MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading" in text
     )
-    third = text.split("3. **Run the normal retain update", 1)[1].split(
+    third = text.split("3. **Run preparation and the normal retain update", 1)[1].split(
         "4. **Adapt", 1
     )[0]
     assert third.index("Dockerfile checkpoint") < third.index(

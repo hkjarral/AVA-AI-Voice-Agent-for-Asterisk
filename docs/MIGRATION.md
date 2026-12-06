@@ -2,7 +2,83 @@
 
 This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
-For a 7.x installation moving to 8.0, first update to v7.7.5 and verify the existing phone route, then follow [Upgrading from 7.x to 8.0](#upgrading-from-7x-to-80). The credential and response changes in [Admin API changes](#upcoming-admin-api-changes) apply from v7.7.5.
+For a 7.x installation moving to 8.0, first update to v7.7.7, run Prepare for 8.0 and verify the existing phone route, then follow [Upgrading from 7.x to 8.0](#upgrading-from-7x-to-80). The credential and response changes in [Admin API changes](#upcoming-admin-api-changes) apply from v7.7.5.
+
+## v7.7.6 to v7.7.7
+
+Use the [7.7.7 upgrade procedure](INSTALLATION.md#upgrade-to-v777-existing-checkout).
+7.7.7 is the last 7.x release. It fixes what the 7.7.6 first hop exposed: the
+Updates page no longer crashes after **Check updates** on servers whose storage
+check reports no warnings (7.7.6 showed "Cannot read properties of undefined
+(reading 'map')" and Prepare for 8.0 became unreachable); the first hop to a 7.7.x
+tag on servers with the containerd image store (Docker 28 and later, FreePBX 17)
+now proceeds with a warning instead of stopping on "External containerd capacity
+is not verified"; a completed command-line update no longer leaves
+`.agent/updates/update.lock` behind; and Prepare for 8.0 gives its server
+observation eight seconds instead of two, so items 3 to 5 no longer report
+"Not observed" on slower hosts. Three contributed fixes ride along: `agent setup`
+no longer strips the quotes from `.env` values it did not change (lines an earlier
+setup run already rewrote are not repaired; check them once by hand), it applies
+the audio transport and AudioSocket port you choose by writing them to
+`config/ai-agent.local.yaml`, and Call History transcript search finds non-English
+text and phrases with quotes.
+
+One default changes: new Deepgram Voice Agent configurations use `gpt-4o-mini` as
+the Think model instead of `gpt-5.6-luna`, which failed on calls that use function
+tools. Configurations that already set `think_model` keep their value; nothing is
+rewritten. If your Deepgram Agent has no explicit `think_model` and you want to
+keep `gpt-5.6-luna`, set it on the provider form before updating.
+
+There is no data migration, no account change and no new service; the Compose
+layout, Agents, Call History and settings are unchanged. The supported major path
+is now **7.x → 7.7.7 → Prepare for 8.0 → 8.0**. Servers already on 7.7.6 update
+from the command line (`agent update --ref v7.7.7`) because the 7.7.6 page usually
+cannot start the update; servers on 7.7.5 or older follow the 7.7.6 section below
+with `v7.7.7` as the target. If the storage check says the filesystem that holds
+`/var/lib` is too small, grow it as described in
+[troubleshooting](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib);
+do not move the containerd store. Remaining known limits are listed in the
+[release notes](releases/v7.7.7.md#known-limits).
+
+## v7.7.5 to v7.7.6
+
+Use the [7.7.6 upgrade procedure](INSTALLATION.md#upgrade-to-v776-existing-checkout)
+after publication. The candidate keeps the 7.x Compose layout and does not migrate
+accounts or data or add a service. Preserve the existing private backup and local
+change policies. The supported major path is **7.x → 7.7.7 → Prepare for 8.0 → 8.0**;
+a direct jump from 7.7.5 or older is not the supported path. Older Stable Updates
+pages may offer 8.0 directly once it is published; select **Advanced → release/7.7**
+first. See [Prepare for 8.0](PREPARE_FOR_8.md).
+
+- Updates and rollback measure Docker/storage/capacity and installation ownership
+  before mutation. Web requires Docker 23 or later; update-only requirements do
+  not apply to ordinary service restarts or Local AI rebuilds. Follow an explicit
+  refusal or [ownership recovery](UPGRADE_7_7_6.md#update-file-ownership).
+- Preparation uses seven current checks and a 15-minute saved result. Backup is
+  advisory. A verified host-tool completion record is valid for 24 hours while
+  its source/configuration/runtime selection still matches; own backups remain
+  explicitly unverified. No Web action starts a full backup.
+- `agent prepare-8` checks its executing CLI version. Web checks the matching
+  updater helper’s built-in CLI metadata; it does not require an independently
+  observed host CLI. Until the target release declares readiness, the offer is off.
+- `PATCH /api/agents/{slug}` now returns HTTP 422 and saves nothing for unknown
+  fields or `null` `display_name`/`prompt`. Clients echoing full Agent records must
+  remove read-only fields; omit a field to keep its current value (#916, #917).
+- Configuration export returns HTTP 503 without a ZIP when an existing Agents
+  database cannot be snapshotted safely. Inspect `export_manifest.json` and treat
+  absent Agents data explicitly rather than assuming every export includes it (#924).
+- `barge_in.pre_greeting_input_suppress_ms` holds early caller input until greeting
+  playback, for up to 8000 ms by default (0 disables it). Configure it under
+  **Advanced → Barge-in**; it does not apply to native full-duplex modes (#919).
+- OpenAI Realtime adds opt-in Semantic VAD/eagerness and input noise reduction.
+  Server VAD remains the default. The unsupported Push to Talk option is removed (#927).
+- Local AI TTS is filtered before downsampling, and locally loaded Kokoro models
+  use CUDA when available, with a CPU fallback. The candidate’s actual GPU and
+  handset-quality validation remain [pending in the matrix](baselines/golden/v7.7.6-validation-matrix.md).
+
+There is no carried-over testing waiver or security exception from 7.7.5.
+See the [7.7.6 checklist](RELEASE_CHECKLIST.md#v776-release-gates) and
+[release candidate notes](releases/v7.7.6.md) for outstanding publication gates.
 
 ## v7.7.4 to v7.7.5
 
@@ -77,6 +153,7 @@ Supported trains remain 7.7.x and 7.6.x.
 - Tool and webhook URLs show only their scheme, host and port. Leave a stored URL untouched to keep it, or replace the entire URL. A URL supplied by an environment variable can have no visible origin. Raw Configuration uses signed placeholders for saved values. Renaming, cloning or reordering can preserve a stored credential at its saved destination while the value remains current. Enter a new credential when changing the destination. Reload the editor after a signing-key change. AVA masks passwords in connection URLs. Prompts, greetings, descriptions, lead variables and call metadata otherwise contain operator-supplied text. AVA does not scan that text for arbitrary credentials. Store credentials in their designated fields. Environment settings are classified by name and by password userinfo in connection URLs. Within Agent prompt and greeting text, a space after `«secret:` denotes a literal label, such as `«secret: example»`.
 - To repair a damaged `config/ai-agent.local.yaml`, open **Raw Configuration → Repair override**. The editor retains simple settings it can mask safely. For an ambiguous document, enter a complete replacement override, or `{}` to use the shipped defaults. Saving requires confirmation, validates the resulting configuration and backs up the damaged bytes. Concurrent edits require a reload. For a damaged shipped `config/ai-agent.yaml`, repair that file on the server and reload.
 - Switch backup scripts from `GET /api/config/export` to `POST /api/config/export` with a valid bearer session and the current operator password in the JSON body. Read the password from a protected input. The optional `include_secrets=true` query parameter adds the environment file. Treat every downloaded ZIP as sensitive because operator YAML may also contain credentials. A rejected password returns HTTP 401 and repeated failures can return HTTP 429 with a retry time.
+- Configuration export now fails with HTTP 503 and no ZIP when an existing Agents database cannot be snapshotted. Clients must treat that as backup failure. Successful ZIPs include `export_manifest.json`; inspect `agents.status` instead of assuming that every ZIP includes Agents. A genuinely missing database is reported as `absent`, including in the status header and human-readable metadata. See the [export contract](contributing/api-reference.md#config-apiconfig).
 
 ### Login origins and lockout recovery
 
@@ -166,6 +243,11 @@ records the later tag authorization and artifact verification.
 
 ## Upgrading from 7.x to 8.0
 
+Start from **v7.7.7**, the last 7.x release. On 7.7.6 or older, follow
+[Prepare for 8.0](PREPARE_FOR_8.md) to update to 7.7.7 and run preparation
+before selecting the intended published 8.0 release or RC. Older-version
+cautions below describe historical jobs and do not authorize skipping this step.
+
 Start with [Upgrade to AVA 8.0](UPGRADE_8.md) for the numbered operator procedure. The sections below retain version-specific migration and recovery details.
 
 ### If an older Web updater reports a stash conflict during an image build
@@ -177,7 +259,7 @@ Start with [Upgrade to AVA 8.0](UPGRADE_8.md) for the numbered operator procedur
 
 ### Make and test a recovery copy before upgrading
 
-Do this **while you are still on v7.7.5**, before the first 8.0 update. Use the Linux server that hosts this installation's Docker service, in the [root or rootless shell and persistent terminal described in the operator guide](UPGRADE_8.md#before-you-start). These tools require Bash, Python 3, Docker Compose v2 and access to the original local Docker daemon. A **named volume** is storage Docker manages outside the installation directory; the tool reports any such storage. A standard v7.7.5 install has no named volumes. External databases, PBX settings and storage the tool cannot map need a separate recovery plan.
+Do this **while you are still on v7.7.7**, before the first 8.0 update. Use the Linux server that hosts this installation's Docker service, in the [root or rootless shell and persistent terminal described in the operator guide](UPGRADE_8.md#before-you-start). These tools require Bash, Python 3, Docker Compose v2 and access to the original local Docker daemon. A **named volume** is storage Docker manages outside the installation directory; the tool reports any such storage. A standard v7.7.5 install has no named volumes. External databases, PBX settings and storage the tool cannot map need a separate recovery plan.
 
 Allow about 10–30 minutes for a small backup, longer for large recordings, models or images. Services stop during the coherent copy and verification; large model directories increase that pause. The backup includes calls, accounts, keys, settings, Git history and local files. Keep it private, outside the installation. Do not delete images or source copies to make room.
 
@@ -189,7 +271,7 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    git config --get remote.origin.url
    ```
 
-   The official origin is `https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git` (SSH form: `git@github.com:hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git`). Confirm that the printed URL is this project or an explicitly reviewed release mirror; stop on an unfamiliar origin rather than silently replacing it. Do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.0`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.5.
+   The official origin is `https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git` (SSH form: `git@github.com:hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git`). Confirm that the printed URL is this project or an explicitly reviewed release mirror; stop on an unfamiliar origin rather than silently replacing it. Do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.0`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.7.
 
    ```bash
    git fetch origin tag v8.0.0 &&
@@ -243,7 +325,7 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run
    ```
 
-   Require the restore dry run to succeed **while still on 7.7.5** and while calls remain paused. A successful backup alone is not enough. Save that output with the summary; do not upgrade if restore refuses the saved files, profiles, image names or storage. The dry run does not restore or restart anything. Check normal service readiness after the backup and repeat free-space checks before starting the update. Keep a second private copy on independent storage if available. Any calls or edits after this recovery point belong to the newer installation.
+   Require the restore dry run to succeed **while still on 7.7.7** and while calls remain paused. A successful backup alone is not enough. Save that output with the summary; do not upgrade if restore refuses the saved files, profiles, image names or storage. The dry run does not restore or restart anything. Check normal service readiness after the backup and repeat free-space checks before starting the update. Keep a second private copy on independent storage if available. Any calls or edits after this recovery point belong to the newer installation.
 
 ### Rollback after an upgrade or re-upgrade
 
@@ -251,7 +333,7 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
 
 Allow about 10–30 minutes for a small restore, longer for image loading and large data/model directories. The tool needs free space **beside the installation** for a staged installation copy, plus image-loading space and at least 2 GiB of margin. When the installation and Docker use one filesystem, their needs add together. Follow the measured refusal rather than assuming this estimate fits. It preserves newer data in a private hidden `.ava-restore-*/post-upgrade` directory beside the install; retain that directory and the old backup. The tool does not merge newer records into the old databases.
 
-1. **Pause incoming calls before the preview.** Follow [Pause new calls](UPGRADE_8.md#pause-new-calls), confirm current calls ended and the previous updater has finished. A restore dry run refuses active or unknown call state. Choose the recovery point deliberately: old agents, accounts and history become active again; logins created only in 8.0 will no longer work. Use an account that existed in the saved 7.7.5 copy. If newer records must remain active, stop and [get upgrade help](../README.md#community-and-support) before restoring.
+1. **Pause incoming calls before the preview.** Follow [Pause new calls](UPGRADE_8.md#pause-new-calls), confirm current calls ended and the previous updater has finished. A restore dry run refuses active or unknown call state. Choose the recovery point deliberately: old agents, accounts and history become active again; logins created only in 8.0 will no longer work. Use an account that existed in the saved 7.7.7 copy. If newer records must remain active, stop and [get upgrade help](../README.md#community-and-support) before restoring.
 
 2. **Preview from outside the installation, inside tmux or screen.** Set `TOOLS`, `INSTALL` and `BACKUP` to the exact saved absolute paths if this is a new shell. Keep the complete tools bundle and old backup intact. Check that the saved source, image IDs, project, full Compose file list and service set match the recovery point.
 
@@ -293,7 +375,7 @@ Allow about 10–30 minutes for a small restore, longer for image loading and la
 
    The restored **7.7.5 Admin can drop an override during automatic recovery after a failed readiness check**. Until back on 8.0, restart services from the Docker host using the full printed command. If the engine is running but not ready, keep calls paused and investigate its PBX/provider connection; do not use the historical Admin restart to retry it. A normal container restart icon does not test saved-image selection.
 
-6. **Return calls only after checks pass.** Restore the recorded PBX destination for a quiet test window, place the agreed test call, verify the intended Agent and two-way audio, and confirm the call appears in **Call History**. If it fails, restore the temporary destination. Keep both recovery copies until you accept the result. Before upgrading again, make a fresh verified backup and run its restore dry run on 7.7.5. A stopped newer service such as the bot must remain stopped; if the preview cannot account for it, keep the installation running and [get upgrade help](../README.md#community-and-support).
+6. **Return calls only after checks pass.** Restore the recorded PBX destination for a quiet test window, place the agreed test call, verify the intended Agent and two-way audio, and confirm the call appears in **Call History**. If it fails, restore the temporary destination. Keep both recovery copies until you accept the result. Before upgrading again, make a fresh verified backup and run its restore dry run on 7.7.7. A stopped newer service such as the bot must remain stopped; if the preview cannot account for it, keep the installation running and [get upgrade help](../README.md#community-and-support).
 
 ### If a recovery command was interrupted
 
@@ -327,7 +409,7 @@ Review the successful preview, then have the operator run the same paths and sel
 bash "$TOOLS/scripts/ava-upgrade-backup.sh" --install "$INSTALL" --backup "$BACKUP" --apply --accept-interrupted-backup "$RECORD"
 ```
 
-This option selects one unchanged record; it does not bypass live-idle, source, image, settings, storage or service-set checks and does not start a missing/stopped engine. The operator still types the normal call-drain and exact-path confirmations. If any proof is unavailable or the selector changes, stop and [get upgrade help](../README.md#community-and-support). After a successful new copy, repeat its restore dry run while still on 7.7.5.
+This option selects one unchanged record; it does not bypass live-idle, source, image, settings, storage or service-set checks and does not start a missing/stopped engine. The operator still types the normal call-drain and exact-path confirmations. If any proof is unavailable or the selector changes, stop and [get upgrade help](../README.md#community-and-support). After a successful new copy, repeat its restore dry run while still on 7.7.7.
 
 ### If an old job blocks restore
 

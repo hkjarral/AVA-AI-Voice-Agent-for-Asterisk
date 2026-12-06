@@ -1,3 +1,4 @@
+import {UpgradeFirstStart} from './UpgradeFirstStart';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { setNotifyNavigator } from '../ui/notify';
@@ -58,7 +59,7 @@ const AppShell = ({ children }: { children: ReactNode }) => {
                     tabIndex={-1}
                     className="flex-1 overflow-auto p-3 sm:p-6 focus:outline-none"
                 >
-                    <div className="mx-auto w-full max-w-[1800px]">{children}</div>
+                    <div className="mx-auto w-full max-w-[1800px]">{user?.role === 'admin' && <UpgradeFirstStart key={user.username} />}{children}</div>
                 </div>
             </main>
         </div>

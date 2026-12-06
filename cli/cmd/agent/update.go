@@ -23,6 +23,7 @@ import (
 
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/check"
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/configmerge"
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/envsource"
 	"github.com/spf13/cobra"
 )
 
@@ -70,6 +71,8 @@ var (
 	updateRebuild        string
 	updateForceRecreate  bool
 	updateSkipCheck      bool
+	updateSkipPrepare    bool
+	updateOwnBackup      bool
 	updateSelfUpdate     bool
 	updateIncludeUI      bool
 	updateCheckout       bool
@@ -129,6 +132,8 @@ func init() {
 	updateCmd.Flags().StringVar(&updateLocalChanges, "local-changes", string(localChangesAsk), "how to handle tracked local changes: ask|retain|overwrite|abort")
 	updateCmd.Flags().StringVar(&updateRebuild, "rebuild", string(rebuildAuto), "rebuild mode: auto|none|all")
 	updateCmd.Flags().BoolVar(&updateForceRecreate, "force-recreate", false, "force recreate containers during docker compose up")
+	updateCmd.Flags().BoolVar(&updateSkipPrepare, "skip-prepare", false, "skip only the check that AVA 8.0 is published and ready for this server; all other checks still apply")
+	updateCmd.Flags().BoolVar(&updateOwnBackup, "own-backup", false, "acknowledge your own backup (not verified by AVA)")
 	updateCmd.Flags().BoolVar(&updateSkipCheck, "skip-check", false, "skip running agent check after update")
 	updateCmd.Flags().BoolVar(&updateSelfUpdate, "self-update", true, "auto-update the agent CLI binary if a newer release is available")
 	updateCmd.Flags().BoolVar(&updateIncludeUI, "include-ui", true, "include admin_ui rebuild/restart when changes require it")
@@ -170,37 +175,38 @@ type updateContext struct {
 }
 
 type updatePlanReport struct {
-	RepoRoot         string            `json:"repo_root"`
-	Remote           string            `json:"remote"`
-	Ref              string            `json:"ref"`
-	CurrentBranch    string            `json:"current_branch"`
-	TargetBranch     string            `json:"target_branch"`
-	Checkout         bool              `json:"checkout"`
-	WouldCheckout    bool              `json:"would_checkout"`
-	OldSHA           string            `json:"old_sha"`
-	NewSHA           string            `json:"new_sha"`
-	Relation         string            `json:"relation"` // equal|behind|ahead|diverged
-	CodeChanged      bool              `json:"code_changed"`
-	UpdateAvailable  bool              `json:"update_available"`
-	Dirty            bool              `json:"dirty"`
-	NoStash          bool              `json:"no_stash"`
-	StashUntracked   bool              `json:"stash_untracked"`
-	LocalChanges     string            `json:"local_changes"`
-	WouldStash       bool              `json:"would_stash"`
-	WouldOverwrite   bool              `json:"would_overwrite"`
-	WouldAbort       bool              `json:"would_abort"`
-	RebuildMode      string            `json:"rebuild_mode"`
-	ComposeChanged   bool              `json:"compose_changed"`
-	ServicesRebuild  []string          `json:"services_rebuild"`
-	ServicesRestart  []string          `json:"services_restart"`
-	SkippedServices  map[string]string `json:"skipped_services,omitempty"`
-	ChangedFileCount int               `json:"changed_file_count"`
-	ChangedFiles     []string          `json:"changed_files,omitempty"`
-	FilesTruncated   bool              `json:"changed_files_truncated,omitempty"`
-	LocalFileCount   int               `json:"local_file_count"`
-	LocalFiles       []string          `json:"local_files,omitempty"`
-	LocalFilesTrunc  bool              `json:"local_files_truncated,omitempty"`
-	Warnings         []string          `json:"warnings,omitempty"`
+	RepoRoot          string                   `json:"repo_root"`
+	Remote            string                   `json:"remote"`
+	Ref               string                   `json:"ref"`
+	CurrentBranch     string                   `json:"current_branch"`
+	TargetBranch      string                   `json:"target_branch"`
+	Checkout          bool                     `json:"checkout"`
+	WouldCheckout     bool                     `json:"would_checkout"`
+	OldSHA            string                   `json:"old_sha"`
+	NewSHA            string                   `json:"new_sha"`
+	Relation          string                   `json:"relation"` // equal|behind|ahead|diverged
+	CodeChanged       bool                     `json:"code_changed"`
+	UpdateAvailable   bool                     `json:"update_available"`
+	Dirty             bool                     `json:"dirty"`
+	NoStash           bool                     `json:"no_stash"`
+	StashUntracked    bool                     `json:"stash_untracked"`
+	LocalChanges      string                   `json:"local_changes"`
+	WouldStash        bool                     `json:"would_stash"`
+	WouldOverwrite    bool                     `json:"would_overwrite"`
+	WouldAbort        bool                     `json:"would_abort"`
+	RebuildMode       string                   `json:"rebuild_mode"`
+	ComposeChanged    bool                     `json:"compose_changed"`
+	ServicesRebuild   []string                 `json:"services_rebuild"`
+	ServicesRestart   []string                 `json:"services_restart"`
+	SkippedServices   map[string]string        `json:"skipped_services,omitempty"`
+	ChangedFileCount  int                      `json:"changed_file_count"`
+	ChangedFiles      []string                 `json:"changed_files,omitempty"`
+	FilesTruncated    bool                     `json:"changed_files_truncated,omitempty"`
+	LocalFileCount    int                      `json:"local_file_count"`
+	LocalFiles        []string                 `json:"local_files,omitempty"`
+	LocalFilesTrunc   bool                     `json:"local_files_truncated,omitempty"`
+	ResourcePreflight *resourcePreflightReport `json:"resource_preflight,omitempty"`
+	Warnings          []string                 `json:"warnings,omitempty"`
 }
 
 func runUpdate() (retErr error) {
@@ -224,7 +230,7 @@ func runUpdate() (retErr error) {
 	}
 
 	if !updatePlan {
-		if err := checkUpdateResources(repoRoot, nil); err != nil {
+		if err := checkUpdateResources(repoRoot, nil, "", "", true, nil); err != nil {
 			return fmt.Errorf("Update resource check refused before checkout: %w", err)
 		}
 		if updateSelfUpdate && retry == nil {
@@ -266,19 +272,7 @@ func runUpdate() (retErr error) {
 		return runUpdatePlan(ctx)
 	}
 
-	releaseLock, err := acquireUpdateLock(ctx.repoRoot)
-	if err != nil {
-		return err
-	}
-	defer releaseLock()
-	controlJobID := strings.TrimSpace(os.Getenv("AAVA_UPDATE_JOB_ID"))
-	if controlJobID == "" {
-		controlJobID = strings.TrimSpace(updateBackupID)
-	}
-	if err := refuseCancelledUpdateJob(ctx.repoRoot, controlJobID); err != nil {
-		return err
-	}
-	// Read the baseline under the same lock as the pending action journal.
+	// Read the candidate baseline before admission; recheck it under the update lease.
 	ctx.oldSHA, err = gitRevParse("HEAD")
 	if err != nil {
 		return err
@@ -297,7 +291,7 @@ func runUpdate() (retErr error) {
 	} else {
 		printUpdateStep(fmt.Sprintf("Fetching %s/%s", updateRemote, updateRef))
 	}
-	if retry == nil {
+	if retry == nil && strings.TrimSpace(os.Getenv("AAVA_UPDATE_RESOLVED_SHA")) == "" {
 		if err := gitFetch(updateRemote, updateRef); err != nil {
 			return err
 		}
@@ -317,14 +311,84 @@ func runUpdate() (retErr error) {
 	targetSHA := ""
 	if retry != nil {
 		targetSHA = retry.TargetSHA
+	} else if frozen := strings.TrimSpace(os.Getenv("AAVA_UPDATE_RESOLVED_SHA")); frozen != "" {
+		if !preparationSHA.MatchString(frozen) {
+			return errors.New("cannot verify the reserved update target")
+		}
+		targetSHA, err = gitRevParse(frozen + "^{commit}")
+		if err != nil || targetSHA != frozen {
+			return errors.New("the reserved update target is unavailable locally")
+		}
 	} else {
-		targetSHA, err = gitRevParse(targetRev)
+		targetSHA, err = gitRevParseCommit(targetRev)
 		if err != nil {
 			return err
 		}
 	}
 	ctx.newSHA = targetSHA
+	admission, err := prepareMajorUpdate(ctx.repoRoot, updateRef, targetSHA)
+	if err != nil {
+		return err
+	}
+	// Finalize a standalone major job after releasing update.lock: control
+	// must always be acquired before the update lease, never underneath it.
+	if admission != nil && admission.HostOwned {
+		defer func() {
+			code := 0
+			if retErr != nil {
+				code = 1
+			}
+			_, finishErr := preparationCommand(preparationOptions{Root: ctx.repoRoot, Operation: "finish", Ref: updateRef, Commit: targetSHA, Mode: "advanced", JobID: admission.JobID, ExitCode: code})
+			if finishErr != nil && retErr == nil {
+				retErr = errors.New("update completed but its job result is unconfirmed; check Recent Runs")
+			}
+		}()
+	}
+	var releaseLock func()
+	if admission != nil {
+		releaseLock = admission.ReleaseLease
+	}
+	if releaseLock == nil {
+		releaseLock, err = acquireUpdateLock(ctx.repoRoot)
+		if err != nil {
+			return err
+		}
+	}
+	defer releaseLock()
+	defer func() {
+		if retErr != nil {
+			retErr = describeInterruptedUpdate(ctx, retErr)
+		}
+	}()
+	controlJobID := strings.TrimSpace(os.Getenv("AAVA_UPDATE_JOB_ID"))
+	if admission != nil {
+		controlJobID = admission.JobID
+	}
+	if controlJobID == "" {
+		controlJobID = strings.TrimSpace(updateBackupID)
+	}
+	if err := refuseCancelledUpdateJob(ctx.repoRoot, controlJobID); err != nil {
+		return err
+	}
+	currentSource, err := gitRevParse("HEAD")
+	if err != nil || currentSource != ctx.oldSHA {
+		return errors.New("source changed during update admission; preview the update again")
+	}
+	if admission != nil && admission.SourceCommit != currentSource && !(!admission.HostOwned && currentSource == admission.TargetCommit) {
+		return errors.New("source changed since preparation; run Prepare for 8.0 again")
+	}
 
+	if admission != nil && admission.BackupState != "verified" {
+		if admission.BackupState == "own" {
+			printUpdateInfo("Your own backup (not verified by AVA)")
+		}
+		printUpdateInfo("You have not verified a backup. If the upgrade fails, you may not be able to go back.")
+	}
+	if admission != nil {
+		if err := checkMajorUpdateCalls(); err != nil {
+			return err
+		}
+	}
 	currentBranch, _ := gitCurrentBranch()
 	branchMismatch := false
 	checkoutExistingBranch := false
@@ -375,6 +439,9 @@ func runUpdate() (retErr error) {
 	} else {
 		return fmt.Errorf("cannot fast-forward: local branch has diverged from %s (resolve manually and re-run)", targetLabel)
 	}
+	if admission != nil && finalSHA != targetSHA {
+		return errors.New("the selected local branch differs from the prepared target; choose the exact reviewed target and prepare again")
+	}
 	ctx.newSHA = finalSHA
 	if branchMismatch {
 		ctx.checkoutSHA = branchHead
@@ -392,13 +459,8 @@ func runUpdate() (retErr error) {
 	if err := validateBuildRetryPlan(ctx, retry); err != nil {
 		return err
 	}
-	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild)); err != nil {
+	if err := checkPlannedUpdateResources(ctx, nil); err != nil {
 		return fmt.Errorf("Update resource check refused before checkout: %w", err)
-	}
-	if updateHasDockerChanges(ctx) {
-		if err := ctx.bindCompose(); err != nil {
-			return err
-		}
 	}
 	if retry == nil {
 		printUpdateStep("Creating backups")
@@ -469,12 +531,22 @@ func runUpdate() (retErr error) {
 
 	restoreOperatorConfigAfterMerge := dirty && localPolicy == localChangesOverwrite
 
+	if admission != nil {
+		if err := checkMajorUpdateCalls(); err != nil {
+			return err
+		}
+	}
 	// Journal before checkout: a failed build or interrupted process must not
 	// turn the next same-commit update into a successful no-op.
 	if err := savePendingDockerActions(ctx); err != nil {
 		return err
 	}
 
+	if !isTag {
+		if err := ensureTargetBranchMapping(updateRemote, updateRef); err != nil {
+			return err
+		}
+	}
 	if branchMismatch {
 		printUpdateStep(fmt.Sprintf("Checking out %s", updateRef))
 		if checkoutExistingBranch {
@@ -482,20 +554,20 @@ func runUpdate() (retErr error) {
 				return err
 			}
 		} else {
-			if err := gitCheckoutTrack(updateRef, targetRemoteRef); err != nil {
+			if err := gitCheckoutPinned(updateRef, targetRemoteRef, targetSHA); err != nil {
 				return err
 			}
 		}
 	}
 	if strings.TrimSpace(branchHead) != strings.TrimSpace(targetSHA) && updateAvailable {
 		printUpdateStep("Fast-forwarding code")
-		mergeRef := targetRemoteRef
-		if isTag {
-			mergeRef = updateRef
-		}
-		if err := gitMergeFastForward(mergeRef); err != nil {
+		if err := gitMergeFastForward(targetSHA); err != nil {
 			return err
 		}
+	}
+
+	if err := recordActualUpdateSource(ctx); err != nil {
+		return err
 	}
 
 	if restoreOperatorConfigAfterMerge {
@@ -525,6 +597,11 @@ func runUpdate() (retErr error) {
 	printUpdateStep("Applying Docker changes")
 	printDockerActionsPlanned(ctx)
 	if ctx.compose != nil {
+		// Checkout may replace tracked Compose files. It must not silently
+		// replace the environment behind the measured capacity profile.
+		if err := ctx.compose.verifyCapacityEnvironment(); err != nil {
+			return err
+		}
 		if err := ctx.compose.bindFiles(); err != nil {
 			return err
 		}
@@ -577,13 +654,44 @@ func acquireUpdateLock(repoRoot string) (func(), error) {
 		_ = f.Close()
 		return nil, errors.New("another agent update or rollback is already running")
 	}
+	// A finishing run removes the file below; a lock taken on an entry that was
+	// unlinked between open and lock would not exclude the next acquirer.
+	held, heldErr := f.Stat()
+	current, currentErr := os.Stat(lockPath)
+	if heldErr != nil || currentErr != nil || !os.SameFile(held, current) {
+		unlockUpdateFile(f)
+		_ = f.Close()
+		return nil, errors.New("another agent update or rollback is already running")
+	}
 	_ = f.Truncate(0)
 	_, _ = f.Seek(0, 0)
 	_, _ = f.WriteString(fmt.Sprintf("pid=%d started_at=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339)))
 	return func() {
+		// Remove while still locked so no concurrent acquirer adopts the stale
+		// entry; a crashed run keeps the file for stale-lock reconciliation.
+		_ = os.Remove(lockPath)
 		unlockUpdateFile(f)
 		_ = f.Close()
 	}, nil
+}
+
+// Bind the same installed selection before measuring its profile, then verify
+// that no selected input changed while the read-only measurement was running.
+func checkPlannedUpdateResources(ctx *updateContext, report *resourcePreflightReport) error {
+	if updateHasDockerChanges(ctx) {
+		if err := ctx.bindCompose(); err != nil {
+			return err
+		}
+	}
+	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild), ctx.oldSHA, ctx.newSHA, false, report); err != nil {
+		return err
+	}
+	if ctx.compose != nil {
+		if _, err := composeArgsForUpdate(ctx.compose); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runUpdatePlan(ctx *updateContext) error {
@@ -610,20 +718,30 @@ func runUpdatePlan(ctx *updateContext) error {
 	}
 	wouldCheckout := !isTag && updateCheckout && (strings.TrimSpace(currentBranch) == "" || strings.TrimSpace(currentBranch) == "HEAD" || strings.TrimSpace(currentBranch) != strings.TrimSpace(updateRef))
 
-	if err := gitFetch(updateRemote, updateRef); err != nil {
-		return err
+	frozen := strings.TrimSpace(os.Getenv("AAVA_UPDATE_RESOLVED_SHA"))
+	if frozen == "" {
+		if err := gitFetch(updateRemote, updateRef); err != nil {
+			return err
+		}
+		_ = gitFetchTags(updateRemote)
+	} else if !preparationSHA.MatchString(frozen) {
+		return errors.New("cannot verify the reserved update target")
 	}
-	_ = gitFetchTags(updateRemote)
-
 	rev := fmt.Sprintf("%s/%s", updateRemote, updateRef)
 	if isTag {
 		rev = updateRef
 	}
-	newSHA, err := gitRevParse(rev)
+	if frozen != "" {
+		rev = frozen
+	}
+	newSHA, err := gitRevParseCommit(rev)
 	if err != nil {
 		return err
 	}
 
+	if frozen != "" && newSHA != frozen {
+		return errors.New("cannot verify the reserved update target")
+	}
 	ctx.newSHA = newSHA
 	updateAvailable, relErr := gitIsAncestor(ctx.oldSHA, ctx.newSHA)
 	if relErr != nil {
@@ -654,6 +772,11 @@ func runUpdatePlan(ctx *updateContext) error {
 	}
 	if retryErr := validateBuildRetryPlan(ctx, retry); retryErr != nil {
 		return retryErr
+	}
+
+	resources := &resourcePreflightReport{Warnings: []string{}}
+	if err := checkPlannedUpdateResources(ctx, resources); err != nil {
+		return fmt.Errorf("Update resource preview refused before checkout: %w", err)
 	}
 
 	wouldStash := dirty && localPolicy == localChangesRetain
@@ -687,36 +810,37 @@ func runUpdatePlan(ctx *updateContext) error {
 	}
 
 	rep := &updatePlanReport{
-		RepoRoot:         ctx.repoRoot,
-		Remote:           updateRemote,
-		Ref:              updateRef,
-		CurrentBranch:    strings.TrimSpace(currentBranch),
-		TargetBranch:     strings.TrimSpace(updateRef),
-		Checkout:         updateCheckout,
-		WouldCheckout:    wouldCheckout,
-		OldSHA:           ctx.oldSHA,
-		NewSHA:           ctx.newSHA,
-		Relation:         relation,
-		CodeChanged:      codeChanged,
-		UpdateAvailable:  updateAvailable,
-		Dirty:            dirty,
-		NoStash:          updateNoStash,
-		StashUntracked:   updateStashUntracked,
-		LocalChanges:     string(localPolicy),
-		WouldStash:       wouldStash,
-		WouldOverwrite:   wouldOverwrite,
-		WouldAbort:       wouldAbort,
-		RebuildMode:      strings.ToLower(strings.TrimSpace(updateRebuild)),
-		ComposeChanged:   ctx.composeChanged,
-		ServicesRebuild:  sortedKeys(ctx.servicesToRebuild),
-		ServicesRestart:  sortedKeys(ctx.servicesToRestart),
-		SkippedServices:  nil,
-		ChangedFileCount: len(ctx.changedFiles),
-		ChangedFiles:     files,
-		FilesTruncated:   truncated,
-		LocalFileCount:   len(localFiles),
-		LocalFiles:       localPreview,
-		LocalFilesTrunc:  localTruncated,
+		RepoRoot:          ctx.repoRoot,
+		ResourcePreflight: resources,
+		Remote:            updateRemote,
+		Ref:               updateRef,
+		CurrentBranch:     strings.TrimSpace(currentBranch),
+		TargetBranch:      strings.TrimSpace(updateRef),
+		Checkout:          updateCheckout,
+		WouldCheckout:     wouldCheckout,
+		OldSHA:            ctx.oldSHA,
+		NewSHA:            ctx.newSHA,
+		Relation:          relation,
+		CodeChanged:       codeChanged,
+		UpdateAvailable:   updateAvailable,
+		Dirty:             dirty,
+		NoStash:           updateNoStash,
+		StashUntracked:    updateStashUntracked,
+		LocalChanges:      string(localPolicy),
+		WouldStash:        wouldStash,
+		WouldOverwrite:    wouldOverwrite,
+		WouldAbort:        wouldAbort,
+		RebuildMode:       strings.ToLower(strings.TrimSpace(updateRebuild)),
+		ComposeChanged:    ctx.composeChanged,
+		ServicesRebuild:   sortedKeys(ctx.servicesToRebuild),
+		ServicesRestart:   sortedKeys(ctx.servicesToRestart),
+		SkippedServices:   nil,
+		ChangedFileCount:  len(ctx.changedFiles),
+		ChangedFiles:      files,
+		FilesTruncated:    truncated,
+		LocalFileCount:    len(localFiles),
+		LocalFiles:        localPreview,
+		LocalFilesTrunc:   localTruncated,
 	}
 	if len(ctx.skippedServices) > 0 {
 		rep.SkippedServices = ctx.skippedServices
@@ -1639,6 +1763,16 @@ func gitRevParse(ref string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// gitRevParseCommit resolves ref to the commit it points at. Release tags are
+// annotated, so a plain rev-parse would name the tag object instead.
+func gitRevParseCommit(ref string) (string, error) {
+	out, err := runGitCmd("rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse %s failed: %w", ref, err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
 func gitIsDirty(includeUntracked bool) (bool, error) {
 	files, err := gitDirtyFiles(includeUntracked)
 	if err != nil {
@@ -2105,6 +2239,17 @@ func gitCheckout(branch string) error {
 	return nil
 }
 
+func gitCheckoutPinned(branch, remoteRef, commit string) error {
+	if _, err := runGitCmd("checkout", "-b", branch, commit); err != nil {
+		return err
+	}
+	// Tracking metadata never selects the commit applied by this invocation.
+	if _, err := runGitCmd("branch", "--set-upstream-to="+remoteRef, branch); err != nil {
+		printUpdateInfo("WARN: source checkout succeeded, but upstream tracking could not be set: %v", err)
+	}
+	return nil
+}
+
 func gitCheckoutTrack(branch string, remoteRef string) error {
 	_, err := runGitCmd("checkout", "-b", branch, "--track", remoteRef)
 	if err != nil {
@@ -2494,33 +2639,19 @@ func dotenvValue(path, key string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 || strings.TrimSpace(parts[0]) != key {
-			continue
-		}
-		value := strings.TrimSpace(parts[1])
-		if len(value) >= 2 {
-			if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-				value = value[1 : len(value)-1]
-			}
-		}
-		return value, true
-	}
-	return "", false
+	return envsource.LookupFirst(data, key)
 }
 
 func queryActiveCalls() (int, bool, error) {
 	port := configuredHealthPort()
 	script := fmt.Sprintf(`
-import json, urllib.request
+import json, os, urllib.request
 try:
-    with urllib.request.urlopen("http://127.0.0.1:%d/sessions/stats", timeout=3) as resp:
+    headers = {}
+    token = os.environ.get("HEALTH_API_TOKEN", "").strip()
+    if token: headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request("http://127.0.0.1:%d/sessions/stats", headers=headers)
+    with urllib.request.urlopen(request, timeout=3) as resp:
         print(resp.read().decode("utf-8"))
 except Exception as e:
     print(json.dumps({"_probe_error": str(e)}))

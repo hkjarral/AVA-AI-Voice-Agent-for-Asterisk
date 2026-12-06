@@ -1,0 +1,832 @@
+[
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "value": true
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "typing": "ambiguous"
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "value": false
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "on"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": {
+      "typing": "ambiguous"
+    },
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": {
+      "typing": "ambiguous"
+    },
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "provider": {
+            "value": "fixture"
+          }
+        },
+        "name": {
+          "value": "Sales East"
+        }
+      },
+      {
+        "fields": {
+          "provider": {
+            "value": "fixture"
+          }
+        },
+        "name": {
+          "value": "true"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "typing": "ambiguous"
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "value": true
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "value": true
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "value": true
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "agent_id": {
+            "default_present": true,
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "FIXTURE_AGENT",
+            "quoted": true,
+            "reference_kind": "default"
+          },
+          "api_key": {
+            "literal_present": true
+          },
+          "api_key_env": {
+            "value": "FIXTURE_KEY"
+          },
+          "type": {
+            "value": "openai_realtime"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": null,
+        "name": {
+          "value": "old"
+        }
+      }
+    ],
+    "default_provider": null,
+    "providers": [
+      {
+        "fields": null,
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "typing": "ambiguous"
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "value": true
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "pipelines": [
+      {
+        "fields": {
+          "llm": {
+            "value": "openai_llm"
+          },
+          "options": {
+            "llm": {
+              "api_key": {
+                "literal_present": true
+              },
+              "base_url": {
+                "endpoint_configured": true
+              }
+            }
+          },
+          "provider": {
+            "value": "openai"
+          },
+          "stt": {
+            "value": "local_stt"
+          },
+          "tts": {
+            "value": "local_tts"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "pipelines": [
+      {
+        "fields": {
+          "llm": {
+            "value": "openai_llm"
+          },
+          "stt": {
+            "typing": "ambiguous"
+          },
+          "tts": {
+            "value": "local_tts"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "pipelines": [
+      {
+        "fields": {
+          "provider_shorthand": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": null,
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "pipelines": [
+      {
+        "fields": {
+          "options": {
+            "llm": null
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "document_null": true,
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "too_large"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "too_large"
+  },
+  {
+    "active_pipeline": {
+      "value": "fixture"
+    },
+    "providers": [
+      {
+        "fields": {
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "active_pipeline": null,
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "enabled": {
+            "value": false
+          },
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      },
+      {
+        "fields": {
+          "type": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "value"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "value": true
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "value": false
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "Other"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "value": false
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "typing": "ambiguous"
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": false
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": false,
+            "raw_nonempty": true
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": false,
+            "raw_nonempty": true
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": true
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": false,
+            "default_raw_nonempty": false,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "bare"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": false,
+            "default_raw_nonempty": false,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": false,
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": true,
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": true,
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": false,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "chat_base_url": {
+            "endpoint_configured": true
+          },
+          "realtime_base_url": {
+            "endpoint_configured": true
+          },
+          "tts_base_url": {
+            "endpoint_configured": true
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "typing": "ambiguous"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key_env": {
+            "typing": "ambiguous"
+          },
+          "api_key_file": {
+            "typing": "ambiguous"
+          },
+          "base_url": {
+            "typing": "ambiguous"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  }
+]

@@ -46,6 +46,14 @@ def load_pair(name, directory, overlay=None):
             (folder / 'ai-agent.local.yaml').write_bytes(overlay)
         configs.append(load_config(str(base)))
     before, after = configs
+    # Main's released Deepgram default correction is an intentional base delta.
+    # An installed overlay that pins a model must still win on both bases.
+    overlay_values = yaml.safe_load(overlay) if overlay else {}
+    pinned = (overlay_values or {}).get('providers', {}).get('deepgram', {}).get('think_model')
+    if name == 'ai-agent' and pinned is None:
+        assert before.providers['deepgram']['think_model'] == 'gpt-5.6-luna'
+        assert after.providers['deepgram']['think_model'] == 'gpt-4o-mini'
+        before.providers['deepgram']['think_model'] = 'gpt-4o-mini'
     assert before.model_dump() == after.model_dump()
     # AppConfig equality also covers the raw legacy context migration input kept privately.
     assert before == after
@@ -94,3 +102,10 @@ def test_selector_snapshot_with_either_base(name, recording, tmp_path, monkeypat
     previous_rows = snapshot(before, agents)
     assert previous_rows
     assert snapshot(after, agents) == previous_rows
+
+
+def test_installed_deepgram_model_pin_survives_default_correction(tmp_path):
+    before, after = load_pair('ai-agent', tmp_path,
+        b'providers:\n  deepgram:\n    think_model: gpt-5.6-luna\n')
+    assert before.providers['deepgram']['think_model'] == 'gpt-5.6-luna'
+    assert after.providers['deepgram']['think_model'] == 'gpt-5.6-luna'

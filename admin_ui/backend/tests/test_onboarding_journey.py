@@ -55,6 +55,40 @@ def test_preflight_template_does_not_skip_wizard_or_create_database(install):
     assert not (root / "data/operator/agents.db").exists()
 
 
+@pytest.mark.parametrize("source", ["base", "local"])
+@pytest.mark.parametrize("window_ms", [None, 0, 1234, 8000, 10000], ids=["absent", "disabled", "custom", "default", "maximum"])
+def test_wizard_preserves_global_pre_greeting_input_window(install, monkeypatch, source, window_ms):
+    """Provider setup preserves the global Barge-in setting and its missing-key default."""
+    from src.config import BargeInConfig
+
+    client, root = install
+    base = root / "config/ai-agent.yaml"
+    base_config = yaml.safe_load(base.read_text())
+    base_config["barge_in"] = {"post_tts_end_protection_ms": 375}
+    window = {} if window_ms is None else {"pre_greeting_input_suppress_ms": window_ms}
+    if source == "base":
+        base_config["barge_in"].update(window)
+    else:
+        (root / "config/ai-agent.local.yaml").write_text(yaml.safe_dump({"barge_in": window}))
+    base.write_text(yaml.safe_dump(base_config))
+    base_bytes = base.read_bytes()
+    expected = onboarding.effective_config()["barge_in"].copy()
+    discovery = AsyncMock(return_value=wizard.GOOGLE_LIVE_DEFAULT_MODEL)
+    monkeypatch.setattr(wizard, "_discover_google_live_model", discovery)
+
+    for provider in ("google_live", "openai_realtime"):
+        response = client.post("/wizard/save", json=setup(provider=provider, google_key="synthetic-key"))
+        assert response.status_code == 200, response.text
+        effective = onboarding.effective_config()
+        assert effective["barge_in"] == expected
+        assert BargeInConfig(**effective["barge_in"]).pre_greeting_input_suppress_ms == (
+            8000 if window_ms is None else window_ms
+        )
+        assert "pre_greeting_input_suppress_ms" not in effective["providers"][provider]
+        assert base.read_bytes() == base_bytes
+    discovery.assert_awaited_once()
+
+
 @pytest.mark.parametrize("provider,llm,target", [
     ("openai_realtime", None, None), ("deepgram", None, None), ("local", None, None),
     ("local_hybrid", "groq", "local_hybrid_groq"),

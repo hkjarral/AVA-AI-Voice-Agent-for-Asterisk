@@ -1,0 +1,120 @@
+[
+  {
+    "context": {
+      "fields": {
+        "provider": {
+          "value": "local"
+        }
+      },
+      "name": {
+        "value": "Sales"
+      }
+    },
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "context": {
+      "fields": {
+        "pipeline": {
+          "value": "fixture"
+        }
+      },
+      "name": {
+        "value": "on"
+      }
+    },
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "unavailable"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "unavailable"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "unavailable"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "unavailable"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "context": null,
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "context": null,
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "schema_version": 1,
+    "source_state": "invalid"
+  },
+  {
+    "context": {
+      "fields": {
+        "_retired_demo": {
+          "value": true
+        },
+        "provider": {
+          "value": "local"
+        }
+      },
+      "name": {
+        "value": "demo_project_expert"
+      }
+    },
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "context": {
+      "fields": {
+        "_retired_demo": {
+          "value": false
+        },
+        "provider": {
+          "value": "local"
+        }
+      },
+      "name": {
+        "value": "demo_project_expert"
+      }
+    },
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "context": {
+      "fields": {
+        "provider": {
+          "value": "local"
+        }
+      },
+      "name": {
+        "value": "Other"
+      }
+    },
+    "schema_version": 1,
+    "source_state": "observed"
+  }
+]

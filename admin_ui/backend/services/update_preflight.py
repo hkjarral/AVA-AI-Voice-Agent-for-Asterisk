@@ -58,10 +58,18 @@ def _lead():
     return "The update was refused before it started. Your code, configuration and running services stayed as they were. "
 
 
-def _probe(host_root, services=()):
+def _probe(host_root, services=(), *, source_commit=None, target_commit=None, preliminary=False):
     try:
+        args = [sys.executable, str(_script()), "--project", host_root, "--services", ",".join(services)]
+        for flag, value in (("--source-commit", source_commit), ("--target-commit", target_commit)):
+            if value is not None:
+                if not isinstance(value, str) or re.fullmatch(r"[a-f0-9]{40}", value) is None:
+                    raise ValueError()
+                args.extend((flag, value))
+        if preliminary:
+            args.extend(("--phase", "preliminary"))
         result = subprocess.run(
-            [sys.executable, str(_script()), "--project", host_root, "--services", ",".join(services)],
+            args,
             env={**os.environ, "AAVA_PREFLIGHT_WEB": "1"},
             capture_output=True, text=True, timeout=65,
         )
@@ -69,7 +77,13 @@ def _probe(host_root, services=()):
         if not isinstance(value, dict):
             raise ValueError()
         if result.returncode or value.get("ok") is not True:
-            raise HTTPException(409, _lead() + (value.get("detail") or "Check host resources using the installation's CLI."))
+            error = HTTPException(409, _lead() + (value.get("detail") or "Check host resources using the installation's CLI."))
+            # Display-only measurements may accompany a refusal. The caller must
+            # still handle the refusal; no raw helper fields enter the API.
+            from services.upgrade_prep_capacity import project as project_capacity
+            display = project_capacity(value.get("measured"))
+            if display is not None:error.resource_preflight = display
+            raise error
         if not isinstance(value.get("measured"), dict):
             raise ValueError()
         return value["measured"]
@@ -84,10 +98,10 @@ def invalidate():
         _cache.clear()
 
 
-def check(host_root: str, services=()):
+def check(host_root: str, services=(), *, source_commit=None, target_commit=None, preliminary=False):
     """Every write-side caller measures again, even just after a preview."""
     invalidate()
-    return _probe(host_root, services)
+    return _probe(host_root, services, source_commit=source_commit, target_commit=target_commit, preliminary=preliminary)
 
 
 def _json_command(args):
@@ -205,7 +219,7 @@ def _measurement_key(host_root, services, context):
         return None
 
 
-def preview(host_root: str, services=(), *, context=()):
+def preview(host_root: str, services=(), *, context=(), source_commit=None, target_commit=None):
     """Reuse a successful measurement for strictly less than 60 seconds.
 
     Age starts before the actual probe. Refusals are never cached, and writes
@@ -213,11 +227,15 @@ def preview(host_root: str, services=(), *, context=()):
     only in-flight measurements; completed results are never reused for them.
     Authorization is never stored here.
     """
-    key = _measurement_key(host_root, services, context)
+    key = _measurement_key(host_root, services, (context, source_commit, target_commit))
+    def probe():
+        if source_commit is None and target_commit is None:
+            return _probe(host_root, services)
+        return _probe(host_root, services, source_commit=source_commit, target_commit=target_commit)
     token = _forecast.set(True)
     try:
         if key is None:
-            return _probe(host_root, services)
+            return probe()
         with _cache_lock:
             now = _clock()
             reusable = not isinstance(key, _InFlightOnlyKey)
@@ -236,7 +254,7 @@ def preview(host_root: str, services=(), *, context=()):
             else:
                 owner = False
         if uncached:
-            return _probe(host_root, services)
+            return probe()
         if not owner:
             try:
                 return copy.deepcopy(waiting.result(timeout=66))
@@ -244,7 +262,7 @@ def preview(host_root: str, services=(), *, context=()):
                 raise HTTPException(409, "The preview measurement is still unavailable. Refresh the preview; no update has been attempted.") from None
         started = _clock()
         try:
-            value = _probe(host_root, services)
+            value = probe()
             with _cache_lock:
                 if generation != _generation:
                     raise HTTPException(409, "Installation checks changed while this preview was measured. Refresh the preview; no update has been attempted.")

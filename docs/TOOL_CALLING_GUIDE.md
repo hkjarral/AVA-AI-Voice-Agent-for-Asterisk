@@ -284,6 +284,7 @@ AI: "Transferring you to Sales team ring group now."
 
 **Technical Implementation**:
 - Transfer tools can defer the ARI action until caller-facing playback completes, so the handoff sentence is not cut off
+- Deferred blind transfers report failure if admission is rejected before predial preparation or when preparation finishes; a competing transfer or completion owner is preserved.
 - Dialplan context precedence is `destinations.<key>.dialplan_context`, then the type default (`extension_context`, `queue_context`, `ringgroup_context`), then built-in FreePBX defaults
 - Queue/Ring Group transfers use `continue` (channel leaves Stasis, `transfer_active` flag prevents premature hangup)
 - All transfer types verified in production
@@ -1473,6 +1474,15 @@ phrase can still match ordinary speech, so choose custom markers carefully.
 
 ### Optional transfer announcement waiting (#743)
 
+With Grok, caller speech does not flush a completed response's buffered handoff
+while its blind transfer remains pending (#909). This applies with announcement
+waiting enabled or disabled and includes platform VAD/TalkDetect interruptions.
+Audio still drains under the existing bounded transfer deadline. Explicit
+`cancel_transfer`, transfer failure, and call cleanup release this protection;
+normal barge-in resumes when the pending action is cleared. Speech still being
+generated retains xAI server-VAD interruption behavior. This protection does not
+prove that the caller heard the announcement.
+
 Under **Tools → Transfer**, enable **Wait for transfer announcement** and enter
 an announcement. Destinations and Live Agents can inherit that sentence, disable
 waiting, or use a custom sentence. The setting supports Google Live, OpenAI
@@ -1567,6 +1577,128 @@ and announcement-disabled behavior when qualifying a deployment.
 The [#743 validation record](baselines/golden/transfer-announcement-743-validation.md)
 separates Google Live call evidence from automated coverage for other providers
 and pipelines. A successful provider readiness check is not a live transfer test.
+
+### Optional structured transfer recovery (#931)
+
+Some models, local ones especially, sometimes say they are transferring the
+caller ("I'll put you through to sales now") without calling `blind_transfer`.
+The call then stays with the agent after a promise it did not keep. Modular
+pipelines whose LLM uses the OpenAI-compatible Chat Completions adapter (a
+provider of type `openai`, including one pointed at a local OpenAI-compatible
+server through `chat_base_url`) can recover once. Other LLM adapters are
+unchanged. This is off unless enabled:
+
+```yaml
+tools:
+  transfer:
+    structured_recovery:
+      enabled: true          # default false
+      timeout_sec: 8         # bound on the one recovery request
+      clarification: "Sorry, who would you like me to put you through to?"
+```
+
+A turn qualifies only when all of these hold:
+
+- the transcript has verified source-audio provenance. Engine-tagged PCM frames
+  of at most 20 ms retain their speech generation through chunked STT buffering,
+  segmentation and queueing. Plain streaming STT finals, early-flush strings,
+  legacy input and larger unverified audio batches remain on ordinary dialogue
+  and normal tool handling; they do not authorize automatic recovery. Both
+  serial and streamed **LLM responses** are supported on verified STT input;
+- transfer deferral is enabled and `deferred_strategy` is `drain_then_dial`
+  (the default). Other transfer strategies retain ordinary tool handling;
+- the reply completed normally (`finish_reason: stop`) with no tool call;
+  malformed/dropped original tool entries also suppress recovery;
+- a sentence of the reply commits to a transfer now ("I'll put you through to
+  sales", "Transferring you to sales"), not a question, offer, refusal,
+  condition or report of an earlier attempt, and names exactly one configured
+  destination, by key or description, as the complete target of the transfer
+  verb. An incidental mention ("to a supervisor while Sales reviews your
+  account") does not qualify, nor does a conditional promise ("to Sales if a
+  representative is free");
+- only simple polite wording may surround the reply's direct commitment;
+  reported/quoted promises and substantive surrounding sentences make it
+  ambiguous for recovery. Around the caller's request, only simple polite
+  wording, greetings or a short self-introduction are accepted. This prevents
+  script recitations, "Scratch that" or a withdrawn promise from
+  authorizing a transfer. Condition/refusal words inside an exact configured
+  destination (for example "After Hours") are destination names, not intent;
+- the caller's own utterance in that turn names the same destination and no
+  other, and asks to be connected to it in the same sentence ("put me through
+  to sales", "can I talk to sales", "transfer me to sales"). "Please", "I need"
+  or a bare destination ("Sales please") isn't enough, and a refusal ("don't",
+  "not", "avoid", "rather") or a question about the destination ("when is sales
+  open?", "tell me the sales opening hours") never qualifies. The agent's
+  promise alone never authorises a transfer. Conditional or delayed requests
+  ("if someone is free", "once they are available", "tomorrow") do not qualify.
+  Recovery accepts direct requests whose complete destination phrase is an exact
+  configured key or description, with optional greeting/politeness wording.
+  Embedded reports ("Yesterday I asked to speak to Sales") and information
+  requests ("Get me the Sales report") remain ineligible;
+  "Will I speak to Sales?" and questions asking the agent to speak to Sales
+  are not requests to connect the caller. Configured Unicode destination names
+  and qualifiers are preserved during exact matching;
+- `blind_transfer` is allowed for the call.
+
+The engine then sends one non-streaming request that offers only `blind_transfer`
+and requires it (`tool_choice` naming the function). The result runs through the
+normal pipeline tool path, with its allowlist, deferred transfer and announcement
+handling, only if it is exactly one valid `blind_transfer` call whose destination is
+that same key or its description (not merely text containing it), and the argument
+matches no other configured destination. The original reply is not repeated and
+the caller turn is not recorded twice.
+
+Anything else fails closed: a refused or failed request, a timeout, no call, more
+than one call, or a different destination. The agent then says the short
+clarification instead (after the reply when it was streamed, in place of it
+otherwise), and nothing is retried. Providers that reject a named `tool_choice`
+take this path; the adapter's usual retry without tools is not used. A result
+that arrives after the caller spoke again, hung up, after cleanup began, or
+while another transfer or terminal action is pending is dropped without any
+speech; on the serial path the unspoken promise is dropped with it. An accepted
+barge-in invalidates recovery immediately, including while playback is stopping
+and before STT produces a final transcript. A
+listening TALK_DETECT event or accepted caller PCM above the configured
+`barge_in.pipeline_energy_threshold` also invalidates recovery before STT
+finalizes. Existing transport/echo gating still applies; continuous silence
+does not invalidate it. Protected post-TTS echo is excluded from the speech
+counter without changing STT routing. The speech snapshot travels with the
+queued transcript and survives aggregation or an earlier turn's TTS wait, so
+speech received before this turn starts can still invalidate it.
+The unspoken recovered serial promise uses the same
+startup/history fence as clarification and requires confirmed playback completion
+before dispatch; empty synthesis, failed startup or an unconfirmed end prevent
+the recovered transfer. Speech already started remains in history. A
+recovered transfer is also dropped if the caller speaks while the reply is
+still playing, before the transfer starts. Both recovered tool dispatch and
+clarification wait for the streamed reply's audio to finish. If the bounded wait expires,
+the engine stops the promise and confirms the stop before starting clarification.
+An unconfirmed stop (including a remote WebSocket abort) skips clarification,
+even if the local stream has disappeared. New caller input or interruption during
+clarification synthesis/startup also suppresses it, in both streaming and serial
+response modes. Call History records a
+clarification only once playback actually starts; unconfirmed playback completion
+does not erase speech that already started.
+Running turns started by the aggregation timer remain owned by the dialog
+worker; call cleanup cancels and awaits them before releasing the adapters.
+Recovery speech has an eight-second synthesis/startup deadline independent of
+deferred transfer handoff deadlines. Stalled synthesis/startup releases the
+dialog worker without recording speech that never started.
+If the recovered `blind_transfer` itself returns failure or raises, the agent
+attempts a fixed caller-facing failure response without retrying. Routing
+diagnostics remain internal, and this response follows the same ownership and
+playback-start history rules. Excessively nested JSON arguments fail closed
+with the normal clarification.
+The recovered action retains its speech, transcript and interruption fence
+through announcement and audio drain, then through the shared atomic handoff
+claim and final ownership check. New accepted input before dispatch retires the
+pending action. An already-submitted PBX handoff retains the existing
+accepted/rejected/indeterminate ownership protocol.
+
+Logs: `Reply stated a transfer without a tool call; requesting a structured
+blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
+recovery failed closed; asking the caller to confirm`, or `Transfer recovery
+result discarded: the call moved on`.
 
 ### Enable Tools per Context / Pipeline (Allowlisting)
 

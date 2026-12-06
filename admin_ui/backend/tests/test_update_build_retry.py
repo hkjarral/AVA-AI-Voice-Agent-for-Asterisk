@@ -10,7 +10,7 @@ def synthetic_capacity_probe(monkeypatch):
     # suite controls retry binding without contacting Docker or the host.
     from services import update_preflight
     monkeypatch.setattr(update_preflight, "check", lambda *a, **kw: None)
-    monkeypatch.setattr(update_preflight, "preview", lambda *a, **kw: None)
+    monkeypatch.setattr(update_preflight, "preview", lambda *a, **kw: {})
 
 
 def fixture(tmp_path):
@@ -193,7 +193,7 @@ async def test_real_run_request_dispatches_same_binding_once_and_cannot_repeat(
     monkeypatch.setattr(
         system.docker,
         "from_env",
-        lambda: SimpleNamespace(
+        lambda **kwargs: SimpleNamespace(
             info=lambda: {"ID": "synthetic-daemon"},
             containers=SimpleNamespace(
                 create=create,
@@ -483,3 +483,12 @@ def test_changed_or_unhealthy_runtime_cannot_supply_build_retry(tmp_path):
     assert (
         retry.availability(str(tmp_path), job["job_id"], "b" * 40)["available"] is False
     )
+
+
+@pytest.fixture(autouse=True)
+def _verified_same_major_target(monkeypatch):
+    from api import system
+    from services import upgrade_prep_gate
+    monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'b' * 40)
+    monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="8.0.0")')
+    monkeypatch.setattr(upgrade_prep_gate, 'source_version', lambda *a: '8.0.0')

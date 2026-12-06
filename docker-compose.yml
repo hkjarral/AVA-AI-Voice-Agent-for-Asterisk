@@ -189,6 +189,9 @@ services:
     build:
       context: .
       dockerfile: admin_ui/Dockerfile
+      args:
+        AAVA_BUILD_COMMIT: ${AAVA_BUILD_COMMIT:-}
+        AAVA_BUILD_VERSION: ${AAVA_BUILD_VERSION:-}
       network: host
     container_name: admin_ui
     network_mode: host

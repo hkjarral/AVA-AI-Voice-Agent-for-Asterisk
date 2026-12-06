@@ -144,15 +144,24 @@ const RawYamlPage = () => {
             link.remove();
             setTimeout(() => URL.revokeObjectURL(url), 0);
             closeExport();
-            toast.success('Configuration exported successfully');
+            const agentsStatus = response.headers?.['x-ava-agents-snapshot'];
+            if (agentsStatus === 'included') {
+                toast.success('Configuration exported with Agents snapshot.');
+            } else if (agentsStatus === 'absent') {
+                toast.warning('Configuration export downloaded. Agents are not included because no database was found. Check the configured Agents database path.');
+            } else {
+                toast.warning('Configuration export downloaded. Agents backup status is unavailable; verify the archive contents before relying on it.');
+            }
         } catch (error) {
-            const response = (error as {response?: {status: number; headers?: Record<string,string>}}).response;
+            const response = (error as {response?: {status: number, headers?: Record<string, string>}}).response;
             const status = response?.status;
+            const agentsFailed = response?.headers?.['x-ava-agents-snapshot'] === 'failed';
             setExportError(status === 401 ? 'Incorrect current password. Try again.'
                 : response?.headers?.['x-ava-backup-error'] === 'knowledge_unavailable' ? 'The knowledge vault is unavailable or changed. Review Knowledge and retry.'
                 : status === 413 ? 'The knowledge vault exceeds the backup size or note limit.'
                 : status === 409 ? 'Remove copied AVA credentials from exportable configuration before downloading.'
                 : status === 429 ? 'Too many failed attempts. Try again after the lockout expires.'
+                : agentsFailed ? 'Agents backup failed. No backup was downloaded. Check database access and integrity, then retry.'
                 : 'The backup could not be downloaded. Try again.');
             setExportPassword('');
         } finally {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -71,6 +72,13 @@ type Config struct {
 	AvailableProviders []string
 	// Pipelines maps each pipeline name to its adapter components.
 	Pipelines map[string]PipelineComponents
+
+	// Transport settings set literally in YAML; empty when the engine uses .env.
+	yamlAudioTransport  string
+	yamlAudioSocketPort string
+
+	// loaded holds each .env value as read, so SaveEnv can tell what was edited.
+	loaded map[string]string
 
 	// File paths
 	EnvPath  string
@@ -311,10 +319,11 @@ func (c *Config) loadEnv() error {
 		}
 
 		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-
-		// Remove quotes if present
-		value = strings.Trim(value, "\"'")
+		value := unquoteEnvValue(strings.TrimSpace(parts[1]))
+		if c.loaded == nil {
+			c.loaded = make(map[string]string)
+		}
+		c.loaded[key] = value
 
 		switch key {
 		case "ASTERISK_HOST":
@@ -354,6 +363,39 @@ func (c *Config) loadEnv() error {
 	return scanner.Err()
 }
 
+// unquoteEnvValue removes the quotes around a .env value, reversing quoteEnvValue.
+func unquoteEnvValue(value string) string {
+	if len(value) >= 2 && value[0] == value[len(value)-1] {
+		inner := value[1 : len(value)-1]
+		switch value[0] {
+		case '"':
+			return strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(inner)
+		case '\'':
+			return strings.ReplaceAll(inner, `\'`, `'`)
+		}
+	}
+	return strings.Trim(value, "\"'")
+}
+
+// quoteEnvValue encodes a value so python-dotenv and Docker Compose read it back.
+// Single quotes are preferred: Compose expands $ inside double quotes, and
+// install.sh drops backslash escapes when it rewrites a line.
+func quoteEnvValue(value string) (string, error) {
+	if !strings.ContainsAny(value, " \t#\"'$`\\") {
+		return value, nil
+	}
+	// The two parsers disagree on these inside single quotes.
+	backslashes := strings.Contains(value, `\\`) || strings.Contains(value, `\'`) || strings.HasSuffix(value, `\`)
+	switch {
+	case !strings.Contains(value, "$") && (backslashes || strings.Contains(value, "'")):
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`, nil
+	case backslashes:
+		return "", fmt.Errorf("this mix of $ and backslashes cannot be quoted safely; edit .env by hand")
+	default:
+		return "'" + strings.ReplaceAll(value, "'", `\'`) + "'", nil
+	}
+}
+
 // createEnvFromExample creates .env from .env.example
 func (c *Config) createEnvFromExample() error {
 	input, err := os.ReadFile(".env.example")
@@ -378,6 +420,7 @@ func (c *Config) loadYAML() error {
 		base, local = "../config/ai-agent.yaml", "../config/ai-agent.local.yaml"
 	}
 	loaded := false
+	var transport, port string // literal values only
 	for _, path := range []string{base, local} {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -394,11 +437,43 @@ func (c *Config) loadYAML() error {
 		if val, ok := yamlData["default_provider"].(string); ok {
 			c.DefaultProvider = val
 		}
+		if val, exists := yamlData["audio_transport"]; exists {
+			transport = yamlLiteral(val)
+		}
+		if val, exists := yamlData["audiosocket"]; exists {
+			block, _ := val.(map[string]interface{})
+			if block == nil {
+				port = "" // explicit null clears the base
+			} else if value, ok := block["port"]; ok {
+				port = yamlLiteral(value)
+			}
+		}
 	}
 	if !loaded {
 		return fmt.Errorf("no ai-agent YAML configuration found")
 	}
+	// The engine takes these from YAML and only falls back to .env.
+	c.yamlAudioTransport, c.yamlAudioSocketPort = transport, port
+	if transport != "" {
+		c.AudioTransport = transport
+	}
+	if port != "" {
+		c.AudioSocketPort = port
+	}
 	return nil
+}
+
+// yamlLiteral returns a scalar the engine reads as written, or "" when it is
+// null or defers to the environment through ${VAR} or $VAR.
+func yamlLiteral(value interface{}) string {
+	if value == nil {
+		return ""
+	}
+	text := fmt.Sprint(value)
+	if strings.Contains(text, "$") {
+		return ""
+	}
+	return text
 }
 
 // SaveEnv updates .env file in-place
@@ -436,23 +511,35 @@ func (c *Config) SaveEnv() error {
 
 	// Apply updates
 	for key, value := range updates {
-		if value == "" {
-			continue // Skip empty values
+		// Skip empty values, and leave unedited lines exactly as written.
+		if value == "" || value == c.loaded[key] {
+			continue
+		}
+		encoded, err := quoteEnvValue(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
 		}
 
-		found := false
+		// The last assignment is the one in effect.
+		target := -1
 		for i, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, key+"=") || strings.HasPrefix(trimmed, "#"+key+"=") {
-				lines[i] = fmt.Sprintf("%s=%s", key, value)
-				found = true
-				break
+			name, _, found := strings.Cut(strings.TrimSpace(line), "=")
+			if found && strings.TrimSpace(name) == key {
+				target = i
+			}
+		}
+		// Otherwise take over the commented-out template line.
+		for i := 0; target < 0 && i < len(lines); i++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "#"+key+"=") {
+				target = i
 			}
 		}
 
-		if !found {
+		if target >= 0 {
+			lines[target] = key + "=" + encoded
+		} else {
 			// Append new key
-			lines = append(lines, fmt.Sprintf("%s=%s", key, value))
+			lines = append(lines, key+"="+encoded)
 		}
 	}
 
@@ -492,6 +579,24 @@ func (c *Config) SaveYAML(template string) error {
 	}
 	if c.DefaultProvider != "" {
 		yamlData["default_provider"] = c.DefaultProvider
+	}
+
+	// Override transport settings only where YAML sets them and the choice
+	// differs; otherwise the engine already reads what SaveEnv wrote.
+	if c.yamlAudioTransport != "" && c.AudioTransport != c.yamlAudioTransport {
+		yamlData["audio_transport"] = c.AudioTransport
+	}
+	if c.yamlAudioSocketPort != "" && c.AudioSocketPort != c.yamlAudioSocketPort {
+		if port, err := strconv.Atoi(c.AudioSocketPort); err == nil && port >= 1 && port <= 65535 {
+			block, _ := yamlData["audiosocket"].(map[string]interface{})
+			if block == nil {
+				block = map[string]interface{}{}
+			}
+			block["port"] = port
+			yamlData["audiosocket"] = block
+		} else {
+			PrintWarning(fmt.Sprintf("AudioSocket port %q is not a port number; not saved to %s", c.AudioSocketPort, localPath))
+		}
 	}
 
 	// Write back

@@ -41,11 +41,11 @@ usage() {
 Usage:
   sudo bash scripts/update-recover.sh [options]
 
-For a stuck upgrade, use a verified corrected 7.7.6 or 8.x release or RC tag
-from the upgrade guide. Choose 7.7.6 for the first hop or 8.x for the major hop.
+For a stuck upgrade, use a verified corrected 7.7.x or 8.x release or RC tag
+from the upgrade guide. Choose 7.7.7 for the first hop or 8.x for the major hop.
 Do not use the v7.7.5 script or substitute main. If no corrected tag is
-available, stop and get upgrade help. Replace the placeholder before running:
-  AAVA_RECOVERY_REF=REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG
+available, stop and get upgrade help. Run this only after v7.7.7 is published:
+  AAVA_RECOVERY_REF=v7.7.7
   AAVA_RECOVERY_STATUS=0
   AAVA_RECOVERY_SCRIPT="$(mktemp)" &&
     curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/${AAVA_RECOVERY_REF}/scripts/update-recover.sh" -o "${AAVA_RECOVERY_SCRIPT}" &&
@@ -104,7 +104,86 @@ need_cmd() {
 }
 
 need_python3() {
-  command -v python3 >/dev/null 2>&1 || die "required command not found: python3; install it first (Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y python3; RHEL/CentOS/Fedora: sudo dnf install -y python3, or sudo yum install -y python3)"
+  local observed
+  command -v python3 >/dev/null 2>&1 || die "python3 not found; recovery requires Python 3.6 or newer with the sqlite3 module. Install a supported interpreter as python3, then rerun recovery."
+  if ! observed="$(python3 -I -S -B -c '
+import sys
+print(".".join(str(part) for part in sys.version_info[:3]))
+if sys.version_info < (3, 6):
+    sys.exit(1)
+try:
+    import sqlite3
+    supported = True
+except ImportError:
+    supported = False
+sys.exit(0 if supported else 1)
+'
+)"; then
+    die "Python ${observed:-unknown} detected; recovery requires Python 3.6 or newer with the sqlite3 module. Install a supported interpreter as python3, then rerun recovery."
+  fi
+}
+
+# Inspect only the inputs this script snapshots, before creating recovery state.
+check_online_sqlite_prerequisite() {
+  local detail
+  if ! detail="$(python3 -I -S -B -c '
+import os, shlex, sqlite3, stat, sys
+root = sys.argv[1]
+if callable(getattr(sqlite3.Connection, "backup", None)):
+    sys.exit(0)
+try:
+    paths = [os.path.join(root, "data/operator/agents.db"), os.path.join(root, "data/call_history.db")]
+    configured = os.environ.get("CALENDLY_DB_PATH")
+    if not configured:
+        envfile = os.path.join(root, ".env")
+        if os.path.lexists(envfile):
+            if os.path.islink(envfile):
+                raise ValueError("symlinked .env")
+            fd = os.open(envfile, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                raise ValueError("non-file .env")
+            with os.fdopen(fd, encoding="utf-8") as stream:
+                for line in stream:
+                    line = line.strip()
+                    if line.startswith("export "):
+                        line = line[7:]
+                    key, separator, value = line.partition("=")
+                    if separator and key.strip() == "CALENDLY_DB_PATH":
+                        values = shlex.split(value, comments=True)
+                        if len(values) > 1:
+                            raise ValueError("ambiguous CALENDLY_DB_PATH")
+                        configured = values[0] if values else ""
+    configured = configured or "data/operator/calendly.db"
+    if "$" in configured:
+        raise ValueError("expanded CALENDLY_DB_PATH")
+    for prefix, relative in (("/app/project/", ""), ("/app/data/", "data/")):
+        if configured.startswith(prefix):
+            configured = relative + configured[len(prefix):]
+            break
+    journal = os.path.abspath(os.path.join(root, configured))
+    if journal == root or os.path.commonpath((root, journal)) != root:
+        raise ValueError("CALENDLY_DB_PATH is not a file inside checkout")
+    paths.append(journal)
+    for path in paths:
+        parent = os.path.dirname(path)
+        while parent != root:
+            if os.path.islink(parent):
+                raise ValueError("symlinked SQLite parent")
+            parent = os.path.dirname(parent)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        else:
+            print("Python " + sys.version.split()[0] + " lacks sqlite3.Connection.backup for online SQLite snapshot: " + os.path.relpath(path, root))
+            sys.exit(1)
+except (OSError, ValueError):
+    print("Cannot safely rule out online SQLite snapshot inputs without sqlite3.Connection.backup")
+    sys.exit(1)
+' "${REPO}")"; then
+    die "${detail}; online snapshot prerequisites are unmet. Use a supported host Python with SQLite backup support (Python 3.7+, for example an administrator-managed SCL/IUS interpreter), or the documented manual upgrade route with coherent snapshots. Do not skip preservation."
+  fi
 }
 
 is_release_ref() {
@@ -625,6 +704,12 @@ detect_repo() {
   [ -d "${REPO}/.git" ] || die "automatic recovery requires a normal checkout with a .git directory: ${REPO}"
 }
 
+git_at() {
+  local directory="$1"
+  shift
+  (cd -- "${directory}" && git "$@")
+}
+
 git_repo() {
   run_as_checkout_owner_home git \
     -c "safe.directory=${REPO}" \
@@ -744,6 +829,7 @@ copy_unmerged_files() {
 }
 
 backup_sqlite_snapshot() {
+  check_online_sqlite_prerequisite
   local rel="$1"
   local backup_dir="$2"
   local dest owner_tmp owner_snapshot
@@ -761,6 +847,7 @@ import os
 import sqlite3
 import stat
 import sys
+import time
 import urllib.parse
 
 repo, rel, dest = sys.argv[1:4]
@@ -773,6 +860,8 @@ except FileNotFoundError:
 
 if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
     raise SystemExit(f"refusing unsafe SQLite source: {source}")
+if not callable(getattr(sqlite3.Connection, "backup", None)):
+    raise SystemExit("online SQLite snapshot requires sqlite3.Connection.backup; preserve the database through the documented manual upgrade route")
 
 tmp = dest + ".tmp"
 try:
@@ -781,24 +870,43 @@ except FileNotFoundError:
     pass
 
 uri = "file:" + urllib.parse.quote(source, safe="/") + "?mode=ro"
-src = sqlite3.connect(uri, uri=True, timeout=30)
-try:
-    dst = sqlite3.connect(tmp)
-    try:
-        with dst:
-            src.backup(dst)
-    finally:
-        dst.close()
-finally:
-    src.close()
+deadline = time.monotonic() + 30
 
-os.replace(tmp, dest)
+def progress(*_):
+    if time.monotonic() >= deadline:
+        raise TimeoutError("SQLite snapshot deadline")
+
+try:
+    src = sqlite3.connect(uri, uri=True, timeout=30)
+    try:
+        dst = sqlite3.connect(tmp)
+        try:
+            dst.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            with dst:
+                src.backup(dst, pages=256, progress=progress, sleep=0.01)
+                progress()
+                dst.execute("PRAGMA journal_mode=DELETE")
+                progress()
+                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("invalid SQLite snapshot")
+                progress()
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    os.replace(tmp, dest)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    raise
 PY
   then
-    warn "skipping SQLite snapshot for ${rel}; checkout owner could not read it safely"
+    warn "SQLite snapshot failed for ${rel}; automatic recovery cannot continue without coherent preservation. Keep the installation unchanged and use the documented manual upgrade route or get maintainer help."
     rm -rf -- "${owner_tmp}"
     TEMP_SQLITE_DIR=""
-    return 0
+    return 1
   fi
 
   if [ -f "${owner_snapshot}" ]; then
@@ -847,6 +955,7 @@ PY
 }
 
 backup_integration_state() {
+  check_online_sqlite_prerequisite
   local integration_dir
   integration_dir="$(mktemp -d "$1/integration-state.XXXXXXXXXX")" || return 1
   python3 - "${REPO}" "${integration_dir}" <<'INTEGRATION_BACKUP_PY'
@@ -975,6 +1084,8 @@ def backup(root, destination):
 
     journal, relative = configured("CALENDLY_DB_PATH", "data/operator/calendly.db")
     if journal.exists():
+        if not callable(getattr(sqlite3.Connection, "backup", None)):
+            raise SystemExit("online SQLite integration snapshot requires sqlite3.Connection.backup; preserve Calendly state through the documented manual upgrade route")
         if not stat.S_ISREG(journal.stat().st_mode):
             raise ValueError("non-file integration journal")
         target = destination / relative
@@ -1461,30 +1572,50 @@ install_branch_cli() {
     || die "failed to copy fetched CLI source into root-controlled storage"
   chmod -R u+rwX,go-rwx "${verified_clone}" \
     || die "failed to secure verified CLI source storage"
-  actual_oid="$(git -C "${verified_clone}" rev-parse --verify HEAD^{commit})" \
+  actual_oid="$(git_at "${verified_clone}" rev-parse --verify HEAD^{commit})" \
     || die "failed to inspect fetched CLI source commit"
   [ "${actual_oid}" = "${expected_oid}" ] \
     || die "fetched CLI source ${actual_oid} does not match expected ${expected_oid} for ${ref}"
-  git -C "${verified_clone}" fsck --no-progress \
+  git_at "${verified_clone}" fsck --no-progress \
     || die "fetched CLI source failed Git object validation"
   source_tar="${tmp_src}/source.tar"
-  git -C "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}" \
+  git_at "${verified_clone}" archive --format=tar --output="${source_tar}" "${expected_oid}^{commit}" \
     || die "failed to archive validated CLI source"
   tar -C "${build_repo}" -xf "${source_tar}" \
     || die "failed to unpack validated CLI source into root-owned build directory"
   chmod -R u+rwX,go-rwx "${build_repo}" "${build_out}" \
     || die "failed to secure root-owned CLI build directories"
-  docker run --rm \
-    -v "${build_repo}/cli:/src:ro,Z" \
-    -v "${build_out}:/out:Z" \
-    -w /src \
-    -e HOME=/tmp \
-    -e GOCACHE=/tmp/go-build \
-    -e GOMODCACHE=/tmp/go-mod \
-    -e "AAVA_CLI_VERSION=${ref}" \
-    golang:1.22-bookworm \
-    bash -c 'go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags "-X main.version=$AAVA_CLI_VERSION" -o /out/agent ./cmd/agent' \
-    || die "failed to build CLI from selected ref"
+  if [ -f "${build_repo}/scripts/build_prepare8_identity.py" ] \
+    && [ -f "${build_repo}/updater/Dockerfile" ] \
+    && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "${build_repo}/updater/Dockerfile"; then
+    local source_version build_platform
+    source_version="$(python3 "${build_repo}/scripts/build_prepare8_identity.py" --root "${build_repo}" --print-source-release)" \
+      || die "failed to read selected CLI source version"
+    build_platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+      || die "failed to inspect the Docker host platform for the CLI build"
+    case "${build_platform}" in
+      linux/amd64|linux/arm64) ;;
+      *) die "unsupported Docker host platform for CLI recovery: ${build_platform}" ;;
+    esac
+    bash "${build_repo}/cli/internal/buildpolicy/compose-build.sh" --docker-build --platform "${build_platform}" \
+      --target cli-artifact --output "type=local,dest=${build_out}" \
+      --build-arg "AAVA_CLI_VERSION=${source_version}" \
+      --build-arg "AAVA_SOURCE_SHA=${expected_oid}" \
+      -f "${build_repo}/updater/Dockerfile" "${build_repo}" \
+      || die "failed to export CLI; verify Docker 23+ and the selected BuildKit builder's local output support"
+  else
+    docker run --rm \
+      -v "${build_repo}/cli:/src:ro,Z" \
+      -v "${build_out}:/out:Z" \
+      -w /src \
+      -e HOME=/tmp \
+      -e GOCACHE=/tmp/go-build \
+      -e GOMODCACHE=/tmp/go-mod \
+      -e "AAVA_CLI_VERSION=${ref}" \
+      golang:1.26-bookworm \
+      bash -c 'go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags "-X main.version=$AAVA_CLI_VERSION" -o /out/agent ./cmd/agent' \
+      || die "failed to build CLI from selected ref"
+  fi
   pin_branch_cli_output "${build_out}/agent" "${tmp_src}/agent.pinned" \
     || die "failed to pin selected-ref CLI build output"
   mkdir -p -- "$(dirname "${AGENT_BIN}")" \
@@ -1748,6 +1879,11 @@ prepare_updater_state_tree() {
 import os
 import stat
 import sys
+import json
+import subprocess
+import re
+import time
+import grp
 
 repo = sys.argv[1]
 uid = int(sys.argv[2])
@@ -1772,15 +1908,120 @@ def open_verified_dir(name, parent_fd, display_path):
         raise
 
 
+def admin_writer_group(repo, checkout_gid):
+    """Observe the normal legacy Admin writer; never guess a host group."""
+    if checkout_gid <= 0:
+        return None
+    deadline = time.monotonic() + 5
+    stage = "inspect"
+
+    def refuse(code):
+        print("Web writer qualification: " + code, file=sys.stderr)
+        return None
+
+    def query(args, limit):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError
+        result = subprocess.run(
+            ['docker', *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+            timeout=min(1.5, remaining),
+        )
+        if result.returncode or len(result.stdout.encode()) > limit:
+            raise ValueError
+        return json.loads(result.stdout)
+
+    def inspect():
+        rows = query(['inspect', '--type', 'container', 'admin_ui'], 1024 * 1024)
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise ValueError
+        row = rows[0]
+        state, config = row.get('State'), row.get('Config')
+        if not isinstance(state, dict) or not isinstance(config, dict):
+            raise ValueError
+        labels, mounts = config.get('Labels'), row.get('Mounts')
+        if (not isinstance(labels, dict) or not isinstance(mounts, list)
+                or any(not isinstance(mount, dict) for mount in mounts)):
+            raise ValueError
+        if (not isinstance(row.get('Id'), str)
+                or re.fullmatch('[a-f0-9]{64}', row['Id']) is None
+                or state.get('Running') is not True
+                or any(state.get(key) is not False for key in ('Paused', 'Restarting', 'Dead'))
+                or type(state.get('Pid')) is not int or state['Pid'] <= 0
+                or labels.get('com.docker.compose.service') != 'admin_ui'
+                or labels.get('com.docker.compose.project.working_dir') != repo):
+            raise ValueError
+        bound = [mount for mount in mounts if mount.get('Destination') == '/app/project']
+        if (len(bound) != 1 or bound[0].get('Type') != 'bind'
+                or bound[0].get('Source') != repo or bound[0].get('RW') is not True
+                or any(str(mount.get('Destination', '')).startswith('/app/project/') for mount in mounts)):
+            raise ValueError
+        return (row['Id'], row.get('Image'), state['Pid'], state.get('StartedAt'),
+                row.get('RestartCount'), sorted(json.dumps(mount, sort_keys=True) for mount in mounts), labels)
+
+    source = """import json
+text = open('/proc/1/status').read(16385)
+if len(text) > 16384:
+    raise ValueError('process identity exceeds limit')
+rows = dict(line.split(':', 1) for line in text.splitlines() if ':' in line)
+value = {key: [int(v) for v in rows[name].split()]
+         for key, name in [('uid', 'Uid'), ('gid', 'Gid'), ('groups', 'Groups')]}
+value.update({name: open('/proc/1/' + name).read(4097).strip()
+              for name in ('uid_map', 'gid_map')})
+print(json.dumps(value))
+"""
+    try:
+        before = inspect()
+        stage = "process"
+        while time.monotonic() < deadline:
+            # Bind exec to the inspected full ID, never a name that can be reused.
+            value = query(['exec', '--user', '0:0', before[0], 'python3', '-c', source], 32768)
+            if not isinstance(value, dict):
+                return refuse("process_shape")
+            # Compose can return while the normal entrypoint still runs as root.
+            # Give that bounded startup a chance to reach its actual serving UID.
+            if value.get('uid') == [0] * 4:
+                time.sleep(min(.2, max(0, deadline - time.monotonic())))
+                continue
+            if (value.get('uid') != [1000] * 4
+                    or not isinstance(value.get('gid'), list) or len(value['gid']) != 4
+                    or any(type(group) is not int or group != value['gid'][0] for group in value['gid'])
+                    or not isinstance(value.get('groups'), list)
+                    or any(type(group) is not int for group in value['groups'])
+                    or any(str(value.get(key, '')).split() != ['0', '0', '4294967295']
+                           for key in ('uid_map', 'gid_map'))
+                    or checkout_gid not in value['groups'] + value['gid']):
+                return refuse("process_identity")
+            stage = "reinspect"
+            after = inspect()
+            if after == before:
+                return checkout_gid
+            names = ('id', 'image', 'pid', 'started_at', 'restart_count', 'mounts', 'labels')
+            changed = '_'.join(name for name, old, new in zip(names, before, after) if old != new)
+            print('Web writer qualification: container_changed_' + changed, file=sys.stderr)
+            return None
+        return refuse("startup_deadline")
+    except OSError as error:
+        return refuse(stage + "_oserror_" + str(error.errno))
+    except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        return refuse(stage + "_" + type(error).__name__)
+
+
 repo_fd = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | no_follow)
 try:
+    root_info=os.fstat(repo_fd)
+    if root_info.st_uid!=uid:raise SystemExit('checkout owner changed; Web access was not prepared')
+    shared_gid=admin_writer_group(repo,root_info.st_gid) if uid==0 else None
+    if (os.fstat(repo_fd).st_uid,os.fstat(repo_fd).st_gid)!=(root_info.st_uid,root_info.st_gid):
+        raise SystemExit('checkout ownership changed; Web access was not prepared')
+    state_gid=shared_gid if shared_gid is not None else gid
     try:
         os.mkdir(".agent", 0o750, dir_fd=repo_fd)
     except FileExistsError:
         pass
     agent_fd = open_verified_dir(".agent", repo_fd, os.path.join(repo, ".agent"))
     try:
-        os.fchown(agent_fd, uid, gid)
+        os.fchown(agent_fd, uid, state_gid)
         os.fchmod(agent_fd, 0o750)
         for child in ("updates", "update-backups"):
             display_path = os.path.join(repo, ".agent", child)
@@ -1790,12 +2031,29 @@ try:
                 pass
             child_fd = open_verified_dir(child, agent_fd, display_path)
             try:
-                os.fchown(child_fd, uid, gid)
-                os.fchmod(child_fd, 0o750)
+                os.fchown(child_fd, uid, state_gid if child=='updates' else gid)
+                os.fchmod(child_fd, 0o3770 if child=='updates' and shared_gid is not None else 0o750)
+                if child=='updates':
+                    try:os.mkdir('jobs',0o750,dir_fd=child_fd)
+                    except FileExistsError:pass
+                    jobs_fd=open_verified_dir('jobs',child_fd,os.path.join(display_path,'jobs'))
+                    try:
+                        os.fchown(jobs_fd,1000 if shared_gid is not None else uid,state_gid)
+                        os.fchmod(jobs_fd,0o3770 if shared_gid is not None else 0o750)
+                    finally:os.close(jobs_fd)
             finally:
                 os.close(child_fd)
     finally:
         os.close(agent_fd)
+    if shared_gid is not None:
+        try:
+            group_name = json.dumps(grp.getgrgid(shared_gid).gr_name, ensure_ascii=True)
+        except KeyError:
+            group_name = '(unresolved name)'
+        print('Web updater handoff prepared for the bound Admin writer: checkout group '
+              + group_name + ' (GID ' + str(shared_gid) + '), sticky shared update directories.')
+    elif uid==0:
+        print('WARNING: Web updater handoff NOT PREPARED: no bound normal Admin writer shares the checkout group. No shared permissions were granted. Start the normal Admin UI and rerun this target-versioned recovery script with --plan-only, or resolve the checkout group mismatch first.',file=sys.stderr)
 finally:
     os.close(repo_fd)
 PY
@@ -2018,9 +2276,9 @@ main() {
 
   [ "$(uname -s)" = "Linux" ] || die "this recovery script supports Linux AAVA/Asterisk Docker deployments only"
   [ "${EUID}" -eq 0 ] || die "run this script with sudo/root so it can repair bounded metadata and install the CLI"
+  need_python3
   need_cmd bash
   need_cmd git
-  need_python3
   need_cmd stat
   need_cmd mktemp
   need_cmd chown
@@ -2035,6 +2293,7 @@ main() {
   command -v realpath >/dev/null 2>&1 || need_cmd readlink
 
   detect_repo
+  check_online_sqlite_prerequisite
   trap cleanup EXIT
   trap 'signal_exit 130' INT
   trap 'signal_exit 143' TERM
@@ -2059,6 +2318,9 @@ main() {
   confirm_update
   refresh_overwrite_artifacts_before_update
   run_update
+  # Reobserve the target Admin after normal recreation; no writer identity is
+  # inferred from the source image or an assumed host group.
+  prepare_updater_state_dirs
   print_restore_guidance
 }
 

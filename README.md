@@ -6,9 +6,9 @@
   <img alt="AVA Core — AI Voice Agent for Asterisk" src="assets/banner_light_mode.png?v=9" width="100%">
 </picture>
 
-[![Version](https://img.shields.io/badge/version-7.7.5-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
+[![Version](https://img.shields.io/badge/version-7.7.7-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
 [![CI](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml)
-[![Core license](https://img.shields.io/badge/Core-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Discord](https://dcbadge.limes.pink/api/server/ysg8fphxUe?style=plastic)](https://discord.gg/ysg8fphxUe)
 
 </div>
@@ -16,6 +16,11 @@
 AVA Core is an open-source AI voice agent for Asterisk and FreePBX. Build phone
 agents using realtime voice providers or modular speech-to-text, language-model,
 and text-to-speech pipelines, managed through a self-hosted Admin UI.
+
+This branch contains AVA 8.0 development. For an existing installation, start
+from **v7.7.7** and follow the [8.0 upgrade guide](docs/UPGRADE_8.md);
+use only the intended published release or RC target. Full 8.0 backup and
+restore remains [qualification pending](docs/BACKUP_8.md).
 
 > **Managing multiple PBXs or customer installations?** [Explore AVA Operator](https://operator.agent6789.com/?utm_source=github&utm_medium=readme&utm_campaign=ava_operator_preview&utm_content=core_readme) — the commercial multi-installation management layer built around AVA Core, currently available as an early-access preview. AVA Core remains MIT-licensed, free, and fully functional on its own.
 
@@ -39,17 +44,17 @@ Docker 23 or later. On older Docker, use the guarded host CLI only when
 transports require newer Asterisk versions or additional modules.
 
 **Already running AVA?** Follow the
-[v7.7.5 upgrade guide](docs/INSTALLATION.md#upgrade-to-v775-existing-checkout)
-instead of cloning another installation.
+[v7.7.7 upgrade guide](docs/INSTALLATION.md#upgrade-to-v777-existing-checkout)
+instead of cloning another installation. Planning for AVA 8.0? Update to 7.7.7 first, then run [Prepare for 8.0](docs/PREPARE_FOR_8.md).
 
 On the AVA host:
 
-Use the commands below once v7.7.5 appears in GitHub Releases. Until then, use
+Use the commands below once v7.7.7 appears in GitHub Releases. Until then, use
 the guide from the latest published release. v7.7.1 and earlier checkouts use
 the [older-checkout recovery](docs/CLI_TOOLS_GUIDE.md#standalone-compose-and-older-helpers).
 
 ```bash
-git clone --branch v7.7.5 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
+git clone --branch v7.7.7 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
 cd AVA-AI-Voice-Agent-for-Asterisk
 sudo ./preflight.sh --apply-fixes
 ./install.sh --ui
@@ -116,7 +121,7 @@ supported backends, limits and live-call priority.
 
 Model availability, tools, latency, and transport support vary by configuration.
 Use the [compatibility matrix](docs/Transport-Mode-Compatibility.md) and
-[release validation evidence](docs/baselines/golden/v7.7.5-validation-matrix.md)
+[release validation evidence](docs/baselines/golden/v7.7.7-validation-matrix.md)
 rather than assuming every provider/transport combination is qualified.
 
 AudioSocket and ExternalMedia RTP are configuration-dependent; Media WebSocket
@@ -153,7 +158,7 @@ screen or model.
 
 ## Documentation
 
-Upgrading an existing installation? Start with [the 8.0 upgrade guide](docs/UPGRADE_8.md), including the v7.7.5 baseline and historical recovery limits.
+Upgrading an existing installation? Start with [the 8.0 upgrade guide](docs/UPGRADE_8.md), including the v7.7.7 starting release and historical recovery limits.
 
 | I want to… | Start here |
 | --- | --- |
@@ -173,16 +178,28 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 
 <a id="-whats-new"></a>
 
-### v7.7.5 highlights
+### v7.7.7 highlights
 
-- Synchronized provider/model/voice catalogs and opt-in speech workflows.
-- Stored-credential protection, resilient Call History upgrades and CPU image security fixes.
-- Inbound inactivity destinations, fax handoff preservation and Grok call fixes.
-- Background Docker cleanup with progress and recoverable job status.
+- Last 7.x release; replaces 7.7.6 as the stepping stone to AVA 8.0.
+- Fixes the 7.7.6 Updates page, which crashed after **Check updates** on servers whose storage check reported no warnings and took Prepare for 8.0 down with it.
+- First hop from 7.7.5 on servers with the containerd image store (Docker 28+, FreePBX 17): the 7.7.x target is accepted with a warning instead of a refusal, the refusal text and storage guides are followable, and a completed command-line update no longer leaves `update.lock` behind.
+- Prepare for 8.0 gives its server observation a realistic budget, so Agents and settings, active calls and backup are observed on slower hosts.
+- Deepgram Voice Agent: new configurations default to the `gpt-4o-mini` Think model, which works with function tools; existing settings are unchanged.
+- `agent setup` leaves quoted `.env` values it did not change intact and applies the audio transport and port you choose; Call History transcript search finds non-English text (contributed by Abhishek Sharma).
+
+### v7.7.6 highlights
+
+- Prepare for 8.0 on Updates, with seven checks and advisory backup verification.
+- Matching `agent prepare-8` checks and guarded major updates with current preparation.
+- Update-only preflight and ownership recovery, with the 7.x Compose layout retained.
+- Google greeting, OpenAI Semantic VAD/noise reduction and Local AI speech improvements.
+
+7.7.6 was published on 2026-12-05 after 14 validated live calls; its validation
+matrix records what was and was not run.
 
 See the [changelog](CHANGELOG.md) for detailed changes and contributor credit,
 [GitHub Releases](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
-for artifacts, and [migration notes](docs/MIGRATION.md#v774-to-v775) before upgrading.
+for artifacts, and [migration notes](docs/MIGRATION.md#v776-to-v777) before upgrading.
 Earlier release notes remain in the changelog and versioned repository history.
 
 <a id="-contributing"></a>
@@ -247,6 +264,13 @@ context. All contributions still require appropriate testing and review.
 <tr>
 <td align="center"><a href="https://github.com/comedianhhh"><img src="https://github.com/comedianhhh.png" width="60" alt="comedianhhh"><br><sub><b>comedianhhh</b></sub></a><br>SenseVoice STT</td>
 <td align="center"><a href="https://github.com/LauraGPT"><img src="https://github.com/LauraGPT.png" width="60" alt="LauraGPT"><br><sub><b>LauraGPT</b></sub></a><br>SenseVoice Proposal</td>
+<td align="center"><a href="https://github.com/olliemaller"><img src="https://github.com/olliemaller.png" width="60" alt="olliemaller"><br><sub><b>olliemaller</b></sub></a><br>Local AI Audio Filtering and Kokoro GPU</td>
+<td align="center"><a href="https://github.com/Max-SVC"><img src="https://github.com/Max-SVC.png" width="60" alt="Max-SVC"><br><sub><b>Max-SVC</b></sub></a><br>Completion Destinations Proposal</td>
+<td align="center"><a href="https://github.com/mgmarino54-afk"><img src="https://github.com/mgmarino54-afk.png" width="60" alt="mgmarino54-afk"><br><sub><b>mgmarino54-afk</b></sub></a><br>Semantic VAD Proposal</td>
+</tr>
+<tr>
+<td align="center"><a href="https://github.com/stickytick"><img src="https://github.com/stickytick.png" width="60" alt="stickytick"><br><sub><b>stickytick</b></sub></a><br>Google Live MCP Schema Report</td>
+<td align="center"><a href="https://github.com/abhisheksharma001"><img src="https://github.com/abhisheksharma001.png" width="60" alt="abhisheksharma001"><br><sub><b>Abhishek Sharma</b></sub></a><br>Transcript Search, Setup Transport, .env Quoting</td>
 </tr>
 </table>
 

@@ -15,6 +15,8 @@ import (
 // Contains no config or credentials. Written under the existing update lock,
 // before checkout, and removed only after all Docker actions succeed.
 type pendingDockerActions struct {
+	ActualSHA         string   `json:"actual_sha,omitempty"`
+	FinishCommand     string   `json:"finish_command,omitempty"`
 	Version           int      `json:"version"`
 	BaseSHA           string   `json:"base_sha"`
 	TargetSHA         string   `json:"target_sha"`
@@ -60,6 +62,9 @@ func readPendingDockerActions(repoRoot string) (*pendingDockerActions, error) {
 	}
 	if pending.Version != 1 || !validUpdateSHA(pending.BaseSHA) || !validUpdateSHA(pending.TargetSHA) {
 		return nil, fmt.Errorf("invalid pending Docker state at %s; inspect host CLI recovery state", path)
+	}
+	if pending.ActualSHA != "" && !validUpdateSHA(pending.ActualSHA) {
+		return nil, fmt.Errorf("invalid actual revision in pending Docker state at %s", path)
 	}
 	if pending.CheckoutSHA != "" && !validUpdateSHA(pending.CheckoutSHA) {
 		return nil, fmt.Errorf("invalid checkout revision in pending Docker state at %s", path)
@@ -162,11 +167,25 @@ func savePendingDockerActions(ctx *updateContext) error {
 		ComposeChanged: ctx.composeChanged, PairingTransition: &ctx.pairingTransition,
 		Running: sortedKeys(ctx.runningBeforeUpdate),
 	}
+	if ctx.pendingDocker {
+		previous, err := readPendingDockerActions(ctx.repoRoot)
+		if err != nil {
+			return err
+		}
+		if previous != nil {
+			pending.BaseSHA = previous.BaseSHA
+			pending.CheckoutSHA = previous.CheckoutSHA
+		}
+	}
+	return writePendingDockerActions(ctx.repoRoot, pending)
+}
+
+func writePendingDockerActions(repoRoot string, pending pendingDockerActions) error {
 	data, err := json.MarshalIndent(pending, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := pendingDockerPath(ctx.repoRoot)
+	path := pendingDockerPath(repoRoot)
 	file, err := os.CreateTemp(filepath.Dir(path), ".pending-docker-*")
 	if err != nil {
 		return fmt.Errorf("cannot journal Docker actions before checkout: %w", err)
@@ -220,6 +239,9 @@ func clearPendingDockerActions(repoRoot string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("docker actions completed but pending state could not be removed: %w", err)
 	}
+	if err == nil {
+		return syncUpdateDirectory(filepath.Dir(pendingDockerPath(repoRoot)))
+	}
 	return nil
 }
 
@@ -243,4 +265,73 @@ func buildBoundDockerServices(ctx *updateContext, services []string) error {
 		return fmt.Errorf("compose build failed; pending Docker actions retained for retry: %w", err)
 	}
 	return nil
+}
+
+// Preserve single-branch and operator-specific fetch mappings; plan never calls this.
+func ensureTargetBranchMapping(remote, branch string) error {
+	mapping := "+refs/heads/" + branch + ":refs/remotes/" + remote + "/" + branch
+	key := "remote." + remote + ".fetch"
+	out, err := runGitCmd("config", "--get-all", key)
+	if err != nil && strings.TrimSpace(out) != "" {
+		return err
+	}
+	for _, existing := range strings.Split(out, "\n") {
+		if strings.TrimSpace(existing) == mapping {
+			return nil
+		}
+	}
+	if _, err := runGitCmd("config", "--add", key, mapping); err != nil {
+		return fmt.Errorf("cannot retain target branch fetch mapping: %w", err)
+	}
+	return nil
+}
+
+func quoteRecoveryShell(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func interruptedFinishCommand(ctx *updateContext, actual string) string {
+	// The source guard is read-only; the resolved SHA pins the target even if its
+	// branch moves. The updater still acquires its lock, checks local
+	// changes and active calls, and replays the saved Docker actions at the same SHA.
+	// Retain only the original checkout authorization: a failure before the
+	// switch still needs it to reach the reviewed branch on the guarded retry.
+	return "cd " + quoteRecoveryShell(ctx.repoRoot) + " && test \"$(git rev-parse HEAD)\" = " + quoteRecoveryShell(actual) + " && AAVA_UPDATE_RESOLVED_SHA=" + quoteRecoveryShell(ctx.newSHA) + " agent update --remote " + quoteRecoveryShell(updateRemote) + " --ref " + quoteRecoveryShell(updateRef) + " --checkout=" + fmt.Sprintf("%t", updateCheckout) + " --local-changes=abort --rebuild=auto --include-ui=true --self-update=false"
+}
+
+func recordActualUpdateSource(ctx *updateContext) error {
+	pending, err := readPendingDockerActions(ctx.repoRoot)
+	if err != nil || pending == nil {
+		return err
+	}
+	actual, err := gitRevParse("HEAD")
+	if err != nil {
+		return err
+	}
+	pending.ActualSHA = actual
+	pending.FinishCommand = interruptedFinishCommand(ctx, actual)
+	return writePendingDockerActions(ctx.repoRoot, *pending)
+}
+
+func describeInterruptedUpdate(ctx *updateContext, cause error) error {
+	if ctx == nil || !validUpdateSHA(ctx.oldSHA) || !validUpdateSHA(ctx.newSHA) {
+		return cause
+	}
+	actual, err := gitRevParse("HEAD")
+	if err != nil {
+		return cause
+	}
+	pending, readErr := readPendingDockerActions(ctx.repoRoot)
+	if actual == ctx.oldSHA && pending == nil {
+		return cause
+	}
+	if pending == nil {
+		return fmt.Errorf("%w; source before %s, source now %s; Docker actions have completed or no pending journal is available; inspect service health before retrying. Guarded finish command: %s", cause, ctx.oldSHA, actual, interruptedFinishCommand(ctx, actual))
+	}
+	persistErr := recordActualUpdateSource(ctx)
+	detail := fmt.Sprintf("source before %s, source now %s; Docker application may be incomplete. Remaining planned work (some may already have succeeded): rebuild %v; restart %v. After resolving the error, finish with: %s", ctx.oldSHA, actual, pending.Rebuild, pending.Restart, interruptedFinishCommand(ctx, actual))
+	if readErr != nil || persistErr != nil {
+		detail += fmt.Sprintf("; recovery journal could not be refreshed: %v", persistErr)
+	}
+	return fmt.Errorf("%w; %s", cause, detail)
 }

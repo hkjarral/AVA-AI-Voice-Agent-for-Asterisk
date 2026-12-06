@@ -40,6 +40,33 @@ include completed steps and unknown reclaimed space. Disk refresh failures are
 separate from cleanup results; reconcile status before starting another deletion.
 The job does not prune volumes. See [cleanup API/recovery](contributing/api-reference.md#docker-cleanup-jobs).
 
+### Configuration backup exports
+
+In **Advanced → Raw Configuration → Export**, enter your current operator
+password. The `.env` file is excluded unless you select **Include credentials
+from .env**; YAML and Agent configuration can also contain sensitive values, so
+keep every ZIP private.
+
+- **Agents included:** the ZIP contains a verified online SQLite snapshot,
+  including committed WAL data. It does not copy live DB/WAL/SHM files separately.
+- **No Agents database found:** a configuration ZIP can still be downloaded for
+  a first-run installation, but the UI warns that Agents are not included. Check
+  the configured database path before relying on it as an Agents backup.
+- **Existing Agents database cannot be backed up:** no ZIP is returned. The
+  dialog shows an error, clears the entered password and allows a retry. Check
+  database access and integrity before retrying; do not change live files to
+  group/world-readable modes as a workaround.
+
+`export_manifest.json` lists actual ZIP members, `agents.status` (`included` or
+`absent`), the Agent snapshot member when included, and requested/actual `.env`
+inclusion. `EXPORT_README.txt` and `backup_info.txt` report the same Agents status.
+An older server without a status header produces a status-unavailable warning;
+inspect its archive rather than assuming an Agents backup was taken. These are
+configuration exports, not a complete backup of Call History, handoff journals
+or integration state. Use the [host backup policy](AGENTS.md#host-backup-access-policy)
+and [deployment recovery guide](PRODUCTION_DEPLOYMENT.md#backup-and-disaster-recovery)
+for full recovery planning.
+
 Agents → Advanced → Caller Inactivity Overrides can select a scoped inbound
 fallback destination. Hangup remains the default, outbound behavior is unchanged,
 and Save affects new calls. See [inbound inactivity fallback](AGENTS.md#inbound-inactivity-fallback).
@@ -399,6 +426,24 @@ including when that list request fails. A lead confirmation that
 outlives a change of view does not apply to the old lead. Existing campaign and
 lead state rules continue to control which actions are allowed.
 
+
+## Prepare for 8.0
+
+On 7.7.7, open **System → Updates → Prepare for 8.0**. Choose the intended target
+and click **Check this server**. Read all seven results and their next steps;
+**Check again** refreshes observations without making a backup or starting an update.
+The page says **AVA 8.0 is not available yet.** until the target release declares
+qualified readiness. Web checks the matching updater helper’s CLI metadata;
+the host command-line tool is checked separately by `agent prepare-8`.
+
+Backup is recommended, not enforced. The page explains the separate interactive
+host backup procedure and can verify its completion record; it never starts a
+Web backup worker or reads private backup contents. You may instead acknowledge
+**Your own backup (not verified by AVA)**. Every otherwise-qualified nonverified
+offer keeps its warning visible. **Finish preparation** saves a current result;
+starting an 8.0 update repeats the check and saves a fresh 15-minute record.
+Changed/expired results ask you to check again. Active-call protection cannot be
+overridden for a major update. Follow the full [Prepare for 8.0 guide](PREPARE_FOR_8.md).
 
 ## Update previews and recovery
 

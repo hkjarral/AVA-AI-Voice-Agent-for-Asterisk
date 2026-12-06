@@ -21,6 +21,17 @@ if TYPE_CHECKING:
     from .upstream_speech_evidence import UpstreamSpeechEvidence
 
 
+def recovery_input_matches(session: Any, fence: Any) -> bool:
+    if fence is None:
+        return True
+    keys = {"pipeline_speech_generation", "pipeline_transcript_generation", "barge_in_count"}
+    return bool(
+        session and isinstance(fence, dict) and set(fence) == keys
+        and not getattr(session, "caller_stasis_ended", False)
+        and all(type(fence[key]) is int and getattr(session, key, None) == fence[key] for key in keys)
+    )
+
+
 @dataclass
 class LegacyTransportProfile:
     """Legacy transport characteristics (kept for backward compatibility)."""
@@ -172,6 +183,8 @@ class CallSession:
     conversation_state_at: float = field(default_factory=time.time)
     status: str = "initializing"
     last_transcript: Optional[str] = None
+    pipeline_speech_generation: int = 0  # accepted caller speech, including before STT finalizes
+    pipeline_transcript_generation: int = 0
     last_agent_response: Optional[str] = None
     # Resolved caller-inactivity policy and runtime details. The policy is
     # captured per call so a hot reload affects new calls without mutating an
@@ -207,6 +220,9 @@ class CallSession:
     google_playback_drained_monotonic: float = 0.0
     google_output_emission_end_monotonic: float = 0.0
     google_output_interrupted: bool = False
+    # Call start on the same process-local clock, for windows that must not move
+    # with wall-clock adjustments. Zero means unknown.
+    start_monotonic: float = 0.0
     # Barge-in detection accumulators
     barge_in_candidate_ms: int = 0
     last_barge_in_ts: float = 0.0

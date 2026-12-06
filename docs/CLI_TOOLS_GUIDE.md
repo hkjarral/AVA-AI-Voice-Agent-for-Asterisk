@@ -1,6 +1,6 @@
 # Agent CLI Tools Guide
 
-Operator reference for the `agent` command for Asterisk AI Voice Agent v7.7.5.
+Operator reference for the `agent` command for Asterisk AI Voice Agent v7.7.7.
 
 Run commands from the repository root on the Docker Compose host. Global flags are `--verbose` and `--no-color`.
 
@@ -13,6 +13,7 @@ Run commands from the repository root on the Docker Compose host. Global flags a
 | `agent rca` | Analyze a completed call using persisted Call History and logs |
 | `agent config validate` | Validate provider, pipeline, model, transport, and audio settings |
 | `agent dialplan` | Generate an `AI_AGENT` dialplan snippet |
+| `agent prepare-8` | Check the installation and selected 8.0 release without updating |
 | `agent update` | Plan or apply a safe repository update |
 | `agent version` | Print CLI version and build information |
 
@@ -147,7 +148,39 @@ agent dialplan --file /etc/asterisk/extensions_custom.conf
 
 Generated snippets set `AI_AGENT`. `AI_PROVIDER` is emitted only when `--provider` is supplied, so the selected agent's configured target remains authoritative by default. The command prints a snippet; it does not edit Asterisk files.
 
+## Prepare for 8.0
+
+Install 7.7.7 first. From the AVA repository root on its Docker host, run:
+
+```bash
+agent prepare-8
+agent prepare-8 --ref v8.0.0 --json
+```
+
+The default ref is `v8.0.0`; a missing/unready release reports **AVA 8.0 is not
+available yet.** `--json` emits the bounded report; the normal output summarizes
+Server, File ownership, Admin accounts, Agents/settings, Calls, Recovery backup
+and AVA 8.0 release. Ready/Needs action/Not checked correspond to the page’s
+underlying observations. This command does not migrate data, create a required
+`--record` step or start a backup. It checks its executing CLI version against
+the target minimum; update `agent` to the version named by a refusal first.
+
+`agent update` refreshes preparation before a major update and saves a short-lived
+record for the exact source and target. `--own-backup` acknowledges an operator
+backup as **Your own backup (not verified by AVA)**; it never makes that copy verified.
+
+`--skip-prepare` skips only the check that AVA 8.0 is published and ready for this
+server. All other checks still apply, including account/configuration readiness,
+admission, source, calls, ownership and storage. The unsupported skip is recorded.
+An active-call override is not accepted for a major update, even if a previous
+7.x command used it. See [Prepare for 8.0](PREPARE_FOR_8.md) for backups, expiry,
+recovery and the seven operator checks.
+
 ## Safe updates
+
+These commands assume the 7.7.7 CLI is already installed. For the first hop from
+7.7.5 or older, use the [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#source-775-cli-fallback)
+so the selected CLI supplies Admin’s preparation identity. Do not use the old CLI alone.
 
 Preview an update before applying it:
 
@@ -160,7 +193,7 @@ Apply an update only after reviewing the plan and the selected local-file policy
 
 ```bash
 agent update
-agent update --ref v7.7.5   # Only after this tag/artifacts are published
+agent update --ref v7.7.7   # Only after this tag/artifacts are published
 agent update --checkout --ref main
 agent update --rebuild auto
 agent update --rebuild none
@@ -250,6 +283,10 @@ still have no saved-version guard. Follow the numbered
 [verified restore steps](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade),
 including independent source/image checks after every step. The updater image
 embeds the compatible build helper so rollback to older source still works. Successful
+
+For GUI rollback, choose the original job whose pre-update revision is the desired
+baseline, not a later retry already at the newer commit. The updater image embeds
+the compatible build helper so rollback to older source still works. Successful
 rollback archives pending forward actions under `.agent/updates/rolled-back/`;
 failed rollback keeps them for another rollback attempt. For a manual rollback,
 retain the journal until the restored revision's builds/recreations and health
@@ -319,24 +356,25 @@ use a new private destination, and repeat for every configured Agent/History/
 integration database; retain managed secrets and configuration separately:
 
 ```bash
-( umask 077
-  python3 - /actual/host/path/agents.db /private/backup/agents.db <<'PY'
-import pathlib, sqlite3, sys
-source, destination = map(pathlib.Path, sys.argv[1:])
-if destination.exists():
-    raise RuntimeError("Choose a new backup destination")
-destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-src = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-dst = sqlite3.connect(str(destination))
-try:
-    src.backup(dst)
-    assert dst.execute("PRAGMA quick_check").fetchone() == ("ok",)
-finally:
-    dst.close()
-    src.close()
-PY
-)
+python3 scripts/backup_sqlite.py /actual/host/path/agents.db /private/backup/agents.db
 ```
+
+Use a checkout containing `scripts/backup_sqlite.py`, Python 3.7+ with SQLite
+backup support, and a local POSIX filesystem. Run as the database owner or root;
+the destination directory must be owned by the invoking user with mode `0700`
+(the helper creates it when absent). The helper uses an online backup, validates
+`quick_check`, and publishes a new `0600` file after snapshot verification. Existing files
+or symlinks are never overwritten. Failed snapshots exit nonzero and remove
+temporary files. File and ancestor-directory synchronization complete before a successful
+exit. A synchronization error can leave a private, unconfirmed output file;
+do not mark that set complete, and use a new destination on retry.
+The invoking user must be able to open and sync that directory chain; the local
+filesystem must support directory fsync. This includes entries left by a failed retry.
+The backup step has a 30-second progress deadline; retry with a
+new destination during a quieter period if it expires. Do not use `immutable=1`
+for a live source or copy its WAL/SHM files independently. See the
+[host backup access policy](AGENTS.md#host-backup-access-policy) and
+[restore procedure](PRODUCTION_DEPLOYMENT.md#disaster-recovery-procedure).
 
 When reporting a failure, include `docker compose version`, `docker buildx version`,
 the selected ref, and sanitized update output. Versions must come from the

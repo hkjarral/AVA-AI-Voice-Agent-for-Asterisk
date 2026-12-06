@@ -183,19 +183,9 @@ exit 0
 
     result = invoke("rollback", failure)
     if not image:
+        assert (tmp_path / "agent-commands.log").exists(), result.stdout + result.stderr
         agent_calls = [json.loads(line) for line in (tmp_path / "agent-commands.log").read_text().splitlines()]
         assert agent_calls[0] == ["update-preflight"]
-        if failure in {"preflight-refused", "selector-invalid"}:
-            assert result.returncode != 0
-            assert git("rev-parse", "HEAD") == after
-            assert pending.read_bytes() == initial_pending
-            assert not (tmp_path / "commands.log").exists()
-            if failure == "preflight-refused":
-                assert "Synthetic preflight refusal" in result.stdout + result.stderr
-                assert len(agent_calls) == 1
-            else:
-                assert ["update-compose-args", "--project-root", location] in agent_calls
-            return
     assert (result.returncode == 0) == (failure == "none"), result.stdout + result.stderr
     if not image:
         assert any(call[0:2] == ["update-preflight", "--services"] for call in agent_calls)

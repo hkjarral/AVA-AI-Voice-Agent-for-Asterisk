@@ -1,4 +1,5 @@
 import pytest
+from unittest.mock import AsyncMock
 
 from src.core.models import CallSession
 from src.tools.telephony.deferred_transfer import DEFERRED_TRANSFER_RESULT_KEY
@@ -165,6 +166,45 @@ async def test_execute_deferred_attended_transfer_arms_pending_action_without_or
     assert result[DEFERRED_TRANSFER_RESULT_KEY]["commit_tool"] == "attended_transfer"
     assert session.pending_deferred_transfer["target"] == "6000"
     assert session.current_action is None
+    assert ari.calls == []
+
+
+@pytest.mark.asyncio
+async def test_execute_deferred_attended_transfer_rejects_lost_admission(monkeypatch):
+    tool = AttendedTransferTool()
+    session = CallSession(call_id="lost-admission", caller_channel_id="lost-admission")
+    ari = _FakeAriClient()
+    context = _FakeContext(
+        config={
+            "tools": {
+                "attended_transfer": {"enabled": True},
+                "transfer": {
+                    "defer_until_playback_complete": True,
+                    "destinations": {
+                        "support_agent": {
+                            "type": "extension",
+                            "target": "6000",
+                            "description": "Support agent",
+                            "attended_allowed": True,
+                        }
+                    },
+                },
+            }
+        },
+        caller_channel_id=session.caller_channel_id,
+        ari_client=ari,
+        session=session,
+    )
+    store = AsyncMock(return_value=("conflict", {"id": "existing-owner"}))
+    monkeypatch.setattr(
+        "src.tools.telephony.attended_transfer.store_pending_deferred_transfer",
+        store,
+    )
+
+    result = await tool.execute({"destination": "support_agent"}, context)
+
+    assert result == {"status": "failed", "message": "A transfer is already in progress."}
+    store.assert_awaited_once()
     assert ari.calls == []
 
 

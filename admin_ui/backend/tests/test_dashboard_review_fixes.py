@@ -1,4 +1,4 @@
-"""Claude Dashboard review regressions; local synthetic stores only."""
+"""Dashboard regressions; local synthetic stores only."""
 from datetime import timedelta
 import json
 from pathlib import Path

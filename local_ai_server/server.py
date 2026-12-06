@@ -2808,6 +2808,7 @@ class LocalAIServer:
                         native_pcm,
                         native_rate,
                         sample_rate_hz,
+                        antialias=True,
                     )
                     logging.info(
                         "🔊 TTS RESULT - %s generated linear16 audio: %s bytes native_sample_rate_hz=%s sample_rate_hz=%s call_id=%s",

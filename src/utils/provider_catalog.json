@@ -743,7 +743,7 @@
         "model": "nova-3",
         "tts_model": "aura-2-thalia-en",
         "tts_version": "v1",
-        "think_model": "gpt-5.6-luna"
+        "think_model": "gpt-4o-mini"
       },
       "models": {
         "stt": [

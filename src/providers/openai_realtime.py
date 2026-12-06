@@ -125,8 +125,8 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         self._current_response_id: Optional[str] = None  # Track active response for cancellation
         self._greeting_response_id: Optional[str] = None  # Track greeting to protect from barge-in
         self._greeting_completed: bool = False  # Track if greeting has finished
-        # GA server VAD cannot be disabled for the greeting. Keep caller input
-        # silent until the engine confirms caller-facing transport drain.
+        # GA keeps the selected automatic VAD mode during the greeting. Keep
+        # caller input silent until caller-facing transport drain is confirmed.
         self._greeting_transport_guard_active: bool = False
         self._greeting_guard_silence_logged: bool = False
         # Debounce engine-level barge-in signals (prevents flush storms).
@@ -1257,17 +1257,20 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 "interrupt_response": True,
             }
             if getattr(self.config, "turn_detection", None):
-                try:
-                    td = self.config.turn_detection
+                td = self.config.turn_detection
+                if td.type == "semantic_vad":
+                    td_config.update({"type": td.type, "eagerness": td.eagerness})
+                else:
                     td_config.update({
                         "type": td.type,
                         "silence_duration_ms": td.silence_duration_ms,
                         "threshold": td.threshold,
                         "prefix_padding_ms": td.prefix_padding_ms,
                     })
-                except Exception:
-                    logger.debug("Failed to build turn_detection for GA", call_id=self._call_id, exc_info=True)
             audio_input["turn_detection"] = td_config
+            if "noise_reduction" in self.config.model_fields_set:
+                noise = self.config.noise_reduction
+                audio_input["noise_reduction"] = noise.model_dump(exclude_none=True) if noise else None
 
             # GA: always request audio/pcm @ 24kHz output — engine transcodes downstream
             # (audio/pcmu output may be silently ignored by some models)
@@ -1391,14 +1394,14 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         if not greeting or not self.websocket or self.websocket.state.name != "OPEN":
             return
 
-        # Per OpenAI Dec 2024 docs: Disable turn_detection during greeting
-        # to prevent user speech from interrupting the greeting
+        # Preserve the existing GA transport guard / legacy Beta VAD policy.
         logger.info(
-            "🔇 Disabling turn_detection for greeting playback",
+            "🔇 Preparing protected greeting playback",
             call_id=self._call_id
         )
         
-        # Disable VAD before greeting (Beta only - GA doesn't accept turn_detection)
+        # Legacy Beta toggles VAD here. GA keeps its configured audio.input VAD
+        # and protects greeting input through the call-local transport guard.
         if not self._is_ga:
             disable_vad_payload: Dict[str, Any] = {
                 "type": "session.update",
@@ -1506,10 +1509,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 logger.debug("Failed to build turn_detection config, using OpenAI defaults", 
                            call_id=self._call_id, exc_info=True)
         
-        # GA API does not accept turn_detection in session.update; skip entirely
+        # GA keeps its configured nested VAD throughout the greeting; the
+        # transport guard is released separately after generation/drain.
         if self._is_ga:
             logger.info(
-                "🔊 GA mode: skipping turn_detection re-enable (server manages VAD)",
+                "🔊 GA mode: preserving configured turn detection after greeting",
                 call_id=self._call_id,
             )
         else:
@@ -1759,7 +1763,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         """
         # Turn start tracking moved to response.done event to count conversational turns correctly
         
-        # If server VAD is enabled, just append frames; do not commit.
+        # With automatic VAD (server or semantic), append frames; do not commit.
         vad_enabled = getattr(self.config, "turn_detection", None) is not None
         if vad_enabled:
             try:
@@ -2468,6 +2472,23 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         if event_type == "session.updated":
             try:
                 session = event.get("session", {})
+                if self._is_ga:
+                    # Only fixed operational keys from the acknowledgement are
+                    # logged: never the full session, instructions or tools.
+                    audio_input = (session.get("audio") or {}).get("input") or {}
+                    td = audio_input.get("turn_detection") or {}
+                    noise = audio_input.get("noise_reduction") or {}
+                    logger.info(
+                        "OpenAI input processing acknowledged",
+                        call_id=self._call_id,
+                        turn_detection_type=td.get("type"),
+                        eagerness=td.get("eagerness"),
+                        threshold=td.get("threshold"),
+                        silence_duration_ms=td.get("silence_duration_ms"),
+                        prefix_padding_ms=td.get("prefix_padding_ms"),
+                        noise_reduction_type=noise.get("type"),
+                        noise_reduction_strength=noise.get("strength"),
+                    )
                 input_format = session.get("input_audio_format", "pcm16")
                 output_format = session.get("output_audio_format", "pcm16")
                 

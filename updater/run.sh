@@ -450,23 +450,53 @@ sync_agent_cli() {
     ver="$(git -c safe.directory="${PROJECT_ROOT}" describe --tags --always --dirty 2>/dev/null || echo "dev")"
     bt="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
+    local artifact_build=false
     set +e
-    docker run --rm \
-      --user "$(id -u):$(id -g)" \
-      -v "${PROJECT_ROOT}:/src" \
-      -w /src/cli \
-      -e HOME=/tmp \
-      -e GOCACHE=/tmp/go-build \
-      -e GOMODCACHE=/tmp/go-mod \
-      -e AAVA_CLI_VERSION="${ver}" \
-      -e AAVA_BUILD_TIME="${bt}" \
-      golang:1.22-bookworm \
-      bash -c "go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags \"-X main.version='\$AAVA_CLI_VERSION' -X main.buildTime='\$AAVA_BUILD_TIME'\" -o /src/.agent/bin/agent ./cmd/agent"
-    rc=$?
+    if [ -f "${PROJECT_ROOT}/scripts/build_prepare8_identity.py" ] \
+      && [ -f "${PROJECT_ROOT}/updater/Dockerfile" ] \
+      && awk '$0 == "FROM scratch AS cli-artifact" { found=1 } END { exit !found }' "${PROJECT_ROOT}/updater/Dockerfile"; then
+      # Build/export the reviewed identity-producing stage; never rewrite source assets.
+      artifact_build=true
+      local artifact_dir source_commit cli_version build_platform
+      artifact_dir="$(mktemp -d "${TMPDIR:-/tmp}/aava-cli-artifact.XXXXXXXX")"
+      rc=$?
+      if [ "${rc}" -eq 0 ]; then
+        cli_version="$(python3 "${PROJECT_ROOT}/scripts/build_prepare8_identity.py" --root "${PROJECT_ROOT}" --print-source-release)" \
+          && source_commit="$(git -c safe.directory="${PROJECT_ROOT}" rev-parse --verify 'HEAD^{commit}')" \
+          && build_platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+          && [[ "${build_platform}" = linux/amd64 || "${build_platform}" = linux/arm64 ]] \
+          && "${COMPOSE_BUILD_HELPER}" --docker-build --platform "${build_platform}" \
+            --target cli-artifact --output "type=local,dest=${artifact_dir}" \
+            --build-arg "AAVA_CLI_VERSION=${cli_version}" \
+            --build-arg "AAVA_SOURCE_SHA=${source_commit}" \
+            -f "${PROJECT_ROOT}/updater/Dockerfile" "${PROJECT_ROOT}" \
+          && [ -f "${artifact_dir}/agent" ] && [ ! -L "${artifact_dir}/agent" ] \
+          && install -m 0755 "${artifact_dir}/agent" "${AGENT_BIN}"
+        rc=$?
+        rm -rf -- "${artifact_dir}"
+      fi
+    else
+      # Historical targets lack the identity stage; keep their existing build path.
+      docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        -v "${PROJECT_ROOT}:/src" \
+        -w /src/cli \
+        -e HOME=/tmp \
+        -e GOCACHE=/tmp/go-build \
+        -e GOMODCACHE=/tmp/go-mod \
+        -e AAVA_CLI_VERSION="${ver}" \
+        -e AAVA_BUILD_TIME="${bt}" \
+        golang:1.26-bookworm \
+        bash -c "go mod download && CGO_ENABLED=0 go build -buildvcs=false -ldflags \"-X main.version='\$AAVA_CLI_VERSION' -X main.buildTime='\$AAVA_BUILD_TIME'\" -o /src/.agent/bin/agent ./cmd/agent"
+      rc=$?
+    fi
     set -e
 
     if [ "${rc}" -ne 0 ]; then
       echo "WARN: failed to build agent CLI from updated source; keeping bundled agent binary" >&2
+      if [ "${artifact_build}" = true ]; then
+        echo "HINT: Verify Docker 23+ and local output support in the selected BuildKit builder, then retry the CLI build." >&2
+      fi
       if [ -x "${BUILTIN_AGENT}" ]; then
         cp -f "${BUILTIN_AGENT}" "${AGENT_BIN}" || true
         chmod +x "${AGENT_BIN}" || true
@@ -563,13 +593,79 @@ sync_agent_cli() {
   fi
 }
 
+read_update_interruption_facts() {
+  # Publish only bounded facts through the existing readable job result. The
+  # private journal and its command remain private to the checkout-owner CLI.
+  python3 - "${PROJECT_ROOT}" "${AAVA_UPDATE_RESOLVED_SHA:-}" <<'PY'
+import json, os, re, stat, subprocess, sys
+from pathlib import Path
+fds=[]
+def identity(s):
+    return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+def unique(rows):
+    result={}
+    for k,v in rows:
+        if k in result:raise ValueError
+        result[k]=v
+    return result
+try:
+    root,target=Path(sys.argv[1]),sys.argv[2]
+    if not root.is_absolute() or re.fullmatch('[a-f0-9]{40}',target) is None:raise ValueError
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);fds.append(fd)
+    edges=[]
+    for name in ('.agent','updates'):
+        before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        if not stat.S_ISDIR(before.st_mode) or before.st_mode&2:raise ValueError
+        child=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd);fds.append(child)
+        if identity(before)!=identity(os.fstat(child)):raise ValueError
+        edges.append((fd,name,child,before));fd=child
+    name='pending-docker.json';before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>16384 or before.st_uid!=os.geteuid() or before.st_mode&0o077:raise ValueError
+    file=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd);fds.append(file)
+    if identity(before)!=identity(os.fstat(file)):raise ValueError
+    value=json.loads(os.read(file,16385),object_pairs_hook=unique)
+    if type(value.get('version')) is not int or value['version']!=1 or value.get('target_sha')!=target:raise ValueError
+    if not isinstance(value.get('base_sha'),str) or re.fullmatch('[a-f0-9]{40}',value['base_sha']) is None:raise ValueError
+    known={value['base_sha'],target}
+    for key in ('checkout_sha','actual_sha'):
+        saved=value.get(key)
+        if saved not in (None,'') and (not isinstance(saved,str) or re.fullmatch('[a-f0-9]{40}',saved) is None):raise ValueError
+    if value.get('checkout_sha'):known.add(value['checkout_sha'])
+    pending={}
+    for key in ('rebuild','restart'):
+        rows=value.get(key)
+        if not isinstance(rows,list) or len(rows)>3 or any(type(x) is not str or x not in ('ai_engine','admin_ui','local_ai_server') for x in rows) or len(rows)!=len(set(rows)):raise ValueError
+        pending[key]=rows
+    env={k:v for k,v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_OPTIONAL_LOCKS='0',GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull)
+    head=subprocess.run(['git','-c','safe.directory='+str(root),'--git-dir='+str(root/'.git'),'--work-tree='+str(root),'rev-parse','--verify','HEAD'],capture_output=True,text=True,timeout=3,env=env)
+    actual=head.stdout.strip()
+    # A killed CLI cannot run its deferred actual_sha writer. Fresh bound HEAD
+    # is authoritative only at a revision already owned by this pending update.
+    if head.returncode or actual not in known:raise ValueError
+    if identity(before)!=identity(os.fstat(file)) or identity(before)!=identity(os.stat(name,dir_fd=fd,follow_symlinks=False)):raise ValueError
+    for parent,name,child,metadata in edges:
+        if identity(metadata)!=identity(os.fstat(child)) or identity(metadata)!=identity(os.stat(name,dir_fd=parent,follow_symlinks=False)):raise ValueError
+    if identity(os.fstat(fds[0]))!=identity(root.lstat()):raise ValueError
+    print(json.dumps(dict(schema_version=1,target_commit=target,source_before=value['base_sha'],source_after=actual,pending_docker=pending,journal_identity=[str(x) for x in identity(before)])))
+except Exception:
+    print('null')
+finally:
+    for fd in reversed(fds):os.close(fd)
+PY
+}
+
 write_job_state() {
   local status="$1" # running|success|failed
   local exit_code="${2:-}"
   local state_file="${JOBS_DIR}/${JOB_ID}.json"
 
-  local patch
+  local patch interruption_facts=null
+  if [ "${status}" = failed ] || [ "${status}" = validation_failed ]; then
+    interruption_facts="$(read_update_interruption_facts)" || interruption_facts=null
+  fi
   patch="$(jq -n \
+    --argjson interrupted_update_facts "${interruption_facts}" \
     --arg job_id "${JOB_ID}" \
     --arg status "${status}" \
     --arg started_at "${JOB_STARTED_AT:-}" \
@@ -579,6 +675,7 @@ write_job_state() {
     --arg log_path "${JOB_LOG_PATH:-}" \
     '{
       job_id: $job_id,
+      interrupted_update_facts: $interrupted_update_facts,
       status: $status,
       started_at: $started_at,
       finished_at: $finished_at,
@@ -1276,8 +1373,12 @@ record_preflight_refusal() {
 main() {
   cd "${PROJECT_ROOT}"
   if [ "${MODE}" != "plan" ]; then
+    local preflight_args=()
+    # Only the forward runner defers unavailable external proof until the CLI resolves the target.
+    # Rollback remains strict, and normal update always performs final preflight before mutation.
+    if [ "${MODE}" = "run" ]; then preflight_args+=(--internal-preliminary); fi
     local preflight_output preflight_code
-    if preflight_output="$("${BUILTIN_AGENT}" update-preflight 2>&1)"; then
+    if preflight_output="$("${BUILTIN_AGENT}" update-preflight "${preflight_args[@]}" 2>&1)"; then
       :
     else
       preflight_code=$?

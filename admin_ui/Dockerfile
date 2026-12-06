@@ -39,6 +39,22 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        zlib1g libzstd1 libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+    && for requirement in \
+        'zlib1g=1:1.2.13.dfsg-1+deb12u1' \
+        'libzstd1=1.5.4+dfsg2-5+deb12u1' \
+        'libpam0g=1.5.2-6+deb12u3' \
+        'libpam-modules=1.5.2-6+deb12u3' \
+        'libpam-modules-bin=1.5.2-6+deb12u3' \
+        'libpam-runtime=1.5.2-6+deb12u3'; do \
+        package="${requirement%%=*}"; minimum="${requirement#*=}"; \
+        status="$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)"; \
+        if [ "$status" = 'install ok installed' ]; then \
+            dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge "$minimum" \
+                || { echo "$package is below its required security version" >&2; exit 1; }; \
+        fi; \
+    done \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -79,6 +95,24 @@ COPY tests/fixtures/call_stage_cases/ ./assistant/call_stage_cases/
 # policy into its import root from the same repository source file.
 COPY src/config_apply.py ./config_apply.py
 COPY src/pbx_contexts.py ./pbx_contexts.py
+
+# The CLI embeds these same bytes; preparation has one set of report rules.
+COPY cli/internal/prepare8/report.py ./upgrade_prep_report.py
+COPY cli/internal/prepare8/readiness.py ./upgrade_prep_readiness.py
+COPY cli/internal/prepare8/record.py ./upgrade_prep_record.py
+COPY cli/internal/prepare8/receipt.py ./upgrade_prep_receipt_canonical.py
+COPY cli/internal/prepare8/receipt_binding.py ./receipt_binding.py
+ARG AAVA_BUILD_COMMIT=""
+ARG AAVA_BUILD_VERSION=""
+COPY scripts/build_prepare8_identity.py /tmp/build_prepare8_identity.py
+COPY scripts/ava-upgrade-backup.sh scripts/ava-restore-7x.sh /tmp/prepare8-source/scripts/
+COPY scripts/upgrade_recovery/backup.py scripts/upgrade_recovery/restore.py scripts/upgrade_recovery/common.py scripts/upgrade_recovery/images.py scripts/upgrade_recovery/volumes.py scripts/upgrade_recovery/host_command.py scripts/upgrade_recovery/backup_receipt.py /tmp/prepare8-source/scripts/upgrade_recovery/
+RUN python /tmp/build_prepare8_identity.py --root /tmp/prepare8-source \
+    --release "$AAVA_BUILD_VERSION" --source-commit "$AAVA_BUILD_COMMIT" \
+    --output /app/upgrade_prep_tool_identity.json --allow-unavailable \
+    && rm -rf /tmp/prepare8-source /tmp/build_prepare8_identity.py
+
+COPY cli/internal/updatepreflight/probe.py /usr/local/lib/aava-update-preflight.py
 
 # Copy built frontend assets to backend's static directory
 COPY --from=frontend-builder /app/admin_ui/frontend/dist ./static

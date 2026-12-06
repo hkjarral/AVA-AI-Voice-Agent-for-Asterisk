@@ -8,6 +8,26 @@ Asterisk AI Voice Agent (AAVA) aims to be the definitive open-source AI voice ag
 
 ## What's Next
 
+### v7.7.7 — Last 7.x release, first-hop fixes (published 2026-12-05)
+
+Fixes everything the 7.7.6 first hop on FreePBX 17 exposed: the Updates page crash
+after **Check updates** (#942), the containerd first-hop refusal on annotated tags
+(#943), the refusal and storage advice that operators could not follow (#944, #945),
+the leftover `update.lock` (#946) and Prepare for 8.0 "Not observed" on slower hosts
+(#947). The Deepgram Voice Agent default Think model becomes `gpt-4o-mini` so
+function tools work out of the box. 7.7.7 replaces 7.7.6 as the stepping stone to
+8.0; no further 7.x release is planned. See [migration](MIGRATION.md#v776-to-v777)
+and the [validation matrix](baselines/golden/v7.7.7-validation-matrix.md).
+
+### v7.7.6 — Prepare for 8.0 (published 2026-12-05)
+
+Seven preparation checks, advisory backup completion records, guarded major
+updates and `agent prepare-8`, with the existing 7.x data and Compose layout.
+The candidate includes reviewed main through #932. See [migration](MIGRATION.md#v775-to-v776),
+[preparation](PREPARE_FOR_8.md) and [pending validation](baselines/golden/v7.7.6-validation-matrix.md).
+Installed upgrade/calls, the new security disposition and publication are pending.
+The currently published version remains v7.7.5 during candidate qualification.
+
 ### v7.7.5 — Provider catalogs, credential protection and inbound recovery
 
 Prepared from main `408407d4`, covering nine merged PRs after v7.7.4. Includes
@@ -241,4 +261,4 @@ Longer-term goals that will shape the project's direction:
 
 ---
 
-**Last Updated**: November 2026 | **Latest Stable**: v7.7.5 after publication | **Published during preparation**: v7.7.4
+**Last Updated**: December 2026 | **Latest Stable**: v7.7.7 | **Previous**: v7.7.6

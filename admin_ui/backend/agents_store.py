@@ -1,7 +1,7 @@
 """Agents store — source of truth for agent (context) configuration.
 Write path lives here (admin_ui). The engine reads this DB via src/core/agent_store.py.
 Spec: archived/AVAOperatorVersion.md §3 + 2026-05-23-v1-implementation-spec.md §5."""
-import json, os, re, sqlite3, uuid
+import json, os, re, sqlite3, stat, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,6 +10,7 @@ DB_DEFAULT = "/app/data/operator/agents.db"
 HOME_8_UPGRADE = 8
 _TEXT_OWNERSHIP_COLUMNS = ("greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash")
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
+_PRIVATE_MODE = stat.S_IRUSR | stat.S_IWUSR
 
 NULLABLE_MIGRATION_COLUMNS = {
     "email_recipient", "email_from", "email_enabled", "tool_configs_json",
@@ -77,6 +78,37 @@ def has_agent_routing(provider, extra_json) -> bool:
         extra = {}
     return bool(isinstance(extra, dict) and str(extra.get("pipeline") or "").strip())
 
+def _set_private_regular_mode(path: str, *, remove_extra_only: bool) -> None:
+    """Check and chmod the same regular inode without following a replacement symlink."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            mode = os.fstat(fd).st_mode
+            if stat.S_ISREG(mode):
+                private_mode = stat.S_IMODE(mode) & _PRIVATE_MODE if remove_extra_only else _PRIVATE_MODE
+                os.fchmod(fd, private_mode)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+def _drop_extra_mode_bits(path: str) -> None:
+    """Keep only owner read and write on ``path`` when it is an existing regular file.
+
+    Every other bit is removed, including owner execute, setuid, setgid and sticky.
+    Bits are only removed, never added, so a file that is already stricter stays as it is.
+    A path that is missing, is a symlink or is otherwise not a regular file, and a refused
+    chmod, leave the mode unchanged.
+    """
+    _set_private_regular_mode(path, remove_extra_only=True)
+
+def _make_private(path: str) -> None:
+    """Set ``path`` to 0600 when it is an existing regular file.
+
+    A path that is missing, is a symlink or is otherwise not a regular file, and a refused
+    chmod, leave the mode unchanged.
+    """
+    _set_private_regular_mode(path, remove_extra_only=False)
 
 class AgentsStore:
     COLUMNS = ["id","slug","display_name","extension","role_label","provider","voice",
@@ -95,16 +127,32 @@ class AgentsStore:
         parent = os.path.dirname(db_path)
         if parent and not existing_only:
             os.makedirs(parent, exist_ok=True)
-        self.conn = (sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=rw", uri=True)
-                     if existing_only else sqlite3.connect(db_path))
+        # SQLite places the -wal and -shm files next to the resolved file, so work on
+        # that path. The in-memory and empty names have no file at a path the store can
+        # chmod (the empty name opens a temporary database that SQLite manages itself),
+        # and the empty name must not resolve to the working directory.
+        name = os.fsdecode(db_path)
+        real_path = None if name in ("", ":memory:") else os.path.realpath(name)
+        if real_path:
+            # SQLite gives the sidecars it creates the main file's mode, so keep only
+            # owner read and write on an existing file before it connects. A file that
+            # does not exist yet cannot be tightened first.
+            _drop_extra_mode_bits(real_path)
+        # The configured symlink may move after the permission pass. Open the
+        # same resolved target that the permission updates use.
+        self.conn = (sqlite3.connect(Path(real_path).as_uri() + "?mode=rw", uri=True)
+                     if existing_only and real_path else sqlite3.connect(real_path if real_path is not None else db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA)
         self._ensure_schema_sync()
-        try: os.chmod(db_path, 0o600)
-        except OSError: pass
+        if real_path:
+            # Set 0600 on the main file and on each sidecar that exists, including
+            # sidecars that SQLite created during open or an earlier version left behind.
+            for path in (real_path, real_path + "-wal", real_path + "-shm"):
+                _make_private(path)
 
     def _ensure_schema_sync(self):
         """Apply additive migrations for existing installs and verify them.

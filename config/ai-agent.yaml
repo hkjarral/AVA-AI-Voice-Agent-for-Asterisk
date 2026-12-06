@@ -11,6 +11,8 @@ audiosocket:
   port: 8090
 barge_in:
   greeting_protection_ms: 5000
+  pre_greeting_input_suppress_ms: 8000
+  provider_fallback_enabled: true
   provider_fallback_providers:
     - google_live
     - deepgram
@@ -226,7 +228,7 @@ providers:
     output_encoding: mulaw
     output_sample_rate_hz: 8000
     tts_model: aura-2-thalia-en
-    think_model: gpt-5.6-luna
+    think_model: gpt-4o-mini
     tts_version: v1       # Flux voices require v2; existing Aura stays v1.
     type: full
   google_live:

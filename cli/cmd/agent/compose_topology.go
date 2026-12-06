@@ -454,6 +454,30 @@ func (b *composeTopology) args(command ...string) ([]string, error) {
 	}
 	return append(args, command...), nil
 }
+
+// Tracked Compose files legitimately change at checkout, but a capacity
+// profile must retain its environment through that proof refresh. Compare
+// bytes, so an identical atomic backup restore does not require a new plan.
+func (b *composeTopology) verifyCapacityEnvironment() error {
+	selected := map[string]bool{}
+	for _, path := range append(append([]string{}, b.envFiles...), b.selectorFiles...) {
+		selected[path] = true
+	}
+	for _, before := range b.proofs {
+		if !selected[before.path] {
+			continue
+		}
+		current, err := readComposeProof(before.path)
+		if err != nil {
+			return err
+		}
+		if current.hash != before.hash {
+			return composeRefusal("the environment changed the capacity profile after measurement; refresh the plan and retry the pending Docker work")
+		}
+	}
+	return nil
+}
+
 func (ctx *updateContext) bindCompose() error {
 	if ctx.compose == nil {
 		b, err := resolveComposeForUpdate(ctx.repoRoot)

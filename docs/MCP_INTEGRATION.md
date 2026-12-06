@@ -148,6 +148,28 @@ If neither is provided, the wrapper should fall back to:
 - `message = "<short summary>"` (e.g., “I’ve fetched the result.”)
 - Keep the raw JSON in `data` for the LLM to reason about in a follow-up turn.
 
+## Tool Errors
+
+When a tool result has `isError: true`, its `message` defaults to "The tool reported an error."
+A server whose error text is written for the conversation (for example "Not saved: ask the caller for their
+name first.") can set `share_error_text: true` to append that text to `message`. The appended text has
+whitespace collapsed and is trimmed to 300 characters. Python SDK servers can return deliberate error text
+with `raise ToolError("...")`.
+
+This setting controls only `message`; it is not an error-redaction or privacy boundary. The raw MCP response
+remains in the nested `result`, which provider adapters can send to the model even when `share_error_text`
+is `false`. The 300-character limit applies only to the text appended to `message`, not the nested result.
+Servers must keep secrets and other details unsuitable for the model or caller out of their tool responses.
+
+```yaml
+mcp:
+  servers:
+    house:
+      transport: streamable_http
+      url: http://192.0.2.10:8097/mcp
+      share_error_text: true
+```
+
 ## Slow Response Announcements
 
 Some MCP tools may take seconds. For good caller UX, support a “please wait” announcement:
@@ -164,6 +186,18 @@ Recommendation:
 
 - Phase 1: implement slow-response announcements for pipeline mode first.
 - Phase 2: add provider-specific support (or disable for monolithic providers by default).
+
+## Google Live tool schemas
+
+Raw MCP `inputSchema` definitions are sent as `parametersJsonSchema` in Google
+Live function declarations. Google's typed `parameters` field rejects JSON Schema
+keywords such as `$schema` and `additionalProperties` with WebSocket close code
+1007 during setup. The JSON Schema field preserves these keywords, including
+nested constraints. Both adapter entry points copy the schema so provider
+formatting leaves the MCP execution schema intact. Built-in tools continue to
+use the typed `parameters` field.
+
+See Google's [function declaration reference](https://ai.google.dev/api/generate-content#Tool).
 
 ## Google Live: 1011 Internal Errors (Practical Mitigation)
 

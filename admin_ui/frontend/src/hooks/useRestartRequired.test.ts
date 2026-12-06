@@ -137,7 +137,8 @@ describe('useRestartRequired', () => {
 
     it('returns only the latest recovery snapshot and rejects a superseded response', async () => {
         mockedGet.mockResolvedValueOnce(configState(false));
-        const { result, unmount } = renderHook(() => useRestartRequired());
+        const verified = vi.fn();
+        const { result, unmount } = renderHook(() => useRestartRequired(verified));
         await waitFor(() => expect(result.current.loading).toBe(false));
         let older!: (value: typeof hotReloadState) => void;
         let latest!: (value: typeof hotReloadState) => void;
@@ -148,6 +149,26 @@ describe('useRestartRequired', () => {
         await act(async () => { latest(hotReloadState);expect(await latestRequest).toEqual(hotReloadState.data); });
         await act(async () => { older(hotReloadState);expect(await oldRequest).toBeNull(); });
         expect(result.current.applyRequired).toBe(true);
+        expect(verified).toHaveBeenCalledTimes(2);
+        expect(verified).toHaveBeenLastCalledWith(hotReloadState.data);
+        unmount();
+    });
+
+    it('notifies each successful read even when flags are unchanged, and ignores failures', async () => {
+        mockedGet.mockResolvedValue(configState(false));
+        const verified = vi.fn();
+        const { result, unmount } = renderHook(() => useRestartRequired(verified));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(verified).toHaveBeenCalledTimes(1);
+        await act(async () => { await result.current.refetch(); });
+        expect(verified).toHaveBeenCalledTimes(2);
+        mockedGet.mockRejectedValueOnce(new Error('status unavailable'));
+        await act(async () => { await result.current.refetch(); });
+        expect(verified).toHaveBeenCalledTimes(2);
+        mockedGet.mockResolvedValueOnce({ data: { ...configState(false).data, engine_reachable: false } });
+        await act(async () => { await result.current.refetch(); });
+        expect(verified).toHaveBeenCalledTimes(2);
+        expect(result.current.stateStale).toBe(true);
         unmount();
     });
 

@@ -1,0 +1,371 @@
+"""Disposable first-hop build-identity boundary using the target recovery script.
+
+Actual v7.7.5 source, actual target CLI bootstrap, normal Compose build/recreate.
+Only Admin runs; engine/LocalAI and provider calls are absent. --skip-check is
+fixture-only: this qualifies build identity, not calls or owner box acceptance.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+from urllib.error import URLError, HTTPError
+from urllib.request import urlopen, Request
+from urllib.parse import urlencode
+
+
+def checkout_contents_clean(root):
+    """Content-only Git readers: diff --quiet can refresh the index despite optional-locks=0."""
+    environment={key:value for key,value in os.environ.items() if not key.startswith('GIT_')}
+    environment['GIT_OPTIONAL_LOCKS']='0'
+    common=['git','-c','core.fsmonitor=false','-C',str(root)]
+    staged=subprocess.run([*common,'diff-index','--cached','--no-ext-diff','--no-textconv','--quiet','HEAD','--'],
+                          capture_output=True,env=environment,timeout=30)
+    worktree=subprocess.run([*common,'diff-files','-p','--no-ext-diff','--no-textconv','--'],
+                            capture_output=True,env=environment,timeout=30)
+    return staged.returncode==0 and worktree.returncode==0 and not worktree.stdout
+
+
+def qualify(args):
+    if os.geteuid()!=0 or not os.sys.platform.startswith('linux'):
+        raise RuntimeError('Requires a disposable native Linux Docker runner as root')
+    source=Path(args.source_repo).resolve()
+    output=Path(args.output).resolve();output.parent.mkdir(parents=True,exist_ok=True)
+    log=output.with_suffix('.log')
+    facts={'schema_version':1,'passed':False,'phase':'setup',
+           'scope':'recovery bootstrap and Admin build identity; no engine, calls or providers'}
+    area=Path(tempfile.mkdtemp(prefix='ava-recover-identity-',dir='/tmp'))
+    install=area/'installation';origin=area/'origin.git';script=area/'target-recovery.sh'
+    project='identity-'+area.name.rsplit('-',1)[-1]
+    image='ava-admin-identity:'+project
+    compose=install/'docker-compose.identity-rig.yml'
+    compose_args=['docker','compose','--project-directory',str(install),'-p',project,'-f',str(compose)]
+    def run(*command,timeout=180):
+        result=subprocess.run(command,capture_output=True,text=True,timeout=timeout)
+        with log.open('a') as stream:
+            stream.write(result.stdout);stream.write(result.stderr)
+        if result.returncode:
+            raise RuntimeError('fixture command failed '+str(result.returncode)+': '+result.stderr[-4096:])
+        return result.stdout.strip()
+    def git(path,*command):
+        return run('git','-c','safe.directory='+str(path),'-C',str(path),*command)
+    def identity(container_or_image, running=False):
+        text=run('docker',*(['exec',container_or_image,'cat'] if running else
+            ['run','--rm','--pull=never','--network=none','--entrypoint','cat',container_or_image]),'/app/upgrade_prep_tool_identity.json')
+        return json.loads(text)
+    try:
+        info=json.loads(run('docker','info','--format','{{json .}}'))
+        if info.get('OSType')!='linux' or any(x in info.get('OperatingSystem','').lower() for x in ('desktop','orbstack')):
+            raise RuntimeError('Native Linux Docker required')
+        if subprocess.run(['docker','inspect','admin_ui'],capture_output=True).returncode==0:
+            raise RuntimeError('Refusing a daemon with an existing admin_ui container')
+        target=git(source,'rev-parse','HEAD');facts['target_commit']=target
+        run('git','-c','safe.directory='+str(source),'clone','--bare','--no-local',str(source),str(origin))
+        git(origin,'update-ref','refs/heads/release/7.7',target)
+        # The mirror need not carry public release tags. Fetch only this fixed
+        # source tag into the disposable origin; never alter the CI checkout.
+        try:old=git(origin,'rev-parse','--verify','v7.7.5^{commit}')
+        except RuntimeError:
+            git(origin,'fetch','--depth=1','https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git',
+                'refs/tags/v7.7.5:refs/tags/v7.7.5')
+            old=git(origin,'rev-parse','--verify','v7.7.5^{commit}')
+        facts['source_commit']=old
+        run('git','clone','--no-local',str(origin),str(install))
+        git(install,'checkout','-B','source-7.7.5',old)
+        # The fetched target copy is used externally; the old on-disk copy is
+        # deliberately retained until the normal updater checks out its target.
+        script.write_text(git(origin,'show',target+':scripts/update-recover.sh')+'\n')
+        facts['target_script_sha256']=hashlib.sha256(script.read_bytes()).hexdigest()
+        assert script.read_bytes()!=(install/'scripts/update-recover.sh').read_bytes()
+        with (install/'.git/info/exclude').open('a') as exclusions:
+            exclusions.write('\n/docker-compose.identity-rig.yml\n')
+        install.chmod(0o2775);os.chown(install,0,1000)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+        (install/'.env').write_text('JWT_SECRET=synthetic-recovery-identity-fixture-secret\n'
+            +'UVICORN_HOST=127.0.0.1\nUVICORN_PORT='+str(port)+'\n'
+            +'HOST_PROJECT_ROOT='+str(install)+'\nCOMPOSE_PROJECT_NAME='+project+'\n'
+            +'COMPOSE_FILE='+compose.name+'\n')
+        compose.write_text(json.dumps({'services':{'admin_ui':{
+            'image':image,'container_name':'admin_ui','network_mode':'host',
+            'build':{'context':'.','dockerfile':'admin_ui/Dockerfile','network':'host',
+                'args':{'AAVA_BUILD_COMMIT':'${AAVA_BUILD_COMMIT:-}','AAVA_BUILD_VERSION':'${AAVA_BUILD_VERSION:-}'}},
+            'env_file':['.env'],'environment':{'PROJECT_ROOT':'/app/project','HOST_PROJECT_ROOT':str(install)},
+            'volumes':[str(install)+':/app/project',str(install)+'/data:/app/data','/var/run/docker.sock:/var/run/docker.sock']}}}))
+        facts['phase']='unqualified_baseline'
+        # This reproduces the old builder's empty metadata; it is fixture setup,
+        # not an extra recovery rebuild. The post-hop build must be the CLI's.
+        run('docker','build','-t',image,'-f',str(source/'admin_ui/Dockerfile'),
+            '--build-arg','AAVA_BUILD_COMMIT=','--build-arg','AAVA_BUILD_VERSION=',str(source),timeout=1800)
+        assert identity(image)=={},'Fixture must start with an unavailable immutable descriptor'
+        facts['baseline_descriptor']={}
+        seed=source/'admin_ui/backend/tests/rigs/prepare8_packaged.py'
+        facts['phase']='fixture_seed'
+        # Fixture creation may write the root-owned old tracked YAML. Run only
+        # this setup as root; the serving Admin keeps its normal entrypoint.
+        run('docker','run','--rm','--pull=never','--user','0:0','--entrypoint','python',
+            '-e','PROJECT_ROOT=/app/project','-v',str(install)+':/app/project',
+            '-v',str(seed)+':/rig.py:ro',image,'/rig.py','seed','/app/project')
+        # Seed only runtime stores/accounts. Preserve the real old tracked YAML.
+        git(install,'checkout','--','config/ai-agent.yaml')
+        users=install/'config/users.json'
+        os.chown(users,1000,1000);users.chmod(0o600)
+        # Golden 7.7.5 defaults to Local AI. This hosted-only fixture selects a
+        # real existing provider through normal ignored operator configuration;
+        # it must not authorize or start the absent Local AI service.
+        local=install/'config/ai-agent.local.yaml'
+        local.write_text('default_provider: deepgram\nactive_pipeline: null\n')
+        os.chown(local,1000,1000);local.chmod(0o600)
+        database=install/'data/operator/agents.db'
+        with sqlite3.connect(database) as connection:
+            connection.execute('UPDATE agents SET provider=?',('deepgram',))
+        facts['fixture_profile']='hosted deepgram; Admin only; no provider connections'
+        # Root creates fixture stores, then hands only runtime data to the
+        # normal UID1000 writer. Tracked source/Git ownership remains root.
+        os.chown(install/'data',1000,1000);(install/'data').chmod(0o2775)
+        for directory,_,files in os.walk(install/'data/operator'):
+            os.chown(directory,1000,1000);Path(directory).chmod(0o2775)
+            for name in files:os.chown(Path(directory)/name,1000,1000)
+        assert checkout_contents_clean(install),'Tracked fixture content differs from HEAD'
+        tracked=subprocess.check_output(['git','-C',str(install),'ls-files','-z']).split(b'\0')
+        offenders=[os.fsdecode(path) for path in tracked if path and (install/os.fsdecode(path)).lstat().st_uid!=0]
+        assert not offenders,'Tracked ownership changed: '+repr(offenders)
+        index=install/'.git/index'
+        def index_identity():
+            info=index.stat()
+            return dict(sha256=hashlib.sha256(index.read_bytes()).hexdigest(),inode=info.st_ino,
+                uid=info.st_uid,gid=info.st_gid,mode=oct(info.st_mode))
+        original_index=index_identity()
+        assert original_index['uid']==0
+        facts['index_before_startup']=original_index
+        facts['phase']='unqualified_baseline_start'
+        run(*compose_args,'up','-d','--no-build','--pull','never','admin_ui')
+        for attempt in range(120):
+            try:
+                with urlopen('http://127.0.0.1:'+str(port)+'/health',timeout=2) as response:
+                    if response.status==200:break
+            except (URLError,TimeoutError):pass
+            time.sleep(.5)
+        else:raise RuntimeError('Baseline Admin did not start')
+        facts['index_after_startup']=index_identity()
+        assert facts['index_after_startup']==original_index,('Admin startup changed index fields',
+            {key:[original_index[key],facts['index_after_startup'][key]] for key in original_index if original_index[key]!=facts['index_after_startup'][key]})
+        assert identity('admin_ui',running=True)=={}
+        url='http://127.0.0.1:'+str(port)
+        def api(path, *, method='GET', token=None, payload=None, form=None):
+            headers={}
+            if token:headers['Authorization']='Bearer '+token
+            data=None
+            if form is not None:
+                data=urlencode(form).encode();headers['Content-Type']='application/x-www-form-urlencoded'
+            elif payload is not None:
+                data=json.dumps(payload).encode();headers['Content-Type']='application/json'
+            try:
+                with urlopen(Request(url+path,data=data,headers=headers,method=method),timeout=90) as response:
+                    return response.status,json.load(response)
+            except HTTPError as error:
+                return error.code,json.load(error)
+        status,login=api('/api/auth/login',method='POST',form={'username':'fixture','password':'fixture-password'})
+        assert status==200,('Fixture login failed',status)
+        selection={'schema_version':1,'mode':'advanced','ref':'release/7.7'}
+        for path in (install/'.agent',install/'.agent/updates',install/'.agent/updates/jobs',install/'.agent/update-backups'):
+            path.mkdir(exist_ok=True);os.chown(path,0,1000);path.chmod(0o750)
+        private=install/'.agent/update-backups/fixture-private-backup-sentinel.txt'
+        private.write_text('Synthetic private backup sentinel');private.chmod(0o600)
+        def private_identity():
+            info=private.stat()
+            return (info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_mtime_ns,info.st_ctime_ns,private.read_bytes())
+        private_before=private_identity()
+        status,_=api('/api/upgrade-prep/8/selection',method='PUT',token=login['access_token'],payload=selection)
+        assert status==409,('Legacy root-only state must refuse the actual Admin write',status)
+        facts['legacy_selection_write_status']=status
+        # Fixture-only bounded identity evidence: no environment or credentials.
+        row=json.loads(run('docker','inspect','--type','container','admin_ui'))[0]
+        facts['writer_binding']={
+            'id':row['Id'],'state':{key:row['State'].get(key) for key in
+                ('Running','Paused','Restarting','Dead','Pid','StartedAt')},
+            'service':row['Config']['Labels'].get('com.docker.compose.service'),
+            'working_dir':row['Config']['Labels'].get('com.docker.compose.project.working_dir'),
+            'mounts':[{key:mount.get(key) for key in ('Type','Source','Destination','RW')}
+                for mount in row['Mounts']],
+            'checkout_gid':install.stat().st_gid}
+        probe="""import json
+rows=dict(line.split(':',1) for line in open('/proc/1/status').read(16385).splitlines() if ':' in line)
+print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Groups')},
+    'uid_map':open('/proc/1/uid_map').read(4097),'gid_map':open('/proc/1/gid_map').read(4097)}))
+"""
+        observation=subprocess.run(['docker','exec','--user','0:0',row['Id'],'python3','-c',probe],
+            capture_output=True,text=True,timeout=10)
+        facts['writer_process']={'returncode':observation.returncode,
+            'stdout':observation.stdout[:8192],'stderr':observation.stderr[:2048]}
+        assert not (install/'data/upgrade-prep').exists()
+        facts['index_before_content_check']=index_identity()
+        assert checkout_contents_clean(install),'Tracked fixture content differs from HEAD'
+        facts['index_after_content_check']=index_identity()
+        assert facts['index_before_content_check']==facts['index_after_content_check']==original_index,(
+            'Pre-bootstrap index changed',facts['index_before_content_check'],facts['index_after_content_check'])
+        facts.update(fixture_tracked_checkout_clean=True,fixture_index_unchanged=True,fixture_index_owner_uid=0,
+            fixture_users_uid=users.stat().st_uid,fixture_agents_uid=(install/'data/operator/agents.db').stat().st_uid)
+        agent=area/'bin/agent';agent.parent.mkdir()
+        # The old installed command is not relied on or invoked by this route.
+        agent.write_text('#!/bin/sh\necho stale-agent-must-not-run >&2\nexit 99\n');agent.chmod(0o755)
+        facts['phase']='target_script_bootstrap_and_update'
+        run('bash',str(script),'--repo',str(install),'--ref','release/7.7','--agent-bin',str(agent),
+            '--include-ui','--local-changes','abort','--no-repair','--yes','--skip-check',timeout=2400)
+        assert agent.read_bytes()[:4]==b'\x7fELF','Target CLI was not actually bootstrapped'
+        assert git(install,'rev-parse','HEAD')==target
+        expected_path=area/'expected.json'
+        run('python3',str(install/'scripts/build_prepare8_identity.py'),'--root',str(install),
+            '--source-commit',target,'--release','7.7.7','--output',str(expected_path))
+        expected=json.loads(expected_path.read_text());actual=identity('admin_ui',running=True)
+        assert actual and actual==expected,'Running Admin lacks the exact qualified target descriptor'
+        tool_files={
+            'scripts/ava-upgrade-backup.sh','scripts/ava-restore-7x.sh',
+            *('scripts/upgrade_recovery/'+name+'.py' for name in
+                ('backup','restore','common','images','volumes','host_command','backup_receipt'))}
+        assert set(actual['modules_sha256'])==tool_files,'Unexpected recovery tool closure'
+        facts.update(phase='qualified_descriptor',descriptor=actual,qualified_descriptor=True,
+            python_modules=7,shell_entrypoints=2)
+        facts['phase']='target_admin_handoff'
+        for attempt in range(120):
+            try:
+                status,login=api('/api/auth/login',method='POST',form={'username':'fixture','password':'fixture-password'})
+                if status==200:break
+                raise AssertionError(('Target fixture login failed',status))
+            except (URLError,TimeoutError):time.sleep(.5)
+        else:raise RuntimeError('Target Admin did not become ready')
+        facts['handoff_state_permissions']={}
+        for relative in ('.agent','.agent/updates','.agent/updates/jobs',
+                         '.agent/updates/control.lock','.agent/updates/update.lock'):
+            path=install/relative
+            try:
+                info=path.lstat()
+                facts['handoff_state_permissions'][relative]={
+                    'uid':info.st_uid,'gid':info.st_gid,'mode':oct(info.st_mode),'inode':info.st_ino}
+            except FileNotFoundError:
+                facts['handoff_state_permissions'][relative]={'absent':True}
+        status,stored=api('/api/upgrade-prep/8/selection',method='PUT',token=login['access_token'],payload=selection)
+        assert status==200 and stored==selection,('Normal Admin handoff write failed',status,stored)
+        status,_=api('/api/upgrade-prep/8',token=login['access_token'])
+        assert status==200,('Normal Admin preparation read failed',status)
+        read=json.loads(run('docker','exec','--user','1000:1000','admin_ui','python','-c',
+            'import json;from services.upgrade_prep_gate import load_selection;print(json.dumps(load_selection("/app/project")))'))
+        assert read==selection,'Actual UID1000 reader could not load its persisted selection'
+        for relative in ('.agent/updates','.agent/updates/jobs'):
+            assert ((install/relative).stat().st_mode & 0o7777)==0o3770
+        lock=install/'.agent/updates/update.lock'
+        # A completed CLI run removes its lock. Seed a root-owned stand-in so the
+        # sticky-directory check below still probes a root CLI lock.
+        assert not lock.exists(),'Completed CLI update left update.lock behind'
+        lock.write_text('pid=0 started_at=fixture\n');lock.chmod(0o644)
+        def lock_identity():
+            info=lock.lstat()
+            return (info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_mtime_ns,info.st_ctime_ns)
+        lock_before=lock_identity()
+        assert lock_before[1]==0,'Fixture must exercise a root-owned CLI lock'
+        sticky_probe="""import os
+from pathlib import Path
+root=Path('/app/project/.agent/updates')
+own=root/'fixture-other-writer'
+own.write_text('synthetic sticky-directory check')
+own.unlink()
+try:
+    (root/'update.lock').unlink()
+except PermissionError:
+    pass
+else:
+    raise AssertionError('cross-writer unlink unexpectedly allowed')
+"""
+        run('docker','exec','--user','1001:1000','admin_ui','python','-c',sticky_probe)
+        assert lock_identity()==lock_before,'Sticky test changed root CLI lock metadata'
+        # Root runner facts must remain replaceable by the verified control
+        # plane directory owner, using the real cancellation write primitive.
+        jobs=install/'.agent/updates/jobs'
+        assert jobs.stat().st_uid==1000,'Shared jobs directory must belong to the verified Admin writer'
+        assert (install/'.agent/updates').stat().st_uid==0
+        sample=jobs/'fixture-stopped-runner-metadata.json'
+        sample.write_text(json.dumps({'status':'running','fixture':True}))
+        os.chown(sample,0,1000);sample.chmod(0o644)
+        root_sample=jobs/'fixture-root-runner-metadata.json'
+        root_sample.write_text('{}');os.chown(root_sample,0,1000);root_sample.chmod(0o644)
+        replace_probe="""from pathlib import Path
+from services.update_job_control import _atomic_write
+path=Path('/app/project/.agent/updates/jobs/fixture-stopped-runner-metadata.json')
+_atomic_write(path, {'status':'cancelled','fixture':True})
+"""
+        run('docker','exec','--user','1000:1000','admin_ui','python','-c',replace_probe)
+        assert json.loads(sample.read_text())=={'status':'cancelled','fixture':True}
+        assert sample.stat().st_uid==1000 and (sample.stat().st_mode & 0o777)==0o644
+        jobs_probe="""from pathlib import Path
+root=Path('/app/project/.agent/updates/jobs')
+own=root/'fixture-other-writer'
+own.write_text('synthetic own-writer control')
+own.unlink()
+for name in ('fixture-stopped-runner-metadata.json','fixture-root-runner-metadata.json'):
+    try:
+        (root/name).unlink()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('cross-writer job unlink unexpectedly allowed')
+"""
+        run('docker','exec','--user','1001:1000','admin_ui','python','-c',jobs_probe)
+        assert sample.exists() and root_sample.exists()
+        sample.unlink();root_sample.unlink()
+        facts.update(shared_directory_mode='03770',cli_lock_removed_after_completion=True,
+            cross_writer_lock_unlink_refused=True,
+            root_lock_metadata_unchanged=True,verified_admin_jobs_owner_uid=1000,
+            root_runner_metadata_replaced_by_real_admin_atomic_write=True,
+            cross_writer_job_unlink_refused=True)
+
+        assert private_identity()==private_before,'Recovery changed a private backup file'
+        assert not (install/'data/upgrade-prep').exists(),'Selection must not create preparation records'
+        facts.update(selection_write_status=200,selection_read_status=200,selection_reader_uid=1000,
+            private_backup_unchanged=True,no_preparation_record_created=True)
+        # The ordinary non-root owner path must retain its private owner-writer
+        # permissions, independently of the newly shared root-checkout layout.
+        facts['phase']='nonroot_owner_handoff'
+        nonroot=Path(tempfile.mkdtemp(prefix='ava-nonroot-state-',dir='/tmp'))
+        try:
+            os.chown(nonroot,1000,1000);nonroot.chmod(0o750)
+            library=script.read_text().replace('\nmain "$@"\n','\n')
+            assert library!=script.read_text()
+            body='\nREPO='+str(nonroot)+'\nTARGET_UID=1000\nTARGET_GID=1000\nprepare_updater_state_dirs\nprintf fixture > "$REPO/.agent/updates/owner-writer"\n'
+            def owner_user():
+                os.setgroups([1000]);os.setgid(1000);os.setuid(1000)
+            child=subprocess.run(['bash','-s'],input=library+body,cwd=nonroot,
+                env={'PATH':os.defpath,'HOME':str(nonroot)},preexec_fn=owner_user,
+                capture_output=True,text=True,timeout=15)
+            assert child.returncode==0,child.stderr[-4096:]
+            assert (nonroot/'.agent/updates/owner-writer').stat().st_uid==1000
+            assert ((nonroot/'.agent/updates').stat().st_mode & 0o7777)==0o750
+            facts['nonroot_checkout_owner_writer_uid']=1000
+        finally:shutil.rmtree(nonroot)
+
+        facts.update(passed=True,phase='complete',descriptor=actual,
+            admin_image=run('docker','inspect','admin_ui','--format','{{.Image}}'),
+            actual_cli_sha256=hashlib.sha256(agent.read_bytes()).hexdigest(),
+            fixture_skip_check=True)
+        print(json.dumps({'passed':True,'qualified_descriptor':True,'python_modules':7,'shell_entrypoints':2,'target_commit':target}))
+    except BaseException as error:
+        facts['error']=str(error)[-4096:]
+        raise
+    finally:
+        # Only this fixture project, image tag and temporary files are removed.
+        if compose.exists():subprocess.run([*compose_args,'down','--remove-orphans'],capture_output=True,timeout=120)
+        subprocess.run(['docker','image','rm',image],capture_output=True,timeout=120)
+        output.write_text(json.dumps(facts,indent=2)+'\n')
+        shutil.rmtree(area)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--source-repo',default=str(Path(__file__).resolve().parents[2]))
+    parser.add_argument('--output',required=True)
+    qualify(parser.parse_args())

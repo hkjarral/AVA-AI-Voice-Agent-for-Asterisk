@@ -319,8 +319,11 @@ async def test_deferred_store_refusal_precedes_requested_stage(monkeypatch, refu
         monkeypatch.setattr(store, 'store_deferred_transfer', AsyncMock(side_effect=RuntimeError('synthetic store refusal')))
     action = build_deferred_transfer_action(source_tool='blind_transfer', commit_tool='blind_transfer',
         transfer_type='extension', target='6001', description='Desk')
-    with pytest.raises(RuntimeError):
-        await store_pending_deferred_transfer(context, action, session=session)
+    if refusal == "retired":
+        assert await store_pending_deferred_transfer(context, action, session=session) == ("owned", None)
+    else:
+        with pytest.raises(RuntimeError):
+            await store_pending_deferred_transfer(context, action, session=session)
     assert session.stage_events.to_dict().get('transfer') is None
     assert replacement.stage_events.to_dict().get('transfer') is None
     assert session.pending_deferred_transfer is None

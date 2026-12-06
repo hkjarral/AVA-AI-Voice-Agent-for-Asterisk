@@ -5,6 +5,34 @@ image, builder cache, stopped container, or recovery image is removed here.
 """
 
 import argparse
+import ast
+try:
+    from contextvars import ContextVar
+except ImportError:
+    # This probe is synchronous; Python 3.6 hosts need per-thread nesting only.
+    import threading
+
+    class ContextVar:
+        def __init__(self, name, *, default=None):
+            self.default = default
+            self.local = threading.local()
+
+        def get(self):
+            return getattr(self.local, 'value', self.default)
+
+        def set(self, value):
+            token = [self, threading.get_ident(), hasattr(self.local, 'value'), self.get(), False]
+            self.local.value = value
+            return token
+
+        def reset(self, token):
+            if token[0] is not self or token[1] != threading.get_ident() or token[4]:
+                raise ValueError('Invalid or already used context token')
+            token[4] = True
+            if token[2]:
+                self.local.value = token[3]
+            else:
+                del self.local.value
 import hashlib
 import json
 import os
@@ -14,36 +42,307 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import uuid
 
 G = 1024**3
+
+# Keep source out of argv: per-argument exec limits can be smaller than ARG_MAX.
+STDIN_BOOTSTRAP = "import sys; EMBEDDED_SOURCE=sys.stdin.read(); exec(compile(EMBEDDED_SOURCE, '<aava-update-preflight>', 'exec'))"
 
 
 class Refusal(Exception):
     pass
 
 
-class LocalExternalEvidenceUnavailable(Refusal):
+class ExternalEvidenceUnavailable(Refusal):
+    """External store proof is absent/stale, never a measured capacity failure."""
+
+
+_allow_unverified_external = ContextVar("allow_unverified_external", default=False)
+_profile_target = ContextVar("profile_target", default=None)
+
+
+class LocalExternalEvidenceUnavailable(ExternalEvidenceUnavailable):
     """Local daemon identity passed, but its private evidence needs a helper."""
 
 
+def declared_version(raw, read_metadata):
+    """Resolve only a literal or the declared src version, without executing code."""
+    tree = ast.parse(raw)
+    values = [key.value for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI'
+              for key in node.keywords if key.arg == 'version']
+    if len(values) != 1:
+        raise ValueError('ambiguous application version')
+    value = values[0]
+    if isinstance(value, ast.Name) and value.id == '__version__':
+        imports = [node for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == 'src'
+                   for alias in node.names if alias.name == '__version__' and alias.asname is None]
+        if len(imports) != 1 or any(isinstance(node, ast.Name) and node.id == '__version__' and isinstance(node.ctx, ast.Store) for node in ast.walk(tree)):
+            raise ValueError('unverified application version binding')
+        metadata = ast.parse(read_metadata())
+        assignments = [node for node in metadata.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == '__version__' for target in node.targets)]
+        if len(assignments) != 1 or len(assignments[0].targets) != 1:
+            raise ValueError('ambiguous source version')
+        value = assignments[0].value
+    text = getattr(value, 's', getattr(value, 'value', None)) if isinstance(value, getattr(ast, 'Str', getattr(ast, 'Constant', ()))) else None
+    if not isinstance(text, str) or re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', text) is None:
+        raise ValueError('unverified application version')
+    return text
+
+
+def committed_version(project, commit):
+    if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
+        raise Refusal("Cannot verify the update source release; refresh the update checks.")
+    def read(path, maximum):
+        result = subprocess.run(["git", "-c", "safe.directory=" + project, "show", commit + ":" + path], cwd=project,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        if result.returncode or len(result.stdout) > maximum:
+            raise Refusal("Cannot verify the update source release; refresh the update checks.")
+        return result.stdout
+    try:
+        return declared_version(read('admin_ui/backend/main.py', 256*1024), lambda: read('src/__init__.py', 4096))
+    except (ValueError, SyntaxError):
+        raise Refusal("Cannot verify the update source release; refresh the update checks.") from None
+
+
+def require_major_source_floor(project, source_commit, target_commit):
+    """Check immutable versions before measurements can authorize a major hop."""
+    if not source_commit or not target_commit:
+        return
+    target = tuple(int(x) for x in committed_version(project, target_commit).split('.'))
+    source = tuple(int(x) for x in committed_version(project, source_commit).split('.'))
+    if target[0] >= 8 and source < (7, 7, 7):
+        raise Refusal("Update to 7.7.7 first, run Prepare for 8.0, then update to 8.0. Use Updates → Advanced → release/7.7 or `agent update --ref v7.7.7`. Nothing was changed.")
+
+
+def stepping_stone_hop(project, source_commit=None, target_commit=None):
+    """An exemption requires immutable Git objects and the current source HEAD.
+
+    Neither branch names nor caller-supplied version strings establish a hop.
+    Missing tools/objects or ambiguous application versions retain strict policy.
+    """
+    try:
+        def git(*args):
+            result = subprocess.run(["git", "-c", "safe.directory=" + project, *args], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, universal_newlines=True, timeout=5, cwd=project)
+            if result.returncode or len(result.stdout) > 512 * 1024:
+                raise ValueError()
+            return result.stdout.strip()
+        if not all(isinstance(x, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", x)
+                   for x in (source_commit, target_commit)):
+            return False
+        if git("rev-parse", "HEAD") != source_commit:
+            return False
+        versions = []
+        for commit in (source_commit, target_commit):
+            if git("rev-parse", "--verify", commit + "^{commit}") != commit:
+                return False
+            versions.append(committed_version(project, commit))
+        # Any 7.7.x stepping stone from 7.7.6 on qualifies; 8.x never does.
+        target = [int(part) for part in versions[1].split(".")]
+        return versions[0].split(".")[0] == "7" and target[0] == 7 and target[1] == 7 and target[2] >= 6
+    except (Refusal, OSError, ValueError, SyntaxError, RecursionError, subprocess.SubprocessError):
+        return False
+
+
+# These are the actual build inputs measured on native Linux amd64. They bind
+# the smaller allowance to that CPU build, not to a caller's profile name.
+MEASURED_CPU_INPUTS = {
+    "docker-compose.yml": "922e2bb3d337d3d536e4ef6331f7f499d31d23d9640e78cf147dccb45f1868c0",
+    "local_ai_server/Dockerfile": "73b22c911ffead90dda7d27116cc26efd57a6b17d577ad9c275bd496f0a46cda",
+    "local_ai_server/requirements.txt": "f055d454d6241fc45b2ddb612934f335412a611e490097b39b53c422365b856c",
+    "local_ai_server/requirements-base.txt": "b5ddf4361434cc1b32a39201123a6faa1d28ac44b903bb1aad8f44ba5f5aa4f6",
+}
+DEFAULT_CPU_ARGS = {"INCLUDE_VOSK": "true", "INCLUDE_SHERPA": "true",
+    "INCLUDE_FASTER_WHISPER": "false", "INCLUDE_WHISPER_CPP": "false", "INCLUDE_TONE": "false",
+    "INCLUDE_PIPER": "true", "INCLUDE_KOKORO": "true", "INCLUDE_MELOTTS": "false",
+    "INCLUDE_SILERO": "false", "INCLUDE_LLAMA": "true", "INCLUDE_KROKO_EMBEDDED": "false"}
+ALLOWANCE_SCOPES = {
+    "default_cpu": "Conservative allowance for the measured default CPU profile. Existing images and cache are retained; backups and downloaded models need separate space.",
+    "unmeasured": "Conservative allowance; GPU, optional and custom Local AI profiles were not measured. Existing images and cache are retained; custom layouts may need additional space.",
+    "not_selected": "Conservative allowance for selected Engine/Admin builds. Existing images and cache are retained; backups need separate space.",
+}
+
+
+def installed_build_selection(project):
+    """Observe installed siblings; never guess a custom/unknown file selection."""
+    result = dict(default=False, services=["ai_engine", "admin_ui"], observed=False)
+    try:
+        ids = command(["docker", "ps", "-a", "--filter", "label=com.docker.compose.project.working_dir=" + project,
+                       "--format", "{{.ID}}"], timeout=3).split()
+        if not ids or len(ids) > 128 or any(re.fullmatch(r"[a-f0-9]{12,64}", ident) is None for ident in ids):
+            return result
+        # Only public Compose labels are requested, never container environment.
+        raw = command(["docker", "inspect", "--format", "{{json .Config.Labels}}", *ids], timeout=3)
+        if len(raw) > 1024 * 1024:
+            return result
+        try:
+            rows = json.loads(raw)
+        except ValueError:
+            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    except (Refusal, OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return result
+    # `docker inspect --format` prints one JSON object per container. Tests may
+    # supply the same list shape directly without involving a daemon.
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        return result
+    projects = set()
+    default = True
+    for row in rows:
+        if not isinstance(row, dict):
+            return result
+        configuration = row.get("Config")
+        labels = configuration.get("Labels") if isinstance(configuration, dict) else row
+        if not isinstance(labels, dict):
+            return result
+        service = labels.get("com.docker.compose.service")
+        if service not in ("ai_engine", "admin_ui", "local_ai_server"):
+            continue
+        if service == "local_ai_server" and service not in result["services"]:
+            result["services"].append(service)
+        projects.add(labels.get("com.docker.compose.project"))
+        if (labels.get("com.docker.compose.project.working_dir") != project
+                or labels.get("com.docker.compose.project.config_files") != project + "/docker-compose.yml"
+                or labels.get("com.docker.compose.project.environment_file", project + "/.env") != project + "/.env"):
+            default = False
+    result["default"] = default and len(projects) == 1 and None not in projects
+    result["observed"] = bool(projects)
+    return result
+
+
+def profile_target_files(project, target_commit):
+    if not isinstance(target_commit, str) or re.fullmatch(r"[a-f0-9]{40}", target_commit) is None:
+        return {}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    files = {}
+    for path in MEASURED_CPU_INPUTS:
+        result = subprocess.run(["git", "-c", "safe.directory=" + project,
+                                 "show", target_commit + ":" + path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3, env=env, cwd=project)
+        if result.returncode or len(result.stdout) > 512 * 1024:
+            return {}
+        files[path] = result.stdout
+    return files
+
+
+def local_ai_build_profile(project, info, target_commit, selection):
+    """Render the immutable target's default build with the installed .env.
+
+    The actual installed selectors must be conventional. GPU/custom/unknown
+    selections retain the larger allowance; no caller-supplied profile is used.
+    """
+    if not selection.get("default") or info.get("OSType") != "linux" or info.get("Architecture") not in ("x86_64", "amd64"):
+        return "unmeasured"
+    try:
+        for name in ("docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"):
+            if os.path.lexists(os.path.join(project, name)):
+                return "unmeasured"
+        env_path = os.path.join(project, ".env")
+        environment_before = os.lstat(env_path)
+        if not stat.S_ISREG(environment_before.st_mode):
+            return "unmeasured"
+        files = profile_target_files(project, target_commit)
+        if set(files) != set(MEASURED_CPU_INPUTS) or any(hashlib.sha256(files[path]).hexdigest() != digest for path, digest in MEASURED_CPU_INPUTS.items()):
+            return "unmeasured"
+        with tempfile.NamedTemporaryFile(mode="wb", suffix=".yml") as source:
+            source.write(files["docker-compose.yml"]); source.flush()
+            base = ["docker", "compose", "--project-directory", project, "--env-file", env_path, "-f", source.name]
+            # Compose resolves dotenv quoting/interpolation itself. Its output
+            # stays private in this process and is never copied to the report.
+            environment = command(base + ["config", "--environment"], timeout=8)
+            if len(environment) > 4 * 1024 * 1024:
+                return "unmeasured"
+            values = dict(line.split("=", 1) for line in environment.splitlines() if "=" in line)
+            if values.get("GPU_AVAILABLE", "false").lower() not in ("false", "0", "no", "", "off"):
+                return "unmeasured"
+            if any(values.get(name) or os.environ.get(name) for name in ("COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_PROFILES", "DOCKER_DEFAULT_PLATFORM")):
+                return "unmeasured"
+            raw = command(base + ["config", "--format", "json"], timeout=8)
+            if len(raw) > 4 * 1024 * 1024:
+                return "unmeasured"
+            service = json.loads(raw)["services"]["local_ai_server"]
+        environment_after = os.lstat(env_path)
+        if (environment_before.st_dev, environment_before.st_ino, environment_before.st_size,
+            environment_before.st_mtime_ns, environment_before.st_ctime_ns) != (
+            environment_after.st_dev, environment_after.st_ino, environment_after.st_size,
+            environment_after.st_mtime_ns, environment_after.st_ctime_ns):
+            return "unmeasured"
+        build = service["build"]
+        if (not isinstance(build, dict) or build.get("dockerfile", "Dockerfile") != "Dockerfile"
+                or os.path.normpath(build.get("context", "")) != os.path.join(project, "local_ai_server")
+                or build.get("args") != DEFAULT_CPU_ARGS
+                or service.get("platform", "linux/amd64") != "linux/amd64"
+                or build.get("platforms", ["linux/amd64"]) != ["linux/amd64"]):
+            return "unmeasured"
+        return "default_cpu"
+    except (Refusal, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return "unmeasured"
+
+
 M = 1024**2
-# Memory limits the optional containers declare in Compose (ava_bot declares none).
 OPTIONAL_LIMITS = {"ava_bot": 0, "ava_agent": 512 * M}
 RUNTIME_HEADROOM = 768 * M
 
 
-def requirements(services):
-    costs = {"ai_engine": 6, "admin_ui": 4, "local_ai_server": 16, "ava_bot": 2, "ava_agent": 2}
+def requirements(services, local_ai_profile="unmeasured"):
+    # Native amd64 cold builds retained their prior images/cache and peaked at
+    # 1.614 GiB for engine, 3.013 GiB for Admin, 6.350 GiB for default CPU Local
+    # AI. Default CPU gets 8 GiB (26% above its measured peak); unmeasured
+    # GPU/optional/custom profiles retain 16 GiB. This
+    # is free-space planning headroom, never a universal build-space guarantee.
+    costs = {"ai_engine": 3, "admin_ui": 4, "local_ai_server": 8 if local_ai_profile == "default_cpu" else 16, "ava_bot": 2, "ava_agent": 2}
     if set(services) - costs.keys():
         raise ValueError("Unknown update image set")
+    components = [{"name": "build_headroom", "bytes": 2 * G}]
+    components += [{"name": name, "bytes": costs[name] * G} for name in sorted(set(services))]
     optional = set(services) & OPTIONAL_LIMITS.keys()
-    return {
-        "disk": (2 + sum(costs[x] for x in set(services))) * G,
-        "local_ai": "local_ai_server" in services,
-        # Optional installs only: free RAM that must remain after the selected limits.
-        "runtime": sum(OPTIONAL_LIMITS[x] for x in optional) if optional else None,
-    }
+    return {"runtime": sum(OPTIONAL_LIMITS[x] for x in optional) if optional else None,
+            "disk": sum(x["bytes"] for x in components),
+            "components": components, "local_ai": "local_ai_server" in services,
+            "local_ai_profile": local_ai_profile if "local_ai_server" in services else "not_selected",
+            "selected_services": sorted(set(services))}
+
+
+def capacity_report(required, measured):
+    backup = measured.get("snapshot_required", 2 * G)
+    build = sum(x["bytes"] for x in required.get("components", [])) or required["disk"]
+    rows = [dict(kind="docker", mount_point=measured.get("docker_mount", "DockerRootDir"),
+                 available_bytes=measured["docker_free"], required_bytes=build + (backup if measured.get("same_filesystem") else 0),
+                 backup_bytes=backup if measured.get("same_filesystem") else 0),
+            dict(kind="project", mount_point=measured.get("project_mount", "AVA installation"),
+                 available_bytes=measured["project_free"], required_bytes=backup, backup_bytes=backup)]
+    devices = {}
+    for store in measured.get("external_stores", []):
+        device = store["device"]
+        if device not in devices or store["free"] < devices[device]["free"]:
+            devices[device] = store
+    for device, store in devices.items():
+        extra = backup if device == measured.get("project_device") else 0
+        rows.append(dict(kind="containerd", mount_point=store.get("mount_point", "verified external store"),
+                         available_bytes=store["free"], required_bytes=build + extra, backup_bytes=extra))
+    return dict(components=required.get("components", []), build_required_bytes=build,
+                backup_required_bytes=backup, filesystems=rows,
+                external_verified=bool(measured.get("external_stores")),
+                local_ai_profile=required.get("local_ai_profile", "not_selected"),
+                selected_services=required.get("selected_services", []),
+                allowance_scope=ALLOWANCE_SCOPES[required.get("local_ai_profile", "not_selected")])
+
+
+def mount_point(path, raw=None):
+    """Resolve a display mount only from the observed namespace's inventory."""
+    if raw is None:
+        raw = bounded_read("/proc/self/mountinfo", 2 * 1024 * 1024)
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    mounts = [line.split()[4] for line in raw.splitlines() if len(line.split()) > 6]
+    matches = [x for x in mounts if path == x or path.startswith(x.rstrip("/") + "/")]
+    # Escaped mount names are left explicit rather than interpreted as commands.
+    return max(matches, key=len) if matches else path
 
 
 def assess(required, measured):
@@ -82,9 +381,11 @@ def assess(required, measured):
             need += measured.get("snapshot_required", 2 * G)
         if available < need:
             raise Refusal(
-                f"Update preflight: external containerd filesystem {device} has {available // G} GiB available; "
-                f"this update needs {(need + G - 1) // G} GiB there. Expand that verified store filesystem "
-                "and repeat preflight. DockerRootDir free space does not establish containerd capacity; "
+                f"Update preflight: external containerd filesystem {next((x.get('mount_point', str(device)) for x in external if x['device'] == device), str(device))} has {available // G} GiB available; "
+                f"this update needs {(need + G - 1) // G} GiB there. Grow the filesystem that holds /var/lib "
+                "(on FreePBX 17 this is the /var logical volume, which also holds the containerd store), then repeat preflight. "
+                "Do not move a live store. See docs/BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib. "
+                "DockerRootDir free space does not establish containerd capacity; "
                 "no build or update started."
             )
     if required.get("runtime") is not None:
@@ -192,7 +493,7 @@ def check_runner_spool(project):
 
 
 def command(args, timeout=12, *, input=None):
-    options = {"capture_output": True, "text": True, "timeout": timeout}
+    options = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "universal_newlines": True, "timeout": timeout}
     if input is not None:
         options["input"] = input
     try:
@@ -362,16 +663,17 @@ def measure_local(info, project):
     if external_containerd(info):
         try:
             evidence = read_external_evidence(info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE, info)
-        except PermissionError:
-            raise LocalExternalEvidenceUnavailable() from None
-        except FileNotFoundError:
-            raise external_refusal() from None
-        external = verify_external_runtime(evidence)
+            external = verify_external_runtime(evidence)
+        except (ExternalEvidenceUnavailable, FileNotFoundError, PermissionError):
+            if not _allow_unverified_external.get():
+                raise LocalExternalEvidenceUnavailable(str(external_refusal())) from None
     return {
         "external_stores": external,
         "docker_device": os.stat(sentinel).st_dev,
         "project_device": os.stat(project).st_dev,
         "docker_free": free(sentinel),
+        "docker_mount": mount_point(info["DockerRootDir"]),
+        "project_mount": mount_point(project),
         "project_free": free(project),
         "snapshot_required": snapshot_allowance(project),
         "same_filesystem": os.stat(sentinel).st_dev == os.stat(project).st_dev,
@@ -408,7 +710,7 @@ def _host_identity_guidance():
     )
 
 
-def helper(mode, expected_id, storage_info=None, evidence_digest=""):
+def helper(mode, expected_id, storage_info=None, evidence_digest="", host_project="", host_docker_root=""):
     if mode in {"spool", "spool-only"}:
         if mode == "spool-only":
             check_runner_spool("/project")
@@ -438,6 +740,8 @@ def helper(mode, expected_id, storage_info=None, evidence_digest=""):
         "docker_device": os.stat("/sentinel").st_dev,
         "project_device": os.stat("/project").st_dev,
         "docker_free": free("/sentinel"),
+        "docker_mount": mount_point(host_docker_root, bounded_read("/host-mountinfo", 2 * 1024 * 1024)),
+        "project_mount": mount_point(host_project, bounded_read("/host-mountinfo", 2 * 1024 * 1024)),
         "project_free": free("/project"),
         "snapshot_required": 2 * G,
         "same_filesystem": os.stat("/sentinel").st_dev == os.stat("/project").st_dev,
@@ -475,11 +779,13 @@ def require_web_version(info):
 
 def measure_web(info, project):
     require_web_version(info)
-    def helper_command(args):
+    def helper_command(args, *, external_proof=False):
         try:
-            return command(args)
+            return command(args, input=source)
         except Refusal:
-            if external_containerd(info):
+            # Only launches which consume the external evidence are classified
+            # as unavailable proof. A fresh base measurement still must pass.
+            if external_proof:
                 raise external_refusal() from None
             raise
     # Only reuse this running Admin image, by immutable digest. Never pull/build
@@ -506,7 +812,7 @@ def measure_web(info, project):
         )
     image = container["Image"]
     if not image.startswith("sha256:") or len(image) != 71:
-        raise Refusal("Cannot verify the installed Admin image identity.")
+        raise Refusal("Cannot verify the installed Admin image identity. Check Docker access on Home, then retry; or run the normal host CLI update.")
     for path in (project, info["DockerRootDir"]):
         if not path.startswith("/") or "," in path or "\n" in path:
             raise Refusal(
@@ -521,6 +827,7 @@ def measure_web(info, project):
         "docker",
         "run",
         "--rm",
+        "--interactive",
         "--pull=never",
         "--network=none",
         "--read-only",
@@ -537,35 +844,47 @@ def measure_web(info, project):
         "type=bind,src=" + info["DockerRootDir"] + "/engine-id,dst=/sentinel,readonly",
         "--mount",
         "type=bind,src=/proc/meminfo,dst=/meminfo,readonly",
+        "--mount", "type=bind,src=/proc/1/mountinfo,dst=/host-mountinfo,readonly",
     ]
+    original_mounts = list(mounts)
     storage_args = []
+    evidence = None
     if external_containerd(info):
-        mounts += ["--mount", "type=bind,src=" + info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE + ",dst=/evidence,readonly"]
-        storage_args = ["--storage-info", json.dumps({key: info[key] for key in ("ID", "DockerRootDir", "Containerd")})]
-        discovery = json.loads(helper_command(base + ["--user=0:0"] + mounts + [
-            image, "-c", source, "--helper", "storage-discover", "--expected-id", info["ID"],
-        ] + storage_args))
-        evidence = validate_external_evidence(discovery["evidence"], info)
-        for name in ("dockerd", "containerd"):
-            for field in ("stat", "cmdline", "exe"):
-                source_path = evidence[name]["exe_path"] if field == "exe" else "/proc/" + str(evidence[name]["pid"]) + "/" + field
-                mounts += ["--mount", "type=bind,src=" + source_path + ",dst=/external/" + name + "/" + field + ",readonly"]
-            proc = evidence[name]
-            mounts += ["--mount", "type=bind,src=/proc/" + str(proc["pid"]) + "/net/unix,dst=/external/" + name + "/net-unix,readonly"]
-        mounts += ["--mount", "type=bind,src=/proc/sys/kernel/random/boot_id,dst=/external/boot,readonly",
-                   "--mount", "type=bind,src=/proc/" + str(evidence["containerd"]["pid"]) + "/mountinfo,dst=/external/mountinfo,readonly"]
-        mounts += ["--mount", "type=bind,src=" + evidence["marker"]["path"] + ",dst=/external/marker,readonly"]
-        storage_args += ["--storage-evidence-digest", discovery["digest"]]
-    measured = json.loads(
-        helper_command(
-            base
-            + ["--user=0:0"]
-            + mounts
-            + [image, "-c", source, "--helper", "measure", "--expected-id", info["ID"]]
-            + storage_args
-        )
-    )
-    if external_containerd(info):
+        try:
+            mounts += ["--mount", "type=bind,src=" + info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE + ",dst=/evidence,readonly"]
+            storage_args = ["--storage-info", json.dumps({key: info[key] for key in ("ID", "DockerRootDir", "Containerd")})]
+            discovery = json.loads(helper_command(base + ["--user=0:0"] + mounts + [
+                image, "-c", STDIN_BOOTSTRAP, "--helper", "storage-discover", "--expected-id", info["ID"],
+            ] + storage_args, external_proof=True))
+            evidence = validate_external_evidence(discovery["evidence"], info)
+            for name in ("dockerd", "containerd"):
+                for field in ("stat", "cmdline", "exe"):
+                    source_path = evidence[name]["exe_path"] if field == "exe" else "/proc/" + str(evidence[name]["pid"]) + "/" + field
+                    mounts += ["--mount", "type=bind,src=" + source_path + ",dst=/external/" + name + "/" + field + ",readonly"]
+                proc = evidence[name]
+                mounts += ["--mount", "type=bind,src=/proc/" + str(proc["pid"]) + "/net/unix,dst=/external/" + name + "/net-unix,readonly"]
+            mounts += ["--mount", "type=bind,src=/proc/sys/kernel/random/boot_id,dst=/external/boot,readonly",
+                       "--mount", "type=bind,src=/proc/" + str(evidence["containerd"]["pid"]) + "/mountinfo,dst=/external/mountinfo,readonly"]
+            mounts += ["--mount", "type=bind,src=" + evidence["marker"]["path"] + ",dst=/external/marker,readonly"]
+            storage_args += ["--storage-evidence-digest", discovery["digest"]]
+        except (ExternalEvidenceUnavailable, OSError, ValueError, KeyError):
+            if not _allow_unverified_external.get():
+                raise external_refusal() from None
+            mounts, storage_args, evidence = original_mounts, [], None
+    def measurement():
+        return json.loads(helper_command(base + ["--user=0:0"] + mounts +
+            [image, "-c", STDIN_BOOTSTRAP, "--helper", "measure", "--expected-id", info["ID"],
+             "--host-project", project, "--host-docker-root", info["DockerRootDir"]] + storage_args, external_proof=evidence is not None))
+    try:
+        measured = measurement()
+    except ExternalEvidenceUnavailable:
+        if evidence is None or not _allow_unverified_external.get():
+            raise
+        # A stale proof is retryable only by measuring the base resources anew.
+        # Any base helper/identity failure still refuses; no Admin disk fallback.
+        mounts, storage_args, evidence = original_mounts, [], None
+        measured = measurement()
+    if evidence is not None:
         measured["_external_identity"] = evidence
     if measured["project_uid"] != 0 and os.getuid() != measured["project_uid"]:
         raise Refusal(
@@ -592,10 +911,11 @@ def measure_web(info, project):
                 + [
                     image,
                     "-c",
-                    source,
+                    STDIN_BOOTSTRAP,
                     "--helper",
                     "spool" if index == 0 else "spool-only",
-                ]
+                ],
+                input=source,
             )
         )
         if index == 0:
@@ -616,10 +936,12 @@ def external_containerd(info):
 
 
 def external_refusal():
-    return Refusal(
-        "External containerd capacity is not verified. On the native Linux Docker host, "
-        "have the administrator review and run the versioned preflight script with "
-        "--prepare-external-storage (root required), then retry. Reprepare after Docker "
+    return ExternalEvidenceUnavailable(
+        "External containerd capacity is not verified. On the native Linux Docker host, first fetch "
+        "`cli/internal/updatepreflight/probe.py` from the target release ref (a 7.7.5 checkout does not "
+        "contain it), then from the AVA installation directory run `sudo python3 <downloaded probe.py> "
+        "--prepare-external-storage` (root required) and retry. See "
+        "docs/UPGRADE_7_7_6.md#prepare-external-storage-before-the-first-hop. Reprepare after Docker "
         "or containerd restarts or storage mount changes. No update/build started; "
         "do not substitute an operator-supplied store path."
     )
@@ -992,7 +1314,8 @@ def verify_external_runtime(evidence, prefix=""):
     if (st.st_uid != 0 or st.st_mode & 0o022 or not stat.S_ISREG(st.st_mode)
             or st.st_size != 0 or (st.st_dev, st.st_ino) != (item["device"], item["inode"])):
         raise external_refusal()
-    return [{"device": st.st_dev, "free": free(path)}]
+    inventory = bounded_read(mount_path, 2 * 1024 * 1024)
+    return [{"device": st.st_dev, "free": free(path), "mount_point": mount_point(root, inventory)} for root in roots]
 
 
 def measure_external_host(info, project):
@@ -1013,6 +1336,8 @@ def measure_external_host(info, project):
     if comm != b"dockerd" and not (pid == 1 and comm == b"systemd"):
         raise external_refusal()
     measured = measure_web(info, project)
+    if not measured.get("_external_identity") and _allow_unverified_external.get():
+        return measured
     evidence = validate_external_evidence(measured.pop("_external_identity", None), info)
     if (bounded_read("/proc/sys/kernel/random/boot_id", 128).decode().strip() != evidence["boot"]
             or evidence["dockerd"]["socket"]["path"] != endpoint
@@ -1037,11 +1362,27 @@ def check_storage_shape(info):
             "Update preflight: this Docker storage driver is not covered by the planning allowance. Verify build and snapshot capacity on the actual storage backend before using the normal host recovery procedure."
         )
     if external_containerd(info) and (info.get("Driver") != "overlayfs" or ["driver-type", "io.containerd.snapshotter.v1"] not in info.get("DriverStatus", [])):
-        raise Refusal("Update preflight: external containerd snapshotter/driver identity is unsupported or unknown; no update started.")
+        raise Refusal("Update preflight: external containerd snapshotter/driver identity is unsupported or unknown. Have the Docker host administrator verify the snapshotter and driver configuration, then retry. No update started.")
 
 
 
-def run(project, services):
+def run(project, services, source_commit=None, target_commit=None, preliminary=False):
+    local_project = os.environ.get("PROJECT_ROOT", project) if os.environ.get("AAVA_PREFLIGHT_WEB") == "1" else project
+    if not preliminary:
+        require_major_source_floor(local_project, source_commit, target_commit)
+    profile_token = _profile_target.set(target_commit)
+    token = _allow_unverified_external.set(preliminary or stepping_stone_hop(local_project, source_commit, target_commit))
+    try:
+        measured = _run(project, services, preliminary)
+        if not preliminary and _allow_unverified_external.get() and not stepping_stone_hop(local_project, source_commit, target_commit):
+            raise Refusal("Update source changed during resource measurement; refresh the plan before updating.")
+        return measured
+    finally:
+        _allow_unverified_external.reset(token)
+        _profile_target.reset(profile_token)
+
+
+def _run(project, services, preliminary=False):
     web = os.environ.get("AAVA_PREFLIGHT_WEB") == "1"
     if web:
         info = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
@@ -1068,10 +1409,33 @@ def run(project, services):
             else:
                 raise Refusal(_host_identity_guidance()) from error
     measured.pop("_external_identity", None)
-    required = requirements(services)
+    if external_containerd(info) and not measured.get("external_stores"):
+        if not _allow_unverified_external.get():
+            raise external_refusal()
+        measured["warnings"] = [
+            "External containerd capacity is not verified. Capacity is unknown, not sufficient. " +
+            ("This preliminary check does not authorize an update; the resolved target must pass final preflight before backup or checkout."
+             if preliminary else "This verified 7.x to 7.7.x hop may proceed. Before the 8.0 hop, from the AVA installation directory run `sudo python3 cli/internal/updatepreflight/probe.py --prepare-external-storage` as root; repeat after Docker/containerd restart or mount changes.")]
+    local_project = os.environ.get("PROJECT_ROOT", project) if web else project
+    selection = installed_build_selection(project) if services == ["installed"] or "local_ai_server" in services else None
+    if services == ["installed"]:
+        if not selection.get("observed"):
+            raise Refusal("The installed service selection could not be observed. Capacity for optional Local AI is unknown; refresh the checks before planning a build.")
+        services = selection["services"]
+    profile = local_ai_build_profile(local_project, info, _profile_target.get(), selection) if "local_ai_server" in services else "not_selected"
+    required = requirements(services, profile)
+    measured["capacity"] = capacity_report(required, measured)
     if measured.get("same_filesystem"):
         required["disk"] += measured.get("snapshot_required", 2 * G)
-    assess(required, measured)
+    try:
+        assess(required, measured)
+    except Refusal as error:
+        components = ", ".join(x["name"] + " " + str(x["bytes"] // G) + " GiB" for x in required["components"])
+        refusal = Refusal(str(error) + " Conservative build allowance: " + components +
+                      "; backup allowance " + str((measured.get("snapshot_required", 2 * G) + G - 1) // G) +
+                      " GiB (added on a shared filesystem). See docs/BUILD_TROUBLESHOOTING.md before starting.")
+        refusal.measured = {"capacity": measured["capacity"], "warnings": measured.get("warnings", [])}
+        raise refusal from None
     if os.environ.get("AAVA_PREFLIGHT_WEB") != "1":
         check_spool(project)
     return measured
@@ -1083,13 +1447,18 @@ def main():
     parser.add_argument("--helper", choices=["measure", "spool", "spool-only", "storage-discover"])
     parser.add_argument("--expected-id", default="")
     parser.add_argument("--services", default="")
+    parser.add_argument("--phase", choices=["preliminary", "final"], default="final", help=argparse.SUPPRESS)
+    parser.add_argument("--source-commit")
+    parser.add_argument("--target-commit")
     parser.add_argument("--prepare-external-storage", action="store_true")
     parser.add_argument("--storage-info", default="")
+    parser.add_argument("--host-project", default="")
+    parser.add_argument("--host-docker-root", default="")
     parser.add_argument("--storage-evidence-digest", default="")
     args = parser.parse_args()
     try:
         if args.helper:
-            print(json.dumps(helper(args.helper, args.expected_id, args.storage_info, args.storage_evidence_digest)))
+            print(json.dumps(helper(args.helper, args.expected_id, args.storage_info, args.storage_evidence_digest, args.host_project, args.host_docker_root)))
             return 0
         if args.prepare_external_storage:
             print(json.dumps({"ok": True, "prepared": prepare_external_storage(json.loads(command(["docker", "info", "--format", "{{json .}}"]))) }))
@@ -1101,13 +1470,13 @@ def main():
                 {
                     "ok": True,
                     "measured": run(
-                        args.project, [s for s in args.services.split(",") if s]
+                        args.project, [s for s in args.services.split(",") if s], args.source_commit, args.target_commit, args.phase == "preliminary"
                     ),
                 }
             )
         )
     except Refusal as e:
-        print(json.dumps({"ok": False, "detail": str(e)}))
+        print(json.dumps({"ok": False, "detail": str(e), **({"measured": e.measured} if hasattr(e, "measured") else {})}))
         return 2
     except (OSError, ValueError, subprocess.TimeoutExpired):
         print(json.dumps({"ok": False, "detail": "Docker host capacity or job-directory access could not be verified. Check the installation host and retry."}))

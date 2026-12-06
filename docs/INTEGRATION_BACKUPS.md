@@ -2,7 +2,12 @@
 
 For v7.7.5, browser/API configuration exports require the signed-in operator's current
 password. Follow the [backup API migration](MIGRATION.md#upcoming-admin-api-changes);
-coherent host SQLite snapshots remain necessary for integration recovery.
+coherent SQLite preservation remains necessary for integration recovery. While
+writers are running, use SQLite's online backup API, including committed WAL data.
+The separate full-backup tool instead stops and verifies every writer, copies the
+stopped installation with its database sidecars, and checks database integrity on
+private verification copies. Both mechanisms are supported; copying only a live
+database's main file is not.
 
 The updated CLI and pinned recovery script preserve `secrets/` (including immutable
 provider/Pushover credentials and the Calendly token) with owner-only files inside

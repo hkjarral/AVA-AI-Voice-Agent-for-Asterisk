@@ -52,7 +52,9 @@ beforeEach(() => {
   loadHistory = async () => ({ data: { jobs: [failedJob] } });
   loadBranches = async () => ({ data: { branches: ['main', 'fixture-branch'] } });
   loadStatus = async () => ({ data: { local: { branch: 'main', head_sha: 'synthetic-old', describe: 'fixture' }, remote: { latest_tag: 'v-fixture' } } });
+  vi.mocked(axios.put).mockResolvedValue({ data: {} });
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    if (url === '/api/upgrade-prep/8') return { data: preparationReport };
     if (url === '/api/system/updates/status') return loadStatus();
     if (url === '/api/system/updates/plan') return loadPlan(config);
     if (url === '/api/system/updates/history') return loadHistory();
@@ -90,7 +92,7 @@ const readFailure = (status: number) => Object.assign(new Error(`Synthetic HTTP 
 
 describe('ownership refusal recovery notice', () => {
   const refusal = (kind: string) => `ERR: checkout owner UID 1000 differs from ${kind} owner UID 0 at /synthetic/install/.git/index; use host CLI recovery`;
-  const guide = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_8.md#update-file-ownership';
+  const guide = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#update-file-ownership';
   const previewFailure = (message: string) => {
     const error = readFailure(500);
     error.response.data = {detail: `Failed to compute update plan.\n\nUpdater error:\n${message}\n\nRecovery (run these commands in a host SSH shell):\necho legacy-recovery\n\nUse --local-changes=overwrite only after preserving any local source edits.`};
@@ -158,6 +160,7 @@ describe('ownership refusal recovery notice', () => {
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
     const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
+    fireEvent.change(within(notice).getByRole('combobox', {name:'Recovery target'}), {target:{value:'8'}});
     fireEvent.click(within(notice).getByRole('button', {name:'Copy recovery command template'}));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     const copied = writeText.mock.calls[0][0] as string;
@@ -165,7 +168,7 @@ describe('ownership refusal recovery notice', () => {
     expect(copied).toContain('/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH');
     expect(copied).toContain('scripts/update-recover.sh');
     expect(copied).not.toContain('legacy-recovery');
-    expect(within(notice).getByText(/Replace both placeholders/)).toBeInTheDocument();
+    expect(within(notice).getByText(/Replace the path placeholder/)).toBeInTheDocument();
     expect(axios.post).not.toHaveBeenCalled();
   });
 
@@ -177,6 +180,7 @@ describe('ownership refusal recovery notice', () => {
     loadFullLog = async () => ({data:{log:refusal('updater state')}});
     openRun();
     const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
+    fireEvent.change(within(notice).getByRole('combobox', {name:'Recovery target'}), {target:{value:'8'}});
     fireEvent.click(within(notice).getByRole('button', {name:'Copy recovery command template'}));
     await waitFor(() => expect(prompt).toHaveBeenCalledWith('Copy recovery command template:', expect.stringContaining('REPLACE_WITH_VERIFIED_8_X_RELEASE_OR_RC_TAG')));
     expect(axios.post).not.toHaveBeenCalled();
@@ -248,6 +252,149 @@ describe('ownership refusal recovery notice', () => {
     expect(screen.getAllByRole('note', {name:'Update file ownership recovery'})).toHaveLength(1);
     onJobs();
     expect(screen.queryAllByRole('note', {name:'Update file ownership recovery'})).toHaveLength(0);
+  });
+});
+
+const ownershipError = 'ERR: checkout owner UID 1000 differs from Git metadata owner UID 0 at /synthetic/install/.git/index; use host CLI recovery';
+
+describe('specific ownership recovery', () => {
+  it.each(['Git metadata', 'updater state'])('shows the notice for the exact %s preview refusal', async kind => {
+    loadPlan = async () => { throw {isAxiosError:true,response:{status:500,data:{detail:ownershipError.replace('Git metadata',kind)}}}; };
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button',{name:'Check updates'}));
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(proceed()).toBeDisabled();
+    expect(screen.queryByRole('button',{name:'Copy recovery commands'})).not.toBeInTheDocument();
+  });
+
+  it('does not reconcile a definite refusal into an unrelated old job', async () => {
+    vi.mocked(axios.post).mockRejectedValue({isAxiosError:true,response:{status:500,data:{detail:ownershipError}}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    fireEvent.click(proceed());
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(axios.get).not.toHaveBeenCalledWith('/api/system/updates/history', expect.objectContaining({params:{limit:25}}));
+    expect(localStorage.getItem('aava_update_job_id')).toBeNull();
+  });
+
+  it.each(['success','cancelled'])('ignores an old ownership line on a %s job', async status => {
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{...failedJob,status},log_tail:ownershipError}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await waitFor(() => expect(localStorage.getItem('aava_update_job_id')).toBe('old-job'));
+    await tick();
+    expect(screen.queryByRole('note',{name:'Update file ownership recovery'})).not.toBeInTheDocument();
+  });
+
+  it('keeps a delayed ownership refusal bound to the submitted release stage',async()=>{
+    loadStatus=async()=>({data:{local:{head_sha:'synthetic-old'},remote:{latest_tag:'v7.7.6'}}});
+    const submission=deferred<Reply>();
+    vi.mocked(axios.post).mockReturnValueOnce(submission.promise);
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button',{name:'Check updates'}));
+    await screen.findByText('synthetic-v7.7.6');
+    fireEvent.click(proceed());
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
+    main();
+    await screen.findByText('synthetic-main');
+    await flush(()=>submission.reject({isAxiosError:true,response:{status:500,data:{detail:ownershipError}}}));
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(screen.getByRole('combobox',{name:'Recovery target'})).toHaveValue('7.7.6');
+  });
+});
+
+describe('verified stopped-job acknowledgement', () => {
+  const pending = (state='stopped',canCancel=true) => ({...failedJob,status:'stale',recorded_status:'starting',
+    control_version:'a'.repeat(64),runner_reconciliation:{state,can_cancel:canCancel,detail:'Synthetic current observation'}});
+
+  it.each(['running','unknown'])('offers no stopped acknowledgement for %s evidence',async state=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending(state,false)}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await screen.findByText('Synthetic current observation');
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+  });
+
+  it('keeps routine job reads cheap and requests reconciliation only on the explicit check',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{...failedJob,status:'running',recorded_status:'running',heartbeat_at:'2026-11-27T12:00:00Z'}}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Check update state again'}));
+    await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/system/updates/jobs/old-job',expect.objectContaining({params:{reconcile:true}})));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('links fixed metadata-only host checks when the saved record cannot be read',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{job_id:'old-job',status:'unknown',recorded_status:'unknown',record_unavailable:true,
+      runner_reconciliation:{state:'unknown',can_cancel:false,detail:'Saved record unavailable'}}}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    const link=await screen.findByRole('link',{name:'Check the unreadable record on the server'});
+    expect(link).toHaveAttribute('href',expect.stringContaining('UPGRADE_7_7_6.md#unreadable-update-record'));
+    expect(screen.getByText(/cannot automatically mark this record as stopped/)).toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+  });
+
+  it('refreshes absence proof before the exact confirmation and writes once',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending()}});
+    vi.mocked(axios.post).mockResolvedValue({data:{job:{...pending(),status:'cancelled',recorded_status:'cancelled'}}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    const action=await screen.findByRole('button',{name:'Mark this update as stopped'});
+    fireEvent.click(action);fireEvent.click(action);
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({description:'Mark this update as stopped. AVA has checked that no updater is running. Your installation is not changed by this.'}));
+    expect(axios.post).toHaveBeenCalledWith('/api/system/updates/jobs/old-job/cancel',{expected_state:'a'.repeat(64)});
+    expect(jobReads('old-job').length).toBeGreaterThanOrEqual(2);
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+  });
+
+  it('refuses confirmation when the fresh observation no longer proves absence',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    let reads=0;
+    loadJob=async()=>({data:{job:++reads===1?pending():pending('unknown',false)}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Mark this update as stopped'}));
+    await waitFor(()=>expect(reads).toBe(2));
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it.each([['stopped','stale'],['unknown','starting']])('does not imply a running update from %s evidence and provides host recovery', async (state,status)=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{...pending(state,state==='stopped'),status}}});
+    const view=render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await screen.findByText('Synthetic current observation');
+    expect(screen.queryByRole('button',{name:'Update running…'})).not.toBeInTheDocument();
+    onCheck();
+    expect(screen.getByRole('button',{name:'Update status unconfirmed'})).toBeDisabled();
+    expect(view.container.querySelector('.animate-spin')).toBeNull();
+    expect(screen.getByText('Status unconfirmed').parentElement?.querySelector('.lucide-circle-x')).toBeNull();
+    expect(screen.getByRole('link',{name:'Follow interrupted update recovery'})).toHaveAttribute('href',expect.stringContaining('UPGRADE_7_7_6.md#follow-an-interrupted-update'));
+  });
+
+  it.each([409,503])('keeps stopped acknowledgement unconfirmed after HTTP %s without repeating it',async status=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending()}});
+    vi.mocked(axios.post).mockRejectedValueOnce(readFailure(status));
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Mark this update as stopped'}));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cancel after the page unmounts during fresh proof or confirmation',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending()}});
+    const confirmation=deferred<boolean>();
+    mocks.confirm.mockReturnValue(confirmation.promise);
+    const view=render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Mark this update as stopped'}));
+    await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    view.unmount();
+    await flush(()=>confirmation.resolve(true));
     expect(axios.post).not.toHaveBeenCalled();
   });
 });
@@ -583,7 +730,7 @@ describe('updater action and job lifecycle', () => {
     else if (change === 'ui') fireEvent.click(screen.getByRole('switch', { name: 'Update UI too' }));
     else fireEvent.change(screen.getByLabelText('Agent CLI install path'), { target: { value: '/synthetic/changed-agent' } });
     await flush(() => submission.reject(readFailure(503)));
-    await screen.findByText('Update to v-fixture failed: Synthetic HTTP 503');
+    await screen.findByText('Update to v-fixture startup unconfirmed: Synthetic HTTP 503');
     expect(proceed()).toBeEnabled();
     expect(axios.post).toHaveBeenCalledTimes(1);
   });
@@ -670,6 +817,23 @@ describe('updater metadata ownership', () => {
 });
 
 describe('uncertain submission recovery', () => {
+  it.each(['update','rollback'] as const)('follows a durable %s intent after actual 503 uncertainty without claiming failure or repeating',async action=>{
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    loadHistory=async()=>({data:{jobs:[{job_id:'reserved-job',status:'stale',recorded_status:'starting',stale:true},failedJob]}});
+    loadJob=async id=>({data:{job:{job_id:id,status:'starting',recorded_status:'starting',runner_reconciliation:{state:'unknown',can_cancel:false,detail:'Synthetic uncertain runner'}}}});
+    const error=readFailure(503);
+    error.response.data={detail:'Runner startup is unconfirmed for job reserved-job. Follow this job in Recent Runs.'};
+    vi.mocked(axios.post).mockRejectedValueOnce(error);
+    fireEvent.click(action==='update'?proceed():(onJobs(), screen.getByRole('button',{name:"Rollback using this job's backup"})));
+    await screen.findByText('Synthetic uncertain runner');
+    expect(localStorage.getItem('aava_update_job_id')).toBe('reserved-job');
+    expect(screen.queryByText(/(?:Update to|Rollback from).* failed:/)).not.toBeInTheDocument();
+    onCheck();
+    expect(screen.getByRole('button',{name:'Update status unconfirmed'})).toBeDisabled();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+  });
   it.each(['update', 'rollback'] as const)('follows the unique active server job after a lost %s response', async action => {
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
@@ -747,7 +911,7 @@ describe('uncertain submission recovery', () => {
     };
     vi.mocked(axios.post).mockRejectedValueOnce(readFailure(503));
     fireEvent.click(proceed());
-    await screen.findByText('Update to v-fixture failed: Synthetic HTTP 503');
+    await screen.findByText('Update to v-fixture startup unconfirmed: Synthetic HTTP 503');
     expect(localStorage.getItem('aava_update_job_id')).toBeNull();
     expect(axios.post).toHaveBeenCalledTimes(1);
     expect(proceed()).toBeEnabled();
@@ -766,7 +930,7 @@ describe('uncertain submission recovery', () => {
     fireEvent.click(proceed());
     expect(axios.post).toHaveBeenCalledTimes(1);
     await flush(() => history.resolve({ data: { jobs: [] } }));
-    await screen.findByText(/Update to v-fixture failed/);
+    await screen.findByText(/Update to v-fixture startup unconfirmed/);
   });
 
   it('aborts reconciliation and ignores a late history reply after unmount', async () => {
@@ -893,7 +1057,7 @@ describe('manual recovery capacity guard', () => {
   });
 });
 describe('interrupted update cancellation', () => {
-  const interrupted = { ...failedJob, status: 'stale', recorded_status: 'running', control_version: 'c'.repeat(64) };
+  const interrupted = { ...failedJob, status: 'stale', recorded_status: 'running', runner_reconciliation:{state:'stopped',can_cancel:true}, control_version: 'c'.repeat(64) };
 
   it('cancels only the reviewed job and then exposes normal rollback without starting it', async () => {
     localStorage.setItem('aava_update_job_id', 'old-job');
@@ -902,12 +1066,12 @@ describe('interrupted update cancellation', () => {
     loadHistory = async () => ({ data: { jobs: [current] } });
     vi.mocked(axios.post).mockImplementation(async url => {
       expect(url).toBe('/api/system/updates/jobs/old-job/cancel');
-      current = { ...interrupted, status: 'cancelled' };
+      current = { ...interrupted, status: 'cancelled', recorded_status:'cancelled' };
       return { data: { job: current } };
     });
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
     await check();
-    const cancel = await screen.findByRole('button', { name: 'Cancel this update and allow rollback' });
+    const cancel = await screen.findByRole('button', { name: 'Mark this update as stopped' });
     fireEvent.click(cancel);fireEvent.click(cancel);
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
     expect(axios.post).toHaveBeenCalledWith('/api/system/updates/jobs/old-job/cancel', { expected_state: 'c'.repeat(64) });
@@ -922,9 +1086,9 @@ describe('interrupted update cancellation', () => {
       response: { status: 409, data: { detail: 'This job runner is still retained. Wait for actual removal.' } } });
     vi.mocked(axios.post).mockRejectedValue(refusal);
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
-    const cancel = await screen.findByRole('button', { name: 'Cancel this update and allow rollback' });
+    const cancel = await screen.findByRole('button', { name: 'Mark this update as stopped' });
     fireEvent.click(cancel);
-    await screen.findByText(/This job runner is still retained. Wait for actual removal/);
+    await screen.findAllByText(/This job runner is still retained. Wait for actual removal/);
     expect(axios.post).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
   });
@@ -936,9 +1100,9 @@ describe('cancellation review ownership', () => {
     const accepted = deferred<boolean>();
     mocks.confirm.mockReturnValue(accepted.promise);
     let version = 'c'.repeat(64);
-    loadJob = async () => ({ data: { job: { ...failedJob, status: 'running', control_version: version }, log_tail: 'original runner' } });
+    loadJob = async () => ({ data: { job: { ...failedJob, status: 'stale',recorded_status:'running',runner_reconciliation:{state:'stopped',can_cancel:true}, control_version: version }, log_tail: 'original runner' } });
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel this update and allow rollback' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark this update as stopped' }));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
     version = 'd'.repeat(64);
     await tick();
@@ -948,25 +1112,25 @@ describe('cancellation review ownership', () => {
 
   it('does not unlock on a response that fails to confirm the exact cancelled job', async () => {
     localStorage.setItem('aava_update_job_id', 'old-job');
-    loadJob = async () => ({ data: { job: { ...failedJob, status: 'running', control_version: 'c'.repeat(64) }, log_tail: 'original runner' } });
+    loadJob = async () => ({ data: { job: { ...failedJob, status: 'stale',recorded_status:'running',runner_reconciliation:{state:'stopped',can_cancel:true}, control_version: 'c'.repeat(64) }, log_tail: 'original runner' } });
     vi.mocked(axios.post).mockResolvedValue({ data: { job: { job_id: 'other-job', status: 'cancelled' } } });
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel this update and allow rollback' }));
-    await screen.findByText(/Cancellation was not confirmed/);
-    expect((onCheck(), screen.getByRole('button', { name: 'Update running…' }))).toBeDisabled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark this update as stopped' }));
+    await screen.findAllByText(/No stopped state was confirmed/);
+    expect((onCheck(), screen.getByRole('button', { name: 'Update status unconfirmed' }))).toBeDisabled();
     expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
   });
 });
 
 it('can select an interrupted stale job from history after browser state was lost', async () => {
-  const interrupted = { ...failedJob, status: 'stale', stale: true, recorded_status: 'running', control_version: 'c'.repeat(64) };
+  const interrupted = { ...failedJob, status: 'stale', stale: true, recorded_status:'running',runner_reconciliation:{state:'stopped',can_cancel:true}, control_version: 'c'.repeat(64) };
   loadHistory = async () => ({ data: { jobs: [interrupted] } });
   loadJob = async () => ({ data: { job: interrupted, log_tail: 'interrupted after restart' } });
   render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
   await check();
   fireEvent.click(await (onJobs(), screen.findByRole('button', { name: 'Follow job' })));
-  await screen.findByRole('button', { name: 'Cancel this update and allow rollback' });
-  expect((onCheck(), screen.getByRole('button', { name: 'Update running…' }))).toBeDisabled();
+  await screen.findByRole('button', { name: 'Mark this update as stopped' });
+  expect((onCheck(), screen.getByRole('button', { name: 'Update status unconfirmed' }))).toBeDisabled();
   expect(axios.post).not.toHaveBeenCalled();
 });
 const retryBinding = { source_job_id: '1'.repeat(32), target_sha: 'b'.repeat(40), checkout_sha: 'b'.repeat(40), pending_sha256: 'd'.repeat(64), services_rebuild: ['ai_engine'], services_restart: [] };
@@ -1067,7 +1231,7 @@ describe('confirmed ownership refusal on submission', () => {
     await prepare(String(action));
     const alert = await screen.findByRole('alert');
     await within(alert).findByRole('note', {name:'Update file ownership recovery'});
-    expect(within(alert).getByRole('button', {name:'Copy recovery command template'})).toBeInTheDocument();
+    expect(within(alert).getByRole('combobox', {name:'Recovery target'})).toBeInTheDocument();
     expect(alert).toHaveTextContent('Technical details');
     expect(alert.textContent).toContain(detail);
     expect(axios.get).not.toHaveBeenCalledWith('/api/system/updates/history',expect.objectContaining({params:{limit:25}}));
@@ -1145,4 +1309,232 @@ describe('confirmed ownership refusal on submission', () => {
     expect(screen.queryByRole('note',{name:'Update file ownership recovery'})).not.toBeInTheDocument();
     expect(axios.post).toHaveBeenCalledTimes(1);
   });
+});
+
+
+describe('cancelled jobs retain terminal recovery actions', () => {
+  it('offers and submits rollback for a cancelled job with a valid saved backup', async () => {
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, status: 'cancelled' }] } });
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    onJobs();
+    const rollback = await screen.findByRole('button', { name: "Rollback using this job's backup" });
+    fireEvent.click(rollback);
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/rollback', {
+      from_job_id: 'old-job', force_active_calls: false,
+    }));
+    expect(mocks.confirm).toHaveBeenCalled();
+  });
+
+  it.each(['pre_update_branch', 'backup_dir_rel'])('does not offer rollback when a cancelled job lacks %s', async missing => {
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, status: 'cancelled', [missing]: '' }] } });
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    onJobs();
+    await within(screen.getByRole('list', {name:'Update jobs'})).findByText('Cancelled');
+    expect(screen.queryByRole('button', { name: 'Rollback' })).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('renders a cancelled history entry as terminal rather than spinning', async () => {
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, status: 'cancelled' }] } });
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    onJobs();
+    const label = await within(screen.getByRole('list', {name:'Update jobs'})).findByText('Cancelled');
+    const row = label.closest('li')!;
+    expect(row.querySelector('.animate-spin')).toBeNull();
+    expect(within(row).queryByRole('button', { name: 'Follow job' })).not.toBeInTheDocument();
+  });
+});
+
+// The major upgrade owns a fresh record immediately before the existing run.
+import { report as preparationReport } from '../../components/upgradePrep/fixtures/report';
+describe('Prepare for 8.0 in Updates', () => {
+  const majorFixture = () => {
+    loadStatus = async () => ({ data: { local: { branch: 'release/7.7', head_sha: 'a'.repeat(40), describe: 'v7.7.6' }, remote: { latest_tag: 'v8.0.0' } } });
+    loadPlan = async () => {
+      const reply = plan('v8.0.0') as { data: { plan: Record<string, unknown> } };
+      return { data: { plan: { ...reply.data.plan, target_version: '8.0.0', target_commit: 'b'.repeat(40) } } };
+    };
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/upgrade-prep/8' ? { data: preparationReport } : get(url, config));
+    vi.mocked(axios.put).mockResolvedValue({ data: {} });
+    vi.mocked(axios.post).mockImplementation(async url => url === '/api/upgrade-prep/8/record' ? { data: { id: 'c'.repeat(32), state: 'valid', expires_at: '2026-12-03T12:15:00Z' } } : { data: { job_id: 'new-job' } });
+  };
+  it('mounts the page and fresh-records an advisory no-backup major update before starting', async () => {
+    majorFixture();
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await waitFor(() => expect(proceed()).toBeEnabled());
+    expect(screen.getByRole('region', { name: 'Prepare for 8.0' })).toBeInTheDocument();
+    fireEvent.click(proceed());
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ ref: 'v8.0.0' })));
+    const writes = vi.mocked(axios.post).mock.calls.map(([url]) => url);
+    expect(writes).toEqual(['/api/upgrade-prep/8/record', '/api/system/updates/run']);
+    expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({ own_backup_acknowledged: false });
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('You have not verified a backup.') }));
+  });
+  it('does not submit an update after a changed-generation preparation refusal', async () => {
+    majorFixture();
+    vi.mocked(axios.post).mockRejectedValue({ isAxiosError: true, response: { status: 409, data: { detail: 'Something changed since this check. Check again.' } } });
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await waitFor(() => expect(proceed()).toBeEnabled());
+    fireEvent.click(proceed());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something changed since this check. Check again.');
+    expect(vi.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual(['/api/upgrade-prep/8/record']);
+  });
+});
+
+it('refuses a moved major target after the operator preview instead of recording a different commit', async () => {
+  loadStatus = async () => ({ data: { local: { branch: 'release/7.7', head_sha: 'a'.repeat(40), describe: 'v7.7.6' }, remote: { latest_tag: 'v8.0.0' } } });
+  const initial = plan('v8.0.0') as { data: { plan: Record<string, unknown> } };
+  loadPlan = async () => ({ data: { plan: { ...initial.data.plan, target_version: '8.0.0', target_commit: 'b'.repeat(40) } } });
+  const original = vi.mocked(axios.get).getMockImplementation()!;
+  let checks = 0;
+  vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    if (url !== '/api/upgrade-prep/8') return original(url, config);
+    checks++;
+    return { data: { ...preparationReport, target: { ...preparationReport.target, commit: (checks > 1 ? 'd' : 'b').repeat(40) } } };
+  });
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+  await waitFor(() => expect(proceed()).toBeEnabled());
+  fireEvent.click(proceed());
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something changed since this check. Check again.');
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('initializes update selection when Check this server is the first action', async () => {
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Check this server' }));
+  await screen.findByText('synthetic-v-fixture');
+  await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/upgrade-prep/8/selection', { schema_version: 1, mode: 'stable', ref: 'v-fixture' }));
+  expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/upgrade-prep/8')).toBe(true);
+});
+
+it('shows an unavailable source-helper plan without invented rebuild or restart lists', async () => {
+  loadPlan = async () => ({ data: { plan: { ref: 'v-fixture', planning_status: 'unavailable', target_version: '8.0.0', target_commit: 'b'.repeat(40), preparation_required: true, preparation_message: 'AVA 8.0 is not available yet.' } } });
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+  await screen.findByText('AVA 8.0 is not available yet.');
+  expect(screen.queryByText('Will rebuild')).not.toBeInTheDocument();
+  expect(screen.queryByText('Will restart')).not.toBeInTheDocument();
+  expect(proceed()).toBeDisabled();
+});
+
+it('drops the 7.x active-call override when selecting a major update and never offers it for 8.0', async () => {
+  let majorCalls = 2;
+  loadStatus = async () => ({ data: { local: { branch: 'release/7.7', head_sha: 'a'.repeat(40), describe: 'v7.7.6' }, remote: { latest_tag: 'v8.0.0' } } });
+  loadPlan = async config => {
+    const ref = config?.params.ref;
+    const reply = plan(ref) as { data: { plan: Record<string, unknown> } };
+    return { data: { plan: { ...reply.data.plan, target_version: ref === 'main' ? '7.7.6' : '8.0.0', target_commit: 'b'.repeat(40), active_calls: ref === 'main' ? 2 : majorCalls } } };
+  };
+  vi.mocked(axios.post).mockImplementation(async url => url === '/api/upgrade-prep/8/record' ? { data: { id: 'c'.repeat(32), state: 'valid', expires_at: '2026-12-03T12:15:00Z' } } : { data: { job_id: 'new-job' } });
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  main();
+  fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+  const override = await screen.findByLabelText('Allow update to restart services while call status is active or unknown');
+  fireEvent.click(override);
+  expect(proceed()).toBeEnabled();
+  stable();
+  await screen.findByText('synthetic-v8.0.0');
+  expect(screen.queryByLabelText('Allow update to restart services while call status is active or unknown')).not.toBeInTheDocument();
+  expect(proceed()).toBeDisabled();
+  majorCalls = 0;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }));
+  await waitFor(() => expect(proceed()).toBeEnabled());
+  fireEvent.click(proceed());
+  await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ ref: 'v8.0.0', force_active_calls: false })));
+});
+
+describe('storage preview and branch discoverability', () => {
+  it('shows mount-specific capacity and selected component allowances before confirmation', async () => {
+    loadPlan = async config => {
+      const reply: any = plan(config?.params.ref || 'v-fixture');
+      reply.data.plan.resource_preflight = {warnings:['Proof unavailable for this hop'],capacity:{components:[{name:'ai_engine',bytes:6*1024**3}],build_required_bytes:8*1024**3,backup_required_bytes:1024**3,external_verified:false,allowance_scope:'GPU and custom Local AI profiles were not measured.',filesystems:[{kind:'containerd',mount_point:'/var',available_bytes:5*1024**3,required_bytes:8*1024**3,backup_bytes:0}]}};
+      return reply;
+    };
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    const capacity = screen.getByRole('region', {name:'Update storage capacity'});
+    expect(within(capacity).getByText('/var')).toHaveProperty('tagName','CODE');
+    expect(within(capacity).getByText('5.0 GiB')).toBeInTheDocument();
+    expect(within(capacity).getByText('GPU and custom Local AI profiles were not measured.')).toBeInTheDocument();
+    expect(within(capacity).getByText('Proof unavailable for this hop')).toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+  it('renders the capacity table when the storage check reports no warnings', async () => {
+    loadPlan = async config => {
+      const reply: any = plan(config?.params.ref || 'v-fixture');
+      reply.data.plan.resource_preflight = {capacity:{components:[{name:'ai_engine',bytes:6*1024**3}],build_required_bytes:8*1024**3,backup_required_bytes:1024**3,external_verified:true,filesystems:[{kind:'docker',mount_point:'/var/lib/docker',available_bytes:40*1024**3,required_bytes:8*1024**3,backup_bytes:1024**3}]}};
+      return reply;
+    };
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    const capacity = screen.getByRole('region', {name:'Update storage capacity'});
+    expect(within(capacity).getByText('/var/lib/docker')).toHaveProperty('tagName','CODE');
+    expect(within(capacity).getByText('40.0 GiB')).toBeInTheDocument();
+    expect(within(capacity).queryByRole('alert')).not.toBeInTheDocument();
+    expect(proceed()).toBeEnabled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+  it('separates maintenance branches while keeping development and automation refs selectable', async () => {
+    loadBranches = async () => ({data:{branches:['main','release/7.7','dependabot/synthetic']}});
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    await check();
+    fireEvent.click(screen.getByRole('radio',{name:/Advanced/}));
+    const selector = await screen.findByRole('combobox',{name:'Target branch'});
+    await waitFor(() => expect(within(selector).getByRole('option',{name:'release/7.7'})).toBeInTheDocument());
+    expect(within(selector).getByRole('option',{name:'release/7.7'}).parentElement).toHaveAttribute('label','Recommended release branches');
+    expect(within(selector).getByRole('option',{name:'dependabot/synthetic'}).parentElement).toHaveAttribute('label','Development and automation branches');
+    fireEvent.change(selector,{target:{value:'dependabot/synthetic'}});
+    expect(selector).toHaveValue('dependabot/synthetic');
+  });
+});
+
+it.each([true, false])('retains the verified unfinished-update result and quoted finish command (source changed: %s)', async changed => {
+  const finish = "cd -- '/synthetic/install with spaces' && agent update --ref 'release/7.7' --checkout --include-ui=true --rebuild=auto --self-update=false";
+  loadJob = async id => ({data:{job:{...failedJob,job_id:id,interrupted_update:{source_before:'1'.repeat(40),source_after:(changed ? '2' : '1').repeat(40),pending_docker:{rebuild:['ai_engine'],restart:['admin_ui']},finish_command:finish}},log_tail:'saved failure'}});
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  await check();
+  onJobs();
+  fireEvent.click(screen.getByRole('link', {name:'Open log'}));
+  const warning = await screen.findByRole('alert',{name:changed ? 'Source changed before update completion' : 'Update unfinished; source unchanged'});
+  expect(within(warning).getAllByText('1'.repeat(40))[0]).toHaveProperty('tagName','CODE');
+  expect(within(warning).getByText(finish)).toHaveProperty('tagName','PRE');
+  expect(within(warning).getByText('ai_engine')).toBeInTheDocument();
+});
+
+
+it('offers the selected target bootstrap on a refused first hop, never the old bare CLI', async () => {
+  loadStatus = async () => ({data: {local: {branch: 'main', head_sha: 'a'.repeat(40), describe: 'v7.7.5'}, remote: {latest_tag: 'v7.7.6-rc.1'}}});
+  loadPlan = async () => {throw {isAxiosError: true, response: {status: 409, data: {detail: 'Resource proof unavailable'}}};};
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', {name: 'Check updates'}));
+  const link = await screen.findByRole('link', {name: 'Source 7.7.5 CLI fallback prerequisites and exact steps'});
+  const aside = link.closest('aside')!;
+  expect(aside).toHaveTextContent('target-versioned recovery script');
+  expect(aside).toHaveTextContent('unreadable saved job');
+  const command = aside.querySelector('pre')!.textContent!;
+  expect(command).toContain("AAVA_RECOVERY_REF='v7.7.6-rc.1'");
+  expect(command).toContain('/$AAVA_RECOVERY_REF/scripts/update-recover.sh');
+  expect(command).toContain('sudo bash "$AAVA_RECOVERY_SCRIPT"');
+  expect(command).not.toContain('agent update');
+  expect(command).not.toContain("AAVA_RECOVERY_REF='main'");
+});
+
+
+it('runs an ordinary verified 8.x update without 7.x preparation', async () => {
+  loadStatus = async () => ({data:{local:{describe:'v8.0.0'},remote:{latest_tag:'v8.0.1'}}});
+  loadPlan = async () => ({data:{plan:{...(plan('v8.0.1').data as any).plan,target_version:'8.0.1',preparation_required:false}}});
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button',{name:'Check updates'}));
+  await waitFor(() => expect(proceed()).toBeEnabled());
+  fireEvent.click(proceed());
+  await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run',expect.objectContaining({ref:'v8.0.1'})));
+  expect(vi.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual(['/api/system/updates/run']);
 });

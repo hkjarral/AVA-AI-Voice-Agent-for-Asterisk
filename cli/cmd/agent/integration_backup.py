@@ -123,6 +123,8 @@ def backup(root, destination):
 
     journal, relative = configured("CALENDLY_DB_PATH", "data/operator/calendly.db")
     if journal.exists():
+        if not callable(getattr(sqlite3.Connection, "backup", None)):
+            raise SystemExit("online SQLite integration snapshot requires sqlite3.Connection.backup; preserve Calendly state through the documented manual upgrade route")
         if not stat.S_ISREG(journal.stat().st_mode):
             raise ValueError("non-file integration journal")
         target = destination / relative

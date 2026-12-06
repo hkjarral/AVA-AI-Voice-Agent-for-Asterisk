@@ -410,6 +410,26 @@ class CallHistoryStore:
         )
 
     @staticmethod
+    def _transcript_matches(history: Optional[bytes], needle: str) -> bool:
+        """SQL function: does any turn's content contain the casefolded needle?
+
+        The column is JSON that stores non-ASCII text as \\uXXXX escapes, and
+        SQLite's LOWER() folds ASCII only, so match against the decoded text.
+        """
+        try:
+            turns = json.loads(history or "[]")
+        except (TypeError, ValueError, RecursionError):
+            return False
+        if not isinstance(turns, list):
+            return False
+        return any(
+            isinstance(turn, dict)
+            and isinstance(turn.get("content"), str)
+            and needle in turn["content"].casefold()
+            for turn in turns
+        )
+
+    @staticmethod
     def _split_values(value: Union[str, Iterable[str], None]) -> List[str]:
         """Normalize a single value, a comma-separated string, or a list into distinct values."""
         if value is None:
@@ -507,10 +527,9 @@ class CallHistoryStore:
             conditions.append("duration_seconds <= ?")
             params.append(max_duration)
         if transcript_search:
-            # Call notes and operator metadata are searched with the transcript.
-            sql, values = self._search_match(f"%{self._escape_like(transcript_search)}%")
-            conditions.append("(" + " OR ".join(sql) + ")")
-            params.extend(values)
+            # BLOB so that undecodable bytes reach the function instead of failing the query.
+            conditions.append("transcript_matches(CAST(conversation_history AS BLOB), ?)")
+            params.append(transcript_search.casefold())
         if call_metadata_key is not None and call_metadata_value is not None:
             if "call_metadata" not in self._columns:
                 return ["0"], []
@@ -523,9 +542,10 @@ class CallHistoryStore:
 
     _has_call_notes = False
 
-    def _search_match(self, pattern: str) -> Tuple[List[str], List[Any]]:
+    def _search_match(self, term: str) -> Tuple[List[str], List[Any]]:
         """SQL for (transcript match, notes match); notes cover call notes and metadata values."""
-        transcript = "LOWER(conversation_history) LIKE LOWER(?) ESCAPE '\\'"
+        pattern = f"%{self._escape_like(term)}%"
+        transcript = "transcript_matches(CAST(conversation_history AS BLOB), ?)"
         notes = []
         if self._has_call_notes:
             notes.append("EXISTS (SELECT 1 FROM call_notes n WHERE n.record_id = call_records.id "
@@ -533,7 +553,7 @@ class CallHistoryStore:
         if "call_metadata" in getattr(self, "_columns", ()):
             notes.append("(json_valid(call_metadata) AND EXISTS (SELECT 1 FROM json_each(call_metadata) m "
                          "WHERE LOWER(m.value) LIKE LOWER(?) ESCAPE '\\'))")
-        return [transcript, *notes], [pattern] * (1 + len(notes))
+        return [transcript, *notes], [term.casefold(), *([pattern] * len(notes))]
 
     _CREATE_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS call_records (
@@ -766,6 +786,7 @@ class CallHistoryStore:
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA busy_timeout=30000;")  # 30s in milliseconds
             conn.execute("PRAGMA foreign_keys=ON;")
+            conn.create_function("transcript_matches", 2, self._transcript_matches)
         except sqlite3.Error:
             conn.close()
             raise
@@ -1293,7 +1314,7 @@ class CallHistoryStore:
                             f"'$.stage_events.events.{event}.at_ms') END AS {event}_ms"
                             if "diagnostics_snapshot" in self._columns else f"NULL AS {event}_ms")
         if search:
-            sql, search_params = self._search_match(f"%{self._escape_like(search)}%")
+            sql, search_params = self._search_match(search)
             cols.append(f"{sql[0]} AS transcript_match")
             cols.append(f"({' OR '.join(sql[1:]) or '0'}) AS notes_match")
         rows = [dict(row) for row in conn.execute(

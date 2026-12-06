@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func withTempProject(t *testing.T, base, local string, fn func()) {
@@ -284,6 +286,236 @@ func TestSaveYAMLClearsActivePipelineForFullAgent(t *testing.T) {
 		}
 		if reloaded.ActivePipeline != "" || reloaded.DefaultProvider != "openai_realtime" {
 			t.Fatalf("saved selection = provider %q pipeline %q", reloaded.DefaultProvider, reloaded.ActivePipeline)
+		}
+	})
+}
+
+// saveEnv loads a project whose .env is content, applies edit, saves and returns the new .env.
+func saveEnv(t *testing.T, content string, edit func(*Config)) string {
+	t.Helper()
+	var saved []byte
+	withTempProject(t, "default_provider: local_hybrid\n", "", func() {
+		if err := os.WriteFile(".env", []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(cfg)
+		if err := cfg.SaveEnv(); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err = os.ReadFile(".env"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return string(saved)
+}
+
+func TestSaveEnvKeepsUneditedLines(t *testing.T) {
+	kept := `ASTERISK_ARI_USERNAME="synthetic"
+ASTERISK_ARI_PASSWORD="correct horse #7"
+ASTERISK_MEDIA_WS_PASSWORD='pa$word-x'
+OPENAI_API_KEY="synthetic-key" # note
+DEEPGRAM_API_KEY = synthetic
+GROQ_API_KEY="say \"hi\""
+`
+	got := saveEnv(t, "ASTERISK_HOST=127.0.0.1\n"+kept, func(c *Config) { c.AsteriskHost = "localhost" })
+	if want := "ASTERISK_HOST=localhost\n" + kept; got != want {
+		t.Errorf(".env =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestSaveEnvWritesTheLineInEffect(t *testing.T) {
+	cases := map[string]struct{ before, after string }{
+		"commented line before the active one": {
+			"#ASTERISK_ARI_PASSWORD=example\nASTERISK_ARI_PASSWORD=old\n",
+			"#ASTERISK_ARI_PASSWORD=example\nASTERISK_ARI_PASSWORD=new\n",
+		},
+		"repeated assignment": {
+			"ASTERISK_ARI_PASSWORD=older\nASTERISK_ARI_PASSWORD=old\n",
+			"ASTERISK_ARI_PASSWORD=older\nASTERISK_ARI_PASSWORD=new\n",
+		},
+		"only a commented template": {
+			"#ASTERISK_ARI_PASSWORD=example\nOTHER=1\n",
+			"ASTERISK_ARI_PASSWORD=new\nOTHER=1\n",
+		},
+		"absent": {
+			"OTHER=1\n",
+			"OTHER=1\nASTERISK_ARI_PASSWORD=new\n",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := saveEnv(t, tc.before, func(c *Config) { c.AsteriskPassword = "new" }); got != tc.after {
+				t.Errorf(".env = %q, want %q", got, tc.after)
+			}
+		})
+	}
+}
+
+// The encodings below are read back unchanged by python-dotenv and Docker Compose.
+func TestSaveEnvQuotesEditedValues(t *testing.T) {
+	cases := []struct{ value, encoded string }{
+		{`plain-Abc123`, `plain-Abc123`},
+		{`new pass #1`, `'new pass #1'`},
+		{`pa$word-x`, `'pa$word-x'`},
+		{`say "hi"`, `'say "hi"'`},
+		{`back\slash x`, `'back\slash x'`},
+		{`it's`, `"it's"`},
+		{`it's "q"`, `"it's \"q\""`},
+		{`two\\slashes`, `"two\\\\slashes"`},
+		{`it's $ecret`, `'it\'s $ecret'`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			got := saveEnv(t, "ASTERISK_ARI_PASSWORD=old\n", func(c *Config) { c.AsteriskPassword = tc.value })
+			if want := "ASTERISK_ARI_PASSWORD=" + tc.encoded + "\n"; got != want {
+				t.Fatalf(".env = %q, want %q", got, want)
+			}
+			var reread string
+			saveEnv(t, got, func(c *Config) { reread = c.AsteriskPassword })
+			if reread != tc.value {
+				t.Errorf("read back %q, want %q", reread, tc.value)
+			}
+		})
+	}
+}
+
+func TestSaveEnvRefusesValueItCannotQuote(t *testing.T) {
+	withTempProject(t, "default_provider: local_hybrid\n", "", func() {
+		before := "ASTERISK_HOST=127.0.0.1\nASTERISK_ARI_PASSWORD=old\n"
+		if err := os.WriteFile(".env", []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.AsteriskHost, cfg.AsteriskPassword = "localhost", `pa$word\`
+		if err := cfg.SaveEnv(); err == nil {
+			t.Error("SaveEnv accepted a value it cannot encode")
+		}
+		if got, err := os.ReadFile(".env"); err != nil || string(got) != before {
+			t.Errorf(".env = %q (%v), want it unchanged", got, err)
+		}
+	})
+}
+
+func readLocalTransport(t *testing.T) (string, map[string]interface{}) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("config", "ai-agent.local.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		AudioTransport string                 `yaml:"audio_transport"`
+		AudioSocket    map[string]interface{} `yaml:"audiosocket"`
+	}
+	if err := yaml.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	return saved.AudioTransport, saved.AudioSocket
+}
+
+// The engine reads audio_transport and audiosocket.port from YAML before .env,
+// so setup has to show those values and save a new choice there.
+func TestTransportChoiceOverridesYAML(t *testing.T) {
+	base := "default_provider: local_hybrid\naudio_transport: audiosocket\naudiosocket: {host: 127.0.0.1, port: 8090}\n"
+	local := "audiosocket: {advertise_host: 192.0.2.10}\n"
+	withTempProject(t, base, local, func() {
+		if err := os.WriteFile(".env", []byte("AUDIO_TRANSPORT=externalmedia\nAUDIOSOCKET_PORT=7000\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.AudioTransport != "audiosocket" || cfg.AudioSocketPort != "8090" {
+			t.Errorf("current = %q port %q, want the YAML values", cfg.AudioTransport, cfg.AudioSocketPort)
+		}
+
+		// Keeping the current values must not add an override.
+		if err := cfg.SaveYAML(""); err != nil {
+			t.Fatal(err)
+		}
+		if transport, socket := readLocalTransport(t); transport != "" || socket["port"] != nil {
+			t.Errorf("unchanged settings were written: %q %v", transport, socket)
+		}
+
+		cfg.AudioTransport, cfg.AudioSocketPort = "externalmedia", "9999"
+		if err := cfg.SaveYAML(""); err != nil {
+			t.Fatal(err)
+		}
+		transport, socket := readLocalTransport(t)
+		if transport != "externalmedia" || socket["port"] != 9999 || socket["advertise_host"] != "192.0.2.10" {
+			t.Fatalf("saved = %q %v", transport, socket)
+		}
+
+		// A value the engine could not load stays out of YAML.
+		for _, invalid := range []string{"abc", "0", "65536"} {
+			cfg, err = LoadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.AudioSocketPort = invalid
+			if err := cfg.SaveYAML(""); err != nil {
+				t.Fatal(err)
+			}
+			if _, socket := readLocalTransport(t); socket["port"] != 9999 {
+				t.Errorf("port %q saved as %v", invalid, socket["port"])
+			}
+		}
+	})
+}
+
+// Where YAML leaves a setting to .env, setup keeps using .env and adds no override.
+func TestTransportLeftToEnvIsNotPinnedInYAML(t *testing.T) {
+	cases := map[string]struct{ base, local string }{
+		"unset":         {base: "default_provider: local_hybrid\n"},
+		"env reference": {base: "default_provider: local_hybrid\naudio_transport: ${AUDIO_TRANSPORT:-audiosocket}\naudiosocket: {port: \"${AUDIOSOCKET_PORT:-8090}\"}\n"},
+		"local null":    {base: "default_provider: local_hybrid\naudio_transport: audiosocket\naudiosocket: {port: 8090}\n", local: "audio_transport: null\naudiosocket: null\n"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			withTempProject(t, tc.base, tc.local, func() {
+				if err := os.WriteFile(".env", []byte("AUDIO_TRANSPORT=externalmedia\nAUDIOSOCKET_PORT=7000\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := LoadConfig()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cfg.AudioTransport != "externalmedia" || cfg.AudioSocketPort != "7000" {
+					t.Errorf("current = %q port %q, want the .env values", cfg.AudioTransport, cfg.AudioSocketPort)
+				}
+				cfg.AudioTransport, cfg.AudioSocketPort = "websocket", "9999"
+				if err := cfg.SaveYAML(""); err != nil {
+					t.Fatal(err)
+				}
+				if transport, socket := readLocalTransport(t); transport != "" || socket["port"] != nil {
+					t.Errorf("override added: %q %v", transport, socket)
+				}
+			})
+		})
+	}
+}
+
+// An unreadable local file leaves the settings unknown, so nothing is overridden.
+func TestTransportNotOverriddenWhenLocalYAMLIsInvalid(t *testing.T) {
+	base := "default_provider: local_hybrid\naudio_transport: externalmedia\n"
+	withTempProject(t, base, "audio_transport: [unclosed\n", func() {
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.AudioTransport = "audiosocket"
+		if err := cfg.SaveYAML(""); err != nil {
+			t.Fatal(err)
+		}
+		if transport, _ := readLocalTransport(t); transport != "" {
+			t.Errorf("override added: %q", transport)
 		}
 	})
 }

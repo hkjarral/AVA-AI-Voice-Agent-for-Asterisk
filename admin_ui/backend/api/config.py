@@ -6,6 +6,10 @@ from services.private_inputs import PrivateInputRoute
 import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode, SequenceNode, ScalarNode
+from services.yaml_syntax import (
+    _RecursiveYamlAliasError, _NonFiniteYamlKeyError,
+    _assert_no_duplicate_yaml_keys, _safe_load_no_duplicates,
+)
 import errno
 import io
 import os
@@ -17,6 +21,7 @@ import stat
 import tempfile
 import sys
 import threading
+import time
 import logging
 import math
 import json
@@ -24,7 +29,7 @@ import ssl
 import smtplib
 from copy import deepcopy
 from email.message import EmailMessage
-from contextlib import contextmanager
+from contextlib import contextmanager, closing, ExitStack
 from urllib.parse import urlsplit
 from pathlib import Path
 from pydantic import BaseModel, StrictBool, SecretStr
@@ -278,88 +283,6 @@ def _admin_ui_env_key(key: str) -> bool:
         or _is_prefix(key, ("UVICORN_", "ADMIN_UI_", "AAVA_HTTP_TOOL_TEST_", "VICIDIAL_"))
         or key in ("LIVE_STATUS_POLL_INTERVAL_SECONDS", "LIVE_STATUS_INITIAL_PROBE_TIMEOUT_SECONDS")
     )
-
-
-class _RecursiveYamlAliasError(ConstructorError):
-    """Raised when YAML aliases create a cycle in the configuration graph."""
-
-
-class _NonFiniteYamlKeyError(ConstructorError):
-    """Raised when a YAML mapping uses a non-JSON-compatible numeric key."""
-
-
-def _assert_no_duplicate_yaml_keys(
-    node: yaml.Node,
-    visiting: Optional[set[int]] = None,
-) -> None:
-    """
-    Detect duplicate mapping keys before constructing a safe YAML document.
-
-    We avoid yaml.load() here to keep CodeQL happy while still enforcing our
-    "no duplicate keys" constraint for Admin UI config edits.
-    """
-    if not isinstance(node, (MappingNode, SequenceNode)):
-        return
-
-    active = visiting if visiting is not None else set()
-    node_id = id(node)
-    if node_id in active:
-        raise _RecursiveYamlAliasError(
-            "while constructing the configuration",
-            node.start_mark,
-            "found recursive YAML alias",
-            node.start_mark,
-        )
-
-    active.add(node_id)
-    try:
-        if isinstance(node, MappingNode):
-            seen: dict[str, ScalarNode] = {}
-            for key_node, value_node in node.value:
-                # Config files use string keys; if not, fall back to a stable repr.
-                if isinstance(key_node, ScalarNode):
-                    if key_node.tag == "tag:yaml.org,2002:float":
-                        parsed_key = yaml.safe_load(key_node.value)
-                        if isinstance(parsed_key, float) and not math.isfinite(parsed_key):
-                            raise _NonFiniteYamlKeyError(
-                                "while constructing a mapping",
-                                node.start_mark,
-                                f"found non-finite numeric key ({key_node.value!r})",
-                                key_node.start_mark,
-                            )
-                    key = str(key_node.value)
-                else:
-                    key = str(key_node)
-                if key in seen:
-                    raise ConstructorError(
-                        "while constructing a mapping",
-                        node.start_mark,
-                        f"found duplicate key ({key!r})",
-                        key_node.start_mark,
-                    )
-                if isinstance(key_node, ScalarNode):
-                    seen[key] = key_node
-                _assert_no_duplicate_yaml_keys(value_node, active)
-        else:
-            for item in node.value:
-                _assert_no_duplicate_yaml_keys(item, active)
-    finally:
-        active.remove(node_id)
-
-
-def _safe_load_no_duplicates(content: str):
-    # Both implementations use SafeConstructor; validate the composed graph before
-    # construction so aliases and duplicate keys retain the same strict behavior.
-    loader_type = getattr(yaml, "CSafeLoader", yaml.SafeLoader) if getattr(yaml, "__with_libyaml__", False) else yaml.SafeLoader
-    loader = loader_type(content)
-    try:
-        node = loader.get_single_node()
-        if node is None:
-            return None
-        _assert_no_duplicate_yaml_keys(node)
-        return loader.construct_document(node)
-    finally:
-        loader.dispose()
 
 
 class _RecursiveConfigAliasError(ValueError):
@@ -2910,6 +2833,60 @@ class BackupExportRequest(BaseModel):
     password: SecretStr
 
 
+_AGENTS_EXPORT_TIMEOUT_SECONDS = 30
+
+
+@contextmanager
+def _snapshot_agents_for_export():
+    """Keep the private standalone snapshot alive only while the archive reads it."""
+    with ExitStack() as resources:
+        try:
+            from services import archive_privacy
+            path = os.getenv("AGENTS_DB_PATH", "/app/data/operator/agents.db")
+            archive_privacy.allowed_source(path)
+            try:
+                mode = os.stat(path).st_mode
+            except FileNotFoundError:
+                try:
+                    os.lstat(path)
+                except FileNotFoundError:
+                    mode = None
+                else:
+                    raise RuntimeError("Agents database target is unavailable") from None
+            name = None
+            if mode is not None:
+                if not stat.S_ISREG(mode):
+                    raise RuntimeError("Agents database is not a regular file")
+                deadline = time.monotonic() + _AGENTS_EXPORT_TIMEOUT_SECONDS
+
+                def progress(*_):
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("Agents snapshot exceeded its backup deadline")
+
+                uri = Path(path).resolve().as_uri() + "?mode=ro"
+                source = resources.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=5)))
+                directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="ava-agents-export-"))
+                with tempfile.NamedTemporaryFile(dir=directory, suffix=".db", delete=False) as temporary:
+                    name = temporary.name
+                with closing(sqlite3.connect(name)) as target:
+                    source.backup(target, pages=128, progress=progress, sleep=0.01)
+                    if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                        raise RuntimeError("Agents snapshot integrity check failed")
+                    tables = {row[0] for row in target.execute("SELECT name FROM sqlite_schema WHERE type='table'") if not row[0].startswith("sqlite_")}
+                    if "agents" not in tables or tables - {"agents", "schema_migrations"}:
+                        raise ValueError("Unexpected agent database schema")
+                    target.execute("SELECT 1 FROM agents LIMIT 1")
+                    target.execute("PRAGMA journal_mode=DELETE")
+        except Exception:
+            logger.warning("config_export failed stage=agents_snapshot")
+            raise HTTPException(
+                503,
+                detail={"code": "agents_snapshot_failed", "message": "The Agents database could not be backed up. Check database access and integrity, then retry. No backup was created."},
+                headers={"Cache-Control": "no-store", "X-AVA-Agents-Snapshot": "failed"},
+            ) from None
+        yield name
+
+
 @router.get("/export", include_in_schema=False)
 async def retired_export():
     # The frontend SPA otherwise intercepts unmatched GETs with a 404.
@@ -2927,22 +2904,14 @@ def knowledge_export_summary(response: Response):
         raise HTTPException(409, "The knowledge vault is unavailable. Review its mount and retry.") from None
 
 
-@router.post("/export")
-async def export_configuration(
-    payload: BackupExportRequest,
-    request: Request,
-    include_secrets: bool = False,
-    include_knowledge: bool = True,
-    current_user: auth.UserInDB = Depends(auth.get_current_user),
-):
-    """Reauthenticate the signed-in operator before reading any backup contents."""
-    await auth.verify_export_password(request, current_user, payload.password.get_secret_value())
+def _build_configuration_export(include_secrets: bool, include_knowledge: bool = True) -> tuple[io.BytesIO, str, str]:
+    from services import archive_privacy
+    import zipfile
+    from datetime import datetime
 
-    try:
-        import zipfile
-        from services import archive_privacy
-        import io
-        from datetime import datetime
+    with _snapshot_agents_for_export() as agents_snapshot:
+        agents_status = "included" if agents_snapshot is not None else "absent"
+        timestamp = datetime.utcnow().isoformat() + "Z"
 
         # Create ZIP in memory
         zip_buffer = io.BytesIO()
@@ -2964,44 +2933,12 @@ async def export_configuration(
             for name, data in whatsapp_files:
                 zip_file.writestr("whatsapp/" + name, data)
 
-            # agents.db snapshot (operator agents config) — via sqlite online backup.
-            # Failure is non-fatal: the YAML files are the primary export; the snapshot
-            # is a convenience. Any open/backup error logs a warning and the export
-            # continues without the snapshot.
-            import sqlite3
-            agents_db = archive_privacy.allowed_source(os.environ.get("AGENTS_DB_PATH", "/app/data/operator/agents.db"))
-            agents_db_included = False
-            if os.path.exists(agents_db):
-                try:
-                    tmp_name = None
-                    src = sqlite3.connect(f"file:{agents_db}?mode=ro", uri=True)
-                    try:
-                        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
-                            tmp_name = tf.name
-                        disk = sqlite3.connect(tmp_name)
-                        try:
-                            src.backup(disk)
-                            tables = {row[0] for row in disk.execute(
-                                "SELECT name FROM sqlite_schema WHERE type='table'") if not row[0].startswith("sqlite_")}
-                            if "agents" not in tables or tables - {"agents", "schema_migrations"}:
-                                raise ValueError("Unexpected agent database schema")
-                        finally:
-                            disk.close()
-                        zip_file.write(tmp_name, "operator/agents.db")
-                        agents_db_included = True
-                    finally:
-                        src.close()
-                        if tmp_name:
-                            try:
-                                os.unlink(tmp_name)
-                            except OSError:
-                                pass
-                except Exception:
-                    logger.warning("Agent database snapshot unavailable or contains unrelated tables; excluded from export")
+            if agents_snapshot is not None:
+                zip_file.write(agents_snapshot, "operator/agents.db")
 
             from services import account_backup, knowledge_backup
             try:
-                note_count = await asyncio.to_thread(knowledge_backup.add_snapshot, zip_file) if include_knowledge else None
+                note_count = knowledge_backup.add_snapshot(zip_file) if include_knowledge else None
             except knowledge_backup.KnowledgeBackupLimit:
                 raise HTTPException(413, "The knowledge vault exceeds the backup size or note limit.") from None
             except (OSError, ValueError):
@@ -3014,7 +2951,7 @@ async def export_configuration(
             elif note_count is not None:
                 knowledge_line += "Config import preserves your installed knowledge vault. See docs/knowledge-restore.md to restore these files.\n"
             if include_secrets:
-                snapshot = await asyncio.to_thread(account_backup.export_snapshot)
+                snapshot = account_backup.export_snapshot()
                 zip_file.writestr(account_backup.MEMBER, snapshot)
                 access_line = ("Included: named operator accounts, password hashes and scoped API token hashes. "
                                "Restoring replaces named accounts, ends their sessions and re-issues service credentials.\n")
@@ -3025,38 +2962,64 @@ async def export_configuration(
             # (1) secrets requested and .env present  (2) requested but no .env on disk
             # (3) not requested (default).
             if env_actually_included:
-                env_line = "Included: ai-agent.yaml, ai-agent.local.yaml, .env (REQUESTED — CONTAINS API KEYS/SECRETS)\n"
+                env_line = ".env REQUESTED — CONTAINS API KEYS/SECRETS\n"
             elif include_secrets:
-                env_line = ("Included: ai-agent.yaml, ai-agent.local.yaml\n"
-                            "Note: .env was requested (include_secrets=true) but no .env file was found on disk.\n")
+                env_line = "Note: .env was requested (include_secrets=true) but no .env file was found on disk.\n"
             else:
-                env_line = ("Included: ai-agent.yaml, ai-agent.local.yaml\n"
-                            "Excluded by default: .env (pass include_secrets=true to include — the file contains credentials)\n")
+                env_line = "Excluded by default: .env (pass include_secrets=true to include — the file contains credentials)\n"
+            agents_line = (
+                "Agents snapshot: included — operator/agents.db contains your agent configurations including prompts.\n"
+                if agents_snapshot is not None else
+                "Agents snapshot: absent — no Agents database was found at the configured location. Agent configurations are not included; verify the configured database path before relying on this export.\n"
+            )
             readme = (
                 "AVA configuration export\n"
-                f"Created: {datetime.utcnow().isoformat()}Z\n\n"
-                + env_line + access_line + knowledge_line
+                f"Created: {timestamp}\n\n"
+                + "Included: " + ", ".join(zip_file.namelist()) + "\n"
+                + env_line
+                + agents_line
+                + access_line + knowledge_line
                 + ("Included: whatsapp/ (REQUESTED — the local WhatsApp service's credentials and instance key). "
                    "To restore, copy these files to data/whatsapp (mode 0700, files 0600) before starting the WhatsApp service. "
                    "The paired session is in the service's Docker volumes; without them, pair the number again.\n"
                    if whatsapp_files else "")
-                + ("operator/agents.db contains your agent configurations including prompts.\n" if agents_db_included else "")
             )
             zip_file.writestr("EXPORT_README.txt", readme)
 
             # Add timestamp file
-            timestamp = datetime.now().isoformat()
             zip_file.writestr('backup_info.txt',
                               f'Backup created: {timestamp}\n'
-                              + ('operator/agents.db contains your agent configurations including prompts.\n' if agents_db_included else ''))
+                              + agents_line)
+            manifest = {
+                "format_version": 1,
+                "scope": "configuration",
+                "created_at": timestamp,
+                "files": zip_file.namelist() + ["export_manifest.json"],
+                "agents": {"status": agents_status, "archive_path": "operator/agents.db" if agents_snapshot is not None else None},
+                "env": {"requested": include_secrets, "included": env_actually_included},
+            }
+            zip_file.writestr("export_manifest.json", json.dumps(manifest, indent=2))
         
         with zipfile.ZipFile(zip_buffer) as ready:
             archive_privacy.check_members(ready)
-            if await asyncio.to_thread(account_backup.archive_contains_issued_secret, ready):
+            if account_backup.archive_contains_issued_secret(ready):
                 raise HTTPException(409, "Remove copied AVA credentials from exportable configuration before downloading.")
         zip_buffer.seek(0)
+    return zip_buffer, agents_status, f"config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
 
-        # Return as downloadable file
+
+@router.post("/export")
+async def export_configuration(
+    payload: BackupExportRequest,
+    request: Request,
+    include_secrets: bool = False,
+    include_knowledge: bool = True,
+    current_user: auth.UserInDB = Depends(auth.get_current_user),
+):
+    """Reauthenticate the signed-in operator before reading any backup contents."""
+    await auth.verify_export_password(request, current_user, payload.password.get_secret_value())
+    try:
+        zip_buffer, agents_status, filename = await asyncio.to_thread(_build_configuration_export, include_secrets, include_knowledge)
         from fastapi.responses import StreamingResponse
         from services.config_actor import actor_from_user
         from services.config_writers import record_export
@@ -3067,12 +3030,14 @@ async def export_configuration(
         return StreamingResponse(
             zip_buffer, 
             media_type="application/zip",
-            headers={"Cache-Control": "no-store", "Content-Disposition": f"attachment; filename=config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"}
+            headers={"Cache-Control": "no-store", "X-AVA-Agents-Snapshot": agents_status,
+                     "Content-Disposition": f"attachment; filename={filename}"}
         )
     except HTTPException:
         raise
     except Exception:
-        raise HTTPException(500, "Could not create the configuration backup.") from None
+        logger.warning("config_export failed stage=archive")
+        raise HTTPException(status_code=500, detail="Configuration export failed. Check server file access and retry. No backup was created.", headers={"Cache-Control": "no-store"}) from None
 
 
 @router.post("/env/smtp/test")
