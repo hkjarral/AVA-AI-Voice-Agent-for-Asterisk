@@ -31,6 +31,8 @@ export default defineConfig({
         // Global setupFiles: the shim self-guards on `typeof window`, so it only
         // patches storage in jsdom-environment tests; node-env tests are untouched.
         setupFiles: ['./src/setupTests.ts'],
+        // The full suite runs several times slower on CI runners than one file locally.
+        testTimeout: 15_000,
     },
     css: {
         postcss: {
