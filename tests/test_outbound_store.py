@@ -191,6 +191,88 @@ async def test_outbound_store_runtime_context_preserves_campaign_vs_lead_routing
 
 
 @pytest.mark.asyncio
+async def test_outbound_store_runtime_context_recovers_captured_attempt_routing_method(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+
+    from src.core.outbound_store import OutboundStore
+
+    db_path = str(tmp_path / "call_history.db")
+    store = OutboundStore(db_path=db_path)
+    campaign = await store.create_campaign(
+        {
+            "name": "Legacy Selector Campaign",
+            "timezone": "UTC",
+            "default_context": "Sales East Team",
+            "agent_routing_method": "ai_context",
+        }
+    )
+    imported = await store.import_leads_csv(
+        campaign["id"],
+        (
+            "name,phone_number\n"
+            "Captured,+15551230041\n"
+            "Legacy,+15551230042\n"
+        ).encode("utf-8"),
+        known_agents=["sales"],
+        known_contexts=["sales", "Sales East Team"],
+    )
+    assert imported["accepted"] == 2
+    leads = {
+        lead["phone_number"]: lead
+        for lead in (await store.list_leads(campaign["id"]))["leads"]
+    }
+    # Clear per-lead context_override so both leads inherit campaign routing.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE outbound_leads SET context_override=NULL WHERE campaign_id=?",
+            (campaign["id"],),
+        )
+        conn.commit()
+
+    captured_attempt = await store.create_attempt(
+        campaign["id"],
+        leads["+15551230041"]["id"],
+        context="Sales East Team",
+        routing_method="ai_context",
+    )
+    legacy_attempt = await store.create_attempt(
+        campaign["id"],
+        leads["+15551230042"]["id"],
+        context="Sales East Team",
+    )
+
+    with sqlite3.connect(db_path) as conn:
+        captured_stored = conn.execute(
+            "SELECT agent_routing_method FROM outbound_attempts WHERE id=?",
+            (captured_attempt,),
+        ).fetchone()[0]
+        legacy_stored = conn.execute(
+            "SELECT agent_routing_method FROM outbound_attempts WHERE id=?",
+            (legacy_attempt,),
+        ).fetchone()[0]
+    assert captured_stored == "ai_context"
+    assert legacy_stored is None
+
+    updated = await store.update_campaign(
+        campaign["id"],
+        {"default_context": "sales", "agent_routing_method": "ai_agent"},
+    )
+    assert updated["agent_routing_method"] == "ai_agent"
+
+    recovered_captured = await store.get_active_attempt_runtime_context(captured_attempt)
+    recovered_legacy = await store.get_active_attempt_runtime_context(legacy_attempt)
+
+    assert recovered_captured is not None
+    assert recovered_captured["context"] == "Sales East Team"
+    assert recovered_captured["routing_method"] == "ai_context"
+    assert recovered_legacy is not None
+    assert recovered_legacy["context"] == "Sales East Team"
+    assert recovered_legacy["routing_method"] == "ai_agent"
+
+
+@pytest.mark.asyncio
 async def test_outbound_store_prefers_agent_csv_header_and_accepts_context_alias(tmp_path, monkeypatch):
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
 
@@ -326,6 +408,7 @@ def test_outbound_schema_migration_marks_existing_selectors_as_ai_context(
         store._ensure_schema_sync(conn)
         conn.execute("INSERT INTO outbound_campaigns (id) VALUES ('legacy-campaign')")
         conn.execute("INSERT INTO outbound_leads (id) VALUES ('legacy-lead')")
+        conn.execute("INSERT INTO outbound_attempts (id) VALUES ('legacy-attempt')")
 
         campaign_method = conn.execute(
             "SELECT agent_routing_method FROM outbound_campaigns"
@@ -333,11 +416,15 @@ def test_outbound_schema_migration_marks_existing_selectors_as_ai_context(
         lead_method = conn.execute(
             "SELECT agent_routing_method FROM outbound_leads"
         ).fetchone()[0]
+        attempt_method = conn.execute(
+            "SELECT agent_routing_method FROM outbound_attempts"
+        ).fetchone()[0]
     finally:
         conn.close()
 
     assert campaign_method == "ai_context"
     assert lead_method == "ai_context"
+    assert attempt_method is None
 
 
 @pytest.mark.asyncio

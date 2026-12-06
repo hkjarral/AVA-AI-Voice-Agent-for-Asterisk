@@ -3820,6 +3820,7 @@ class Engine:
                                 lead_id,
                                 context=context_name,
                                 provider=resolved_context_provider,
+                                routing_method=routing_method,
                             )
                             self._outbound_attempt_meta_by_attempt_id[attempt_id] = {
                                 "attempt_id": attempt_id,

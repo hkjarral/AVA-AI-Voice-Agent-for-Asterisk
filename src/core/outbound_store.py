@@ -240,6 +240,7 @@ class OutboundStore:
             consent_dtmf TEXT,
             consent_result TEXT,
             context TEXT,
+            agent_routing_method TEXT,
             provider TEXT,
             call_history_call_id TEXT,
             error_message TEXT
@@ -331,6 +332,8 @@ class OutboundStore:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN consent_result TEXT")
             if "context" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN context TEXT")
+            if "agent_routing_method" not in acols:
+                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN agent_routing_method TEXT")
             if "provider" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
         except Exception:
@@ -1619,9 +1622,16 @@ class OutboundStore:
         *,
         context: Optional[str] = None,
         provider: Optional[str] = None,
+        routing_method: Optional[str] = None,
     ) -> str:
         if not self._enabled:
             raise RuntimeError("OutboundStore disabled")
+
+        normalized_routing_method = (
+            _normalize_agent_routing_method(routing_method)
+            if _as_str(routing_method).strip()
+            else None
+        )
 
         def _sync():
             attempt_id = str(uuid.uuid4())
@@ -1631,10 +1641,20 @@ class OutboundStore:
                 try:
                     conn.execute(
                         """
-                        INSERT INTO outbound_attempts (id, campaign_id, lead_id, started_at_utc, context, provider)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO outbound_attempts (
+                            id, campaign_id, lead_id, started_at_utc, context, agent_routing_method, provider
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (attempt_id, campaign_id, lead_id, now, context, provider),
+                        (
+                            attempt_id,
+                            campaign_id,
+                            lead_id,
+                            now,
+                            context,
+                            normalized_routing_method,
+                            provider,
+                        ),
                     )
                     conn.commit()
                 finally:
@@ -1662,6 +1682,7 @@ class OutboundStore:
                             a.campaign_id,
                             a.lead_id,
                             a.context,
+                            a.agent_routing_method AS attempt_agent_routing_method,
                             a.provider,
                             a.ari_channel_id AS channel_id,
                             l.phone_number,
@@ -1695,6 +1716,9 @@ class OutboundStore:
                     else:
                         result["custom_vars_valid"] = True
                     result["custom_vars"] = custom_vars
+                    attempt_routing_method = _as_str(
+                        result.pop("attempt_agent_routing_method", None)
+                    ).strip()
                     lead_context_override = _as_str(
                         result.pop("lead_context_override", None)
                     ).strip()
@@ -1702,11 +1726,14 @@ class OutboundStore:
                     campaign_routing_method = result.pop(
                         "campaign_agent_routing_method", None
                     )
-                    raw_routing_method = (
-                        lead_routing_method
-                        if lead_context_override
-                        else campaign_routing_method
-                    )
+                    if attempt_routing_method:
+                        raw_routing_method = attempt_routing_method
+                    else:
+                        raw_routing_method = (
+                            lead_routing_method
+                            if lead_context_override
+                            else campaign_routing_method
+                        )
                     result["routing_method"] = _normalize_agent_routing_method(
                         raw_routing_method, "ai_context"
                     )
