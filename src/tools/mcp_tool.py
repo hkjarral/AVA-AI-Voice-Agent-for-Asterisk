@@ -196,10 +196,19 @@ class MCPTool(Tool):
         if not self._behavior.speak_field or not isinstance(result, dict):
             return ""
         sources = [result.get("structuredContent")]
-        # Servers that return JSON as a text block (common for dict-returning tools) carry the field there.
+        # Servers that return JSON as a text block (common for dict-returning tools) carry the field there;
+        # each block is parsed on its own so a plain-text block beside it doesn't hide it.
+        content = result.get("content")
+        for item in content if isinstance(content, list) else []:
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                try:
+                    sources.append(json.loads(item["text"]))
+                except (ValueError, RecursionError):
+                    pass
+        # A JSON document split across several text blocks still parses once they are joined.
         try:
             sources.append(json.loads(_content_text(result)))
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
         for source in sources:
             picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None

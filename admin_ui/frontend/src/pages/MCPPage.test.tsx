@@ -1,0 +1,51 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+import axios from 'axios';
+import yaml from 'js-yaml';
+import MCPPage from './MCPPage';
+
+const mocks = vi.hoisted(() => ({ load: vi.fn(), confirm: vi.fn() }));
+vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
+vi.mock('../utils/configCache', () => ({ getCachedConfig: () => null, loadConfigYaml: mocks.load }));
+vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn(), isCancel: () => false } }));
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.load.mockResolvedValue({
+        config: { mcp: { enabled: true, servers: { crm: { enabled: true, command: ['old-crm'], send_call_context: true, speak_field: 'say' } } } },
+        yamlError: null,
+    });
+    mocks.confirm.mockResolvedValue(true);
+    vi.mocked(axios.get).mockResolvedValue({ data: { enabled: true, servers: {} } });
+    vi.mocked(axios.post).mockResolvedValue({ data: {} });
+});
+
+async function saveAndReadServer() {
+    fireEvent.click(screen.getByRole('button', { name: 'Save Server' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Reload' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.anything()));
+    const call = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml');
+    return (yaml.load((call?.[1] as { content: string }).content) as any).mcp.servers.crm;
+}
+
+describe('MCP server form', () => {
+    it('keeps hidden fields when editing the same server', async () => {
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        const crm = await saveAndReadServer();
+        expect(crm).toMatchObject({ command: ['old-crm'], send_call_context: true, speak_field: 'say' });
+    });
+
+    it('does not carry hidden fields into a new server that reuses an ID', async () => {
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: /Add Server/ }));
+        fireEvent.change(screen.getByLabelText('Server ID'), { target: { value: 'crm' } });
+        fireEvent.change(screen.getByLabelText('Command Executable'), { target: { value: 'new-crm' } });
+        const crm = await saveAndReadServer();
+        expect(crm.command).toEqual(['new-crm']);
+        expect(crm).not.toHaveProperty('send_call_context');
+        expect(crm).not.toHaveProperty('speak_field');
+    });
+});

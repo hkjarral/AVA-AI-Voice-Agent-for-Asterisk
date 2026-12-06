@@ -688,6 +688,16 @@ def test_speak_field_reads_json_text_and_ignores_errors():
     assert tool._speak_text(text_result) == "See you then."
     assert tool._speak_text({"content": [{"type": "text", "text": "not json"}]}) == ""
     assert tool._speak_text({"structuredContent": {"reply": {"text": 5}}}) == ""
+    # A plain-text block beside the JSON block doesn't hide it.
+    mixed = {"content": [{"type": "text", "text": "Done."}, text_result["content"][0]]}
+    assert tool._speak_text(mixed) == "See you then."
+    # A deeply nested text block is skipped, not raised; structured speech still wins.
+    deep = {"structuredContent": {"reply": {"text": "Booked."}},
+            "content": [{"type": "text", "text": "[" * 100000 + "]" * 100000}]}
+    assert tool._speak_text(deep) == "Booked."
+    # A JSON document split across text blocks is still read once they are joined.
+    split = {"content": [{"type": "text", "text": '{"reply": {"text":'}, {"type": "text", "text": '"See you then."}}'}]}
+    assert tool._speak_text(split) == "See you then."
 
 
 def test_speak_text_is_capped_and_stripped_of_control_characters():
