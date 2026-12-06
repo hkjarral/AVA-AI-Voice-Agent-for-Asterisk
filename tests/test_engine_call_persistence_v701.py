@@ -7,7 +7,8 @@ minimal "abandoned" record keyed by the channel id, without double-writing when 
 session does exist.
 """
 
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -282,3 +283,113 @@ async def test_cleanup_outbound_channel_does_not_persist_abandoned_record(monkey
     assert len(saved_records) == 1, "genuine pre-session inbound caller must still persist (HIGH-1a)"
     assert saved_records[0].call_id == inbound_channel_id
     assert saved_records[0].outcome in ("abandoned", "error")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("race_point", ["preseed_write", "custom_vars_read"])
+@pytest.mark.parametrize("cleanup_mode", ["removed", "cleanup_in_progress"])
+async def test_outbound_setup_saves_skip_session_already_in_cleanup(
+    race_point, cleanup_mode
+):
+    """Outbound pre-seed and metadata saves must not re-insert a session after cleanup starts."""
+    engine = Engine.__new__(Engine)
+    channel_id = "PJSIP-outbound-race-001"
+    engine.session_store = SessionStore()
+    engine.conversation_coordinator = SimpleNamespace(
+        register_call=AsyncMock(),
+        sync_from_session=AsyncMock(),
+    )
+    engine.config = SimpleNamespace(
+        asterisk=SimpleNamespace(app_name="asterisk-ai-voice-agent"),
+        default_provider="deepgram",
+        audio_transport="audiosocket",
+    )
+    engine._seen_caller_stasis_channels = set()
+    engine.bridges = {}
+    engine._called_number_cache = {channel_id: "+15551234567"}
+    engine._outbound_extension_identity = "6789"
+    attempt_meta = {
+        "attempt_id": "attempt-1",
+        "campaign_id": "campaign-1",
+        "lead_id": "lead-1",
+        "context": "sales",
+        "routing_method": "ai_agent",
+        "phone_number": "+15551234567",
+    }
+    engine._outbound_attempt_meta_by_attempt_id = {"attempt-1": attempt_meta}
+    engine._outbound_attempt_meta_by_channel_id = {channel_id: attempt_meta}
+    engine.vad_manager = None
+    engine._get_provider_kind = Mock(return_value="deepgram")
+    engine._resolve_session_tool_runtime = Mock()
+    engine._should_use_local_vad = Mock(return_value=False)
+
+    channel_vars = {
+        "AAVA_OUTBOUND": "1",
+        "AAVA_ATTEMPT_ID": "attempt-1",
+        "AAVA_OUTBOUND_PHONE": "+15551234567",
+        "AAVA_CAMPAIGN_ID": "campaign-1",
+        "AAVA_LEAD_ID": "lead-1",
+        "AAVA_CUSTOM_VARS_JSON": '{"tier":"vip"}',
+    }
+    preseed_store_state_after_save = []
+
+    async def trigger_cleanup():
+        stored = await engine.session_store.get_by_call_id(channel_id)
+        assert stored is not None
+        if cleanup_mode == "removed":
+            await engine.session_store.remove_call(channel_id)
+        else:
+            stored.cleanup_in_progress = True
+
+    async def set_agent_vars(_channel_id, _context_name, _routing_method):
+        if race_point == "preseed_write":
+            await trigger_cleanup()
+
+    async def send_command(method, resource, data=None, params=None, **kwargs):
+        if method == "GET" and resource.endswith("/variable") and params:
+            var_name = params.get("variable")
+            if var_name == "AAVA_OUTBOUND_PHONE" and race_point == "preseed_write":
+                preseed_store_state_after_save.append(
+                    await engine.session_store.get_by_call_id(channel_id)
+                )
+            if var_name == "AAVA_CUSTOM_VARS_JSON" and race_point == "custom_vars_read":
+                await trigger_cleanup()
+            if var_name in channel_vars:
+                return {"value": channel_vars[var_name]}
+        return {"status": 404}
+
+    class _StopAfterOutboundSetup(BaseException):
+        pass
+
+    async def stop_after_outbound(_call_id):
+        raise _StopAfterOutboundSetup()
+
+    engine._set_outbound_agent_channel_vars = AsyncMock(side_effect=set_agent_vars)
+    engine._export_config_metrics = AsyncMock(side_effect=stop_after_outbound)
+    engine.ari_client = SimpleNamespace(
+        create_bridge=AsyncMock(return_value="bridge-1"),
+        add_channel_to_bridge=AsyncMock(return_value=True),
+        send_command=AsyncMock(side_effect=send_command),
+    )
+
+    with pytest.raises(_StopAfterOutboundSetup):
+        await engine._handle_caller_stasis_start_hybrid(
+            channel_id,
+            {"id": channel_id, "caller": {"name": "6789", "number": ""}},
+        )
+
+    if cleanup_mode == "removed":
+        if race_point == "preseed_write":
+            assert preseed_store_state_after_save == [None]
+        assert await engine.session_store.get_by_call_id(channel_id) is None
+        assert await engine.session_store.get_by_channel_id(channel_id) is None
+    else:
+        stored = await engine.session_store.get_by_call_id(channel_id)
+        assert stored is not None
+        assert stored.cleanup_in_progress is True
+
+    # Before the outbound block, only the called_number save calls sync_from_session (1).
+    # For preseed_write, both outbound saves are skipped (count stays 1).
+    # For custom_vars_read, only the pre-seed save runs before cleanup starts (count is 2).
+    expected_syncs = 1 if race_point == "preseed_write" else 2
+    assert engine.conversation_coordinator.sync_from_session.await_count == expected_syncs

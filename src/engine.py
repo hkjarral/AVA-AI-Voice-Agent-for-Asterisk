@@ -8009,7 +8009,7 @@ class Engine:
                                     call_id=caller_channel_id,
                                     exc_info=True,
                                 )
-                            await self._save_session(session)
+                            await self._save_session(session, require_current=True)
                     except Exception:
                         logger.debug("Failed to pre-seed outbound context from attempt meta", call_id=caller_channel_id, exc_info=True)
 
@@ -8078,7 +8078,7 @@ class Engine:
                     # Improve call history readability: store outbound phone as caller_name too.
                     if session.caller_number and (session.caller_name or "").strip() in ("", self._outbound_extension_identity):
                         session.caller_name = f"Outbound {session.caller_number}"
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
                 except Exception:
                     logger.debug("Failed to read outbound channel vars", call_id=caller_channel_id, exc_info=True)
             
