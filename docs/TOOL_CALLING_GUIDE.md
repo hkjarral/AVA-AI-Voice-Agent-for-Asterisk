@@ -1775,7 +1775,7 @@ tools:
     enabled: true            # default false
     tool: take_message       # required: the Agent's message tool (built-in, HTTP or MCP)
     timeout_sec: 8           # bound on the one recovery request
-    max_tokens: 160          # cap for the recovery answer (a tool call is short)
+    max_tokens: 160          # cap for the recovery answer (a tool call is short); overrides the pipeline's max_tokens and max_completion_tokens
 ```
 
 A turn qualifies when the reply completed normally (`finish_reason: stop`) with
@@ -1786,8 +1786,10 @@ not a question, offer or refusal, the configured tool is allowed for the call,
 and that tool has not already succeeded on this call. The reply alone is never
 enough: the current or an earlier caller turn must ask to leave a message
 ("Can I leave a message?", "take a message for Sam", "tell Sam that...", "let
-Sam know..."; not "let me know" and not a refusal), so a booking turn whose
-reply says "I'll let you know once that is booked" saves nothing. Each call
+Sam know..."; not "let me know", not reported speech such as "Sam asked me to
+leave a message", and not refused or withdrawn in a later sentence such as
+"Actually, never mind"), so a booking turn whose reply says "I'll let you know
+once that is booked" saves nothing. Each call
 gets at most one recovery, even if it fails. A result whose status is
 `success` but whose text is a JSON object with `"ok": false` (a server that
 refused the message in its own content) does not count as a success.
@@ -1808,7 +1810,12 @@ the message again:
 > (The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)
 
 The background step is not cancelled when the caller hangs up, so a caller who
-hangs up right after "it's saved" still has the message saved.
+hangs up right after "it's saved" can still have the message saved. This is
+best effort: the forced request uses the pipeline's LLM client, which closes
+when the call ends, and an HTTP tool refuses to start delivery once the call is
+being cleaned up, so a hangup before delivery starts can still lose the
+message. If the call has moved to another conversation (for example back from
+an IVR under another Agent), recovery saves nothing and says nothing.
 
 Logs: `Reply claimed a saved message without a tool call; requesting it`, then
 `Recovered message tool ran`, `Message recovery skipped: the message was saved

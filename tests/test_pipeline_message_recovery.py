@@ -81,6 +81,8 @@ async def _recover(engine, session, llm, *, reply=REPLY, finish="stop", tools=(T
         "Got it. I'll pass that on to Jordan.",
         "I've got your message, Alex. Jordan will be told you called.",
         "Of course. I'll make sure Jordan knows to call you back.",
+        "I'll save your message for Jordan.",
+        "I'll note that down.",
     ],
 )
 def test_claims(reply):
@@ -95,6 +97,7 @@ def test_claims(reply):
         "Would you like me to let Jordan know?",
         "Sorry, I couldn't save that message.",
         "Jordan isn't available right now.",
+        "I'll save a seat for you on Saturday.",  # a booking promise, not the message
     ],
 )
 def test_not_claims(reply):
@@ -130,6 +133,25 @@ async def test_recovery_does_not_block_the_turn_and_caps_tokens():
     assert isinstance(task, asyncio.Task) and not task.done()  # returned at once, before the LLM answered
     await task
     assert seen["max_tokens"] == 160 and engine.tool.calls == [ARGS]
+
+
+@pytest.mark.asyncio
+async def test_the_cap_also_overrides_a_pipeline_max_completion_tokens():
+    session = _session()
+    seen = {}
+
+    class _Seeing(_Recovering):
+        async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
+            seen.update(options)
+            return await super().recover_tool_call(call_id, transcript, context, options, tool_name)
+
+    engine = _engine(session)
+    await engine._pipeline_message_recovery(
+        call_id="c1", session=session, pipeline=SimpleNamespace(llm_adapter=_Seeing([_call()])),
+        transcript_text=ASK, context_for_llm={}, llm_options={"tools": [TOOL], "max_completion_tokens": 4096},
+        response_text=REPLY, finish_reason="stop",
+    )
+    assert seen["max_tokens"] == seen["max_completion_tokens"] == 160
 
 
 @pytest.mark.asyncio
@@ -255,6 +277,15 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
         (["Please let me know when it's booked."], None),
         (["Tell me the opening hours."], None),
         (["I don't need to leave a message."], None),
+        # A later withdrawal or refusal cancels an earlier request; a new request after it counts.
+        (["Can I leave a message for Sam?", "Actually, never mind."], None),
+        (["Can I leave a message? Forget it."], None),
+        (["Can I leave a message?", "No, I don't want to leave a message after all."], None),
+        (["Can I leave a message?", "Never mind.", "Sorry, can I leave a message after all?"], 2),
+        (["Can I leave a message?", "It's about Friday. Don't forget it's urgent."], 0),
+        # Reported speech is not a request to this agent.
+        (["Sam asked me to leave a message on his office voicemail."], None),
+        (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),
     ],
 )
 def test_caller_message_request(turns, index):
@@ -282,6 +313,31 @@ async def test_an_earlier_request_counts_and_the_tool_gets_the_callers_words():
     result = await _recover(engine, session, _Recovering([_call()]), caller="Please call me back about Saturday.", prior=prior)
     assert result["status"] == "success"
     assert seen["user_input"] == "Can I leave a message for Jordan? Please call me back about Saturday."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [[_call()], None])
+async def test_a_call_that_moved_to_another_conversation_saves_nothing_and_says_nothing(raw):
+    session = _session(conversation_id="first")
+    engine = _engine(session)
+    engine.session_store = _Store(_session(conversation_id="second"))  # back from an IVR under another Agent
+    assert await _recover(engine, session, _Recovering(raw)) is None
+    assert engine.tool.calls == [] and engine.notes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text, tool_calls, stale",
+    [
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, [{"name": TOOL, "status": "success"}], True),
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, [{"name": TOOL, "status": "error"}], False),
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, [], False),
+        ("Can I leave a message?", [{"name": TOOL, "status": "success"}], False),
+    ],
+)
+async def test_a_not_saved_note_is_dropped_when_the_message_was_saved_before_dispatch(text, tool_calls, stale):
+    session = _session(tool_calls=tool_calls)
+    assert await _engine(session)._message_recovery_note_is_stale("c1", text) is stale
 
 
 @pytest.mark.asyncio

@@ -242,6 +242,8 @@ const MCPPage = () => {
 
         const nextServers = { ...servers };
         nextServers[id] = {
+            // Keep fields this form doesn't edit (speak_field, share_error_text, send_call_context, url, headers).
+            ...(servers[id] || {}),
             enabled: !!serverForm.enabled,
             transport: serverForm.transport || 'stdio',
             command: cmd,

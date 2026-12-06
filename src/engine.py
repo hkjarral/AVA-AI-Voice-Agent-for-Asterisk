@@ -9869,7 +9869,8 @@ class Engine:
     _MESSAGE_CLAIM_RE = re.compile(
         r"\b(?:message (?:has been |is )?(?:saved|noted|taken|recorded)"
         r"|(?:i've|i have) (?:saved|noted|taken|recorded|got)"
-        r"|(?:i'll|i will|i'm going to) (?:save|note|pass (?:it|that|this|on|your|the)|let \w+ know"
+        r"|(?:i'll|i will|i'm going to) (?:(?:save|note) (?:it|that|this|(?:your|the) message)|pass (?:it|that|this|on|your|the)"
+        r"|let \w+ know"
         r"|make sure \w+ (?:knows|gets|hears)))\b",
         re.IGNORECASE,
     )
@@ -9888,6 +9889,12 @@ class Engine:
         re.IGNORECASE,
     )
     _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|not|never mind|nevermind)\b)", re.IGNORECASE)
+    # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
+    _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
+    # A later caller sentence that withdraws the request ("Actually, never mind.", "Forget the message.").
+    _CALLER_MESSAGE_WITHDRAWAL_RE = re.compile(
+        r"\b(?:never ?mind|forget (?:about )?(?:it|that|the message))\b(?!')", re.IGNORECASE
+    )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
         "(The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)"
@@ -9895,14 +9902,17 @@ class Engine:
 
     @staticmethod
     def _caller_message_request_index(caller_turns: List[str]) -> Optional[int]:
-        """Index of the latest caller turn that asks to leave a message (and doesn't refuse in that sentence)."""
+        """Index of the latest caller turn that asks to leave a message, or None when there is none or a later
+        sentence refuses or withdraws it."""
         for index in range(len(caller_turns) - 1, -1, -1):
             text = str(caller_turns[index] or "").replace("\u2019", "'")
-            for sentence in re.split(r"(?<=[.!?])\s+", text):
-                if Engine._CALLER_MESSAGE_REQUEST_RE.search(sentence) and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(
+            for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
+                if Engine._CALLER_MESSAGE_REQUEST_RE.search(sentence) and not Engine._CALLER_MESSAGE_REPORTED_RE.search(
                     sentence
                 ):
-                    return index
+                    return None if Engine._CALLER_MESSAGE_REFUSAL_RE.search(sentence) else index
+                if Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(sentence):
+                    return None
         return None
 
     @staticmethod
@@ -9975,9 +9985,11 @@ class Engine:
             timeout_sec = 8.0
         options = dict(llm_options or {})
         try:  # a tool-only answer is short; a small cap keeps a confused model from rambling
-            options["max_tokens"] = int(cfg.get("max_tokens", 160))
+            cap = int(cfg.get("max_tokens", 160))
         except (TypeError, ValueError):
-            options["max_tokens"] = 160
+            cap = 160
+        # Both keys: the adapter prefers max_completion_tokens when the pipeline sets it.
+        options["max_tokens"] = options["max_completion_tokens"] = cap
         logger.warning("Reply claimed a saved message without a tool call; requesting it", call_id=call_id, tool=tool_name)
         # Not cancelled with the call: a caller who hangs up right after "it's saved" still gets the message saved.
         return self._fire_and_forget(
@@ -9987,6 +9999,15 @@ class Engine:
             ),
             name=f"message-recovery-{call_id}",
         )
+
+    async def _message_recovery_note_is_stale(self, call_id: str, text: str) -> bool:
+        """True for a queued "NOT saved" note whose message the tool has saved since; checked when it is dispatched."""
+        if text != self.MESSAGE_RECOVERY_FAILED_NOTE:
+            return False
+        latest = await self.session_store.get_by_call_id(call_id)
+        cfg = (self._tool_config_for_session(latest).get("tools") or {}).get("message_recovery") if latest else None
+        tool_name = str(cfg.get("tool") or "").strip() if isinstance(cfg, dict) else ""
+        return bool(tool_name) and self._message_tool_succeeded(latest, tool_name)
 
     @staticmethod
     def _message_tool_succeeded(session: Any, tool_name: str) -> bool:
@@ -10011,6 +10032,14 @@ class Engine:
         be saved, a caller turn is queued so the agent says so (a no-op once the call has ended)."""
         started = time.monotonic()
 
+        def moved_on(current: Any) -> bool:
+            # The channel came back under another conversation (for example from an IVR): its tools, config and
+            # dialog queue are not this request's, so recovery fails closed and says nothing there.
+            if current is not None and getattr(current, "conversation_id", None) != getattr(session, "conversation_id", None):
+                logger.info("Message recovery dropped: the call moved to another conversation", call_id=call_id)
+                return True
+            return False
+
         def not_saved(reason: str) -> None:
             logger.warning("Message recovery failed; telling the caller", call_id=call_id, tool=tool_name, reason=reason)
             self._queue_pipeline_transcript(session, self.MESSAGE_RECOVERY_FAILED_NOTE, None)
@@ -10031,10 +10060,13 @@ class Engine:
                     args = json.loads(raw_calls[0].get("arguments") or "")
                 except (TypeError, ValueError):
                     args = None
+        current = await self.session_store.get_by_call_id(call_id)
+        if moved_on(current):
+            return None
         if not isinstance(args, dict):
             not_saved("no_tool_call")
             return None
-        latest = await self.session_store.get_by_call_id(call_id) or session
+        latest = current or session
         if self._message_tool_succeeded(latest, tool_name):
             logger.info("Message recovery skipped: the message was saved meanwhile", call_id=call_id, tool=tool_name)
             return None
@@ -10092,7 +10124,8 @@ class Engine:
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
         if not (isinstance(result, dict) and self._tool_record_succeeded(result)):
-            not_saved("tool_failed")
+            if not moved_on(await self.session_store.get_by_call_id(call_id)):
+                not_saved("tool_failed")
         return result
 
     @staticmethod
@@ -11664,6 +11697,8 @@ class Engine:
                 if isinstance(keypad, dict) and keypad.get("enabled"):
                     pause_sec = self._keypad_pause_sec(keypad.get("pause_sec"), warn=channel_id not in self._keypad_timers)
                     self._note_caller_keypad(session, str(digit), pause_sec)
+                    # Out-of-band DTMF makes no sound, so each key is caller activity for the no-input watchdog.
+                    await self._no_input_note_activity(session.call_id, "pipeline:keypad")
 
             call_id = self._attended_transfer_agent_channel_to_call_id.get(channel_id)
             if not call_id:
@@ -21297,6 +21332,9 @@ class Engine:
                         if not normalized:
                             if pending_segments and flush_task is None:
                                 await schedule_flush()
+                            continue
+                        if await self._message_recovery_note_is_stale(call_id, normalized):
+                            logger.info("Message recovery note dropped: the message was saved meanwhile", call_id=call_id)
                             continue
                         caller_transcripts += 1
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
