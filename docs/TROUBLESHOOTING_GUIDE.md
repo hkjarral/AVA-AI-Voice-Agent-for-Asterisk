@@ -813,8 +813,9 @@ with `outcome="error"` and one of these sanitized attempt error messages:
 - `outbound channel disappeared before HUMAN attach while setting <VAR>`
 
 1. Search the AI Engine logs for the exact rejection and reconciliation markers
-   (variable values, phone numbers, lead names, and `custom_vars` payloads are
-   never logged):
+   (these markers carry variable names and status codes, not variable values,
+   phone numbers, lead names, or `custom_vars` payloads; other engine logs such
+   as `Outbound originate` still include the dialed endpoint):
 
    ```bash
    docker compose -p asterisk-ai-voice-agent logs ai_engine 2>&1 \
