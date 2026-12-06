@@ -167,3 +167,6 @@ dmypy.json
 **/admin-engine.key
 **/admin-engine.next
 **/.admin-engine.next.tmp
+
+# Development-only Dockerfile must not enter the packaged Admin backend.
+admin_ui/backend/Dockerfile
