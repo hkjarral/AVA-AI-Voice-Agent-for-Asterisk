@@ -192,6 +192,7 @@ class MCPStreamableHTTPClient:
         name: str,
         arguments: Dict[str, Any],
         timeout_ms: Optional[int] = None,
+        meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         async def invoke(client: Client) -> Dict[str, Any]:
             # The modern protocol can mirror schema-annotated arguments into
@@ -203,6 +204,7 @@ class MCPStreamableHTTPClient:
                 name,
                 arguments or {},
                 read_timeout_seconds=max(0.001, float(timeout_ms or self.default_timeout_ms) / 1000.0),
+                **({"meta": meta} if meta else {}),
             )
             if not isinstance(result, CallToolResult):
                 raise MCPProtocolError(f"MCP server '{self.server_id}' returned an unsupported tool result")

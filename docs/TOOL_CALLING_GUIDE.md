@@ -1735,6 +1735,33 @@ blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
 recovery failed closed; asking the caller to confirm`, or `Transfer recovery
 result discarded: the call moved on`.
 
+### Optional keypad turn for modular pipelines
+
+In a modular pipeline the caller's next turn starts when STT hears speech. Keypad presses make no speech, so
+after a tool or the agent asks the caller to type something (an account number, a PIN), the call waits in
+silence until the caller speaks again. With `tools.keypad_input.enabled: true` (off by default), the engine
+watches ARI `ChannelDtmfReceived` events on the caller channel of a pipeline call. When the caller presses `#`,
+or stops pressing keys for `pause_sec` seconds, it queues one caller turn with this note:
+
+> (The caller has finished typing on the keypad. If you asked them to type something, get the result now.)
+
+The digits are never put in the note, the transcript or the logs, since they may be a PIN. Full-agent providers
+are unchanged.
+
+AVA does not collect the digits; the tool that asked for them does. Dialplan `Read()` cannot run while the call is
+in Stasis, so an MCP or HTTP tool server that asks the caller to type something reads the keys itself over ARI:
+it connects as its own ARI application, subscribes it to the caller channel (`applications/<app>/subscription`
+with `eventSource=channel:<channel id>`, where the channel id is the caller channel, which is AVA's call id) and collects the digits from the
+`ChannelDtmfReceived` events. The keypad turn only tells the model the caller has finished, so it calls the tool
+step that returns the result.
+
+```yaml
+tools:
+  keypad_input:
+    enabled: true
+    pause_sec: 3      # quiet time after the last key (0.5-30 s); '#' starts the turn at once
+```
+
 ### Optional message recovery
 
 Some models, local ones especially, answer "I've noted that, I'll let Jordan
