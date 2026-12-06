@@ -2,8 +2,9 @@
 
 Real released 7.7.7 without Prepare must refuse before source/application/container
 mutation. A truthful 8.0 source/image baseline then exercises target CLI bootstrap,
-full supported rebuild, Admin identity and writer handoff. Only Admin runs; no
-engine, calls or providers. --skip-check skips post-update engine health only.
+full supported rebuild, Admin identity and writer handoff. The negative leg also
+runs the packaged synthetic Engine observer with an empty SessionStore; no ARI,
+calls or providers. The positive leg runs only Admin. --skip-check skips post-update engine health only.
 Successful 7-to-8 preparation and migration require separate operator qualification.
 """
 import argparse
@@ -199,6 +200,32 @@ def run_unprepared_admission(run, wrapper, agent, install, snapshot, log=None):
     return result,before,after
 
 
+def observer_image_identity(run, image):
+    # Require the already-built real candidate image; never pull or relabel it.
+    identity=run('docker','image','inspect',image,'--format','{{.Id}}')
+    if (not identity.startswith('sha256:') or len(identity)!=71
+            or any(char not in '0123456789abcdef' for char in identity[7:])):
+        raise RuntimeError('The prebuilt synthetic Engine observer image is unavailable')
+    return identity
+
+
+def recovery_compose_services(install, image, driver, state_volume, engine_image=None):
+    services={'admin_ui':{
+        'image':image,'container_name':'admin_ui','network_mode':'host',
+        'build':{'context':'.','dockerfile':'admin_ui/Dockerfile','network':'host',
+            'args':{'AAVA_BUILD_COMMIT':'${AAVA_BUILD_COMMIT:-}','AAVA_BUILD_VERSION':'${AAVA_BUILD_VERSION:-}'}},
+        'env_file':['.env'],'environment':{'PROJECT_ROOT':'/app/project','HOST_PROJECT_ROOT':str(install)},
+        'volumes':[str(install)+':/app/project',str(install)+'/data:/app/data',
+            '/var/run/docker.sock:/var/run/docker.sock',state_volume+':/var/lib/ava-admin']}}
+    if engine_image is not None:
+        # Same observer as packaged preparation qualification: actual Engine
+        # sessions handler and empty SessionStore, no voice/provider/ARI startup.
+        services['ai_engine']={'image':engine_image,'network_mode':'host','env_file':['.env'],
+            'command':['python','/rig.py','engine'],
+            'volumes':[str(install)+'/config:/app/config:ro',str(driver)+':/rig.py:ro']}
+    return services
+
+
 def build_baseline_admin(run, install, image, commit='', release=''):
     run('docker','build','-t',image,'-f',str(install/'admin_ui/Dockerfile'),
         '--build-arg','AAVA_BUILD_COMMIT='+commit,'--build-arg','AAVA_BUILD_VERSION='+release,str(install),timeout=1800)
@@ -286,7 +313,7 @@ def qualify_case(args, negative=False):
     output=Path(args.output).resolve();output.parent.mkdir(parents=True,exist_ok=True)
     log=output.with_suffix('.log')
     facts={'schema_version':1,'passed':False,'phase':'setup',
-           'scope':('7.7.7 without Prepare refusal' if negative else '8-to-8 bootstrap, full rebuild and Admin identity; no engine, calls or providers')}
+           'scope':('7.7.7 without Prepare refusal; synthetic Engine observer, no ARI/calls/providers' if negative else '8-to-8 bootstrap, full rebuild and Admin identity; no engine, calls or providers')}
     area=Path(tempfile.mkdtemp(prefix='ava-recover-identity-',dir='/tmp'))
     install=area/'installation';origin=area/'origin.git';script=area/'target-recovery.sh'
     project='identity-'+area.name.rsplit('-',1)[-1]
@@ -340,18 +367,25 @@ def qualify_case(args, negative=False):
         with (install/'.git/info/exclude').open('a') as exclusions:
             exclusions.write('\n/docker-compose.identity-rig.yml\n')
         install.chmod(0o2775);os.chown(install,0,1000)
-        with socket.socket() as sock:
+        with socket.socket() as sock, socket.socket() as health_sock:
             sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+            health_sock.bind(('127.0.0.1',0));health_port=health_sock.getsockname()[1]
         (install/'.env').write_text('JWT_SECRET=synthetic-recovery-identity-fixture-secret\n'
             +'UVICORN_HOST=127.0.0.1\nUVICORN_PORT='+str(port)+'\n'
+            +'HEALTH_BIND_HOST=127.0.0.1\nHEALTH_BIND_PORT='+str(health_port)+'\n'
             +'HOST_PROJECT_ROOT='+str(install)+'\nCOMPOSE_PROJECT_NAME='+project+'\n'
             +'COMPOSE_FILE='+compose.name+'\n')
-        compose.write_text(json.dumps({'services':{'admin_ui':{
-            'image':image,'container_name':'admin_ui','network_mode':'host',
-            'build':{'context':'.','dockerfile':'admin_ui/Dockerfile','network':'host',
-                'args':{'AAVA_BUILD_COMMIT':'${AAVA_BUILD_COMMIT:-}','AAVA_BUILD_VERSION':'${AAVA_BUILD_VERSION:-}'}},
-            'env_file':['.env'],'environment':{'PROJECT_ROOT':'/app/project','HOST_PROJECT_ROOT':str(install)},
-            'volumes':[str(install)+':/app/project',str(install)+'/data:/app/data','/var/run/docker.sock:/var/run/docker.sock',state_volume+':/var/lib/ava-admin']}},
+        seed=source/'admin_ui/backend/tests/rigs/prepare8_packaged.py'
+        services=recovery_compose_services(install,image,seed,state_volume,
+            args.engine_image if negative else None)
+        if negative:
+            facts['synthetic_engine_observer']={
+                'synthetic':True,'role':'packaged Engine sessions handler with empty SessionStore',
+                'image':args.engine_image,'image_id':observer_image_identity(run,args.engine_image),
+                'docker_version':run('docker','version','--format','{{.Server.Version}}'),
+                'compose_version':run('docker','compose','version','--short'),
+                'no_ari_or_provider_startup':True}
+        compose.write_text(json.dumps({'services':services,
             'volumes':{state_volume:{'external':True,'name':state_volume}}}))
         facts['phase']='baseline_build'
         build_baseline_admin(run,install,image, '' if negative else old,
@@ -360,7 +394,6 @@ def qualify_case(args, negative=False):
             run, install, old, area/'baseline-expected.json')
         assert identity(image)==baseline_expected, 'Baseline image/source descriptor mismatch'
         facts['baseline_descriptor']=baseline_expected
-        seed=source/'admin_ui/backend/tests/rigs/prepare8_packaged.py'
         create_admin_state_volume(run,state_volume,project)
         state_created=True
         facts['phase']='fixture_seed'
@@ -402,7 +435,7 @@ def qualify_case(args, negative=False):
         assert original_index['uid']==0
         facts['index_before_startup']=original_index
         facts['phase']='baseline_start'
-        run(*compose_args,'up','-d','--no-build','--pull','never','admin_ui')
+        run(*compose_args,'up','-d','--no-build','--pull','never',*services)
         fixture_container_created=True
         for attempt in range(120):
             try:
@@ -411,6 +444,17 @@ def qualify_case(args, negative=False):
             except (URLError,TimeoutError):pass
             time.sleep(.5)
         else:raise RuntimeError('Baseline Admin did not start')
+        if negative:
+            for attempt in range(120):
+                try:
+                    with urlopen('http://127.0.0.1:'+str(health_port)+'/sessions/stats',timeout=2) as response:
+                        stats=json.load(response)
+                    assert stats['active_calls']==0 and stats['sessions']==[]
+                    assert stats['active_playbacks']==0 and stats['provider_sessions']==0
+                    facts['synthetic_engine_observer']['sessions_stats']=stats
+                    break
+                except (URLError,TimeoutError):time.sleep(.5)
+            else:raise RuntimeError('Synthetic Engine observer did not become ready')
         facts['index_after_startup']=index_identity()
         assert facts['index_after_startup']==original_index,('Admin startup changed index fields',
             {key:[original_index[key],facts['index_after_startup'][key]] for key in original_index if original_index[key]!=facts['index_after_startup'][key]})
@@ -684,4 +728,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-repo',default=str(Path(__file__).resolve().parents[2]))
     parser.add_argument('--output',required=True)
+    parser.add_argument('--engine-image',default='ai-engine:test',
+        help='Already-built candidate image for the negative synthetic sessions observer only')
     qualify(parser.parse_args())

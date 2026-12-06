@@ -283,3 +283,70 @@ def test_only_exact_control_lease_presence_is_excepted_and_raw_evidence_remains(
         changed={'git_status_porcelain_ignored':after['git_status_porcelain_ignored']+'\n'+path}
         with pytest.raises(AssertionError,match='changed'):
             rig.verify_major_refusal(1,'Preparation needs action. Run agent prepare-8',before,changed)
+
+
+def test_negative_only_reuses_packaged_synthetic_engine_observer(tmp_path):
+    driver=ROOT/'admin_ui/backend/tests/rigs/prepare8_packaged.py'
+    positive=rig.recovery_compose_services(tmp_path,'actual-baseline-admin',driver,'owned-state')
+    assert set(positive)=={'admin_ui'}
+    negative=rig.recovery_compose_services(tmp_path,'actual-baseline-admin',driver,'owned-state','ai-engine:test')
+    assert negative['admin_ui']==positive['admin_ui']
+    engine=negative['ai_engine']
+    assert engine['image']=='ai-engine:test' and 'build' not in engine
+    assert engine['command']==['python','/rig.py','engine']
+    assert engine['network_mode']=='host' and engine['env_file']==['.env']
+    assert engine['volumes']==[str(tmp_path)+'/config:/app/config:ro',str(driver)+':/rig.py:ro']
+
+
+def test_observer_preexisting_image_is_observed_without_pull():
+    calls=[]
+    def run(*args,**kw):calls.append(args);return 'sha256:'+'a'*64
+    assert rig.observer_image_identity(run,'ai-engine:test')=='sha256:'+'a'*64
+    assert calls==[('docker','image','inspect','ai-engine:test','--format','{{.Id}}')]
+
+
+@pytest.mark.parametrize('tag_present',[False,True])
+def test_real_git_tag_and_manifest_do_not_replace_required_runtime_observation(tmp_path,monkeypatch,tag_present):
+    import json
+    import subprocess
+    spec=importlib.util.spec_from_file_location('availability_host',ROOT/'cli/internal/prepare8/host.py')
+    host=importlib.util.module_from_spec(spec);spec.loader.exec_module(host)
+    source=tmp_path/'source';origin=tmp_path/'origin.git';install=tmp_path/'install'
+    def git(root,*args):return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL,text=True).strip()
+    subprocess.run(['git','init','-q',str(source)],check=True)
+    for version in ('7.7.7','8.0.0'):
+        main=source/'admin_ui/backend/main.py';main.parent.mkdir(parents=True,exist_ok=True)
+        main.write_text('app=FastAPI(version='+repr(version)+')\n')
+        if version=='8.0.0':
+            manifest=source/'updater/upgrade-readiness.json';manifest.parent.mkdir()
+            manifest.write_bytes((ROOT/'updater/upgrade-readiness.json').read_bytes())
+        git(source,'add','.');git(source,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Synthetic '+version)
+        if version=='7.7.7':old=git(source,'rev-parse','HEAD')
+    target=git(source,'rev-parse','HEAD')
+    subprocess.run(['git','clone','--bare','--quiet',str(source),str(origin)],check=True)
+    if tag_present:rig.create_fixture_availability_tag(git,source,origin,target)
+    subprocess.run(['git','clone','--quiet',str(origin),str(install)],check=True)
+    git(install,'checkout','--quiet','-B','fixture-source',old)
+    assert git(source,'tag','--list')==''
+    assert bool(host.git(install,'tag','--list','v8.*')) is tag_present
+    (install/'data').mkdir()
+    real_command=host.command
+    def command(args,**kw):
+        if args[:3]==['docker','compose','version']:return b'2.20.0'
+        return real_command(args,**kw)
+    monkeypatch.setattr(host,'command',command)
+    def missing_engine(root):raise OSError('Synthetic unavailable required runtime')
+    monkeypatch.setattr(host,'snapshot',missing_engine)
+    options=dict(target_ref=rig.TARGET_REF,target_commit=target,cli_version='8.0.0',selection={})
+    absent=host.collect(install,**options)
+    assert (absent['readiness_raw'] is not None) is tag_present
+    assert absent['readiness']['state']=='unknown'
+    # The real parser needs observed Docker version independently of the tag.
+    # This deliberately incomplete unit bracket cannot authorize admission.
+    monkeypatch.setattr(host,'snapshot',lambda root:{'docker_version':'28.0.0'})
+    observed=host.collect(install,**options)
+    assert observed['readiness']['state']==('pass' if tag_present else 'unknown')
+    assert observed['binding'] is None
+    with pytest.raises(host.Refused,match='Preparation needs action' if tag_present else 'not available yet'):
+        host.admit(install,tool_identity=None,**options)
+    assert git(install,'rev-parse','HEAD')==old and not (install/'data/upgrade-prep').exists()
