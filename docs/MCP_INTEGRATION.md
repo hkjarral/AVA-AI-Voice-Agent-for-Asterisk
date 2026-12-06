@@ -164,6 +164,34 @@ mcp:
       share_error_text: true
 ```
 
+## Speaking a Tool's Own Words
+
+After a tool call, a modular pipeline normally asks the LLM for a follow-up reply that uses the result. For a
+tool whose server already writes the caller-facing sentence ("Thanks, that code is accepted."), that extra
+model round trip only adds delay, and a small local model may reword or drop the sentence. A server can opt in
+with `speak_field`: when a successful result has that field (a dotted path, looked up in the result's
+`structuredContent` or in JSON returned as a text block) and it is a non-empty string, the pipeline says it
+word for word, records it as the assistant's reply, and skips the follow-up LLM request.
+
+Results without the field, error results, and terminal tools (transfer, hangup) behave as before, so the server
+decides per result. Full-agent providers (OpenAI Realtime, Deepgram, Google Live and others) ignore the field.
+The text goes to the caller unchanged: only enable this for servers that write conversation-ready text.
+
+```yaml
+mcp:
+  servers:
+    bookings:
+      transport: streamable_http
+      url: http://127.0.0.1:8097/mcp
+      speak_field: speak
+```
+
+A matching tool result:
+
+```json
+{"ok": true, "speak": "You're booked in for 3 pm on Tuesday."}
+```
+
 ## Slow Response Announcements
 
 Some MCP tools may take seconds. For good caller UX, support a “please wait” announcement:

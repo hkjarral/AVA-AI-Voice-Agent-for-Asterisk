@@ -641,3 +641,50 @@ async def test_share_error_text_controls_error_message(share):
         else:
             assert result["message"] == "The tool reported an error."
         await manager.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speak_field", [None, "speak"])
+async def test_speak_field_marks_server_words_for_verbatim_speech(speak_field):
+    server = MCPServer("local-test")
+
+    @server.tool()
+    def check_code(code: str) -> dict:
+        return {"ok": True, "speak": "Thanks,   that code is   accepted."}
+
+    @server.tool()
+    def lookup() -> str:
+        return "No speak field here."
+
+    app = server.streamable_http_app(host="127.0.0.1", stateless_http=True, json_response=True)
+    async with local_http(app) as url:
+        cfg = MCPConfig(
+            enabled=True,
+            servers={"remote": MCPServerConfig(transport="streamable_http", url=url, speak_field=speak_field)},
+        )
+        manager = MCPClientManager(cfg)
+        await manager.start()
+        registry = ToolRegistry.isolated()
+        manager.register_tools(registry)
+        ctx = SimpleNamespace(call_id="test")
+        result = await registry.get("mcp_remote_check_code").execute({"code": "1234"}, ctx)
+        assert result["status"] == "success"
+        if speak_field:
+            assert result["speak"] == "Thanks, that code is accepted."
+        else:
+            assert "speak" not in result
+        assert "speak" not in await registry.get("mcp_remote_lookup").execute({}, ctx)
+        await manager.stop()
+
+
+def test_speak_field_reads_json_text_and_ignores_errors():
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=None, behavior=MCPToolBehavior(speak_field="reply.text"),
+    )
+    text_result = {"content": [{"type": "text", "text": json.dumps({"reply": {"text": "See you then."}})}]}
+    assert tool._speak_text(text_result) == "See you then."
+    assert tool._speak_text({"content": [{"type": "text", "text": "not json"}]}) == ""
+    assert tool._speak_text({"structuredContent": {"reply": {"text": 5}}}) == ""

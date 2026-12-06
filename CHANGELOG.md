@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MCP servers can opt in to `speak_field` (for example `speak_field: speak`): when a successful tool result carries that field as text, a modular pipeline says it to the caller word for word and skips the follow-up LLM request, which saves a model round trip for servers that already write the caller-facing sentence. Results without the field are unchanged; off by default. See [MCP integration](docs/MCP_INTEGRATION.md#speaking-a-tools-own-words).
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.

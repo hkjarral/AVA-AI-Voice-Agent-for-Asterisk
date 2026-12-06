@@ -280,6 +280,7 @@ class MCPClientManager:
             slow_response_threshold_ms=server_cfg.defaults.slow_response_threshold_ms,
             slow_response_message=server_cfg.defaults.slow_response_message,
             share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
+            speak_field=getattr(server_cfg, "speak_field", None),
         )
 
         if tool_cfg:
@@ -294,6 +295,7 @@ class MCPClientManager:
                 slow_response_threshold_ms=tool_cfg.slow_response_threshold_ms if tool_cfg.slow_response_threshold_ms is not None else server_cfg.defaults.slow_response_threshold_ms,
                 slow_response_message=tool_cfg.slow_response_message or server_cfg.defaults.slow_response_message,
                 share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
+                speak_field=getattr(server_cfg, "speak_field", None),
             )
 
         if not exposed:

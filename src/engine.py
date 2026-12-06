@@ -20444,13 +20444,20 @@ class Engine:
                                                 "prior_messages": _sanitize_for_llm(llm_context_history),
                                                 **continuation_context,
                                             }
-                                            llm_response = await self._generate_pipeline_response(
-                                                pipeline.llm_adapter,
-                                                call_id,
-                                                "",  # Empty transcript - tool result already in context
-                                                context_for_llm,
-                                                continuation_options,
-                                            )
+                                            spoken = result.get("speak")
+                                            if isinstance(spoken, str) and spoken.strip():
+                                                # The tool supplied the caller-facing words (an MCP server's
+                                                # speak_field): say them as they are and skip a model round trip.
+                                                logger.info("Speaking the tool's own words", tool=name, call_id=call_id)
+                                                llm_response = LLMResponse(text=spoken.strip())
+                                            else:
+                                                llm_response = await self._generate_pipeline_response(
+                                                    pipeline.llm_adapter,
+                                                    call_id,
+                                                    "",  # Empty transcript - tool result already in context
+                                                    context_for_llm,
+                                                    continuation_options,
+                                                )
                                             if llm_response:
                                                 # Handle text response if present
                                                 if getattr(llm_response, 'text', None):
