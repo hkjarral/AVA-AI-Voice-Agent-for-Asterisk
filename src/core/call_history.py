@@ -230,13 +230,23 @@ class CallHistoryStore:
     """SQLite-based call history storage."""
 
     @staticmethod
-    def _escape_like(value: str) -> str:
-        """Escape special characters for use in a SQL LIKE pattern with ESCAPE '\\'."""
-        return (
-            value
-            .replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
+    def _transcript_matches(history: Optional[bytes], needle: str) -> bool:
+        """SQL function: does any turn's content contain the casefolded needle?
+
+        The column is JSON that stores non-ASCII text as \\uXXXX escapes, and
+        SQLite's LOWER() folds ASCII only, so match against the decoded text.
+        """
+        try:
+            turns = json.loads(history or "[]")
+        except (TypeError, ValueError, RecursionError):
+            return False
+        if not isinstance(turns, list):
+            return False
+        return any(
+            isinstance(turn, dict)
+            and isinstance(turn.get("content"), str)
+            and needle in turn["content"].casefold()
+            for turn in turns
         )
 
     @staticmethod
@@ -322,9 +332,9 @@ class CallHistoryStore:
             conditions.append("duration_seconds <= ?")
             params.append(max_duration)
         if transcript_search:
-            escaped = self._escape_like(transcript_search)
-            conditions.append("LOWER(conversation_history) LIKE LOWER(?) ESCAPE '\\'")
-            params.append(f"%{escaped}%")
+            # BLOB so that undecodable bytes reach the function instead of failing the query.
+            conditions.append("transcript_matches(CAST(conversation_history AS BLOB), ?)")
+            params.append(transcript_search.casefold())
         if call_metadata_key is not None and call_metadata_value is not None:
             if "call_metadata" not in self._columns:
                 return ["0"], []
@@ -509,6 +519,7 @@ class CallHistoryStore:
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA busy_timeout=30000;")  # 30s in milliseconds
             conn.execute("PRAGMA foreign_keys=ON;")
+            conn.create_function("transcript_matches", 2, self._transcript_matches)
         except sqlite3.Error:
             conn.close()
             raise
