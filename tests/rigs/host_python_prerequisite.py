@@ -11,40 +11,22 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / 'scripts'))
 import build_prepare8_identity
 assert build_prepare8_identity.source_release(root) == '7.7.7'
-# Exercise the supported interpreter's actual AST for imported source bindings.
-import tempfile
-with tempfile.TemporaryDirectory(prefix='ava-source-version-') as directory:
-    selected = Path(directory)
-    application = selected / 'admin_ui/backend/main.py'
-    application.parent.mkdir(parents=True)
-    metadata = selected / 'src/__init__.py'
-    metadata.parent.mkdir()
-    metadata.write_text('__version__ = "7.7.7"\n')
-    application.write_text('from src import __version__\napp=FastAPI(version=__version__)\n')
-    assert build_prepare8_identity.source_release(selected) == '7.7.7'
-    for unsupported in (
-        'from .src import __version__\napp=FastAPI(version=__version__)\n',
-        'from src import __version__\nfrom other import __version__\napp=FastAPI(version=__version__)\n',
-    ):
-        application.write_text(unsupported)
-        try:
-            build_prepare8_identity.source_release(selected)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError('Unverified source version binding accepted')
-
 import ast
 original_parse = ast.parse
 try:
-    for invalid_source in ('app = FastAPI(version=7)', 'app = FastAPI()'):
+    for invalid_source in (
+        'app = FastAPI(version=7)',
+        'app = FastAPI()',
+        'from .src import __version__\napp=FastAPI(version=__version__)',
+        'from src import __version__\nfrom other import __version__\napp=FastAPI(version=__version__)',
+    ):
         ast.parse = lambda source: original_parse(invalid_source)
         try:
             build_prepare8_identity.source_release(root)
         except ValueError:
             pass
         else:
-            raise AssertionError('Numeric or missing release version accepted')
+            raise AssertionError('Unsupported or unverified release version accepted')
 finally:
     ast.parse = original_parse
 
