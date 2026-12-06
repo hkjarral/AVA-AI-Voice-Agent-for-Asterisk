@@ -527,9 +527,11 @@ class CallHistoryStore:
             conditions.append("duration_seconds <= ?")
             params.append(max_duration)
         if transcript_search:
-            # BLOB so that undecodable bytes reach the function instead of failing the query.
-            conditions.append("transcript_matches(CAST(conversation_history AS BLOB), ?)")
-            params.append(transcript_search.casefold())
+            # Spoken transcript content is decoded before matching; operator notes
+            # and metadata remain searchable without matching transcript JSON keys.
+            sql, values = self._search_match(transcript_search)
+            conditions.append("(" + " OR ".join(sql) + ")")
+            params.extend(values)
         if call_metadata_key is not None and call_metadata_value is not None:
             if "call_metadata" not in self._columns:
                 return ["0"], []

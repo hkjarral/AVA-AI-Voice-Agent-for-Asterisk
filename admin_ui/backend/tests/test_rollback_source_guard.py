@@ -160,7 +160,7 @@ async def test_newest_anchor_schedules_after_reupgrade_with_real_job_marker(
     monkeypatch.setattr(
         system.docker,
         "from_env",
-        lambda: SimpleNamespace(
+        lambda **kwargs: SimpleNamespace(
             info=lambda: {"ID": "synthetic-daemon"},
             containers=SimpleNamespace(
                 run=lambda *args, **kwargs: launches.append(kwargs)

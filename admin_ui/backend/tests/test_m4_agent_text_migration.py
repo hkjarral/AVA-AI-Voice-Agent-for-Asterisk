@@ -95,7 +95,7 @@ def test_editor_marks_only_deliberate_fields_and_reconcile_preserves_them(path, 
     assert row["greeting_owned_at"] is None
     row = agents.patch_agent("owned", agents.AgentPatch(greeting="My greeting"))
     assert row["greeting_owned_at"]
-    row = agents.patch_agent("owned", agents.AgentPatch(prompt=None))
+    row = agents.patch_agent("owned", agents.AgentPatch(prompt=""))
     assert row["prompt"] == "" and row["prompt_owned_at"]
     monkeypatch.setattr(agents, "merged_effective_contexts", lambda *args: {
         "Owned": {"provider": "desk", "prompt": "Old YAML prompt", "greeting": "Old YAML greeting"}})
@@ -103,6 +103,14 @@ def test_editor_marks_only_deliberate_fields_and_reconcile_preserves_them(path, 
     with AgentsStore() as store:
         row = store.get_by_slug("owned")
         assert (row["greeting"], row["prompt"]) == ("My greeting", "")
+    # The nullable API representation is retained, while its deliberate clear
+    # remains owned and cannot be repopulated from the legacy YAML greeting.
+    row = agents.patch_agent("owned", agents.AgentPatch(greeting=None))
+    assert row["greeting"] is None and row["greeting_owned_at"]
+    agents.migration_reconcile()
+    with AgentsStore() as store:
+        row = store.get_by_slug("owned")
+        assert row["greeting"] is None and row["greeting_owned_at"]
 
 
 def files(path, monkeypatch):

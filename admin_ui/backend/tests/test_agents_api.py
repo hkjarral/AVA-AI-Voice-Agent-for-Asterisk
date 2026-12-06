@@ -741,6 +741,7 @@ def test_patch_null_nullable_field_still_clears_it(client):
     assert r.status_code == 200
     row = r.json()
     assert row["role_label"] is None and row["greeting"] is None
+    assert row["greeting_owned_at"]  # Clearing nullable text remains an operator choice.
     assert row["notes"] == "n" and row["prompt"] == "original prompt"
     assert row["display_name"] == "Null Target" and row["provider"] == "openai_realtime"
 

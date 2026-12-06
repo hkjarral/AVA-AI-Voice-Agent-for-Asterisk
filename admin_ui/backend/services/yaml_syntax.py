@@ -75,7 +75,14 @@ def _assert_no_duplicate_yaml_keys(
 
 
 def _safe_load_no_duplicates(content: str):
-    node = yaml.compose(content, Loader=yaml.SafeLoader)
-    if node is not None:
+    # Compose and construct once with the same SafeConstructor implementation.
+    loader_type = getattr(yaml, "CSafeLoader", yaml.SafeLoader) if getattr(yaml, "__with_libyaml__", False) else yaml.SafeLoader
+    loader = loader_type(content)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
         _assert_no_duplicate_yaml_keys(node)
-    return yaml.safe_load(content)
+        return loader.construct_document(node)
+    finally:
+        loader.dispose()

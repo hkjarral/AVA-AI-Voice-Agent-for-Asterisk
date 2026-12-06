@@ -181,9 +181,11 @@ def test_misconfigured_agent_database_cannot_copy_the_account_store(site, monkey
     digest = hashlib.sha256(token.encode()).hexdigest().encode()
     monkeypatch.setenv("AGENTS_DB_PATH", str(site.store.path))
     for include in (False, True):
-        members = site.archive(include)
-        assert "operator/agents.db" not in members
-        assert all(digest not in data for data in members.values())
+        response = site.client.post('/api/config/export', params={'include_secrets': include}, json={'password':site.password})
+        assert response.status_code == 503
+        assert response.headers['x-ava-agents-snapshot'] == 'failed'
+        assert digest.decode() not in response.text and token not in response.text
+        assert response.headers['content-type'].startswith('application/json')
 
 
 @pytest.mark.parametrize("point", ["before_account_commit", "after_account_commit", "during_service_rotation"])

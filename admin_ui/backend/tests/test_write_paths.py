@@ -328,7 +328,7 @@ _IMPORT_RECOVERY_OPS = {
 # job after two held leases, identity CAS and stopped-runner proof. Never remove
 # a job, lock, source file or backup as cleanup.
 _UPDATE_CONTROL_OPS = {
-    "file_lock": {"os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL, 432)"},
+    "file_lock": {"os.open(path.name, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 432, dir_fd=parent_fd)"},
     "_atomic_write": {"os.fdopen(fd, 'w')", "os.replace(temporary, path)", "os.unlink(temporary)"},
 }
 
@@ -487,7 +487,7 @@ class WriteVisitor(ast.NodeVisitor):
                 if ast.unparse(node) != expected or self.live(path):
                     problem = 'SQLite helper must preserve its reviewed target and mode policy'
             elif self.file == 'services/update_job_control.py' and method in {'file_lock', '_atomic_write'}:
-                required = ({"root": "Path(os.getenv('PROJECT_ROOT', '/app/project'))"}
+                required = ({"root": "Path(root_from() if root_from is not None else os.getenv('PROJECT_ROOT', '/app/project'))"}
                             if scope == 'serialized_submission.wrapped' else
                             {"directory": "root / '.agent/updates'", "path": "directory / 'jobs' / (job_id + '.json')"})
                 if any(name not in self.bindings or ast.unparse(self.bindings[name]) != expected
@@ -534,6 +534,18 @@ class WriteVisitor(ast.NodeVisitor):
             elif destinations and self.file == 'services/update_job_control.py':
                 if ast.unparse(node) not in _UPDATE_CONTROL_OPS.get(scope, ()):
                     problem = 'unreviewed updater control operation'
+            elif destinations and self.file == 'services/upgrade_prep_gate.py':
+                # Reviewed fixed preparation-selection journal under nofollow
+                # installation dirfds; these operations cannot select config files.
+                allowed = {
+                    "os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384, dir_fd=fd)",
+                    "os.fdopen(file_fd, 'wb')",
+                    "os.replace(temporary, 'preparation-selection.json', src_dir_fd=fd, dst_dir_fd=fd)",
+                    "os.unlink(temporary, dir_fd=fd)",
+                }
+                if (scope != 'save_selection' or ast.unparse(node) not in allowed
+                        or ast.unparse(self.bindings.get('temporary', ast.Constant(None))) != "'.selection-' + os.urandom(16).hex()"):
+                    problem = 'unreviewed preparation selection operation'
             elif destinations and self.file == 'pbx_helper/blocks.py':
                 approved = (_PBX_WRITE_OPS if scope == 'write_target' else
                             {"os.unlink(name, dir_fd=parent_fd)"} if scope == '_remove_stage' else set())

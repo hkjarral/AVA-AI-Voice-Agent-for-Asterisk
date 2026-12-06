@@ -236,6 +236,12 @@ def test_transcript_search_matches_notes_and_reports_where(api):
     rows = {r["call_id"]: r["match_in"] for r in body["calls"]}
     assert rows == {"syn-13": ["transcript"], "syn-15": ["notes"]}
     assert body["total"] == 2
+    summary = client.get("/api/calls/summary", params={"transcript_search": "refund"}).json()
+    assert summary["total"]["count"] == 2
+    for key in ("role", "content"):
+        # Transcript JSON structure must not become a match; notes still use
+        # their own text search and are reported as notes above.
+        assert client.get("/api/calls", params={"transcript_search": key}).json()["total"] == 0
 
 
 def _details(client, records, key):

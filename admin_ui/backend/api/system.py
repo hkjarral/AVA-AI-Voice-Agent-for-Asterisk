@@ -6295,6 +6295,11 @@ def _ensure_updater_image_for_sha(
                 from services.upgrade_prep_gate import extract_source_version
                 if len(version_source) <= 256 * 1024:
                     cli_version = extract_source_version(version_source) or "dev"
+                    if cli_version == "dev":
+                        with open(os.path.join(build_context, "src/__init__.py"), "r", encoding="utf-8") as stream:
+                            version_metadata = stream.read(16384 + 1)
+                        if len(version_metadata) <= 16384:
+                            cli_version = extract_source_version(version_source, version_metadata) or "dev"
             except OSError:
                 pass
             actual_source_sha = source_sha or _current_project_head_sha()
@@ -8091,6 +8096,8 @@ async def updates_rollback(body: UpdateRollbackRequest):
             "repo_root": host_root,
             "force_active_calls": force_active_calls,
         }
+        if source_status.get("expected_sha"):
+            payload["pre_update_sha"] = source_status["expected_sha"]
         if pre_update_branch:
             payload["ref"] = pre_update_branch
             payload["pre_update_branch"] = pre_update_branch

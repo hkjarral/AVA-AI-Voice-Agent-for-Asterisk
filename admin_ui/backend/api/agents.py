@@ -652,6 +652,11 @@ def _patch_agent(store, slug, body):
         _validate_agent_completion({**existing, **fields}, existing)
     from migrations.m4_agent_text import mark_editor_fields
     mark_editor_fields(fields, body.model_fields_set, existing, modes=body.text_modes)
+    # Greeting is nullable on the public PATCH contract. Ownership hashes treat
+    # NULL and blank alike, so retain explicit NULL without releasing the
+    # deliberate clear that protects this field from legacy text reconciliation.
+    if "greeting" in body.model_fields_set and body.greeting is None and not body.text_modes.get("greeting"):
+        fields["greeting"] = None
     return store_operation(store, "update", slug, fields)[0]
 
 

@@ -156,6 +156,10 @@ def test_impact_uses_matching_preview_containers(impact_env):
 
 
 def test_updates_plan_records_preview_for_impact(impact_env, monkeypatch, tmp_path):
+    from services import upgrade_prep_gate
+    monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: SHA_NEW)
+    monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *args: b'app=FastAPI(version="8.0.1")')
+    monkeypatch.setattr(upgrade_prep_gate, 'source_version', lambda *args: '8.0.0')
     monkeypatch.setattr("services.update_preflight.preview", lambda *_a, **_k: {})
     monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))
     monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *_a, **_k: (0, json.dumps(

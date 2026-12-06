@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Clearing a nullable Agent greeting preserves its explicit null and operator ownership through legacy reconciliation. Call History searches retain operator note and metadata matches while decoding only spoken transcript text.
 - Preserve transfer attempt identity and 8.0 lifecycle events while integrating 7.7.7 call recovery; operator transcript match indicators decode spoken text consistently with Call History search.
 - AVA Bot verifies placed outbound calls against their complete history identity and keeps the conversation focused on the approved message without unsolicited service intake.
 - AVA Bot explains outbound call quotation keys and can repair a rejected quotation format from the supplied operator details before preparing an approval card.

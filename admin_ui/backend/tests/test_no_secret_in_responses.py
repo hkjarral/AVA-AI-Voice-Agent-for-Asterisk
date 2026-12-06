@@ -364,6 +364,8 @@ async def _scan_docker_success(app, token, client, report):
                 if path.endswith("/plan"):
                     # Isolate the external resource observation; retain the real
                     # preview policy, route, serialization and secret scan.
+                    boundaries.enter_context(patch("api.system._resolve_update_ref_sha", return_value='a'*40))
+                    boundaries.enter_context(patch("services.upgrade_prep_gate.read_tree_file", return_value=b'app=FastAPI(version="7.7.7")'))
                     boundaries.enter_context(patch("services.update_preflight._measurement_key", return_value=None))
                     boundaries.enter_context(patch("services.update_preflight._probe", return_value={}))
                 if path.endswith("/branches") or path.endswith("/plan"):

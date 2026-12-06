@@ -17,11 +17,11 @@
 
 Do not reinstall 7.7.7 over the running 8.0 data just to get the preparation check. Keep the current version and installed images, the original update job and any pre-upgrade recovery copy. Check the installation below; if a check fails, use the matching recovery/help route rather than forcing another update.
 
-The first-start checklist is pending in the 8.0 release candidate. Its planned notice is:
+On an installation running 8.0, the administrator checklist appears when AVA cannot verify a completed, prepared upgrade from 7.7.7. Its notice is:
 
-> This server was updated to 8.0 without the 7.7.7 preparation. Calls keep working. Check these items now:
+> AVA could not verify the 7.7.7 preparation for this upgrade. Calls keep working. Check these items now.
 
-That notice will mean the 7.7.7 preparation record is missing; it will not certify call health or imply that AVA stopped voice service. Use these manual checks now, including when no notice is shown. The planned **Mark as checked** action will record your acknowledgement, not repair settings or run a test call.
+AVA recognizes a historical preparation record only with its matching successful upgrade job and source/target identity; normal expiry or later configuration changes do not invalidate that completed transition. The notice is advisory and does not stop calls or certify their health. Use the checks below even when no notice is shown. **Mark as checked** saves an acknowledgement for your administrator account; it does not repair settings, change migration state or run a test call. The checklist activates when the running version is 8.0; it stays inactive on 7.7.7.
 
 | Item | Check and concrete next action |
 | --- | --- |

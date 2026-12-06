@@ -616,7 +616,8 @@ def test_ensure_updater_image_for_ref_uses_cached_local_tag(monkeypatch, tmp_pat
     assert got == local_tag
 
 
-def test_updater_build_embeds_source_version_in_cli(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("metadata", ["literal", "imported", "invalid", "missing"])
+def test_updater_build_embeds_source_version_in_cli(monkeypatch, tmp_path, metadata) -> None:
     monkeypatch.setattr("services.update_preflight.check", lambda *_args: {})
     monkeypatch.setattr("services.update_preflight.preview", lambda *_args, **_kwargs: {})
     captured: dict[str, object] = {}
@@ -637,7 +638,14 @@ def test_updater_build_embeds_source_version_in_cli(monkeypatch, tmp_path) -> No
     monkeypatch.setattr(system, "_run_docker_with_updater_status", fake_run)
     monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
     (tmp_path / "admin_ui/backend").mkdir(parents=True)
-    (tmp_path / "admin_ui/backend/main.py").write_text('app=FastAPI(version="7.7.6")')
+    (tmp_path / "admin_ui/backend/main.py").write_text(
+        'app=FastAPI(version="7.7.6")' if metadata == "literal" else
+        'from src import __version__\napp=FastAPI(version=__version__)')
+    if metadata in {"imported", "invalid"}:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src/__init__.py").write_text(
+            '__version__="7.7.7"\nraise RuntimeError("must not execute")' if metadata == "imported" else '__version__=derive()')
+    expected = "7.7.6" if metadata == "literal" else "7.7.7" if metadata == "imported" else "dev"
 
     tag = system._ensure_updater_image_for_sha(
         str(tmp_path),
@@ -649,7 +657,7 @@ def test_updater_build_embeds_source_version_in_cli(monkeypatch, tmp_path) -> No
     assert tag == "aava-updater:test"
     args = captured["args"]
     assert isinstance(args, list)
-    assert ["--build-arg", "AAVA_CLI_VERSION=7.7.6"] == args[
+    assert ["--build-arg", f"AAVA_CLI_VERSION={expected}"] == args[
         args.index("--build-arg") : args.index("--build-arg") + 2
     ]
     assert "AAVA_SOURCE_SHA=abcdef1234567890" in args
