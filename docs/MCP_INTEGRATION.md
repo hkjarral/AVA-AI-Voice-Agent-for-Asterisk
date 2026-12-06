@@ -175,7 +175,12 @@ word for word, records it as the assistant's reply, and skips the follow-up LLM 
 
 Results without the field, error results, and terminal tools (transfer, hangup) behave as before, so the server
 decides per result. Full-agent providers (OpenAI Realtime, Deepgram, Google Live and others) ignore the field.
-The text goes to the caller unchanged: only enable this for servers that write conversation-ready text.
+The text goes to the caller as written, apart from collapsing whitespace, dropping control characters and a
+300-character cap: only enable this for servers that write conversation-ready text.
+
+`speak_field` is not `speech_field`. `speech_field` picks the field that becomes the tool result the LLM reads,
+and the LLM still writes the reply. `speak_field` marks text the caller hears word for word, without that LLM
+reply.
 
 ```yaml
 mcp:

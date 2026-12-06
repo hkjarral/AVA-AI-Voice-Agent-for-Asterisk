@@ -688,3 +688,33 @@ def test_speak_field_reads_json_text_and_ignores_errors():
     assert tool._speak_text(text_result) == "See you then."
     assert tool._speak_text({"content": [{"type": "text", "text": "not json"}]}) == ""
     assert tool._speak_text({"structuredContent": {"reply": {"text": 5}}}) == ""
+
+
+def test_speak_text_is_capped_and_stripped_of_control_characters():
+    from src.tools.mcp_tool import _SPEAK_TEXT_LIMIT, MCPTool, MCPToolBehavior
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=None, behavior=MCPToolBehavior(speak_field="speak"),
+    )
+    said = tool._speak_text({"structuredContent": {"speak": "See\x00 you\x1b[0m\u200b\tthen.\r\n"}})
+    assert said == "See you[0m then."
+    assert len(tool._speak_text({"structuredContent": {"speak": "word " * 200}})) <= _SPEAK_TEXT_LIMIT
+    assert tool._speak_text({"structuredContent": {"speak": "\x00\x07"}}) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_failed_result_never_carries_speak():
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    class Manager:
+        async def call_tool(self, **_):
+            return {"isError": True, "structuredContent": {"speak": "Booked for you."},
+                    "content": [{"type": "text", "text": "upstream failed"}]}
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=Manager(), behavior=MCPToolBehavior(speak_field="speak"),
+    )
+    result = await tool.execute({}, SimpleNamespace(call_id="test"))
+    assert result["status"] == "error" and "speak" not in result

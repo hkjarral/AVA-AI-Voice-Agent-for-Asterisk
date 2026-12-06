@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -54,6 +55,7 @@ class MCPToolBehavior:
 
 GENERIC_ERROR_MESSAGE = "The tool reported an error."
 _ERROR_TEXT_LIMIT = 300
+_SPEAK_TEXT_LIMIT = 300
 
 
 def _content_text(result: Dict[str, Any]) -> str:
@@ -163,8 +165,12 @@ class MCPTool(Tool):
             pass
         for source in sources:
             picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None
-            if isinstance(picked, str) and picked.strip():
-                return " ".join(picked.split())
+            if isinstance(picked, str):
+                # Whitespace collapses to single spaces; other control and format characters never reach TTS.
+                text = "".join(c for c in " ".join(picked.split()) if unicodedata.category(c)[0] != "C")
+                text = text[:_SPEAK_TEXT_LIMIT].strip()
+                if text:
+                    return text
         return ""
 
     def _build_speech_message(self, result: Dict[str, Any]) -> str:
