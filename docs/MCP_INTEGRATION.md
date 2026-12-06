@@ -164,6 +164,39 @@ mcp:
       share_error_text: true
 ```
 
+## Speaking a Tool's Own Words
+
+After a tool call, a modular pipeline normally asks the LLM for a follow-up reply that uses the result. For a
+tool whose server already writes the caller-facing sentence ("Thanks, that code is accepted."), that extra
+model round trip only adds delay, and a small local model may reword or drop the sentence. A server can opt in
+with `speak_field`: when a successful result has that field (a dotted path, looked up in the result's
+`structuredContent` or in JSON returned as a text block) and it is a non-empty string, the pipeline says it
+word for word, records it as the assistant's reply, and skips the follow-up LLM request.
+
+Results without the field, error results, and terminal tools (transfer, hangup) behave as before, so the server
+decides per result. Full-agent providers (OpenAI Realtime, Deepgram, Google Live and others) ignore the field.
+The text goes to the caller as written, apart from collapsing whitespace, dropping control characters and a
+300-character cap: only enable this for servers that write conversation-ready text.
+
+`speak_field` is not `speech_field`. `speech_field` picks the field that becomes the tool result the LLM reads,
+and the LLM still writes the reply. `speak_field` marks text the caller hears word for word, without that LLM
+reply.
+
+```yaml
+mcp:
+  servers:
+    bookings:
+      transport: streamable_http
+      url: http://127.0.0.1:8097/mcp
+      speak_field: speak
+```
+
+A matching tool result:
+
+```json
+{"ok": true, "speak": "You're booked in for 3 pm on Tuesday."}
+```
+
 ## Slow Response Announcements
 
 Some MCP tools may take seconds. For good caller UX, support a “please wait” announcement:
@@ -269,6 +302,39 @@ contexts:
 Rule:
 
 - The selected Agent's tool list must contain the **exposed tool names** (the provider-safe names).
+
+## Call Context for MCP Servers (opt-in)
+
+Tool arguments are written by the LLM, so a server can't rely on them for anything that depends on *which*
+call it is (per-call state, caller ID checks, "did the caller actually say this name?"). Set
+`send_call_context: true` on a server you trust with call data and the engine sends its own view of the call
+with every `tools/call`, as MCP request metadata (`params._meta`), never as arguments:
+
+```yaml
+mcp:
+  servers:
+    frontdesk:
+      transport: streamable_http
+      url: http://127.0.0.1:8097/mcp
+      headers:
+        Authorization: "Bearer ${MCP_FRONTDESK_TOKEN}"
+      send_call_context: true
+```
+
+```json
+"_meta": {"ava/call": {"call_id": "1700000000.42", "caller_number": "+15555550123", "caller_name": "",
+                       "called_number": "200", "agent": "receptionist",
+                       "heard": ["Is Jordan there?", "My name is Casey Morgan."]}}
+```
+
+- `call_id`, `caller_number`, `caller_name`, `called_number`: from the Asterisk channel, as in the template
+  variables below. `agent`: the selected Agent slug.
+- `heard`: the caller's own final transcripts on this call (not the agent's replies), oldest first, at most 30.
+- Off by default; servers without it receive exactly what they did before. Works for stdio and Streamable HTTP.
+  Python SDK servers read it from `ctx.request_context.meta`.
+- The metadata is personal data (caller ID and what the caller said). Enable it only for servers you operate
+  or trust with it, over stdio or an authenticated, private Streamable HTTP endpoint. The engine logs a
+  startup warning when it is on for a plain `http://` URL whose host is not a loopback address.
 
 ## Template Variables for Prompts
 
