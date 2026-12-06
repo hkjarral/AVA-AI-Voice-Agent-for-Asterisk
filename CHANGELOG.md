@@ -37,6 +37,7 @@ layout is unchanged. See the
 ### Security
 
 - Admin UI frontend: bumped the development-only `cross-spawn` dependency from 7.0.6 to 7.1.2 in `package-lock.json` to resolve three Dependabot alerts. Development-time only; the shipped Admin UI image contains no copy of it.
+- `agent setup` no longer rewrites `.env` values it did not change, so quoted passwords such as `"correct horse #7"` or `'pa$word-x'` keep their quotes and read back unchanged in Docker Compose and the engine. A changed value now goes to the last active `KEY=` line (a commented `#KEY=` template line is used only when there is no active one), values with spaces, `#`, quotes, `$`, backticks or backslashes are quoted so both parsers read them back, and the few forms that cannot be quoted safely are refused with a message instead of being saved. Reported privately with a patch and tests by Abhishek Sharma (GitHub abhisheksharma001). Lines an earlier setup run already rewrote are not repaired; check them by hand.
 
 ## [7.7.6] - 2026-12-05
 
