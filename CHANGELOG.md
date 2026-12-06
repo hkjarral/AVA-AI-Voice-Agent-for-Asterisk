@@ -22,9 +22,6 @@ and no new service; the Compose layout is unchanged. See the
 [upgrade and migration notes](docs/MIGRATION.md#v776-to-v777) and the
 [validation matrix](docs/baselines/golden/v7.7.7-validation-matrix.md).
 
-### Fixed
-
-- `agent setup` now applies the audio transport and AudioSocket port you pick. It wrote them only to `.env`, while the engine reads YAML first. Setup now shows the values from YAML and saves a changed choice to `config/ai-agent.local.yaml`.
 ### Changed
 
 - Deepgram Voice Agent: the default `think_model` is now `gpt-4o-mini` instead of `gpt-5.6-luna`, which failed on calls that use function tools (the upstream chat-completions endpoint rejects `reasoning_effort` together with `tools`). Existing configs that set `think_model` explicitly are unchanged; `gpt-5.6-luna` stays selectable.
@@ -39,12 +36,13 @@ and no new service; the Compose layout is unchanged. See the
 - The update-preflight probe accepts any 7.7.x target from 7.7.6 on as the stepping-stone hop from 7.x, so the first hop to 7.7.7 on hosts with the containerd image store gets the same unverified-capacity warning as 7.7.6 instead of a refusal (#943).
 - The "External containerd capacity is not verified" refusal now says to fetch `probe.py` from the target release ref before running it, since a 7.7.5 checkout does not contain it, and the upgrade guide has a numbered fetch-and-run block for the first hop (#944).
 - The Admin UI's update-ownership recovery template and the matching first-hop block in the 7.7.6 upgrade guide accept any 7.7.6-or-later 7.7.x release or RC tag (and pin a selected `v7.7.7`), instead of refusing every tag but `v7.7.6`.
+- `agent setup` now applies the audio transport and AudioSocket port you pick. It wrote them only to `.env`, while the engine reads YAML first. Setup now shows the values from YAML and saves a changed choice to `config/ai-agent.local.yaml`. (#956)
+- Call History transcript search finds non-English text and phrases containing quotes, and no longer matches stored field names such as `role` or `content`. Existing records need no migration. (#955, merged as #958)
 
 ### Security
 
 - Admin UI frontend: bumped the development-only `cross-spawn` dependency from 7.0.6 to 7.1.2 in `package-lock.json` to resolve three Dependabot alerts. Development-time only; the shipped Admin UI image contains no copy of it.
 - `agent setup` no longer rewrites `.env` values it did not change, so quoted passwords such as `"correct horse #7"` or `'pa$word-x'` keep their quotes and read back unchanged in Docker Compose and the engine. A changed value now goes to the last active `KEY=` line (a commented `#KEY=` template line is used only when there is no active one), values with spaces, `#`, quotes, `$`, backticks or backslashes are quoted so both parsers read them back, and the few forms that cannot be quoted safely are refused with a message instead of being saved. Reported privately with a patch and tests by Abhishek Sharma (GitHub abhisheksharma001). Lines an earlier setup run already rewrote are not repaired; check them by hand.
-- Call History transcript search finds non-English text and phrases containing quotes, and no longer matches stored field names such as `role` or `content`. Existing records need no migration.
 
 ## [7.7.6] - 2026-12-05
 
