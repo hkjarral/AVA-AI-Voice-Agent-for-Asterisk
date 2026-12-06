@@ -44,6 +44,25 @@ def select_baseline(git, origin):
     return observed
 
 
+def target_recovery_script_bytes(origin, target):
+    if len(target)!=40 or any(c not in '0123456789abcdef' for c in target):
+        raise RuntimeError('An exact target Git commit is required')
+    return subprocess.check_output(['git','-c','safe.directory='+str(origin),'-C',str(origin),
+        'show',target+':scripts/update-recover.sh'])
+
+
+def verify_external_target_script(script, install, expected):
+    external=script.resolve();checkout=install.resolve()
+    if script.is_symlink() or external==checkout or checkout in external.parents:
+        raise RuntimeError('Target recovery script must be outside the checkout')
+    observed=script.read_bytes()
+    if observed!=expected:
+        raise RuntimeError('External recovery script differs from the actual target Git tree')
+    return {'target_script_external':True,
+        'target_script_sha256':hashlib.sha256(observed).hexdigest(),
+        'baseline_content_identical':observed==(install/'scripts/update-recover.sh').read_bytes()}
+
+
 def build_baseline_admin(run, install, image):
     run('docker','build','-t',image,'-f',str(install/'admin_ui/Dockerfile'),
         '--build-arg','AAVA_BUILD_COMMIT=','--build-arg','AAVA_BUILD_VERSION=',str(install),timeout=1800)
@@ -166,9 +185,9 @@ def qualify(args):
         git(install,'checkout','-B','source-7.7.7',old)
         # The fetched target copy is used externally; the old on-disk copy is
         # deliberately retained until the normal updater checks out its target.
-        script.write_text(git(origin,'show',target+':scripts/update-recover.sh')+'\n')
-        facts['target_script_sha256']=hashlib.sha256(script.read_bytes()).hexdigest()
-        assert script.read_bytes()!=(install/'scripts/update-recover.sh').read_bytes()
+        target_script_source=target_recovery_script_bytes(origin,target)
+        script.write_bytes(target_script_source)
+        facts.update(verify_external_target_script(script,install,target_script_source))
         with (install/'.git/info/exclude').open('a') as exclusions:
             exclusions.write('\n/docker-compose.identity-rig.yml\n')
         install.chmod(0o2775);os.chown(install,0,1000)
@@ -307,6 +326,7 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
         # The old installed command is not relied on or invoked by this route.
         agent.write_text('#!/bin/sh\necho stale-agent-must-not-run >&2\nexit 99\n');agent.chmod(0o755)
         facts['phase']='target_script_bootstrap_and_update'
+        verify_external_target_script(script,install,target_script_source)
         run('bash',str(script),'--repo',str(install),'--ref','release/7.7','--agent-bin',str(agent),
             '--include-ui','--local-changes','abort','--no-repair','--yes','--skip-check',timeout=2400)
         assert agent.read_bytes()[:4]==b'\x7fELF','Target CLI was not actually bootstrapped'

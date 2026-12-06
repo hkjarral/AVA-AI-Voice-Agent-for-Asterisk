@@ -74,3 +74,31 @@ def test_startup_diagnostics_read_only_owned_container_id_state_and_logs():
 def test_diagnostic_proof_failure_does_not_replace_original_failure():
     def read(*args,**kwargs):raise RuntimeError('Synthetic diagnostic refusal')
     assert rig.admin_failure_diagnostics('synthetic-fixture',True,read)['ownership'].startswith('unconfirmed')
+
+
+def test_identical_baseline_helper_is_allowed_with_exact_external_target_bytes(tmp_path):
+    import hashlib
+    import subprocess
+    install=tmp_path/'installation';(install/'scripts').mkdir(parents=True)
+    expected=b'#!/bin/sh\nprintf fixture\n\n'
+    (install/'scripts/update-recover.sh').write_bytes(expected)
+    subprocess.run(['git','init','-q',str(install)],check=True)
+    subprocess.run(['git','-C',str(install),'add','.'],check=True)
+    subprocess.run(['git','-C',str(install),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Fixture'],check=True)
+    commit=subprocess.check_output(['git','-C',str(install),'rev-parse','HEAD'],text=True).strip()
+    actual=rig.target_recovery_script_bytes(install,commit)
+    assert actual==expected
+    external=tmp_path/'target-recovery.sh';external.write_bytes(actual)
+    facts=rig.verify_external_target_script(external,install,actual)
+    assert facts['baseline_content_identical'] is True and facts['target_script_external'] is True
+    assert facts['target_script_sha256']==hashlib.sha256(expected).hexdigest()
+
+
+def test_stale_external_or_checkout_helper_cannot_qualify(tmp_path):
+    install=tmp_path/'installation';(install/'scripts').mkdir(parents=True)
+    baseline=install/'scripts/update-recover.sh';baseline.write_bytes(b'expected target bytes\n')
+    external=tmp_path/'target-recovery.sh';external.write_bytes(b'stale external bytes\n')
+    with pytest.raises(RuntimeError,match='target Git tree'):
+        rig.verify_external_target_script(external,install,baseline.read_bytes())
+    with pytest.raises(RuntimeError,match='outside'):
+        rig.verify_external_target_script(baseline,install,baseline.read_bytes())
