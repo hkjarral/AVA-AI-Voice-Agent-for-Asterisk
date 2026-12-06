@@ -223,6 +223,84 @@ def test_polite_followups_do_not_retract_a_direct_request_or_promise():
     ) == "sales"
 
 
+# ── Aliases, split names, retrying an unkept promise ──
+
+PEOPLE = {
+    **TRANSFER,
+    "destinations": {
+        **TRANSFER["destinations"],
+        "jordan": {"type": "extension", "target": "6002", "description": "Jordan", "aliases": ["Jordy", "the boss"]},
+    },
+}
+
+
+def test_aliases_name_a_destination():
+    assert Engine._named_transfer_destinations("is the boss in", PEOPLE) == ["jordan"]
+    assert Engine._transfer_recovery_destination(
+        "Can I talk to Jordy please", "I'll put you through to Jordan now.", PEOPLE, TOOLS
+    ) == "jordan"
+    assert Engine._validated_transfer_recovery_call([_blind("the boss")], "jordan", PEOPLE)["parameters"] == {
+        "destination": "jordan"
+    }
+    single = {**TRANSFER, "destinations": {"jordan": {"description": "Jordan", "aliases": "Jordy"}}}
+    assert Engine._named_transfer_destinations("jordy", single) == ["jordan"]
+
+
+def test_a_one_word_name_split_by_speech_recognition_still_matches():
+    assert Engine._named_transfer_destinations("put me through to jor dan", PEOPLE) == ["jordan"]
+    assert Engine._transfer_recovery_destination(
+        "Can I talk to Jor Dan please", "I'll put you through to Jordan now.", PEOPLE, TOOLS
+    ) == "jordan"
+    # Joining never invents a multi-word name or crosses into a longer word.
+    assert Engine._named_transfer_destinations("the salesforce login", TRANSFER) == []
+    assert Engine._exact_transfer_destinations("sales team", TRANSFER) == ["sales"]
+    assert Engine._exact_transfer_destinations("sal es team", TRANSFER) == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Let me try again to connect you to sales.", "I'll try to put you through to sales now."],
+)
+def test_a_renewed_attempt_is_a_promise(reply):
+    assert Engine._transfer_recovery_destination(ASK, reply, TRANSFER, TOOLS) == "sales"
+
+
+PREVIOUS = "Sure. I'll put you through to sales now."
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "You still haven't put me through.",
+        "It didn't transfer.",
+        "Hello. You haven't connected me yet.",
+        "Sorry, you didn't put me through to sales.",
+        "You haven't transferred me. Please.",
+    ],
+)
+def test_a_complaint_after_the_same_promise_counts_as_the_request(caller):
+    reply = "Okay. I'll put you through to sales now."
+    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, PREVIOUS) == "sales"
+
+
+@pytest.mark.parametrize(
+    "caller, previous",
+    [
+        ("You still haven't put me through.", ""),  # no earlier promise
+        ("You still haven't put me through.", "I'll put you through to support now."),  # a different one
+        ("You still haven't put me through.", "Would you like me to put you through to sales?"),  # an offer
+        ("You didn't put me through to support.", PREVIOUS),  # names another destination
+        ("You haven't put me through. Actually, don't bother.", PREVIOUS),  # withdrawn
+        ("You haven't put me through. Is support open?", PREVIOUS),
+        ("Why haven't you put me through?", PREVIOUS),
+        ("I never asked to be transferred", PREVIOUS),
+    ],
+)
+def test_a_complaint_needs_the_same_earlier_promise_and_nothing_else(caller, previous):
+    reply = "I'll put you through to sales now."
+    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, previous) is None
+
+
 # ── Validation of the recovery result ──
 
 
@@ -332,6 +410,44 @@ async def test_recovered_call_goes_to_the_normal_tool_path():
     result = await _recover(_engine(session), session, llm)
     assert result["tool_call"]["parameters"] == {"destination": "sales"}
     assert llm.requests == [(ASK, "blind_transfer")]
+
+
+@pytest.mark.asyncio
+async def test_a_complaint_uses_the_last_assistant_reply_from_the_turn_context():
+    session = _session()
+    llm = _Recovering([_blind("sales")])
+    complaint = "You still haven't put me through."
+    prior = [
+        {"role": "user", "content": ASK},
+        {"role": "assistant", "content": PREVIOUS},
+        {"role": "user", "content": complaint},
+    ]
+    result = await _engine(session)._pipeline_transfer_recovery(
+        call_id="c1",
+        session=session,
+        pipeline=SimpleNamespace(llm_adapter=llm),
+        transcript_text=complaint,
+        context_for_llm={"prior_messages": prior},
+        llm_options={"tools": TOOLS},
+        response_text=REPLY,
+        finish_reason="stop",
+        newer_input=lambda: False,
+    )
+    assert result["tool_call"]["parameters"] == {"destination": "sales"}
+    # Without that earlier promise the complaint authorises nothing.
+    llm.requests.clear()
+    result = await _engine(session)._pipeline_transfer_recovery(
+        call_id="c1",
+        session=session,
+        pipeline=SimpleNamespace(llm_adapter=llm),
+        transcript_text=complaint,
+        context_for_llm={"prior_messages": prior[:1]},
+        llm_options={"tools": TOOLS},
+        response_text=REPLY,
+        finish_reason="stop",
+        newer_input=lambda: False,
+    )
+    assert result is None and llm.requests == []
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Structured transfer recovery (`tools.transfer.structured_recovery`) matches a destination by optional per-destination `aliases` and by a one-word name that speech recognition split in two ("Jor dan"), treats a renewed attempt ("Let me try again to connect you to sales") as a commitment, and lets a caller's complaint that the transfer hasn't happened ("You still haven't put me through") stand in for the request when the previous reply already committed to the same destination. Off unless structured recovery is enabled; eligibility is otherwise unchanged.
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.

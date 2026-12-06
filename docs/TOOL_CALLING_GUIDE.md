@@ -1644,6 +1644,30 @@ A turn qualifies only when all of these hold:
   and qualifiers are preserved during exact matching;
 - `blind_transfer` is allowed for the call.
 
+A destination is named by its key, its `description`, or any of its optional
+`aliases` (a string or a list), each also without a leading "the". Speech
+recognition sometimes splits a one-word name ("Jor dan"), so two or three
+adjacent words joined also match a one-word name:
+
+```yaml
+tools:
+  transfer:
+    destinations:
+      jordan:
+        type: extension
+        target: "6002"
+        description: Jordan
+        aliases: ["Jordy", "the boss"]   # optional, used only for recovery matching
+```
+
+A renewed attempt ("Let me try again to connect you to sales", "I'll try to put
+you through to sales") is a commitment like any other. When the caller only
+complains that the transfer hasn't happened ("You still haven't put me
+through", "It didn't transfer"), with nothing but polite words or a greeting
+around it and no other destination named, that complaint stands in for the
+request, but only if the assistant's previous reply already committed to the
+same destination under the same rules.
+
 The engine then sends one non-streaming request that offers only `blind_transfer`
 and requires it (`tool_choice` naming the function). The result runs through the
 normal pipeline tool path, with its allowlist, deferred transfer and announcement

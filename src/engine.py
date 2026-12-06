@@ -9491,7 +9491,7 @@ class Engine:
     # Reports ("I tried to transfer you") have no commitment in front of the verb and don't match.
     _TRANSFER_PROMISE_RE = re.compile(
         r"(?:\b(?:i'll|i will|i'm going to|i am going to|let me|i'm|i am|we'll|we will|we're|we are)\s+"
-        r"(?:now\s+|just\s+|go ahead and\s+)?"
+        r"(?:now\s+|just\s+|go ahead and\s+|try(?:\s+again)?\s+to\s+)?"
         r"|^(?:(?:ok(?:ay)?|sure|right|great|no problem|certainly|of course|alright|thanks)[,!.]?\s+)*)"
         r"(?:put(?:ting)?\s+you\s+through|transfer(?:ring)?\s+you|connect(?:ing)?\s+you)\b",
         re.IGNORECASE,
@@ -9531,6 +9531,15 @@ class Engine:
         r"[.!?]*\s*",
         re.IGNORECASE,
     )
+    # A complaint that the promised transfer hasn't happened ("You still haven't put me through"). It stands in for
+    # the request only when the previous reply promised that same destination.
+    _CALLER_TRANSFER_COMPLAINT_RE = re.compile(
+        r"\s*(?:(?:hi|hello|hey|um|so|but|sorry)[,\s]+)*(?:you|it|that)\s+(?:still\s+)?"
+        r"(?:haven't|hasn't|have not|has not|didn't|did not)\s+(?:actually\s+|really\s+)?"
+        r"(?:put\s+me\s+through|transfer(?:red)?\s+me|connect(?:ed)?\s+me|transfer(?:red)?|connect(?:ed)?|gone\s+through|go\s+through)"
+        r"(?:\s+(?:to|with)\s+(?P<destination>.+?))?(?:\s+yet)?[.!?]*\s*",
+        re.IGNORECASE,
+    )
     # ... and didn't refuse, cancel or only ask about it ("avoid transferring me", "when is Sales open?").
     _CALLER_TRANSFER_REFUSAL_RE = re.compile(
         r"(?:n't|\b(?:not|no|never|stop|cancel|without|avoid|rather|instead|if|unless|once|until|after|before"
@@ -9564,13 +9573,18 @@ class Engine:
 
     @staticmethod
     def _named_transfer_destinations(text: str, transfer_cfg: Dict[str, Any]) -> List[str]:
-        """Configured destination keys named in ``text`` (by key or description, as whole words)."""
+        """Configured destination keys named in ``text`` (by key, description or alias, as whole words).
+
+        Speech recognition can split a one-word name ("Jor dan"), so two or three adjacent words joined also match.
+        """
 
         said = f" {Engine._norm_destination_text(text)} "
+        words = said.split()
+        joined = {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 2, min(i + 3, len(words)) + 1)}
         return sorted(
             key
             for key, names in Engine._transfer_destination_names(transfer_cfg).items()
-            if any(f" {name} " in said for name in names)
+            if any(f" {name} " in said or name in joined for name in names)
         )
 
     @staticmethod
@@ -9582,15 +9596,16 @@ class Engine:
 
     @staticmethod
     def _transfer_destination_names(transfer_cfg: Dict[str, Any]) -> Dict[str, set]:
-        """Each configured destination key -> the normalised names it goes by (key, description, without "the")."""
+        """Each configured destination key -> the normalised names it goes by (key, description and optional
+        ``aliases``, each also without "the")."""
         names = {}
         for key, dest in (transfer_cfg.get("destinations") or {}).items():
             if not isinstance(dest, dict):
                 continue
-            description = Engine._norm_destination_text(dest.get("description"))
-            names[str(key)] = {
-                n for n in (Engine._norm_destination_text(key), description, description.removeprefix("the ")) if n
-            }
+            aliases = dest.get("aliases")
+            aliases = [aliases] if isinstance(aliases, str) else aliases if isinstance(aliases, list) else []
+            spoken = [Engine._norm_destination_text(n) for n in (key, dest.get("description"), *aliases)]
+            names[str(key)] = {n for name in spoken for n in (name, name.removeprefix("the ")) if n}
         return names
 
     @staticmethod
@@ -9600,34 +9615,13 @@ class Engine:
         return sorted(
             key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
             if argument in names or argument.removeprefix("the ") in names
+            # a one-word name split by speech recognition ("jor dan")
+            or (" " in argument and argument.replace(" ", "") in {n for n in names if " " not in n})
         )
 
     @staticmethod
-    def _transfer_recovery_destination(
-        caller_text: str,
-        reply_text: str,
-        transfer_cfg: Any,
-        allowed_tools: Any,
-    ) -> Optional[str]:
-        """The destination key that opt-in structured transfer recovery may ask the model to call, or None.
-
-        Eligible only when ``tools.transfer.structured_recovery.enabled`` is set, blind_transfer is allowed for
-        the call, a sentence of the reply states a transfer (not a question, refusal, offer or condition) naming
-        exactly one configured destination, and the caller's own utterance names that same destination and no
-        other, asks to be connected to it in the same sentence ("put me through to Sales"), and neither refuses
-        nor only asks about it. The assistant's promise alone never authorises a transfer.
-        """
-        if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
-            return None
-        if not transfer_cfg.get("defer_until_playback_complete", True):
-            return None
-        if str(transfer_cfg.get("deferred_strategy") or "drain_then_dial").strip().lower() != "drain_then_dial":
-            return None
-        recovery = transfer_cfg.get("structured_recovery")
-        if not (isinstance(recovery, dict) and recovery.get("enabled")):
-            return None
-        if "blind_transfer" not in set(allowed_tools or []):
-            return None
+    def _promised_transfer_destination(reply_text: str, transfer_cfg: Dict[str, Any]) -> Optional[str]:
+        """The one configured destination a reply directly commits to transferring to now, or None."""
         promise = Engine._transfer_promise_sentence(reply_text)
         if not promise:
             return None
@@ -9647,7 +9641,69 @@ class Engine:
         outside_destination = promise[:commitment.end() + start] + promise[commitment.end() + end:]
         if Engine._TRANSFER_NOT_PROMISE_RE.search(outside_destination):
             return None
+        return promised[0]
+
+    @staticmethod
+    def _caller_complains_of_unkept_transfer(caller_text: str, destination: str, transfer_cfg: Dict[str, Any]) -> bool:
+        """The caller only says the transfer hasn't happened ("You still haven't put me through"), naming no
+        destination or ``destination``, with nothing but polite words or a greeting around it."""
+        sentences = re.split(r"(?<=[.!?])\s+", caller_text)
+        complaints = [i for i, s in enumerate(sentences) if Engine._CALLER_TRANSFER_COMPLAINT_RE.fullmatch(s)]
+        if not complaints:
+            return False
+        for index, sentence in enumerate(sentences):
+            if index in complaints:
+                named = Engine._CALLER_TRANSFER_COMPLAINT_RE.fullmatch(sentence)["destination"]
+                if named and Engine._exact_transfer_destinations(named, transfer_cfg) != [destination]:
+                    return False
+            elif sentence.strip() and not (
+                Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(sentence)
+                or Engine._CALLER_GREETING_SENTENCE_RE.fullmatch(sentence)
+            ):
+                return False
+        return Engine._named_transfer_destinations(caller_text, transfer_cfg) in ([], [destination])
+
+    @staticmethod
+    def _transfer_recovery_destination(
+        caller_text: str,
+        reply_text: str,
+        transfer_cfg: Any,
+        allowed_tools: Any,
+        previous_reply: str = "",
+    ) -> Optional[str]:
+        """The destination key that opt-in structured transfer recovery may ask the model to call, or None.
+
+        Eligible only when ``tools.transfer.structured_recovery.enabled`` is set, blind_transfer is allowed for
+        the call, a sentence of the reply states a transfer (not a question, refusal, offer or condition) naming
+        exactly one configured destination, and the caller's own utterance names that same destination and no
+        other, asks to be connected to it in the same sentence ("put me through to Sales"), and neither refuses
+        nor only asks about it. The assistant's promise alone never authorises a transfer.
+
+        A caller complaint that the transfer hasn't happened ("You still haven't put me through") also stands in
+        for the request when ``previous_reply`` (the assistant's last reply) already promised the same destination.
+        """
+        if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
+            return None
+        if not transfer_cfg.get("defer_until_playback_complete", True):
+            return None
+        if str(transfer_cfg.get("deferred_strategy") or "drain_then_dial").strip().lower() != "drain_then_dial":
+            return None
+        recovery = transfer_cfg.get("structured_recovery")
+        if not (isinstance(recovery, dict) and recovery.get("enabled")):
+            return None
+        if "blind_transfer" not in set(allowed_tools or []):
+            return None
+        destination = Engine._promised_transfer_destination(reply_text, transfer_cfg)
+        if not destination:
+            return None
+        promised = [destination]
         caller_text = str(caller_text or "").replace("\u2019", "'")
+        if (
+            previous_reply
+            and Engine._promised_transfer_destination(previous_reply, transfer_cfg) == destination
+            and Engine._caller_complains_of_unkept_transfer(caller_text, destination, transfer_cfg)
+        ):
+            return destination
         asked = False
         caller_sentences = re.split(r"(?<=[.!?])\s+", caller_text)
         outside_requests = list(caller_sentences)
@@ -9721,8 +9777,16 @@ class Engine:
         if recover is None or finish_reason != "stop":
             return None
         transfer_cfg = (self._tool_config_for_session(session).get("tools") or {}).get("transfer")
+        previous_reply = next(
+            (
+                str(m.get("content") or "")
+                for m in reversed((context_for_llm or {}).get("prior_messages") or [])
+                if isinstance(m, dict) and m.get("role") == "assistant" and m.get("content")
+            ),
+            "",
+        )
         destination = self._transfer_recovery_destination(
-            transcript_text, response_text, transfer_cfg, (llm_options or {}).get("tools")
+            transcript_text, response_text, transfer_cfg, (llm_options or {}).get("tools"), previous_reply
         )
         if not destination:
             return None
