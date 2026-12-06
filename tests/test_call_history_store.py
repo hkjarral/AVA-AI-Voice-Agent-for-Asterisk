@@ -475,6 +475,8 @@ async def test_transcript_search_matches_spoken_text_only(tmp_path, monkeypatch)
 
     # Rows that are not a well-formed transcript must be skipped, not fail the query.
     broken = [None, "", "not json", '[{"content": "trunc', '{"content": "x"}', "7", '["x", {"content": 7}]']
+    # Nesting deeper than the JSON decoder's recursion limit.
+    broken.append("[" * 100_000 + "]" * 100_000)
     conn = sqlite3.connect(db_path)
     with conn:
         for index, raw in enumerate(broken):

@@ -238,7 +238,7 @@ class CallHistoryStore:
         """
         try:
             turns = json.loads(history or "[]")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return False
         if not isinstance(turns, list):
             return False
