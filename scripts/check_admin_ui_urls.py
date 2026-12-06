@@ -32,6 +32,7 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_BLOB_MAIN = "https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/"
 SOURCE_ROOTS = (
     REPO_ROOT / "admin_ui" / "frontend" / "src",
     REPO_ROOT / "admin_ui" / "backend" / "api",
@@ -68,6 +69,8 @@ API_HOSTS = {
     "api.x.ai",
     "generativelanguage.googleapis.com",
     "speech.googleapis.com",
+    "eu-speech.googleapis.com",
+    "us-speech.googleapis.com",
     "graph.microsoft.com",
     "openrouter.ai",
     "voice-generator.pages.dev",
@@ -77,6 +80,19 @@ API_HOSTS = {
 # themselves. Probe a stable unauthenticated route instead so a removed or
 # renamed API is not mistaken for a valid base merely because its host exists.
 API_PROBES = {
+    # Bare origins appear as lookup keys (e.g. issuer-by-origin maps), not links.
+    "https://api.minimax.io": "https://api.minimax.io/v1/chat/completions",
+    "https://api.openai.com": "https://api.openai.com/v1/models",
+    "wss://api.openai.com": "https://api.openai.com/v1/realtime",
+    "https://api.telnyx.com": "https://api.telnyx.com/v2/ai/chat/completions",
+    "https://generativelanguage.googleapis.com": (
+        "https://generativelanguage.googleapis.com/v1beta/models"
+    ),
+    "https://speech.googleapis.com": "https://speech.googleapis.com/v1/speech:recognize",
+    "https://eu-speech.googleapis.com": "https://eu-speech.googleapis.com/v1/speech:recognize",
+    "https://eu-speech.googleapis.com/v1": "https://eu-speech.googleapis.com/v1/speech:recognize",
+    "https://us-speech.googleapis.com": "https://us-speech.googleapis.com/v1/speech:recognize",
+    "https://us-speech.googleapis.com/v1": "https://us-speech.googleapis.com/v1/speech:recognize",
     "https://speech.googleapis.com/v1": "https://speech.googleapis.com/v1/speech:recognize",
     "https://api.anthropic.com/v1": "https://api.anthropic.com/v1/models",
     "https://api.deepgram.com": "https://api.deepgram.com/v1/projects",
@@ -146,11 +162,12 @@ def _is_private_literal(hostname: str) -> bool:
 
 def skip_reason(url: str) -> str | None:
     """Return why a source literal is not a testable external link."""
-    if not url or "$" in url or "..." in url or "&lt;" in url or "&gt;" in url:
+    if not url or "$" in url or "..." in url or "\u2026" in url or "&lt;" in url or "&gt;" in url:
         return "template or example"
     parsed = urllib.parse.urlsplit(url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme.lower() not in ALLOWED_SCHEMES or not host:
+    # A dotless host is a regex fragment such as r"https://github\.com", not a link.
+    if parsed.scheme.lower() not in ALLOWED_SCHEMES or "." not in host:
         return "not a complete secure external URL"
     if parsed.username or parsed.password:
         return "embedded credentials are forbidden"
@@ -161,7 +178,7 @@ def skip_reason(url: str) -> str | None:
         return "private or non-routable address"
     if parsed.query.endswith("="):
         return "incomplete credential-bearing template"
-    if parsed.path.endswith(("/blob/main/", "/resolve/main/", "/convai/agents/")):
+    if parsed.path.endswith(("/blob/main/", "/resolve/main/", "/convai/agents/", "/releases/tag/")):
         return "incomplete path template"
     if host == "www.googleapis.com" and parsed.path.startswith("/auth/"):
         return "OAuth scope identifier, not a navigable link"
@@ -188,9 +205,10 @@ def _without_fragment(url: str) -> str:
 def probe_url_for(url: str) -> str:
     without_fragment = _without_fragment(url)
     parts = urllib.parse.urlsplit(without_fragment)
-    if parts.scheme.lower() == "wss":
-        return urllib.parse.urlunsplit(parts._replace(scheme="https"))
     normalized = without_fragment.rstrip("/")
+    if parts.scheme.lower() == "wss":
+        https = urllib.parse.urlunsplit(parts._replace(scheme="https"))
+        return API_PROBES.get(normalized, https)
     return API_PROBES.get(normalized, without_fragment)
 
 
@@ -396,6 +414,10 @@ def check_target(
     timeout: int = 20,
     max_retries: int = 3,
 ) -> UrlResult:
+    if target.url.startswith(REPO_BLOB_MAIN):
+        # This repository's own docs may be added by the change under test.
+        exists = (REPO_ROOT / _without_fragment(target.url)[len(REPO_BLOB_MAIN):]).exists()
+        return UrlResult(target, exists, 0, "checked in this checkout")
     opener = urllib.request.build_opener(HttpsOnlyRedirectHandler)
     delay = 1.0
     last_result = UrlResult(target, False, 0, "unknown failure")

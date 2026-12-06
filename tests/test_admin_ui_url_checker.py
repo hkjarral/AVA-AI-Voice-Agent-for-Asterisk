@@ -60,6 +60,9 @@ def test_extract_urls_preserves_ellipsis_for_template_filtering() -> None:
         ("https://www.googleapis.com/auth/calendar", "OAuth scope"),
         ("https://api.example.net/models?key=", "credential-bearing"),
         ("https://github.com/org/repo/blob/main/", "incomplete path"),
+        ("https://github.com/org/repo/releases/tag/", "incomplete path"),
+        ("https://\u2026", "template"),
+        ("https://github", "not a complete"),
     ],
 )
 def test_skip_reason_filters_non_links(url: str, reason_fragment: str) -> None:
@@ -82,6 +85,9 @@ def test_classification_and_stable_api_probes() -> None:
     assert probe_url_for("https://docs.example.org/page#section") == (
         "https://docs.example.org/page"
     )
+    assert probe_url_for("https://api.openai.com") == "https://api.openai.com/v1/models"
+    assert probe_url_for("wss://api.openai.com") == "https://api.openai.com/v1/realtime"
+    assert classify_url("https://eu-speech.googleapis.com") == "api"
     assert classify_url("wss://api.openai.com/v1/realtime") == "websocket"
     assert probe_url_for("wss://api.openai.com/v1/realtime#section") == (
         "https://api.openai.com/v1/realtime"
@@ -352,3 +358,14 @@ def test_persistent_transient_error_stops_after_max_retries() -> None:
 def test_redirects_must_remain_safe_public_https(url: str) -> None:
     with pytest.raises(urllib.error.URLError):
         _validate_redirect(url)
+
+
+def test_repo_doc_links_are_checked_in_this_checkout() -> None:
+    from scripts.check_admin_ui_urls import REPO_BLOB_MAIN
+
+    present = REPO_BLOB_MAIN + "scripts/check_admin_ui_urls.py#top"
+    missing = REPO_BLOB_MAIN + "docs/no-such-page.md"
+    with patch("scripts.check_admin_ui_urls._request") as request:
+        assert check_target(UrlTarget(present, present, "ui", ("x.tsx",))).ok is True
+        assert check_target(UrlTarget(missing, missing, "ui", ("x.tsx",))).ok is False
+    request.assert_not_called()
