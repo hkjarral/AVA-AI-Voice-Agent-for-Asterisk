@@ -28,7 +28,7 @@ from urllib.parse import urlencode
 BASELINE_REF = 'v7.7.7'
 BASELINE_COMMIT = 'f9fe1ff72e965af9d472dc8c9d1091a41bbb599a'
 INCOMING_MAIN_COMMIT = 'b5713907f578fb89f59111822e213022d487b23a'
-EIGHT_BASELINE_COMMIT = 'b0257d126cec7c049ed1e1c16c046ee0162a2993'
+EIGHT_BASELINE_COMMIT = 'b08dab360510c96555860acd4ba4762e22d27817'
 FIXTURE_AVAILABILITY_TAG = 'v8.0.0-rc0'
 TARGET_REF = 'fixture/identity-target'
 PUBLIC_SOURCE = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git'
@@ -74,7 +74,13 @@ def select_eight_baseline(git, origin, target):
     if observed != EIGHT_BASELINE_COMMIT:
         raise RuntimeError('8.0 baseline does not match the pinned public ancestor')
     # No network fallback: checkout must include the actual public ancestor.
-    git(origin, 'merge-base', '--is-ancestor', observed, target)
+    try:
+        git(origin, 'merge-base', '--is-ancestor', observed, target)
+    except RuntimeError as error:
+        if str(error).startswith('fixture command failed 1:'):
+            raise RuntimeError('8.0 baseline ' + observed + ' is not an ancestor of the target ' + target
+                               + '; re-pin EIGHT_BASELINE_COMMIT to a public commit of main') from error
+        raise
     return observed
 
 
