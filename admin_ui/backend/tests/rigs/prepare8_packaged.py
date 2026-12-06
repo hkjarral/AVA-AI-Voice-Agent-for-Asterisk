@@ -22,6 +22,22 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
+def create_admin_state_volume(run, name, owner):
+    """Never adopt a pre-existing volume, even with a colliding fixture name."""
+    if subprocess.run(['docker','volume','inspect',name], capture_output=True, timeout=10).returncode == 0:
+        raise RuntimeError('Refusing an existing Admin fixture state volume')
+    run('docker','volume','create','--label','io.ava.fixture='+owner,name)
+    return name
+
+
+def remove_admin_state_volume(run, name, owner):
+    """Remove only the volume created by this fixture, and require success."""
+    observed = run('docker','volume','inspect',name,'--format','{{ index .Labels "io.ava.fixture" }}')
+    if observed != owner:
+        raise RuntimeError('Admin fixture state volume ownership changed; refusing removal')
+    run('docker','volume','rm',name)
+
+
 def engine():
     # Executing /rig.py sets sys.path[0] to /, not the image WORKDIR.
     sys.path.insert(0, "/app")
@@ -32,6 +48,7 @@ def engine():
     async def serve():
         instance = Engine.__new__(Engine)
         instance.session_store = SessionStore()
+        instance._pre_stasis_channels = set()
         app = web.Application()
         app.router.add_get('/sessions/stats', instance._sessions_stats_handler)
         runner = web.AppRunner(app)
@@ -116,6 +133,8 @@ def qualify(args):
         raise RuntimeError('Refusing a Docker host with an existing admin_ui container')
     workspace = Path(tempfile.mkdtemp(prefix='ava-prepare8-rig-',dir='/tmp'))
     project = 'prepare8-'+workspace.name.rsplit('-',1)[-1]
+    state_volume = project+'-admin-state'
+    state_created = False
     driver = Path(__file__).resolve()
     admin_port,health_port = free_port(),free_port()
     compose = workspace/'docker-compose.yml'
@@ -138,16 +157,19 @@ def qualify(args):
         services = {
             'admin_ui':dict(common,image=args.admin_image,container_name='admin_ui',
                 environment={'PROJECT_ROOT':'/app/project','HOST_PROJECT_ROOT':str(workspace),'UVICORN_HOST':'127.0.0.1','UVICORN_PORT':str(admin_port)},
-                volumes=[str(workspace)+':/app/project',str(workspace)+'/data:/app/data','/var/run/docker.sock:/var/run/docker.sock',str(driver)+':/rig.py:ro']),
+                volumes=[str(workspace)+':/app/project',str(workspace)+'/data:/app/data','/var/run/docker.sock:/var/run/docker.sock',str(driver)+':/rig.py:ro',state_volume+':/var/lib/ava-admin']),
             'ai_engine':dict(common,image=args.engine_image,command=['python','/rig.py','engine'],
                 volumes=[str(workspace)+'/config:/app/config:ro',str(driver)+':/rig.py:ro'])}
-        compose.write_text(json.dumps({'services':services}))
+        compose.write_text(json.dumps({'services':services,'volumes':{state_volume:{'external':True,'name':state_volume}}}))
         os.chown(compose,1000,1000)
         # The real entrypoint creates normal groups and drops to appuser before
         # seeding sources; this is the only fixture data writer.
+        create_admin_state_volume(command,state_volume,project)
+        state_created = True
         report['phase'] = 'seed'
         command('docker','run','--rm','--pull=never','-e','PROJECT_ROOT=/app/project',
-                '-v',str(workspace)+':/app/project','-v',str(driver)+':/rig.py:ro',args.admin_image,
+                '-v',str(workspace)+':/app/project','-v',str(driver)+':/rig.py:ro',
+                '-v',state_volume+':/var/lib/ava-admin',args.admin_image,
                 'python','/rig.py','seed','/app/project')
         command('git','init','-q',str(workspace))
         command('git','-c','safe.directory='+str(workspace),'-C',str(workspace),'add','.env','docker-compose.yml','config/ai-agent.yaml','src')
@@ -246,9 +268,18 @@ def qualify(args):
                 '{{json .State}}',limit=4096)
             report['synthetic_startup_log'] = logs
         report['diagnostics'] = [line for line in logs.splitlines() if 'prepare8_phase=' in line or 'prepare8_result=' in line or 'prepare8_profile=' in line]
-        Path(args.output).write_text(json.dumps(report,indent=2)+'\n')
         subprocess.run([*base,'down','--remove-orphans'],capture_output=True,timeout=120)
-        shutil.rmtree(workspace)
+        try:
+            if state_created:
+                remove_admin_state_volume(command,state_volume,project)
+                report['admin_state_volume_removed'] = True
+        except Exception as cleanup_error:
+            report['passed'] = False
+            report['cleanup_error'] = str(cleanup_error)[-4096:]
+            raise
+        finally:
+            Path(args.output).write_text(json.dumps(report,indent=2)+'\n')
+            shutil.rmtree(workspace)
     print(json.dumps({'passed':True,'healthy_pass_items':5,'backup':'not_observed','target':'not_observed'}))
 
 

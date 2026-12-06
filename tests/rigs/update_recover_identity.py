@@ -20,6 +20,22 @@ from urllib.request import urlopen, Request
 from urllib.parse import urlencode
 
 
+def create_admin_state_volume(run, name, owner):
+    """Never adopt a pre-existing volume, even with a colliding fixture name."""
+    if subprocess.run(['docker','volume','inspect',name], capture_output=True, timeout=10).returncode == 0:
+        raise RuntimeError('Refusing an existing Admin fixture state volume')
+    run('docker','volume','create','--label','io.ava.fixture='+owner,name)
+    return name
+
+
+def remove_admin_state_volume(run, name, owner):
+    """Remove only the volume created by this fixture, and require success."""
+    observed = run('docker','volume','inspect',name,'--format','{{ index .Labels "io.ava.fixture" }}')
+    if observed != owner:
+        raise RuntimeError('Admin fixture state volume ownership changed; refusing removal')
+    run('docker','volume','rm',name)
+
+
 def checkout_contents_clean(root):
     """Content-only Git readers: diff --quiet can refresh the index despite optional-locks=0."""
     environment={key:value for key,value in os.environ.items() if not key.startswith('GIT_')}
@@ -43,6 +59,8 @@ def qualify(args):
     area=Path(tempfile.mkdtemp(prefix='ava-recover-identity-',dir='/tmp'))
     install=area/'installation';origin=area/'origin.git';script=area/'target-recovery.sh'
     project='identity-'+area.name.rsplit('-',1)[-1]
+    state_volume=project+'-admin-state'
+    state_created=False
     image='ava-admin-identity:'+project
     compose=install/'docker-compose.identity-rig.yml'
     compose_args=['docker','compose','--project-directory',str(install),'-p',project,'-f',str(compose)]
@@ -97,7 +115,8 @@ def qualify(args):
             'build':{'context':'.','dockerfile':'admin_ui/Dockerfile','network':'host',
                 'args':{'AAVA_BUILD_COMMIT':'${AAVA_BUILD_COMMIT:-}','AAVA_BUILD_VERSION':'${AAVA_BUILD_VERSION:-}'}},
             'env_file':['.env'],'environment':{'PROJECT_ROOT':'/app/project','HOST_PROJECT_ROOT':str(install)},
-            'volumes':[str(install)+':/app/project',str(install)+'/data:/app/data','/var/run/docker.sock:/var/run/docker.sock']}}}))
+            'volumes':[str(install)+':/app/project',str(install)+'/data:/app/data','/var/run/docker.sock:/var/run/docker.sock',state_volume+':/var/lib/ava-admin']}},
+            'volumes':{state_volume:{'external':True,'name':state_volume}}}))
         facts['phase']='unqualified_baseline'
         # This reproduces the old builder's empty metadata; it is fixture setup,
         # not an extra recovery rebuild. The post-hop build must be the CLI's.
@@ -106,12 +125,14 @@ def qualify(args):
         assert identity(image)=={},'Fixture must start with an unavailable immutable descriptor'
         facts['baseline_descriptor']={}
         seed=source/'admin_ui/backend/tests/rigs/prepare8_packaged.py'
+        create_admin_state_volume(run,state_volume,project)
+        state_created=True
         facts['phase']='fixture_seed'
         # Fixture creation may write the root-owned old tracked YAML. Run only
         # this setup as root; the serving Admin keeps its normal entrypoint.
         run('docker','run','--rm','--pull=never','--user','0:0','--entrypoint','python',
             '-e','PROJECT_ROOT=/app/project','-v',str(install)+':/app/project',
-            '-v',str(seed)+':/rig.py:ro',image,'/rig.py','seed','/app/project')
+            '-v',str(seed)+':/rig.py:ro','-v',state_volume+':/var/lib/ava-admin',image,'/rig.py','seed','/app/project')
         # Seed only runtime stores/accounts. Preserve the real old tracked YAML.
         git(install,'checkout','--','config/ai-agent.yaml')
         users=install/'config/users.json'
@@ -360,8 +381,17 @@ for name in ('fixture-stopped-runner-metadata.json','fixture-root-runner-metadat
         # Only this fixture project, image tag and temporary files are removed.
         if compose.exists():subprocess.run([*compose_args,'down','--remove-orphans'],capture_output=True,timeout=120)
         subprocess.run(['docker','image','rm',image],capture_output=True,timeout=120)
-        output.write_text(json.dumps(facts,indent=2)+'\n')
-        shutil.rmtree(area)
+        try:
+            if state_created:
+                remove_admin_state_volume(run,state_volume,project)
+                facts['admin_state_volume_removed']=True
+        except Exception as cleanup_error:
+            facts['passed']=False
+            facts['cleanup_error']=str(cleanup_error)[-4096:]
+            raise
+        finally:
+            output.write_text(json.dumps(facts,indent=2)+'\n')
+            shutil.rmtree(area)
 
 
 if __name__=='__main__':
