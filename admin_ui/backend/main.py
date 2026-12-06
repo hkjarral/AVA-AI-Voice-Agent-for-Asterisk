@@ -122,7 +122,6 @@ if _is_remote_bind and _raw_jwt_secret in _placeholder_secrets:
 from api import agent_test, changes, config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
 import auth  # noqa: E402
 from agents_store import AgentsStore  # noqa: E402
-from src import __version__  # noqa: E402
 
 # Allow disabling API docs in production for security hardening
 _enable_api_docs = os.getenv("ENABLE_API_DOCS", "true").lower() in ("1", "true", "yes")
@@ -211,7 +210,7 @@ Most endpoints require JWT authentication. Obtain a token via `POST /api/auth/lo
 |---------|-----------|
 | **AI Engine Health Server** (port 15000) | `/health`, `/metrics`, `/live`, `/ready`, `/reload` |
 """,
-    version=__version__,
+    version="8.0.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,

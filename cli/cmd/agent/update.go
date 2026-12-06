@@ -82,7 +82,7 @@ var (
 	gitSafeDirectory     string
 )
 
-var semverTagRe = regexp.MustCompile(`^(v)?([0-9]+\.[0-9]+\.[0-9]+)$`)
+var semverTagRe = regexp.MustCompile(`^(v)?([0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)[0-9.-]*)?)$`)
 
 func normalizeSemverTagRef(ref string) (string, bool) {
 	r := strings.TrimSpace(ref)
@@ -2050,7 +2050,7 @@ func gitFetch(remote string, ref string) error {
 	ref = strings.TrimPrefix(ref, "refs/tags/")
 	ref = strings.TrimPrefix(ref, remote+"/")
 
-	// Semver tag refs (vX.Y.Z) are fetched as tags, not remote-tracking branches.
+	// Stable and supported prerelease refs are fetched as tags, not remote-tracking branches.
 	if tag, ok := normalizeSemverTagRef(ref); ok {
 		refspec := fmt.Sprintf("+refs/tags/%s:refs/tags/%s", tag, tag)
 		_, err := runGitCmd("fetch", "--prune", remote, refspec)
