@@ -283,6 +283,9 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
         (["Can I leave a message?", "No, I don't want to leave a message after all."], None),
         (["Can I leave a message?", "Never mind.", "Sorry, can I leave a message after all?"], 2),
         (["Can I leave a message?", "It's about Friday. Don't forget it's urgent."], 0),
+        (["Can I leave a message?", "Please don't forget it."], 0),
+        (["Can I leave a message?", "Do not forget the message."], 0),
+        (["Can I leave a message?", "Actually, forget it."], None),
         # Reported speech is not a request to this agent.
         (["Sam asked me to leave a message on his office voicemail."], None),
         (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),

@@ -20,6 +20,8 @@ type MCPStatus = {
 
 type ServerForm = {
     id: string;
+    // ID of the server being edited; unset for a new entry.
+    originalId?: string;
     enabled: boolean;
     transport: string;
     commandExec: string;
@@ -158,6 +160,7 @@ const MCPPage = () => {
         const cmd = Array.isArray(s.command) ? s.command : [];
         setServerForm({
             id,
+            originalId: id,
             enabled: s.enabled !== false,
             transport: s.transport || 'stdio',
             commandExec: cmd[0] || '',
@@ -242,8 +245,9 @@ const MCPPage = () => {
 
         const nextServers = { ...servers };
         nextServers[id] = {
-            // Keep fields this form doesn't edit (speak_field, share_error_text, send_call_context, url, headers).
-            ...(servers[id] || {}),
+            // Keep fields this form doesn't edit (speak_field, share_error_text, send_call_context, url, headers),
+            // but only for the server being edited: a new entry that reuses an ID starts clean.
+            ...(serverForm.originalId === id ? servers[id] || {} : {}),
             enabled: !!serverForm.enabled,
             transport: serverForm.transport || 'stdio',
             command: cmd,

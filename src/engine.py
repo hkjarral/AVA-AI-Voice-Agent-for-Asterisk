@@ -9891,9 +9891,10 @@ class Engine:
     _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|not|never mind|nevermind)\b)", re.IGNORECASE)
     # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
     _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
-    # A later caller sentence that withdraws the request ("Actually, never mind.", "Forget the message.").
+    # A later caller sentence that withdraws the request ("Actually, never mind.", "Forget the message."),
+    # but not a negated reminder ("Please don't forget it.").
     _CALLER_MESSAGE_WITHDRAWAL_RE = re.compile(
-        r"\b(?:never ?mind|forget (?:about )?(?:it|that|the message))\b(?!')", re.IGNORECASE
+        r"\b(?:never ?mind|(?<!n't )(?<!not )forget (?:about )?(?:it|that|the message))\b(?!')", re.IGNORECASE
     )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
