@@ -159,6 +159,14 @@ keep the copy private and know how you will restore it.
 
 ### Choice A: AVA’s host backup tool
 
+On a **rootful** installation, enter `sudo -i` **before** setting `INSTALL`, `TOOLS` or `BACKUP`, creating the temporary tools directory, or downloading, checksum-checking and extracting the release asset. Run every recovery-tool download/check/extraction and backup/restore command in that **same root shell**. Variables set before `sudo -i` are not carried into the new shell: set the confirmed absolute paths again there. The tools must be owned by the account that runs them, or the backup completes but cannot publish its verification record. For **rootless Docker**, keep the original daemon-owning user and Docker context throughout; do not switch to root or add blanket `sudo`.
+
+With the 8.0 CLI, `agent prepare-8` shows **Recovery backup: Ready** only when the completion record was published. A missing page/preparation record does not invalidate the verified recovery copy. The tool says:
+
+> The backup was verified, but its page verification record is unavailable. Keep the copy; do not rerun the backup merely to publish a record.
+
+Keep the actual backup verification and successful restore dry-run output; do not fabricate or replay a receipt.
+
 For the 8.0.0 hop, use the [canonical recovery-copy sequence](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading): download `ava-recovery-tools-v8.0.0.tar.gz` and its `.sha256` release asset, verify before extraction, and run `agent prepare-8 --ref v8.0.0` once **before** the backup to create its private receipt directory. Do not use `git archive`, whose source identity file is empty. The 7.7.7 Admin cannot show **Recovery backup: Verified** for the 8.0 tools’ different identity; this is expected and advisory. Keep the actual backup verification and restore dry-run results. The 7.7.7 asset and Web templates below describe that older release’s matching receipt flow.
 
 The host full-backup and restore launchers support **Python 3.6 or newer** with a working standard-library `sqlite3` module, available as `python3` on the command path. They copy the installation with services stopped and do not require SQLite’s online backup API. The Web page does not inspect the host Python version; without a qualifying verification record, backup remains **Not observed**. Online integration snapshots during an update have a separate Python/SQLite prerequisite; see [integration backups](INTEGRATION_BACKUPS.md).
@@ -268,7 +276,10 @@ Checking does not repeat the backup. A separate verified backup keeps its own
 
 First [install and verify the selected 8.0 CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation), even if a previous CLI already provides this command. Then, from the AVA installation directory on the Docker host:
 
+Use `umask 0022` for normal preparation/update/build commands; keep any `umask 077` inside the recovery-asset extraction subshell. Private backup files remain protected by the backup tools.
+
 ```bash
+umask 0022
 agent prepare-8
 agent prepare-8 --ref v8.0.0 --json
 ```

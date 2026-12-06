@@ -324,21 +324,29 @@ On Docker hosts with a separate containerd image store (Docker 28 and later, inc
 
 Do this **while you are still on v7.7.7**, before the first 8.0 update. Use the Linux server that hosts this installation's Docker service, in the [root or rootless shell and persistent terminal described in the operator guide](UPGRADE_8.md#before-you-start). These tools require Bash, Python 3, Docker Compose v2 and access to the original local Docker daemon. A **named volume** is storage Docker manages outside the installation directory; the tool reports any such storage. A standard v7.7.5 install has no named volumes. External databases, PBX settings and storage the tool cannot map need a separate recovery plan.
 
+On a **rootful** installation, enter `sudo -i` **before** setting `INSTALL`, `TOOLS` or `BACKUP`, creating the temporary tools directory, or downloading, checksum-checking and extracting the release asset. Run every recovery-tool download/check/extraction and backup/restore command in that **same root shell**. Variables set before `sudo -i` are not carried into the new shell: set the confirmed absolute paths again there. The tools must be owned by the account that runs them, or the backup completes but cannot publish its verification record. For **rootless Docker**, keep the original daemon-owning user and Docker context throughout; do not switch to root or add blanket `sudo`.
+
 Allow about 10–30 minutes for a small backup, longer for large recordings, models or images. Services stop during the coherent copy and verification; large model directories increase that pause. The backup includes calls, accounts, keys, settings, Git history and local files. Keep it private, outside the installation. Do not delete images or source copies to make room.
 
-1. **Find the installation and obtain the published tools.** Use the engine's Compose working-directory label as shown in [Before you start](UPGRADE_8.md#before-you-start). In this example, replace `/absolute/path/to/AVA` with that confirmed path. Run each block only after the preceding block succeeds.
+1. **Enter the correct shell, then find the installation and obtain the published tools.** On rootful Docker, if `id -u` is not `0`, run this first in the persistent terminal (skip it for rootless Docker):
+
+   ```bash
+   sudo -i
+   ```
+
+   Stay in this shell for all the following recovery steps.  Use the engine's Compose working-directory label as shown in [Before you start](UPGRADE_8.md#before-you-start). In this example, replace `/absolute/path/to/AVA` with that confirmed path. Run each block only after the preceding block succeeds.
 
    ```bash
    INSTALL='/absolute/path/to/AVA'
    cd "$INSTALL" &&
-   git config --get remote.origin.url
+   git -c safe.directory="$INSTALL" config --get remote.origin.url
    ```
 
    The official origin is `https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git` (SSH form: `git@github.com:hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git`). Confirm that the printed URL is this project or an explicitly reviewed release mirror; stop on an unfamiliar origin rather than silently replacing it. Do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.0`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.7.
 
    ```bash
-   git fetch origin tag v8.0.0 &&
-   git rev-parse --verify 'refs/tags/v8.0.0^{commit}'
+   git -c safe.directory="$INSTALL" fetch origin tag v8.0.0 &&
+   git -c safe.directory="$INSTALL" rev-parse --verify 'refs/tags/v8.0.0^{commit}'
    ```
 
    Keep the extracted tools with the backup. New recovery copies use format 2, which records optional service images even when a service has never started. Use this version of the tools to restore them. For an older format 1 copy, the tool checks that every image named by its saved configuration was recorded. If it cannot prove that, keep the copy and contact support before changing the installation.
@@ -346,10 +354,10 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    Compare the printed commit with that release. These commands do not switch the installed source. Download the release asset `ava-recovery-tools-v8.0.0.tar.gz` and verify its `.sha256` before extracting the complete tool bundle into its own private directory, outside both the installation and backup:
 
    ```bash
-   umask 077
    TOOLS=$(mktemp -d /var/tmp/ava-recovery-tools.XXXXXXXX) &&
    (
      set -e
+     umask 077
      cd "${TOOLS:?}"
      curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.0/ava-recovery-tools-v8.0.0.tar.gz
      curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.0/ava-recovery-tools-v8.0.0.tar.gz.sha256
@@ -358,6 +366,8 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    ) && printf 'Recovery tools: %s\n' "$TOOLS"
    ```
 
+   The restrictive `umask 077` applies only inside the extraction subshell; `TOOLS` remains available in this same shell. Before normal preparation, update or build commands, use `umask 0022` so their children do not create owner-only Git/build files. The backup tools retain their own private-file protections.
+
    Use the published release asset, not `git archive`: the source tree has an empty `tool-identity.json`, while the release bundle contains the generated tool identity.
 
    Save `TOOLS`, `INSTALL` and the checked release commit privately. `/var/tmp` can be cleaned by the server, commonly after about 30 days; do not rely on it as permanent storage. If the tools disappear, repeat this extraction from the **same verified tag** into a new directory, then set `TOOLS` to that directory. Do not substitute programs from the failed installed checkout.
@@ -365,10 +375,17 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    **First [install and verify the selected 8.0 CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation)** using the pinned `AGENT_VERSION` installer and explicit release `SHA256SUMS` check. This is required even if the older 7.7.6/7.7.7 CLI already has `prepare-8`: it retains the older settings gate and does not create the receipt directory; preparation does not self-update. For an RC, select that exact published tag, not `latest`. Then, before the backup, run preparation once from the confirmed installation so the private `data/upgrade-prep` receipt directory exists:
 
    ```bash
+   umask 0022
    cd "$INSTALL" && agent prepare-8 --ref v8.0.0
    ```
 
    Review the report; resolve required items and keep calls paused. The settings check remains advisory as described above. The 7.7.7 Admin cannot show **Recovery backup: Verified** for a backup made with the 8.0 tools because their tool identities differ; this is expected and advisory. Retain the actual backup verification and restore dry-run results.
+
+With the 8.0 CLI, `agent prepare-8` shows **Recovery backup: Ready** only when the completion record was published. A missing page/preparation record does not invalidate the verified recovery copy. The tool says:
+
+> The backup was verified, but its page verification record is unavailable. Keep the copy; do not rerun the backup merely to publish a record.
+
+Keep the actual backup verification and successful restore dry-run output; do not fabricate or replay a receipt.
 
 2. **Choose a new backup path and check space.** The parent directory must exist; the final backup directory must not exist. This example uses a private parent on the server's main disk. Replace it with the actual recovery disk's existing mount path when using a separate disk. Do not create the final `$BACKUP` directory yourself.
 
@@ -409,6 +426,8 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    Require the restore dry run to succeed **while still on 7.7.7** and while calls remain paused. A successful backup alone is not enough. Save that output with the summary; do not upgrade if restore refuses the saved files, profiles, image names or storage. The dry run does not restore or restart anything. Check normal service readiness after the backup and repeat free-space checks before starting the update. Keep a second private copy on independent storage if available. Any calls or edits after this recovery point belong to the newer installation.
 
 ### Rollback after an upgrade or re-upgrade
+
+Use the same account and tools as for the recovery copy: on rootful Docker, enter `sudo -i` before setting the absolute `INSTALL`, `TOOLS` and `BACKUP` paths, and remain in that root shell through restore. If the tools must be downloaded again, repeat the [same-root-shell asset verification and extraction](#make-and-test-a-recovery-copy-before-upgrading) before running them; do not reuse an owner-extracted tools tree through `sudo`. Rootless Docker keeps its original daemon-owning shell.
 
 **For the first update started by v7.7.5, use the saved copy, not its Rollback button.** Its old updater can follow a moving branch. Record the installed commit and job ID before updating; the destination version alone does not identify the updater that started a job. For a later job started by 8.0 itself, use Rollback only when offered for that newest eligible failed, cancelled or validation-failed job and its verified recovery point. A successful job has no Rollback button.
 
