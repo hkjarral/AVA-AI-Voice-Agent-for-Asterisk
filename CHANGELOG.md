@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in `tools.keypad_input` for modular pipelines: when the caller finishes typing on the keypad (`#`, or a pause of `pause_sec`, default 3 s), the engine queues a caller turn saying so, so the agent can continue after asking for keypad entry instead of waiting for speech. The note never contains the digits. Off by default; full-agent providers are unchanged. See [Tool Calling Guide](docs/TOOL_CALLING_GUIDE.md#optional-keypad-turn-for-modular-pipelines).
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.

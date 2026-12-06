@@ -176,6 +176,13 @@ def _apply_provider_context_voice(
 logger = get_logger(__name__)
 
 
+# Queued as the caller's turn when they finish typing on the keypad (tools.keypad_input). It never contains the
+# digits, which may be a PIN; a tool that asked for them reads them from its own source.
+KEYPAD_DONE_NOTE = (
+    "(The caller has finished typing on the keypad. If you asked them to type something, get the result now.)"
+)
+
+
 class _PipelinePlaybackInterrupted(RuntimeError):
     """The caller interrupted a pipeline stream while its producer was backpressured."""
 
@@ -11277,6 +11284,24 @@ class Engine:
         except Exception as exc:
             logger.error("Error handling ChannelDestroyed", error=str(exc), exc_info=True)
 
+    def _note_caller_keypad(self, session: CallSession, digit: str, pause_sec: float) -> None:
+        """Keypad presses make no speech, so nothing would start the caller's next pipeline turn. Once they are
+        done ('#' or a pause after the last digit) queue a turn saying so, without the digits."""
+        call_id = session.call_id
+        timers = self.__dict__.setdefault("_keypad_timers", {})
+        old = timers.pop(call_id, None)
+        if old is not None:
+            old.cancel()
+
+        def done() -> None:
+            timers.pop(call_id, None)
+            if call_id not in getattr(self, "_pipeline_transcript_queues", {}):
+                return
+            self._queue_pipeline_transcript(session, KEYPAD_DONE_NOTE, None)
+            logger.info("Caller finished typing on the keypad", call_id=call_id)
+
+        timers[call_id] = asyncio.get_running_loop().call_later(0.0 if digit == "#" else pause_sec, done)
+
     async def _handle_dtmf_received(self, event: dict):
         """Handle ChannelDtmfReceived events.
 
@@ -11293,6 +11318,12 @@ class Engine:
 
             if not channel_id or not digit:
                 return
+
+            if channel_id in getattr(self, "_pipeline_transcript_queues", {}):
+                session = await self.session_store.get_by_call_id(channel_id)
+                keypad = (self._tool_config_for_session(session).get("tools") or {}).get("keypad_input") if session else None
+                if isinstance(keypad, dict) and keypad.get("enabled"):
+                    self._note_caller_keypad(session, str(digit), float(keypad.get("pause_sec") or 3.0))
 
             call_id = self._attended_transfer_agent_channel_to_call_id.get(channel_id)
             if not call_id:

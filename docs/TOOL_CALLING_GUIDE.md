@@ -1704,6 +1704,27 @@ blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
 recovery failed closed; asking the caller to confirm`, or `Transfer recovery
 result discarded: the call moved on`.
 
+### Optional keypad turn for modular pipelines
+
+In a modular pipeline the caller's next turn starts when STT hears speech. Keypad presses make no speech, so
+after a tool or the agent asks the caller to type something (an account number, a PIN), the call waits in
+silence until the caller speaks again. With `tools.keypad_input.enabled: true` (off by default), the engine
+watches ARI `ChannelDtmfReceived` events on the caller channel of a pipeline call. When the caller presses `#`,
+or stops pressing keys for `pause_sec` seconds, it queues one caller turn with this note:
+
+> (The caller has finished typing on the keypad. If you asked them to type something, get the result now.)
+
+The digits are never put in the note, the transcript or the logs, since they may be a PIN. A tool that asked for
+them should read them from its own source (for example a dialplan `Read()` result or an MCP server that collects
+them). Full-agent providers are unchanged.
+
+```yaml
+tools:
+  keypad_input:
+    enabled: true
+    pause_sec: 3      # quiet time after the last key before the turn starts; '#' starts it at once
+```
+
 ### Enable Tools per Context / Pipeline (Allowlisting)
 
 Tools are allowlisted per **context** (and optionally per **pipeline**).
