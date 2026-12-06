@@ -1699,3 +1699,85 @@ async def test_pipeline_terminal_tool_routes_captured_survey_after_farewell(monk
         assert session.completion_action['audio_drained'] is drained
     finally:
         await engine._cleanup_call(session.call_id)
+
+
+class _SpeakingTool(_TranscriptTool):
+    def __init__(self, speak):
+        self.speak = speak
+
+    async def execute(self, parameters, context):
+        result = {"status": "success", "message": '{"ok": true}'}
+        if self.speak is not None:
+            result["speak"] = self.speak
+        return result
+
+
+class _TextRecordingTTS(TTSComponent):
+    def __init__(self):
+        self.texts = []
+
+    async def synthesize(self, call_id, text, options):
+        self.texts.append(text)
+        if False:
+            yield b""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speak", ["Your booking is confirmed for 3 pm.", None, "   "])
+async def test_pipeline_tool_speak_text_is_said_verbatim_without_continuation(monkeypatch, speak):
+    """A tool result carrying "speak" is said as is; the LLM is not asked for a follow-up turn."""
+    engine = Engine(AppConfig(
+        default_provider="local",
+        providers={"local": {"enabled": True}},
+        asterisk={"host": "127.0.0.1", "username": "u", "password": "p"},
+        llm={"initial_greeting": "", "prompt": "You are helpful", "model": "gpt-4o"},
+        pipelines={"speak": {}},
+        active_pipeline="speak",
+        audio_transport="audiosocket",
+    ))
+    engine.pipeline_orchestrator._started = True
+    stt = _ResultStreamingStubSTT()
+    llm = _ToolOnlyThenTextLLM()
+    tts = _TextRecordingTTS()
+    resolution = _StubResolution(
+        stt_adapter=stt,
+        stt_options={"streaming": True, "chunk_ms": 80},
+        llm_adapter=llm,
+        tts_adapter=tts,
+    )
+    monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *args, **kwargs: resolution)
+    monkeypatch.setattr(
+        engine.transport_orchestrator,
+        "get_context_config",
+        lambda *args, **kwargs: SimpleNamespace(
+            prompt=None, greeting=None, tools=["transcript_tool"],
+            in_call_http_tools={}, disable_global_in_call_tools=[],
+        ),
+    )
+    engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+
+    from src.core.models import CallSession
+
+    call_id = "call-tool-speak"
+    session = CallSession(call_id=call_id, caller_channel_id=call_id)
+    session.pipeline_name = "speak"
+    session.context_name = "tool-context"
+    session.allowed_tools = ["transcript_tool"]
+    registry = ToolRegistry.isolated()
+    registry.register_instance(_SpeakingTool(speak))
+    session.tool_runtime_registry = registry
+    await engine.session_store.upsert_call(session)
+    try:
+        await engine._ensure_pipeline_runner(session, forced=True)
+        await asyncio.wait_for(stt.started.wait(), timeout=2)
+        await stt.results.put("book me in for three")
+        expected = speak.strip() if speak and speak.strip() else "Done"
+        for _ in range(200):
+            if len(session.conversation_history) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert [entry["content"] for entry in session.conversation_history] == ["book me in for three", expected]
+        assert llm.calls == (1 if expected != "Done" else 2)
+        assert tts.texts == [expected]
+    finally:
+        await engine._cleanup_call(call_id)

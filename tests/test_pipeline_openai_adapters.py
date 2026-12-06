@@ -5,6 +5,7 @@ import wave
 from io import BytesIO
 from unittest.mock import MagicMock
 
+import aiohttp
 import pytest
 
 from src.audio.resampler import convert_pcm16le_to_target_format
@@ -519,3 +520,155 @@ async def test_openai_llm_stream_remembers_an_index_first_seen_on_a_known_id(int
     if interleave_other_call:
         expected.append(("call_b", "hangup_call", {}))
     assert [(c["id"], c["name"], c["parameters"]) for c in calls] == expected
+
+
+class _GatedSession(_FakeSession):
+    """Records requests in order; the 1-token prefill request waits until released."""
+
+    def __init__(self, body: bytes):
+        super().__init__(body)
+        self.release = asyncio.Event()
+
+    def post(self, url, json=None, data=None, headers=None, timeout=None):
+        self.requests.append({"url": url, "json": json})
+        session = self
+
+        class _Resp(_FakeResponse):
+            async def __aenter__(self_inner):
+                if json and json.get("max_tokens") == 1:
+                    await session.release.wait()
+                return self_inner
+
+        return _Resp(self._body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_openai_llm_prefill_prompt_is_opt_in_and_precedes_first_turn(enabled):
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode("utf-8")
+    session = _GatedSession(body)
+    adapter = OpenAILLMAdapter(
+        "openai_llm",
+        app_config,
+        provider_config,
+        {"use_realtime": False, "prefill_prompt": enabled, "chat_base_url": "http://127.0.0.1:8081/v1"},
+        session_factory=lambda: session,
+    )
+    await adapter.start()
+    options = {"system_prompt": "You are a receptionist."}
+    await adapter.open_call("call-1", options)
+    await asyncio.sleep(0)
+
+    first_turn = asyncio.ensure_future(adapter.generate("call-1", "hello", {}, options))
+    await asyncio.sleep(0.05)
+    if enabled:
+        # The first real request waits for the prefill so it lands on the warmed cache.
+        assert not first_turn.done()
+        prefill = session.requests[0]["json"]
+        assert prefill["max_tokens"] == 1
+        assert prefill["messages"][0] == {"role": "system", "content": "You are a receptionist."}
+        session.release.set()
+    assert (await first_turn).text == "hi"
+    assert [r["json"].get("max_tokens") == 1 for r in session.requests] == ([True, False] if enabled else [False])
+    await adapter.close_call("call-1")
+
+
+@pytest.mark.asyncio
+async def test_openai_llm_prefill_is_cancelled_when_the_call_closes():
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    session = _GatedSession(b"{}")
+    adapter = OpenAILLMAdapter(
+        "openai_llm", app_config, provider_config,
+        {"use_realtime": False, "prefill_prompt": True}, session_factory=lambda: session,
+    )
+    await adapter.open_call("call-2", {"system_prompt": "You are a receptionist."})
+    task = adapter._prefill_by_call["call-2"]
+    await adapter.close_call("call-2")
+    await asyncio.sleep(0)
+    assert task.cancelled() and "call-2" not in adapter._prefill_by_call
+
+
+def _prefill_adapter(session, prefill, base_url="http://127.0.0.1:8081/v1"):
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    return OpenAILLMAdapter(
+        "openai_llm", app_config, provider_config,
+        {"use_realtime": False, "prefill_prompt": prefill, "chat_base_url": base_url},
+        session_factory=lambda: session,
+    )
+
+
+class _Warnings:
+    def __init__(self):
+        self.messages = []
+
+    def warning(self, message, **_kwargs):
+        self.messages.append(message)
+
+    def __getattr__(self, _name):
+        return lambda *a, **k: None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value, prefills, warns", [
+    ("false", False, False), ("Off", False, False), (False, False, False), (None, False, False),
+    ("yes", True, False), (True, True, False), (1, True, False),
+    ("maybe", False, True), (2, False, True),
+])
+async def test_openai_llm_prefill_prompt_is_parsed_strictly(monkeypatch, value, prefills, warns):
+    import src.pipelines.openai as openai_module
+    log = _Warnings()
+    monkeypatch.setattr(openai_module, "logger", log)
+    adapter = _prefill_adapter(_FakeSession(b"{}"), value)
+    for call_id in ("a", "b"):
+        await adapter.open_call(call_id, {"system_prompt": "You are a receptionist."})
+    assert ("a" in adapter._prefill_by_call) is prefills
+    # An invalid value is reported once, not on every call.
+    assert len([m for m in log.messages if "prefill_prompt" in m]) == (1 if warns else 0)
+    for call_id in ("a", "b"):
+        await adapter.close_call(call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_url, warns", [
+    ("https://api.openai.com/v1", True), ("https://api.groq.com/openai/v1", True),
+    ("http://127.0.0.1:8081/v1", False), ("http://llm.example.internal:8080/v1", False),
+])
+async def test_openai_llm_prefill_warns_once_for_a_hosted_api(monkeypatch, base_url, warns):
+    import src.pipelines.openai as openai_module
+    log = _Warnings()
+    monkeypatch.setattr(openai_module, "logger", log)
+    adapter = _prefill_adapter(_GatedSession(b"{}"), True, base_url)
+    for call_id in ("a", "b"):
+        await adapter.open_call(call_id, {"system_prompt": "You are a receptionist."})
+        await adapter.close_call(call_id)
+    assert len([m for m in log.messages if "prefill_prompt" in m]) == (1 if warns else 0)
+
+
+class _FailingPrefillSession(_FakeSession):
+    def post(self, url, json=None, data=None, headers=None, timeout=None):
+        if json and json.get("max_tokens") == 1:
+            raise aiohttp.ClientConnectionError("simulated prefill failure")
+        return super().post(url, json=json, data=data, headers=headers, timeout=timeout)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["raises", "times_out"])
+async def test_openai_llm_first_turn_answers_when_the_prefill_fails(monkeypatch, failure):
+    import src.pipelines.openai as openai_module
+    body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode("utf-8")
+    if failure == "raises":
+        session = _FailingPrefillSession(body)
+    else:
+        session = _GatedSession(body)  # the prefill is never released
+        monkeypatch.setattr(openai_module, "PREFILL_WAIT_SEC", 0.05)
+    adapter = _prefill_adapter(session, True)
+    options = {"system_prompt": "You are a receptionist."}
+    await adapter.open_call("call-1", options)
+    await asyncio.sleep(0)
+    response = await asyncio.wait_for(adapter.generate("call-1", "hello", {}, options), timeout=2)
+    assert response.text == "hi"
+    await adapter.close_call("call-1")

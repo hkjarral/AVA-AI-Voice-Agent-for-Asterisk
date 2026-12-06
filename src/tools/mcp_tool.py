@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -48,10 +50,13 @@ class MCPToolBehavior:
     slow_response_threshold_ms: Optional[int] = None
     slow_response_message: Optional[str] = None
     share_error_text: bool = False
+    send_call_context: bool = False
+    speak_field: Optional[str] = None
 
 
 GENERIC_ERROR_MESSAGE = "The tool reported an error."
 _ERROR_TEXT_LIMIT = 300
+_SPEAK_TEXT_LIMIT = 300
 
 
 def _content_text(result: Dict[str, Any]) -> str:
@@ -65,6 +70,39 @@ def _content_text(result: Dict[str, Any]) -> str:
     except Exception:
         pass
     return ""
+
+
+CALL_CONTEXT_META_KEY = "ava/call"
+_HEARD_LIMIT = 30  # caller utterances sent with each call, newest last
+
+
+async def call_context_meta(context: ToolExecutionContext) -> Dict[str, Any]:
+    """The engine's own view of the call, for MCP servers that make decisions per call (``_meta``).
+
+    Everything here comes from the engine (Asterisk channel data and the STT transcript), never from the
+    LLM's tool arguments, so a server can key per-call state on ``call_id`` and check what the caller said.
+    """
+    heard = []
+    try:
+        session = await context.session_store.get_by_call_id(context.call_id) if context.session_store else None
+        for message in getattr(session, "conversation_history", None) or []:
+            if isinstance(message, dict) and message.get("role") == "user" and str(message.get("content") or "").strip():
+                heard.append(str(message["content"]).strip())
+    except Exception:
+        logger.debug("MCP call context: transcript unavailable", call_id=context.call_id, exc_info=True)
+    current = str(context.user_input or "").strip()
+    if current and (not heard or heard[-1] != current):
+        heard.append(current)
+    return {
+        CALL_CONTEXT_META_KEY: {
+            "call_id": context.call_id,
+            "caller_number": context.caller_number or "",
+            "caller_name": context.caller_name or "",
+            "called_number": context.called_number or "",
+            "agent": context.context_name or "",
+            "heard": heard[-_HEARD_LIMIT:],
+        }
+    }
 
 
 class MCPTool(Tool):
@@ -121,11 +159,15 @@ class MCPTool(Tool):
         )
 
         timeout_ms = self._behavior.timeout_ms
+        call_kwargs: Dict[str, Any] = {}
+        if self._behavior.send_call_context:
+            call_kwargs["meta"] = await call_context_meta(context)
         result = await self._manager.call_tool(
             server_id=self._server_id,
             tool_name=self._mcp_tool_name,
             arguments=parameters or {},
             timeout_ms=timeout_ms,
+            **call_kwargs,
         )
 
         failed = bool(result.get("isError") or result.get("is_error"))
@@ -137,13 +179,37 @@ class MCPTool(Tool):
                     message = f"{GENERIC_ERROR_MESSAGE} {detail}"
         else:
             message = self._build_speech_message(result)
-        return {
+        out = {
             "status": "error" if failed else "success",
             "message": message,
             # Keep structured data for follow-up reasoning/tool chaining, but avoid adding
             # extra metadata fields into provider tool responses (log routing metadata instead).
             "result": result,
         }
+        speak = "" if failed else self._speak_text(result)
+        if speak:
+            out["speak"] = speak
+        return out
+
+    def _speak_text(self, result: Dict[str, Any]) -> str:
+        """The server's own words for the caller, from the configured ``speak_field``, or ''."""
+        if not self._behavior.speak_field or not isinstance(result, dict):
+            return ""
+        sources = [result.get("structuredContent")]
+        # Servers that return JSON as a text block (common for dict-returning tools) carry the field there.
+        try:
+            sources.append(json.loads(_content_text(result)))
+        except ValueError:
+            pass
+        for source in sources:
+            picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None
+            if isinstance(picked, str):
+                # Whitespace collapses to single spaces; other control and format characters never reach TTS.
+                text = "".join(c for c in " ".join(picked.split()) if unicodedata.category(c)[0] != "C")
+                text = text[:_SPEAK_TEXT_LIMIT].strip()
+                if text:
+                    return text
+        return ""
 
     def _build_speech_message(self, result: Dict[str, Any]) -> str:
         # If MCP server returns content blocks with text, prefer that as a fallback.

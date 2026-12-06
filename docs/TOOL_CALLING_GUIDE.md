@@ -1735,6 +1735,85 @@ blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
 recovery failed closed; asking the caller to confirm`, or `Transfer recovery
 result discarded: the call moved on`.
 
+### Optional keypad turn for modular pipelines
+
+In a modular pipeline the caller's next turn starts when STT hears speech. Keypad presses make no speech, so
+after a tool or the agent asks the caller to type something (an account number, a PIN), the call waits in
+silence until the caller speaks again. With `tools.keypad_input.enabled: true` (off by default), the engine
+watches ARI `ChannelDtmfReceived` events on the caller channel of a pipeline call. When the caller presses `#`,
+or stops pressing keys for `pause_sec` seconds, it queues one caller turn with this note:
+
+> (The caller has finished typing on the keypad. If you asked them to type something, get the result now.)
+
+The digits are never put in the note, the transcript or the logs, since they may be a PIN. Full-agent providers
+are unchanged.
+
+AVA does not collect the digits; the tool that asked for them does. Dialplan `Read()` cannot run while the call is
+in Stasis, so an MCP or HTTP tool server that asks the caller to type something reads the keys itself over ARI:
+it connects as its own ARI application, subscribes it to the caller channel (`applications/<app>/subscription`
+with `eventSource=channel:<channel id>`, where the channel id is the caller channel, which is AVA's call id) and collects the digits from the
+`ChannelDtmfReceived` events. The keypad turn only tells the model the caller has finished, so it calls the tool
+step that returns the result.
+
+```yaml
+tools:
+  keypad_input:
+    enabled: true
+    pause_sec: 3      # quiet time after the last key (0.5-30 s); '#' starts the turn at once
+```
+
+### Optional message recovery
+
+Some models, local ones especially, answer "I've noted that, I'll let Jordan
+know" without calling the message tool, so nothing is saved. Modular pipelines
+whose LLM uses the OpenAI-compatible Chat Completions adapter can recover once.
+This is off unless enabled:
+
+```yaml
+tools:
+  message_recovery:
+    enabled: true            # default false
+    tool: take_message       # required: the Agent's message tool (built-in, HTTP or MCP)
+    timeout_sec: 8           # bound on the one recovery request
+    max_tokens: 160          # cap for the recovery answer (a tool call is short)
+```
+
+A turn qualifies when the reply completed normally (`finish_reason: stop`) with
+no tool call and was not taken up by structured transfer recovery, a sentence
+of the reply says the message is saved, noted or will be passed on ("Message
+saved", "I've noted that", "I'll pass that on", "I'll let Jordan know") and is
+not a question, offer or refusal, the configured tool is allowed for the call,
+and that tool has not already succeeded on this call. The reply alone is never
+enough: the current or an earlier caller turn must ask to leave a message
+("Can I leave a message?", "take a message for Sam", "tell Sam that...", "let
+Sam know..."; not "let me know" and not a refusal), so a booking turn whose
+reply says "I'll let you know once that is booked" saves nothing. Each call
+gets at most one recovery, even if it fails. A result whose status is
+`success` but whose text is a JSON object with `"ok": false` (a server that
+refused the message in its own content) does not count as a success.
+
+The engine then asks the LLM once more with the same request, forcing the
+configured tool with `tool_choice`, in the background: the turn, its playback
+and the caller's next turn are never held up. If the answer is exactly one
+well-formed call to that tool and the tool still has not succeeded on the call
+meanwhile, the tool is executed with the arguments as given, so its own checks
+decide what is saved, and the result is recorded in the call's tool history.
+The tool's `user_input` is the caller's own words from the request onward, for
+a tool that records what the caller said. Nothing extra is said when the
+message is saved. When it is not (no call, several calls, another tool, bad
+arguments, a timeout, or a tool that fails or refuses), the engine queues a
+caller turn with this note, so the agent tells the caller and can offer to take
+the message again:
+
+> (The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)
+
+The background step is not cancelled when the caller hangs up, so a caller who
+hangs up right after "it's saved" still has the message saved.
+
+Logs: `Reply claimed a saved message without a tool call; requesting it`, then
+`Recovered message tool ran`, `Message recovery skipped: the message was saved
+meanwhile` or `Message recovery failed; telling the caller`.
+
 ### Enable Tools per Context / Pipeline (Allowlisting)
 
 Tools are allowlisted per **context** (and optionally per **pipeline**).

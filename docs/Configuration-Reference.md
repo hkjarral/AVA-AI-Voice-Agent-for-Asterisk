@@ -662,6 +662,35 @@ Modular OpenAI pipeline components use `type: openai` provider blocks:
 - `openai_stt`: Speech-to-Text via `audio/transcriptions` (`stt_base_url`, `stt_model`)
 - `openai_tts`: Text-to-Speech via `audio/speech` (`tts_base_url`, `tts_model`, `voice`, `response_format`)
 
+#### Optional prompt prefill for self-hosted servers
+
+A self-hosted OpenAI-compatible server (llama.cpp `llama-server`, vLLM and similar)
+with a cold prompt cache reads the whole system prompt and tool schemas on the
+caller's first turn. With a long prompt on a CPU-offloaded model that can add
+several seconds to the first reply. Setting
+`pipelines.<name>.options.llm.prefill_prompt: true` (off by default) makes the
+`openai_llm` adapter send a 1-token request with the call's system prompt and
+tools when the call opens, while the greeting plays, so the server caches that
+prefix. The first real request waits for it (at most 12 s), then goes ahead
+either way; a failed prefill is logged and changes nothing else. The value must be
+a boolean (`true`/`false`, or `yes`/`no`, `on`/`off`, `1`/`0`); anything else is
+ignored with a warning. Leave it off for hosted APIs, where it costs an extra
+request and their own caching applies; the adapter logs a warning once when it is
+enabled against `api.openai.com`, `api.groq.com`, `openrouter.ai` or
+`api.together.xyz`.
+
+```yaml
+pipelines:
+  local_hybrid:
+    stt: local_stt
+    llm: openai_llm
+    tts: local_tts
+    options:
+      llm:
+        chat_base_url: http://127.0.0.1:8081/v1
+        prefill_prompt: true
+```
+
 Public OpenAI endpoints require an API key. Configure a provider-scoped
 `api_key_file`, `api_key_env`, or an `api_key` reference such as
 `${OPENAI_API_KEY}`. Custom OpenAI-compatible servers use their own credentials
