@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Admin UI **Audio Profiles → Edit Profile** offers A-law for the provider input and output encodings and for the transport output encoding, for trunks that use G.711 A-law (common outside North America and Japan). The engine already accepted `alaw` in profiles; like μ-law it is fixed at 8 kHz, and config validation still rejects a profile that pairs it with another rate.
 ### Changed
 
 - Structured transfer recovery (`tools.transfer.structured_recovery`) matches a destination by optional per-destination `aliases` and by a one-word name that speech recognition split in two ("Jor dan"), treats a renewed attempt ("Let me try again to connect you to sales") as a commitment, and lets a caller's complaint that the transfer hasn't happened ("You still haven't put me through") stand in for the request when the previous reply already committed to the same destination. Off unless structured recovery is enabled; eligibility is otherwise unchanged.
