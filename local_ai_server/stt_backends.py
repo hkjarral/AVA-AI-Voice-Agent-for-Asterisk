@@ -1267,7 +1267,16 @@ class FasterWhisperSTTBackend:
         self._min_audio_length = int(sample_rate * 1.5)
         # Last transcript to detect changes
         self._last_text = ""
-    
+        # Optional vocabulary hints (staff names, product terms) passed to every transcribe() call.
+        self._hints = {
+            key: value.strip()
+            for key, value in (
+                ("initial_prompt", os.getenv("FASTER_WHISPER_INITIAL_PROMPT", "")),
+                ("hotwords", os.getenv("FASTER_WHISPER_HOTWORDS", "")),
+            )
+            if value.strip()
+        }
+
     def initialize(self) -> bool:
         """Initialize the Faster-Whisper model."""
         try:
@@ -1355,6 +1364,7 @@ class FasterWhisperSTTBackend:
                 language=self.language,
                 beam_size=1,  # Faster decoding
                 vad_filter=False,  # Disabled - telephony audio often misdetected as silence
+                **self._hints,
             )
             
             # Collect all segment texts
@@ -1394,6 +1404,7 @@ class FasterWhisperSTTBackend:
                 language=self.language,
                 beam_size=5,  # Better quality for final
                 vad_filter=True,
+                **self._hints,
             )
             
             text = " ".join(segment.text.strip() for segment in segments)
@@ -1445,6 +1456,7 @@ class FasterWhisperSTTBackend:
                 language=model_language,
                 beam_size=1,
                 vad_filter=False,
+                **self._hints,
             )
             text = " ".join(segment.text.strip() for segment in segments if getattr(segment, "text", None))
             return (text or "").strip()

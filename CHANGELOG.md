@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Local AI Server: optional `FASTER_WHISPER_INITIAL_PROMPT` and `FASTER_WHISPER_HOTWORDS` pass vocabulary hints (staff names, product terms) to every Faster-Whisper transcription, so names that callers ask for are recognized more reliably. Unset by default; behavior is unchanged without them.
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.

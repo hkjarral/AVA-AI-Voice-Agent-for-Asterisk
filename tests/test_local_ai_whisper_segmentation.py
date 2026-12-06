@@ -29,7 +29,7 @@ def test_faster_whisper_retries_with_local_cache_after_proxy_failure(monkeypatch
     cached_result = cached_model if cache_available else RuntimeError("no cached model")
     whisper_model = Mock(side_effect=[ProxyError("proxy unavailable"), cached_result])
     monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=whisper_model))
-    monkeypatch.setattr(stt, "os", SimpleNamespace(path=stt.os.path, makedirs=Mock()))
+    monkeypatch.setattr(stt, "os", SimpleNamespace(path=stt.os.path, makedirs=Mock(), getenv=stt.os.getenv))
 
     backend = stt.FasterWhisperSTTBackend(model_size="tiny.en")
 
@@ -39,6 +39,38 @@ def test_faster_whisper_retries_with_local_cache_after_proxy_failure(monkeypatch
     assert initial.args == retry.args == ("tiny.en",)
     assert "local_files_only" not in initial.kwargs
     assert retry.kwargs == {**initial.kwargs, "local_files_only": True}
+
+
+def test_faster_whisper_passes_vocabulary_hints_from_env(monkeypatch):
+    stt = _load("stt_backends")
+    monkeypatch.setenv("FASTER_WHISPER_INITIAL_PROMPT", " Jordan Lee, Priya, the billing team. ")
+    monkeypatch.setenv("FASTER_WHISPER_HOTWORDS", "")
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en")
+    backend.model = Mock()
+    backend.model.transcribe.return_value = ([SimpleNamespace(text=" Put me through to Priya")], None)
+    backend._initialized = True
+
+    backend.transcribe_pcm16(b"\x00\x00" * 16000)
+    backend.process_audio(b"\x00\x00" * 32000)  # partial, once enough audio is buffered
+    backend.finalize()
+    assert backend.model.transcribe.call_count == 3
+    for call in backend.model.transcribe.call_args_list:
+        assert call.kwargs["initial_prompt"] == "Jordan Lee, Priya, the billing team."
+        assert "hotwords" not in call.kwargs  # unset or blank hints aren't passed
+
+
+def test_faster_whisper_passes_no_hints_by_default(monkeypatch):
+    stt = _load("stt_backends")
+    monkeypatch.delenv("FASTER_WHISPER_INITIAL_PROMPT", raising=False)
+    monkeypatch.setenv("FASTER_WHISPER_HOTWORDS", "Priya")
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en")
+    backend.model = Mock()
+    backend.model.transcribe.return_value = ([], None)
+    backend._initialized = True
+
+    backend.transcribe_pcm16(b"\x00\x00" * 16000)
+    kwargs = backend.model.transcribe.call_args.kwargs
+    assert "initial_prompt" not in kwargs and kwargs["hotwords"] == "Priya"
 
 
 class _Backend:
