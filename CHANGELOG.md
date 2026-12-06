@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Optional `docker-compose.llama-moe.yml` overlay and setup guide for running a large Mixture-of-Experts LLM (for example Qwen3-30B-A3B) on a small GPU with the official llama.cpp server: attention on the GPU, expert weights in system RAM (`--n-cpu-moe`), used as an OpenAI-compatible LLM in a modular pipeline. See [Large MoE models on a small GPU](docs/LOCAL_ONLY_SETUP.md#optional-large-moe-models-on-a-small-gpu). Nothing changes unless the overlay is used.
+### Changed
+
+- Local AI Server: Kokoro synthesizes one short phrase right after it loads, so the first caller's greeting no longer pays the one-off CUDA kernel and voice-loading cost (about 2 s on a small GPU). A failed warm-up is logged and does not affect startup.
+- The structured transfer recovery request now carries the turn's own tools (still forcing `blind_transfer` with `tool_choice`) instead of offering only `blind_transfer`. The prompt prefix then matches the turn that was just answered, so a self-hosted OpenAI-compatible server such as llama.cpp reuses its prompt cache rather than re-reading the whole conversation, which could take several seconds on a CPU-offloaded model and leave the result stale. Acceptance is unchanged: exactly one `blind_transfer` call to the same destination.
 
 ## [7.7.7] - 2026-12-05
 
