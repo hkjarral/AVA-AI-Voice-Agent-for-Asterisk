@@ -1,7 +1,8 @@
 """Opt-in message recovery: a reply says the caller's message is saved, but the model never called the tool.
 
 One forced request for the configured message tool runs in the background (it never holds up the turn); the
-tool is then executed directly (so its own checks decide what is saved), with nothing extra said.
+tool is then executed directly (so its own checks decide what is saved). Only a caller who asked to leave a
+message can trigger it, once per call, and a failed recovery queues a turn so the agent tells the caller.
 """
 
 import asyncio
@@ -24,6 +25,7 @@ from tests.test_pipeline_transfer_recovery import _Recovering, _session, _Store
 TOOL = "take_message"
 CFG = {"message_recovery": {"enabled": True, "tool": TOOL}}
 REPLY = "Thanks, Alex. I've noted that and I'll let Jordan know."
+ASK = "Can I leave a message for Jordan? Could they call me back about Saturday?"
 ARGS = {"caller_name": "Alex Taylor", "for_person": "Jordan", "message": "Call me back about Saturday."}
 
 
@@ -50,17 +52,20 @@ def _engine(session, tools_cfg=CFG, tool=None):
     engine.tool = tool or _SavingTool()
     registry = SimpleNamespace(get=lambda name: engine.tool if name == TOOL else None, canonicalize_tool_name=str)
     engine._tool_registry_for_session = lambda s: registry
+    engine._message_recovery_calls = set()
+    engine.notes = []
+    engine._queue_pipeline_transcript = lambda s, text, generation: engine.notes.append(text)
     return engine
 
 
-async def _recover(engine, session, llm, *, reply=REPLY, finish="stop", tools=(TOOL,)):
+async def _recover(engine, session, llm, *, reply=REPLY, finish="stop", tools=(TOOL,), caller=ASK, prior=()):
     """Starts the recovery; returns the tool's result once the background task ends (or None if not started)."""
     task = engine._pipeline_message_recovery(
         call_id="c1",
         session=session,
         pipeline=SimpleNamespace(llm_adapter=llm),
-        transcript_text="Could Jordan call me back about Saturday?",
-        context_for_llm={"prior_messages": []},
+        transcript_text=caller,
+        context_for_llm={"prior_messages": list(prior)},
         llm_options={"tools": list(tools), "max_tokens": 200},
         response_text=reply,
         finish_reason=finish,
@@ -103,7 +108,7 @@ async def test_a_claim_without_the_tool_recovers_one_call():
     engine = _engine(session)
     result = await _recover(engine, session, llm)
     assert result["status"] == "success" and engine.tool.calls == [ARGS]
-    assert llm.requests == [("Could Jordan call me back about Saturday?", TOOL)]
+    assert llm.requests == [(ASK, TOOL)] and engine.notes == []
 
 
 @pytest.mark.asyncio
@@ -119,7 +124,7 @@ async def test_recovery_does_not_block_the_turn_and_caps_tokens():
     engine = _engine(session)
     task = engine._pipeline_message_recovery(
         call_id="c1", session=session, pipeline=SimpleNamespace(llm_adapter=_Slow([_call()], delay=0.3)),
-        transcript_text="t", context_for_llm={}, llm_options={"tools": [TOOL]}, response_text=REPLY,
+        transcript_text=ASK, context_for_llm={}, llm_options={"tools": [TOOL]}, response_text=REPLY,
         finish_reason="stop",
     )
     assert isinstance(task, asyncio.Task) and not task.done()  # returned at once, before the LLM answered
@@ -133,7 +138,7 @@ async def test_a_message_saved_while_recovery_ran_is_not_saved_twice():
     llm = _Recovering([_call()], delay=0.1)
     engine = _engine(session)
     task = engine._pipeline_message_recovery(
-        call_id="c1", session=session, pipeline=SimpleNamespace(llm_adapter=llm), transcript_text="t",
+        call_id="c1", session=session, pipeline=SimpleNamespace(llm_adapter=llm), transcript_text=ASK,
         context_for_llm={}, llm_options={"tools": [TOOL]}, response_text=REPLY, finish_reason="stop",
     )
     session.tool_calls = [{"name": TOOL, "status": "success"}]  # the model called it itself on the next turn
@@ -206,16 +211,105 @@ async def test_the_message_is_still_saved_after_the_caller_hangs_up():
         [None],
     ],
 )
-async def test_anything_but_one_well_formed_call_to_the_tool_is_ignored(raw):
+async def test_anything_but_one_well_formed_call_to_the_tool_is_not_saved_and_the_caller_is_told(raw):
     session = _session()
-    assert await _recover(_engine(session), session, _Recovering(raw)) is None
+    engine = _engine(session)
+    assert await _recover(engine, session, _Recovering(raw)) is None
+    assert engine.notes == [Engine.MESSAGE_RECOVERY_FAILED_NOTE] and engine.tool.calls == []
 
 
 @pytest.mark.asyncio
-async def test_timeout_is_ignored():
+async def test_timeout_saves_nothing_and_the_caller_is_told():
     session = _session()
     engine = _engine(session, {"message_recovery": {"enabled": True, "tool": TOOL, "timeout_sec": 0.5}})
     assert await _recover(engine, session, _Recovering([_call()], delay=2)) is None
+    assert engine.notes == [Engine.MESSAGE_RECOVERY_FAILED_NOTE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller, reply",
+    [
+        ("Book me in for Saturday at ten.", "I'll let you know once that is booked."),
+        ("It's 12 Example Street.", "Thanks. I have noted your address."),
+        ("Could Jordan call me back about Saturday?", REPLY),  # asks for a callback, not to leave a message
+        ("No, I don't want to leave a message.", REPLY),
+        ("Can you let me know when Jordan is back?", REPLY),
+    ],
+)
+async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
+    session = _session()
+    llm = _Recovering([_call()])
+    engine = _engine(session)
+    assert await _recover(engine, session, llm, caller=caller, reply=reply) is None
+    assert llm.requests == [] and engine.tool.calls == [] and engine.notes == []
+
+
+@pytest.mark.parametrize(
+    "turns, index",
+    [
+        (["Can I leave a message?"], 0),
+        (["Hi", "Please take a message for Sam", "It's about Friday"], 1),
+        (["Tell Sam that the parcel arrived."], 0),
+        (["Let Sam know I called."], 0),
+        (["Please let me know when it's booked."], None),
+        (["Tell me the opening hours."], None),
+        (["I don't need to leave a message."], None),
+    ],
+)
+def test_caller_message_request(turns, index):
+    assert Engine._caller_message_request_index(turns) == index
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_request_counts_and_the_tool_gets_the_callers_words():
+    session = _session()
+    seen = {}
+
+    class _Recording(_SavingTool):
+        async def execute(self, parameters, context):
+            seen["user_input"] = context.user_input
+            return await super().execute(parameters, context)
+
+    engine = _engine(session, tool=_Recording())
+    prior = [
+        {"role": "user", "content": "Hi, is Jordan in?"},
+        {"role": "assistant", "content": "Jordan is out today."},
+        {"role": "user", "content": "Can I leave a message for Jordan?"},
+        {"role": "assistant", "content": "Of course, go ahead."},
+        {"role": "user", "content": "Please call me back about Saturday."},
+    ]
+    result = await _recover(engine, session, _Recovering([_call()]), caller="Please call me back about Saturday.", prior=prior)
+    assert result["status"] == "success"
+    assert seen["user_input"] == "Can I leave a message for Jordan? Please call me back about Saturday."
+
+
+@pytest.mark.asyncio
+async def test_only_one_recovery_per_call():
+    session = _session()
+    engine = _engine(session)
+    assert await _recover(engine, session, _Recovering(None)) is None  # the first one fails
+    llm = _Recovering([_call()])
+    assert await _recover(engine, session, llm) is None  # a second claim turn gets no second recovery
+    assert llm.requests == [] and engine.tool.calls == [] and engine.notes == [Engine.MESSAGE_RECOVERY_FAILED_NOTE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["error", "refused", "raises"])
+async def test_a_failed_tool_tells_the_caller(outcome):
+    session = _session()
+
+    class _Failing(_SavingTool):
+        async def execute(self, parameters, context):
+            if outcome == "raises":
+                raise RuntimeError("down")
+            if outcome == "refused":
+                return {"status": "success", "message": '{"ok": false}'}
+            return {"status": "error", "message": "failed"}
+
+    engine = _engine(session, tool=_Failing())
+    await _recover(engine, session, _Recovering([_call()]))
+    assert engine.notes == [Engine.MESSAGE_RECOVERY_FAILED_NOTE]
 
 
 # ── Through the pipeline turn ──
@@ -297,7 +391,7 @@ async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeyp
     await engine.session_store.upsert_call(session)
     await engine._ensure_pipeline_runner(session, forced=True)
     await asyncio.wait_for(stt.started.wait(), timeout=2)
-    await stt.results.put("Could Jordan call me back about Saturday?")
+    await stt.results.put(ASK)
     for _ in range(250):
         if tool.calls:
             break

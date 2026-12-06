@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Opt-in `tools.message_recovery` for modular pipelines using the OpenAI-compatible LLM adapter (default off; `tool` names the Agent's message tool). When a completed reply says a message was saved or will be passed on but the LLM never called that tool, the engine makes one forced request for it in the background and, if the answer is exactly one well-formed call, runs the tool with no follow-up reply. It never delays the turn, skips a message saved meanwhile, and still saves after the caller hangs up. A `success` result whose text is `{"ok": false, ...}` does not count as an earlier success.
+- Opt-in `tools.message_recovery` for modular pipelines using the OpenAI-compatible LLM adapter (default off; `tool` names the Agent's message tool). When the caller asked to leave a message and a completed reply says it was saved or will be passed on but the LLM never called that tool, the engine makes one forced request for it in the background and, if the answer is exactly one well-formed call, runs the tool with no follow-up reply. It runs at most once per call, never delays the turn, skips a message saved meanwhile, still saves after the caller hangs up, and has the agent tell the caller when the message could not be saved. A `success` result whose text is `{"ok": false, ...}` does not count as an earlier success.
 
 ## [7.7.7] - 2026-12-05
 
