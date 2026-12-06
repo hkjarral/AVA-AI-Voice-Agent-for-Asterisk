@@ -1567,6 +1567,19 @@ class LocalAIServer:
                 raise RuntimeError("Failed to initialize Kokoro TTS")
 
             logging.info("✅ TTS backend: Kokoro initialized (24kHz native)")
+            # The first synthesis after load pays for CUDA kernels and voice loading (about 2 s on a
+            # small GPU); take that hit here instead of on the first caller's greeting.
+            try:
+                started = monotonic()
+                async with self._tts_lock:
+                    audio = await asyncio.to_thread(self.kokoro_backend.synthesize, "Hello.")
+                if audio:
+                    logging.info("🔥 KOKORO warm-up done in %.0f ms", (monotonic() - started) * 1000)
+                else:
+                    # synthesize() logs its own error and returns b"" instead of raising.
+                    logging.warning("⚠️ KOKORO warm-up produced no audio (not fatal)")
+            except Exception as warm_exc:
+                logging.warning("⚠️ KOKORO warm-up failed (not fatal): %s", warm_exc)
 
         except Exception as exc:
             logging.error("❌ Failed to initialize Kokoro TTS backend: %s", exc)

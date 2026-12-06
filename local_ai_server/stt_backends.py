@@ -1231,6 +1231,10 @@ class ToneSTTBackend:
         logging.info("🛑 T-ONE - Pipeline shutdown")
 
 
+# Faster-Whisper keeps at most max_length // 2 - 1 (448 // 2 - 1) tokens of initial_prompt or hotwords.
+FASTER_WHISPER_PROMPT_TOKEN_LIMIT = 223
+
+
 class FasterWhisperSTTBackend:
     """
     Faster-Whisper STT backend using CTranslate2-optimized Whisper.
@@ -1273,7 +1277,25 @@ class FasterWhisperSTTBackend:
         self._min_audio_length = int(sample_rate * 1.5)
         # Last transcript to detect changes
         self._last_text = ""
-    
+        # Optional vocabulary hints (staff names, product terms) passed to every transcribe() call.
+        self._hints = {
+            key: value.strip()
+            for key, value in (
+                ("initial_prompt", os.getenv("FASTER_WHISPER_INITIAL_PROMPT", "")),
+                ("hotwords", os.getenv("FASTER_WHISPER_HOTWORDS", "")),
+            )
+            if value.strip()
+        }
+        for key, value in self._hints.items():
+            # shortcut: estimates 1.5 tokens per word (names split into several) instead of running Whisper's
+            # tokenizer; faster-whisper keeps only the last 223 prompt tokens and the first 223 hotword tokens.
+            estimated_tokens = len(value.split()) * 3 // 2
+            if estimated_tokens > FASTER_WHISPER_PROMPT_TOKEN_LIMIT:
+                logging.warning(
+                    "FASTER_WHISPER_%s is about %d tokens; Faster-Whisper trims %s beyond %d tokens",
+                    key.upper(), estimated_tokens, key, FASTER_WHISPER_PROMPT_TOKEN_LIMIT,
+                )
+
     def initialize(self) -> bool:
         """Initialize the Faster-Whisper model."""
         try:
@@ -1361,6 +1383,7 @@ class FasterWhisperSTTBackend:
                 language=self.language,
                 beam_size=1,  # Faster decoding
                 vad_filter=False,  # Disabled - telephony audio often misdetected as silence
+                **self._hints,
             )
             
             # Collect all segment texts
@@ -1400,6 +1423,7 @@ class FasterWhisperSTTBackend:
                 language=self.language,
                 beam_size=5,  # Better quality for final
                 vad_filter=True,
+                **self._hints,
             )
             
             text = " ".join(segment.text.strip() for segment in segments)
@@ -1451,6 +1475,7 @@ class FasterWhisperSTTBackend:
                 language=model_language,
                 beam_size=1,
                 vad_filter=False,
+                **self._hints,
             )
             text = " ".join(segment.text.strip() for segment in segments if getattr(segment, "text", None))
             return (text or "").strip()

@@ -22,7 +22,7 @@ from weakref import WeakValueDictionary
 from collections import deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable, NamedTuple
+from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable, NamedTuple, Sequence
 
 # Simple audio capture system removed - not used in production
 
@@ -185,6 +185,13 @@ def _apply_provider_context_voice(
     )
 
 logger = get_logger(__name__)
+
+
+# Queued as the caller's turn when they finish typing on the keypad (tools.keypad_input). It never contains the
+# digits, which may be a PIN; a tool that asked for them reads them from its own source.
+KEYPAD_DONE_NOTE = (
+    "(The caller has finished typing on the keypad. If you asked them to type something, get the result now.)"
+)
 
 
 class _PipelinePlaybackInterrupted(RuntimeError):
@@ -962,6 +969,10 @@ class Engine:
         self._pipeline_queues: Dict[str, asyncio.Queue] = {}
         self._pipeline_tasks: Dict[str, asyncio.Task] = {}
         self._pipeline_transcript_queues: Dict[str, asyncio.Queue] = {}
+        # tools.keypad_input: per-call timer that ends keypad entry; cancelled in _cleanup_call
+        self._keypad_timers: Dict[str, asyncio.TimerHandle] = {}
+        # tools.message_recovery: calls that already used their one recovery; cleared in _cleanup_call
+        self._message_recovery_calls: Set[str] = set()
         # Per-call background tasks (fire-and-forget) that should be cancelled on cleanup
         self._call_bg_tasks: Dict[str, Set[asyncio.Task]] = {}
         # First-audio handoff watchdogs are tracked separately so a confirmed
@@ -9457,7 +9468,7 @@ class Engine:
     # Reports ("I tried to transfer you") have no commitment in front of the verb and don't match.
     _TRANSFER_PROMISE_RE = re.compile(
         r"(?:\b(?:i'll|i will|i'm going to|i am going to|let me|i'm|i am|we'll|we will|we're|we are)\s+"
-        r"(?:now\s+|just\s+|go ahead and\s+)?"
+        r"(?:now\s+|just\s+|go ahead and\s+|try(?:\s+again)?\s+to\s+)?"
         r"|^(?:(?:ok(?:ay)?|sure|right|great|no problem|certainly|of course|alright|thanks)[,!.]?\s+)*)"
         r"(?:put(?:ting)?\s+you\s+through|transfer(?:ring)?\s+you|connect(?:ing)?\s+you)\b",
         re.IGNORECASE,
@@ -9497,6 +9508,15 @@ class Engine:
         r"[.!?]*\s*",
         re.IGNORECASE,
     )
+    # A complaint that the promised transfer hasn't happened ("You still haven't put me through"). It stands in for
+    # the request only when the previous reply promised that same destination.
+    _CALLER_TRANSFER_COMPLAINT_RE = re.compile(
+        r"\s*(?:(?:hi|hello|hey|um|so|but|sorry)[,\s]+)*(?:you|it|that)\s+(?:still\s+)?"
+        r"(?:haven't|hasn't|have not|has not|didn't|did not)\s+(?:actually\s+|really\s+)?"
+        r"(?:put\s+me\s+through|transfer(?:red)?\s+me|connect(?:ed)?\s+me|transfer(?:red)?|connect(?:ed)?|gone\s+through|go\s+through)"
+        r"(?:\s+(?:to|with)\s+(?P<destination>.+?))?(?:\s+yet)?[.!?]*\s*",
+        re.IGNORECASE,
+    )
     # ... and didn't refuse, cancel or only ask about it ("avoid transferring me", "when is Sales open?").
     _CALLER_TRANSFER_REFUSAL_RE = re.compile(
         r"(?:n't|\b(?:not|no|never|stop|cancel|without|avoid|rather|instead|if|unless|once|until|after|before"
@@ -9530,13 +9550,18 @@ class Engine:
 
     @staticmethod
     def _named_transfer_destinations(text: str, transfer_cfg: Dict[str, Any]) -> List[str]:
-        """Configured destination keys named in ``text`` (by key or description, as whole words)."""
+        """Configured destination keys named in ``text`` (by key, description or alias, as whole words).
+
+        Speech recognition can split a one-word name ("Jor dan"), so two or three adjacent words joined also match.
+        """
 
         said = f" {Engine._norm_destination_text(text)} "
+        words = said.split()
+        joined = {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 2, min(i + 3, len(words)) + 1)}
         return sorted(
             key
             for key, names in Engine._transfer_destination_names(transfer_cfg).items()
-            if any(f" {name} " in said for name in names)
+            if any(f" {name} " in said or name in joined for name in names)
         )
 
     @staticmethod
@@ -9548,15 +9573,16 @@ class Engine:
 
     @staticmethod
     def _transfer_destination_names(transfer_cfg: Dict[str, Any]) -> Dict[str, set]:
-        """Each configured destination key -> the normalised names it goes by (key, description, without "the")."""
+        """Each configured destination key -> the normalised names it goes by (key, description and optional
+        ``aliases``, each also without "the")."""
         names = {}
         for key, dest in (transfer_cfg.get("destinations") or {}).items():
             if not isinstance(dest, dict):
                 continue
-            description = Engine._norm_destination_text(dest.get("description"))
-            names[str(key)] = {
-                n for n in (Engine._norm_destination_text(key), description, description.removeprefix("the ")) if n
-            }
+            aliases = dest.get("aliases")
+            aliases = [aliases] if isinstance(aliases, str) else aliases if isinstance(aliases, list) else []
+            spoken = [Engine._norm_destination_text(n) for n in (key, dest.get("description"), *aliases)]
+            names[str(key)] = {n for name in spoken for n in (name, name.removeprefix("the ")) if n}
         return names
 
     @staticmethod
@@ -9566,34 +9592,18 @@ class Engine:
         return sorted(
             key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
             if argument in names or argument.removeprefix("the ") in names
+            # a one-word name split by speech recognition into two or three words ("jor dan", "the jor dan"),
+            # the same cap as _named_transfer_destinations
+            or any(
+                1 < len(candidate.split()) <= 3
+                and candidate.replace(" ", "") in {n for n in names if " " not in n}
+                for candidate in (argument, argument.removeprefix("the "))
+            )
         )
 
     @staticmethod
-    def _transfer_recovery_destination(
-        caller_text: str,
-        reply_text: str,
-        transfer_cfg: Any,
-        allowed_tools: Any,
-    ) -> Optional[str]:
-        """The destination key that opt-in structured transfer recovery may ask the model to call, or None.
-
-        Eligible only when ``tools.transfer.structured_recovery.enabled`` is set, blind_transfer is allowed for
-        the call, a sentence of the reply states a transfer (not a question, refusal, offer or condition) naming
-        exactly one configured destination, and the caller's own utterance names that same destination and no
-        other, asks to be connected to it in the same sentence ("put me through to Sales"), and neither refuses
-        nor only asks about it. The assistant's promise alone never authorises a transfer.
-        """
-        if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
-            return None
-        if not transfer_cfg.get("defer_until_playback_complete", True):
-            return None
-        if str(transfer_cfg.get("deferred_strategy") or "drain_then_dial").strip().lower() != "drain_then_dial":
-            return None
-        recovery = transfer_cfg.get("structured_recovery")
-        if not (isinstance(recovery, dict) and recovery.get("enabled")):
-            return None
-        if "blind_transfer" not in set(allowed_tools or []):
-            return None
+    def _promised_transfer_destination(reply_text: str, transfer_cfg: Dict[str, Any]) -> Optional[str]:
+        """The one configured destination a reply directly commits to transferring to now, or None."""
         promise = Engine._transfer_promise_sentence(reply_text)
         if not promise:
             return None
@@ -9613,7 +9623,82 @@ class Engine:
         outside_destination = promise[:commitment.end() + start] + promise[commitment.end() + end:]
         if Engine._TRANSFER_NOT_PROMISE_RE.search(outside_destination):
             return None
+        return promised[0]
+
+    @staticmethod
+    def _caller_complains_of_unkept_transfer(caller_text: str, destination: str, transfer_cfg: Dict[str, Any]) -> bool:
+        """The caller only says the transfer hasn't happened ("You still haven't put me through"), naming no
+        destination or ``destination``, with nothing but polite words or a greeting around it."""
+        sentences = re.split(r"(?<=[.!?])\s+", caller_text)
+        # A question ("You haven't put me through?") is never a complaint.
+        complaints = [
+            i for i, s in enumerate(sentences)
+            if not s.rstrip().endswith("?") and Engine._CALLER_TRANSFER_COMPLAINT_RE.fullmatch(s)
+        ]
+        if not complaints:
+            return False
+        for index, sentence in enumerate(sentences):
+            if index in complaints:
+                named = Engine._CALLER_TRANSFER_COMPLAINT_RE.fullmatch(sentence)["destination"]
+                if named and Engine._exact_transfer_destinations(named, transfer_cfg) != [destination]:
+                    return False
+            elif sentence.strip() and not (
+                Engine._TRANSFER_POLITE_SENTENCE_RE.fullmatch(sentence)
+                or Engine._CALLER_GREETING_SENTENCE_RE.fullmatch(sentence)
+            ):
+                return False
+        return Engine._named_transfer_destinations(caller_text, transfer_cfg) in ([], [destination])
+
+    @staticmethod
+    def _transfer_recovery_destination(
+        caller_text: str,
+        reply_text: str,
+        transfer_cfg: Any,
+        allowed_tools: Any,
+        previous_reply: str = "",
+        earlier_caller_turns: Sequence[str] = (),
+    ) -> Optional[str]:
+        """The destination key that opt-in structured transfer recovery may ask the model to call, or None.
+
+        Eligible only when ``tools.transfer.structured_recovery.enabled`` is set, blind_transfer is allowed for
+        the call, a sentence of the reply states a transfer (not a question, refusal, offer or condition) naming
+        exactly one configured destination, and the caller's own utterance names that same destination and no
+        other, asks to be connected to it in the same sentence ("put me through to Sales"), and neither refuses
+        nor only asks about it. The assistant's promise alone never authorises a transfer.
+
+        A caller complaint that the transfer hasn't happened ("You still haven't put me through") also stands in
+        for the request when ``previous_reply`` (the assistant's last reply) already promised the same destination
+        and the latest of ``earlier_caller_turns`` that names any destination named that one and no other, so a
+        promise the caller never asked for cannot be retried on a complaint.
+        """
+        if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
+            return None
+        if not transfer_cfg.get("defer_until_playback_complete", True):
+            return None
+        if str(transfer_cfg.get("deferred_strategy") or "drain_then_dial").strip().lower() != "drain_then_dial":
+            return None
+        recovery = transfer_cfg.get("structured_recovery")
+        if not (isinstance(recovery, dict) and recovery.get("enabled")):
+            return None
+        if "blind_transfer" not in set(allowed_tools or []):
+            return None
+        destination = Engine._promised_transfer_destination(reply_text, transfer_cfg)
+        if not destination:
+            return None
+        promised = [destination]
         caller_text = str(caller_text or "").replace("\u2019", "'")
+        if (
+            previous_reply
+            and Engine._promised_transfer_destination(previous_reply, transfer_cfg) == destination
+            and Engine._caller_complains_of_unkept_transfer(caller_text, destination, transfer_cfg)
+            and next(
+                (named for named in (
+                    Engine._named_transfer_destinations(turn, transfer_cfg) for turn in reversed(earlier_caller_turns)
+                ) if named),
+                [],
+            ) == promised
+        ):
+            return destination
         asked = False
         caller_sentences = re.split(r"(?<=[.!?])\s+", caller_text)
         outside_requests = list(caller_sentences)
@@ -9687,8 +9772,15 @@ class Engine:
         if recover is None or finish_reason != "stop":
             return None
         transfer_cfg = (self._tool_config_for_session(session).get("tools") or {}).get("transfer")
+        prior = [m for m in (context_for_llm or {}).get("prior_messages") or [] if isinstance(m, dict)]
+        previous_reply = next(
+            (str(m.get("content") or "") for m in reversed(prior) if m.get("role") == "assistant" and m.get("content")),
+            "",
+        )
+        earlier_caller_turns = [str(m.get("content") or "") for m in prior if m.get("role") == "user"]
         destination = self._transfer_recovery_destination(
-            transcript_text, response_text, transfer_cfg, (llm_options or {}).get("tools")
+            transcript_text, response_text, transfer_cfg, (llm_options or {}).get("tools"), previous_reply,
+            earlier_caller_turns,
         )
         if not destination:
             return None
@@ -9737,6 +9829,245 @@ class Engine:
             returned=len(raw_calls) if isinstance(raw_calls, list) else None,
         )
         return {"clarify": str(recovery_cfg.get("clarification") or self.TRANSFER_RECOVERY_CLARIFICATION)}
+
+    # A reply that says the caller's message is saved or will be passed on ("I've noted that", "Message saved",
+    # "I'll let Alex know", "I'll pass that on") ...
+    _MESSAGE_CLAIM_RE = re.compile(
+        r"\b(?:message (?:has been |is )?(?:saved|noted|taken|recorded)"
+        r"|(?:i've|i have) (?:saved|noted|taken|recorded|got)"
+        r"|(?:i'll|i will|i'm going to) (?:save|note|pass (?:it|that|this|on|your|the)|let \w+ know"
+        r"|make sure \w+ (?:knows|gets|hears)))\b",
+        re.IGNORECASE,
+    )
+    # ... and isn't a question, offer or refusal ("Would you like me to pass that on?", "I can't save that").
+    _MESSAGE_NOT_CLAIM_RE = re.compile(
+        r"(?:n't|\b(?:not|cannot|unable|would you|do you|shall i|should i|can i|could i|if you)\b)", re.IGNORECASE
+    )
+
+    # A caller asking to leave a message: "Can I leave a message?", "take a message for Sam", "tell Sam that ...",
+    # "let Sam know ..." (not "tell me" / "let me know").
+    _CALLER_MESSAGE_REQUEST_RE = re.compile(
+        r"\b(?:(?:leave|take|pass on|pass|give|send|get) (?:(?:a|the|my|this|that|him a|her a|them a|\w+ a) )?message"
+        r"|message (?:for|to)\b"
+        r"|tell (?!me\b|us\b)\w+ (?:that|i|i'm|i've|to|about)\b"
+        r"|let (?!me\b|us\b)\w+ know)",
+        re.IGNORECASE,
+    )
+    _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|not|never mind|nevermind)\b)", re.IGNORECASE)
+    # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
+    MESSAGE_RECOVERY_FAILED_NOTE = (
+        "(The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)"
+    )
+
+    @staticmethod
+    def _caller_message_request_index(caller_turns: List[str]) -> Optional[int]:
+        """Index of the latest caller turn that asks to leave a message (and doesn't refuse in that sentence)."""
+        for index in range(len(caller_turns) - 1, -1, -1):
+            text = str(caller_turns[index] or "").replace("\u2019", "'")
+            for sentence in re.split(r"(?<=[.!?])\s+", text):
+                if Engine._CALLER_MESSAGE_REQUEST_RE.search(sentence) and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(
+                    sentence
+                ):
+                    return index
+        return None
+
+    @staticmethod
+    def _message_claim(reply_text: str) -> bool:
+        for sentence in re.split(r"(?<=[.!?])\s+", str(reply_text or "").replace("\u2019", "'").strip()):
+            if (
+                not sentence.endswith("?")
+                and Engine._MESSAGE_CLAIM_RE.search(sentence)
+                and not Engine._MESSAGE_NOT_CLAIM_RE.search(sentence)
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _tool_record_succeeded(record: Dict[str, Any]) -> bool:
+        """A success that the tool didn't refuse in its own content (an MCP text result of ``{"ok": false, ...}``)."""
+        if record.get("status") != "success":
+            return False
+        try:
+            content = json.loads(record.get("message") or "")
+        except (TypeError, ValueError):
+            return True
+        return not (isinstance(content, dict) and content.get("ok") is False)
+
+    def _pipeline_message_recovery(
+        self,
+        *,
+        call_id: str,
+        session: CallSession,
+        pipeline: Any,
+        transcript_text: str,
+        context_for_llm: Dict[str, Any],
+        llm_options: Dict[str, Any],
+        response_text: str,
+        finish_reason: Optional[str],
+    ) -> Optional[asyncio.Task]:
+        """Opt-in (``tools.message_recovery``): the reply says a message is saved but the tool was never called.
+
+        The check is a regex on the reply, so ordinary turns cost nothing. When it matches, one forced call to the
+        configured message tool runs in the background (it never holds up this turn, its playback or the caller's
+        next turn) and is executed directly, so the tool's own checks decide what is saved. Nothing extra is said.
+        Returns the background task, or None when not eligible.
+        """
+        cfg = (self._tool_config_for_session(session).get("tools") or {}).get("message_recovery")
+        recover = getattr(getattr(pipeline, "llm_adapter", None), "recover_tool_call", None)
+        if not (isinstance(cfg, dict) and cfg.get("enabled")) or recover is None or finish_reason != "stop":
+            return None
+        tool_name = str(cfg.get("tool") or "").strip()
+        if not tool_name or tool_name not in set((llm_options or {}).get("tools") or []) or not self._message_claim(response_text):
+            return None
+        if self._message_tool_succeeded(session, tool_name) or call_id in self._message_recovery_calls:
+            return None
+        caller_turns = [
+            str(m.get("content") or "")
+            for m in (context_for_llm or {}).get("prior_messages") or []
+            if isinstance(m, dict) and m.get("role") == "user"
+        ]
+        if not caller_turns or caller_turns[-1] != transcript_text:
+            caller_turns.append(str(transcript_text or ""))
+        asked = self._caller_message_request_index(caller_turns)
+        if asked is None:
+            # The assistant's own claim ("I'll let you know once that's booked") never authorises a save.
+            return None
+        # The caller's own words from the request onward, for a tool that records what the caller said.
+        caller_words = " ".join(t.strip() for t in caller_turns[asked:] if t.strip())
+        self._message_recovery_calls.add(call_id)  # one recovery per call, even if it fails
+        try:
+            timeout_sec = max(0.5, float(cfg.get("timeout_sec", 8)))
+        except (TypeError, ValueError):
+            timeout_sec = 8.0
+        options = dict(llm_options or {})
+        try:  # a tool-only answer is short; a small cap keeps a confused model from rambling
+            options["max_tokens"] = int(cfg.get("max_tokens", 160))
+        except (TypeError, ValueError):
+            options["max_tokens"] = 160
+        logger.warning("Reply claimed a saved message without a tool call; requesting it", call_id=call_id, tool=tool_name)
+        # Not cancelled with the call: a caller who hangs up right after "it's saved" still gets the message saved.
+        return self._fire_and_forget(
+            self._run_message_recovery(
+                call_id, session, recover, tool_name, transcript_text, context_for_llm, options, timeout_sec,
+                caller_words,
+            ),
+            name=f"message-recovery-{call_id}",
+        )
+
+    @staticmethod
+    def _message_tool_succeeded(session: Any, tool_name: str) -> bool:
+        return any(
+            isinstance(t, dict) and t.get("name") == tool_name and Engine._tool_record_succeeded(t)
+            for t in getattr(session, "tool_calls", None) or []
+        )
+
+    async def _run_message_recovery(
+        self,
+        call_id: str,
+        session: CallSession,
+        recover: Callable[..., Any],
+        tool_name: str,
+        transcript_text: str,
+        context_for_llm: Dict[str, Any],
+        llm_options: Dict[str, Any],
+        timeout_sec: float,
+        caller_words: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """The forced request, then the tool itself. Returns the tool result, or None. When the message could not
+        be saved, a caller turn is queued so the agent says so (a no-op once the call has ended)."""
+        started = time.monotonic()
+
+        async def not_saved(reason: str) -> None:
+            current = await self.session_store.get_by_call_id(call_id)
+            if current is not session or getattr(session, "cleanup_in_progress", False):
+                return
+            logger.warning("Message recovery failed; telling the caller", call_id=call_id, tool=tool_name, reason=reason)
+            self._queue_pipeline_transcript(session, self.MESSAGE_RECOVERY_FAILED_NOTE, None)
+
+        try:
+            raw_calls = await asyncio.wait_for(
+                recover(call_id, transcript_text, context_for_llm, llm_options, tool_name), timeout_sec
+            )
+        except asyncio.TimeoutError:
+            raw_calls = None
+        except Exception:
+            logger.warning("Tool recovery request failed", call_id=call_id, tool=tool_name, exc_info=True)
+            raw_calls = None
+        args = None
+        if isinstance(raw_calls, list) and len(raw_calls) == 1 and isinstance(raw_calls[0], dict):
+            if raw_calls[0].get("name") == tool_name:
+                try:
+                    args = json.loads(raw_calls[0].get("arguments") or "")
+                except (TypeError, ValueError):
+                    args = None
+        if not isinstance(args, dict):
+            await not_saved("no_tool_call")
+            return None
+        current = await self.session_store.get_by_call_id(call_id)
+        if current is not None and current is not session:
+            return None  # Never borrow a replacement conversation's authority.
+        # A permitted message save may finish after hangup, using only its
+        # original frozen policy. Result persistence remains expected-owner fenced.
+        latest = session
+        if self._message_tool_succeeded(latest, tool_name):
+            logger.info("Message recovery skipped: the message was saved meanwhile", call_id=call_id, tool=tool_name)
+            return None
+        registry = self._tool_registry_for_session(latest)
+        tool = registry.get(tool_name) if registry else None
+        if tool is None:
+            await not_saved("tool_unavailable")
+            return None
+        from src.tools.context import ToolExecutionContext
+
+        tool_call_id = stable_tool_call_id(f"message-recovery-{uuid.uuid4().hex[:12]}")
+        tool_ctx = ToolExecutionContext(
+            expected_session=latest,
+            call_id=call_id,
+            caller_channel_id=getattr(latest, "caller_channel_id", None) or call_id,
+            bridge_id=getattr(latest, "bridge_id", None),
+            caller_number=getattr(latest, "caller_number", None),
+            called_number=getattr(latest, "called_number", None),
+            caller_name=getattr(latest, "caller_name", None),
+            context_name=getattr(latest, "context_name", None),
+            session_store=self.session_store,
+            ari_client=self.ari_client,
+            config=self._tool_config_for_session(latest),
+            tool_registry=registry,
+            provider_name="pipeline",
+            user_input=caller_words or transcript_text,
+            user_input_recorded=True,
+        )
+        tool_ctx.tool_call_id = tool_call_id
+        tool_started = time.time()
+        try:
+            result = await tool.execute(args, tool_ctx)
+        except Exception:
+            logger.warning("Recovered message tool raised", call_id=call_id, tool=tool_name, exc_info=True)
+            result = {"status": "error", "message": "tool raised"}
+        try:
+            await record_in_call_tool_result(
+                expected_session=latest,
+                session_store=self.session_store,
+                call_id=call_id,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                canonical_name=registry.canonicalize_tool_name(tool_name),
+                parameters=args,
+                result=result,
+                duration_ms=(time.time() - tool_started) * 1000,
+            )
+        except Exception:
+            logger.warning("Failed to persist recovered message tool result", call_id=call_id, exc_info=True)
+        logger.info(
+            "Recovered message tool ran",
+            call_id=call_id,
+            tool=tool_name,
+            status=(result or {}).get("status") if isinstance(result, dict) else None,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+        if not (isinstance(result, dict) and self._tool_record_succeeded(result)):
+            await not_saved("tool_failed")
+        return result
 
     @staticmethod
     def _is_pipeline_farewell_without_tool(
@@ -11344,6 +11675,57 @@ class Engine:
         except Exception as exc:
             logger.error("Error handling ChannelDestroyed", error=str(exc), exc_info=True)
 
+    _KEYPAD_PAUSE_DEFAULT_SEC = 3.0
+    _KEYPAD_PAUSE_RANGE_SEC = (0.5, 30.0)
+
+    @staticmethod
+    def _keypad_pause_sec(value: Any, *, warn: bool = True) -> float:
+        """``tools.keypad_input.pause_sec`` as seconds: unset is 3, a number is clamped to 0.5-30, anything else
+        (text, a bool, NaN) falls back to 3 with a warning."""
+        if value is None:
+            return Engine._KEYPAD_PAUSE_DEFAULT_SEC
+        low, high = Engine._KEYPAD_PAUSE_RANGE_SEC
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            clamped = min(max(float(value), low), high)
+            if clamped != value and warn:
+                logger.warning("tools.keypad_input.pause_sec out of range; clamped", value=value, used=clamped)
+            return clamped
+        if warn:
+            logger.warning(
+                "tools.keypad_input.pause_sec is not a number; using the default",
+                value=str(value)[:40],
+                used=Engine._KEYPAD_PAUSE_DEFAULT_SEC,
+            )
+        return Engine._KEYPAD_PAUSE_DEFAULT_SEC
+
+    def _note_caller_keypad(self, session: CallSession, digit: str, pause_sec: float) -> None:
+        """Keypad presses make no speech, so nothing would start the caller's next pipeline turn. Once they are
+        done ('#' or a pause after the last digit) queue a turn saying so, without the digits."""
+        call_id = session.call_id
+        timers = self._keypad_timers
+        old = timers.pop(call_id, None)
+        if old is not None:
+            old.cancel()
+
+        queue = getattr(self, "_pipeline_transcript_queues", {}).get(call_id)
+
+        async def complete() -> None:
+            current = await self.session_store.get_by_call_id(call_id)
+            if timers.get(call_id) is not handle:
+                return  # An old callback cannot retire the replacement timer.
+            timers.pop(call_id, None)
+            if (current is not session or getattr(session, "cleanup_in_progress", False)
+                    or queue is None or self._pipeline_transcript_queues.get(call_id) is not queue):
+                return
+            self._queue_pipeline_transcript(session, KEYPAD_DONE_NOTE, None)
+            logger.info("Caller finished typing on the keypad", call_id=call_id)
+
+        def done() -> None:
+            self._fire_and_forget(complete(), name=f"keypad-complete-{call_id}")
+
+        handle = asyncio.get_running_loop().call_later(0.0 if digit == "#" else pause_sec, done)
+        timers[call_id] = handle
+
     async def _handle_dtmf_received(self, event: dict):
         """Handle ChannelDtmfReceived events.
 
@@ -11363,6 +11745,13 @@ class Engine:
 
             if not channel_id or not digit:
                 return
+
+            if channel_id in getattr(self, "_pipeline_transcript_queues", {}):
+                session = await self.session_store.get_by_call_id(channel_id)
+                keypad = (self._tool_config_for_session(session).get("tools") or {}).get("keypad_input") if session else None
+                if isinstance(keypad, dict) and keypad.get("enabled"):
+                    pause_sec = self._keypad_pause_sec(keypad.get("pause_sec"), warn=channel_id not in self._keypad_timers)
+                    self._note_caller_keypad(session, str(digit), pause_sec)
 
             call_id = self._attended_transfer_agent_channel_to_call_id.get(channel_id)
             if not call_id:
@@ -12049,6 +12438,10 @@ class Engine:
                     except Exception:
                         pass
                 self._pipeline_transcript_queues.pop(call_id, None)
+                keypad_timer = self._keypad_timers.pop(call_id, None)
+                if keypad_timer is not None:
+                    keypad_timer.cancel()
+                self._message_recovery_calls.discard(call_id)
                 try:
                     await self._disable_pipeline_talk_detect(session)
                 except Exception:
@@ -19859,6 +20252,9 @@ class Engine:
                                 tools_cfg = (
                                     self._tool_config_for_session(session).get("tools") or {}
                                 )
+                                finish_reason = getattr(
+                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                ).pop(call_id, None)
                                 recovery = await self._pipeline_transfer_recovery(
                                     call_id=call_id,
                                     session=session,
@@ -19867,11 +20263,20 @@ class Engine:
                                     context_for_llm=context_for_llm,
                                     llm_options=llm_options,
                                     response_text=response_text,
-                                    finish_reason=getattr(
-                                        pipeline.llm_adapter, "_finish_reason_by_call", {}
-                                    ).pop(call_id, None),
+                                    finish_reason=finish_reason,
                                     newer_input=newer_input,
                                 ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
+                                if recovery is None:
+                                    self._pipeline_message_recovery(
+                                        call_id=call_id,
+                                        session=session,
+                                        pipeline=pipeline,
+                                        transcript_text=transcript_text,
+                                        context_for_llm=context_for_llm,
+                                        llm_options=llm_options,
+                                        response_text=response_text,
+                                        finish_reason=finish_reason,
+                                    )
                                 if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
                                     # Both dispatch and clarification must wait for
                                     # the actual promise stream, not a text estimate.
@@ -19988,6 +20393,10 @@ class Engine:
                             tool_calls = []
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
+                            finish_reason = (
+                                (llm_result.metadata or {}).get("finish_reason")
+                                if not (llm_result.metadata or {}).get("had_tool_calls") else None
+                            )
                             recovery = await self._pipeline_transfer_recovery(
                                 call_id=call_id,
                                 session=session,
@@ -19996,10 +20405,20 @@ class Engine:
                                 context_for_llm=context_for_llm,
                                 llm_options=llm_options,
                                 response_text=response_text,
-                                finish_reason=(llm_result.metadata or {}).get("finish_reason")
-                                if not (llm_result.metadata or {}).get("had_tool_calls") else None,
+                                finish_reason=finish_reason,
                                 newer_input=newer_input,
                             ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
+                            if recovery is None:
+                                self._pipeline_message_recovery(
+                                    call_id=call_id,
+                                    session=session,
+                                    pipeline=pipeline,
+                                    transcript_text=transcript_text,
+                                    context_for_llm=context_for_llm,
+                                    llm_options=llm_options,
+                                    response_text=response_text,
+                                    finish_reason=finish_reason,
+                                )
                             if recovery and recovery.get("stale"):
                                 # The promise was never spoken and a newer turn owns the call: say and record nothing.
                                 return
@@ -20604,13 +21023,20 @@ class Engine:
                                                 "prior_messages": _sanitize_for_llm(llm_context_history),
                                                 **continuation_context,
                                             }
-                                            llm_response = await self._generate_pipeline_response(
-                                                pipeline.llm_adapter,
-                                                call_id,
-                                                "",  # Empty transcript - tool result already in context
-                                                context_for_llm,
-                                                continuation_options,
-                                            )
+                                            spoken = result.get("speak")
+                                            if isinstance(spoken, str) and spoken.strip():
+                                                # The tool supplied the caller-facing words (an MCP server's
+                                                # speak_field): say them as they are and skip a model round trip.
+                                                logger.info("Speaking the tool's own words", tool=name, call_id=call_id)
+                                                llm_response = LLMResponse(text=spoken.strip())
+                                            else:
+                                                llm_response = await self._generate_pipeline_response(
+                                                    pipeline.llm_adapter,
+                                                    call_id,
+                                                    "",  # Empty transcript - tool result already in context
+                                                    context_for_llm,
+                                                    continuation_options,
+                                                )
                                             if llm_response:
                                                 # Handle text response if present
                                                 if getattr(llm_response, 'text', None):

@@ -72,10 +72,20 @@ class MCPStdioClient:
         tools = result.get("tools", [])
         return tools if isinstance(tools, list) else []
 
-    async def call_tool(self, *, name: str, arguments: Dict[str, Any], timeout_ms: Optional[int] = None) -> Dict[str, Any]:
+    async def call_tool(
+        self,
+        *,
+        name: str,
+        arguments: Dict[str, Any],
+        timeout_ms: Optional[int] = None,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         await self._ensure_started()
         timeout = self.default_timeout_ms if timeout_ms is None else int(timeout_ms)
-        return await self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout_ms=timeout)
+        params: Dict[str, Any] = {"name": name, "arguments": arguments or {}}
+        if meta:
+            params["_meta"] = meta
+        return await self.request("tools/call", params, timeout_ms=timeout)
 
     async def notify(self, method: str, params: Dict[str, Any]) -> None:
         await self._ensure_started()
