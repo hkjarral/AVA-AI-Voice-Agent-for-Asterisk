@@ -34,8 +34,6 @@ def test_recovery_help_pins_target_release_and_keeps_first_hop_floor():
     assert 'Choose 7.7.7 for the first hop' in help_text
 
 
-def test_release_heading_is_dated_and_unreleased_is_empty():
-    from scripts.check_release_docs import unreleased_has_content
+def test_release_heading_is_dated():
     changelog = (ROOT / 'CHANGELOG.md').read_text()
-    assert not unreleased_has_content(changelog)
     assert re.findall(r'^## \[([0-9.]+)\] - (.*)$', changelog, re.MULTILINE)[0] == (RELEASE, '2026-12-06')

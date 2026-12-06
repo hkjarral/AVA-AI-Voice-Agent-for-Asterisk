@@ -110,7 +110,7 @@ def test_positive_baseline_is_public_truthful_eight_ancestor(tmp_path):
         calls.append(args)
         return rig.EIGHT_BASELINE_COMMIT if args[0]=='rev-parse' else ''
     assert rig.select_eight_baseline(git,tmp_path,'c'*40)==rig.EIGHT_BASELINE_COMMIT
-    assert rig.EIGHT_BASELINE_COMMIT=='b0257d126cec7c049ed1e1c16c046ee0162a2993'
+    assert rig.EIGHT_BASELINE_COMMIT=='b08dab360510c96555860acd4ba4762e22d27817'
     assert ('merge-base','--is-ancestor',rig.EIGHT_BASELINE_COMMIT,'c'*40) in calls
     assert not any(args[0]=='fetch' for args in calls)
 
@@ -350,3 +350,30 @@ def test_real_git_tag_and_manifest_do_not_replace_required_runtime_observation(t
     with pytest.raises(host.Refused,match='Preparation needs action' if tag_present else 'not available yet'):
         host.admit(install,tool_identity=None,**options)
     assert git(install,'rev-parse','HEAD')==old and not (install/'data/upgrade-prep').exists()
+
+
+def test_eight_baseline_nonancestor_has_readable_error(tmp_path):
+    failure = RuntimeError('fixture command failed 1: ')
+    def git(root, *args):
+        if args[0] == 'rev-parse':
+            return rig.EIGHT_BASELINE_COMMIT
+        assert args == ('merge-base', '--is-ancestor', rig.EIGHT_BASELINE_COMMIT, 'c'*40)
+        raise failure
+    with pytest.raises(RuntimeError, match='not an ancestor') as raised:
+        rig.select_eight_baseline(git, tmp_path, 'c'*40)
+    assert str(raised.value) == ('8.0 baseline ' + rig.EIGHT_BASELINE_COMMIT
+        + ' is not an ancestor of the target ' + 'c'*40
+        + '; re-pin EIGHT_BASELINE_COMMIT to a public commit of main')
+    assert raised.value.__cause__ is failure
+
+
+@pytest.mark.parametrize('code', [2, 128])
+def test_eight_baseline_other_git_errors_are_preserved(tmp_path, code):
+    failure = RuntimeError('fixture command failed '+str(code)+': synthetic Git failure')
+    def git(root, *args):
+        if args[0] == 'rev-parse':
+            return rig.EIGHT_BASELINE_COMMIT
+        raise failure
+    with pytest.raises(RuntimeError) as raised:
+        rig.select_eight_baseline(git, tmp_path, 'c'*40)
+    assert raised.value is failure
