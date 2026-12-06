@@ -1,57 +1,24 @@
+import { showServiceRecovery, serviceRecoveryMessage } from '../../utils/serviceRecovery';
+import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { envStrings, isSecretMarker } from '../../utils/envValue';
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useAsyncScope } from '../../hooks/useAsyncScope';
-import { HardDrive, Download, Trash2, RefreshCw, CheckCircle2, XCircle, Loader2, Mic, Volume2, Brain, AlertTriangle, Cpu, Terminal, Settings, Play, Wrench } from 'lucide-react';
-import { Link } from 'react-router-dom';
-import { ConfigCard } from '../../components/ui/ConfigCard';
+import { RefreshCw, CheckCircle2, AlertTriangle, Play } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { StatusBadge, type BadgeTone } from '../../components/ui/StatusBadge';
+import { Figure, SummaryCard } from '../../components/ui/SummaryCard';
+import { TabStrip } from '../../components/shell/TabStrip';
+import { ModelLibrary, libraryType, type CatalogFit, type DownloadState, type InstalledModel, type ModelInfo, type ModelType } from '../../components/models/ModelLibrary';
+import LLMPage from '../Advanced/LLMPage';
+import { formatBytes, relativeTime } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
-
-interface ModelInfo {
-    id: string;
-    name: string;
-    description?: string;
-    language?: string;
-    region?: string;
-    backend?: string;
-    size_mb: number;
-    size_display: string;
-    model_path?: string;
-    download_url?: string;
-    config_url?: string;  // For TTS models that need JSON config
-    voice_files?: Record<string, string>;  // For Kokoro TTS voice files
-    vocoder_url?: string;  // For Matcha TTS vocoder
-    installed?: boolean;
-    quality?: string;
-    gender?: string;
-    auto_download?: boolean;  // Models that auto-download from HuggingFace on first use
-    note?: string;  // Info note about the model
-    recommended?: boolean;
-    system_recommended?: boolean;
-    recommended_ram_gb?: number;
-    tool_calling?: 'recommended' | 'experimental' | 'none' | string;
-    tool_calling_note?: string;
-    chat_format?: string;
-    source?: 'user';  // Set on community-added entries from /api/custom-models
-    expected_sha256?: string;  // Optional SHA256 for download integrity check
-}
-
-interface InstalledModel {
-    name: string;
-    path: string;
-    size_mb: number;
-    type: 'stt' | 'tts' | 'llm';
-}
-
-interface Toast {
-    id: number;
-    message: string;
-    type: 'success' | 'error' | 'warning';
-}
+import { notify } from '../../components/ui/notify';
 
 interface DownloadProgress {
     bytes_downloaded: number;
@@ -147,6 +114,32 @@ interface ApplyProgressState {
 
 type ServerStatus = 'connected' | 'degraded' | 'error' | 'loading';
 
+type LoadEngine = 'stt' | 'llm' | 'tts';
+interface LoadContext {
+    serverStatus: ServerStatus;
+    runtimeMode: string | null;
+    models: Partial<Record<LoadEngine, { path: string; loaded: boolean }>> | null;
+}
+
+/** Three-tier load status (green loaded · amber expected gap · red blocker · grey while checking). */
+// eslint-disable-next-line react-refresh/only-export-components
+export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, models }: LoadContext): { tone: BadgeTone; label: string } {
+    if (serverStatus === 'loading') return { tone: 'neutral', label: 'Checking…' };
+    if (serverStatus === 'error') return { tone: 'failed', label: 'Unreachable' };
+    const model = models?.[engine];
+    if (model?.loaded) return { tone: 'completed', label: 'Loaded' };
+    const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal') || !model?.path;
+    return { tone: expected ? 'abandoned' : 'failed', label: 'Not loaded' };
+}
+
+const MODEL_TABS = [
+    { id: 'runtime', label: 'Runtime' },
+    { id: 'library', label: 'Model library' },
+    { id: 'community', label: 'Community models' },
+] as const;
+
+const headerButton = 'inline-flex items-center rounded-lg border border-border bg-surface-1 px-2 py-1 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
+
 const ModelsPage = () => {
     const { confirm } = useConfirmDialog();
     const liveStatus = useLiveStatus();
@@ -166,9 +159,6 @@ const ModelsPage = () => {
     const [downloadingModel, setDownloadingModel] = useState<string | null>(null);
     const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
     const [deletingModel, setDeletingModel] = useState<string | null>(null);
-    const [selectedTab, setSelectedTab] = useState<'installed' | 'stt' | 'tts' | 'llm'>('installed');
-    const [selectedRegion, setSelectedRegion] = useState<string>('all');
-    const [toasts, setToasts] = useState<Toast[]>([]);
 
     // Active models state (from Local AI Server)
     const [activeModels, setActiveModels] = useState<ActiveModels | null>(null);
@@ -186,6 +176,13 @@ const ModelsPage = () => {
     const [runtimeGpu, setRuntimeGpu] = useState<RuntimeGpuStatus | null>(null);
     const [runtimeMode, setRuntimeMode] = useState<string | null>(null);
     const [applyProgress, setApplyProgress] = useState<ApplyProgressState | null>(null);
+    const [checkedAt, setCheckedAt] = useState<number | null>(null);
+    const [catalogFit, setCatalogFit] = useState<CatalogFit | null>(null);
+    const [modelDownloads, setModelDownloads] = useState<DownloadState[]>([]);
+    const [serverStats, setServerStats] = useState<{ cpu: number | null; memory: number | null; cores: number | null; calls: number | null } | null>(null);
+    const [searchParams] = useSearchParams();
+    const pageTab = MODEL_TABS.find(tab => tab.id === searchParams.get('tab'))?.id ?? 'runtime';
+    const fitType = libraryType(searchParams.get('type'));
 
     // Rebuild dialog state
     const [rebuildDialog, setRebuildDialog] = useState<{
@@ -218,6 +215,7 @@ const ModelsPage = () => {
 
     const hydrateLocalAIStatus = useCallback((details: any, status: ServerStatus) => {
         setServerStatus(status);
+        setCheckedAt(Date.now());
         setRuntimeGpu((details?.gpu || null) as RuntimeGpuStatus | null);
         setRuntimeMode((details?.config?.runtime_mode || details?.runtime_mode || null) as string | null);
         setActiveModels({
@@ -271,14 +269,11 @@ const ModelsPage = () => {
         return true;
     }, [hydrateLocalAIStatus]);
 
-    const showToast = useCallback((message: string, type: 'success' | 'error' | 'warning') => {
+    // Shared toast and bell: errors and long-running results (downloads, rebuilds, model switches) are recorded.
+    const showToast = useCallback((message: string, type: 'success' | 'error' | 'warning', record = type === 'error') => {
         if (!isMounted()) return;
-        const id = Date.now();
-        setToasts(prev => [...prev, { id, message, type }]);
-        later(() => {
-            setToasts(prev => prev.filter(t => t.id !== id));
-        }, 4000);
-    }, [isMounted, later]);
+        notify(type === 'warning' ? 'info' : type, message, { record });
+    }, [isMounted]);
 
     const fetchModels = useCallback(async () => {
         const request = beginRead('catalog');
@@ -426,6 +421,8 @@ const ModelsPage = () => {
             Object.assign(payload, extra);
         }
         const response = await axios.post('/api/local-ai/switch', payload);
+        const recovery = serviceRecoveryMessage(response.data);
+        if (recovery) throw new Error(recovery);
         if (response.data.success === false) {
             throw new Error(response.data.message || 'Failed to switch model');
         }
@@ -469,7 +466,7 @@ const ModelsPage = () => {
                     setDownloadingModel(null);
                     setDownloadProgress(null);
                     if (res.data.error) showToast(`Download failed: ${res.data.error}`, 'error');
-                    else if (res.data.completed) { showToast(`${label} downloaded successfully!`, 'success'); void fetchModels(); }
+                    else if (res.data.completed) { showToast(`${label} downloaded successfully!`, 'success', true); void fetchModels(); }
                 } else downloadTimer.current = later(poll, 1000);
             } catch {
                 if (request.isCurrent() && isCurrent()) downloadTimer.current = later(poll, 2000);
@@ -496,7 +493,7 @@ const ModelsPage = () => {
                 const res = await axios.get('/api/wizard/local/download-progress', { signal: request.signal, timeout: 15000 });
                 if (!request.isCurrent() || downloadOwner.current !== owner) return;
                 if (res.data.running) {
-                    setDownloadingModel(res.data.job_id || 'active download');
+                    setDownloadingModel(res.data.current_file || res.data.job_id || 'active download');
                     setDownloadProgress({
                         bytes_downloaded: res.data.bytes_downloaded || 0,
                         total_bytes: res.data.total_bytes || 0, percent: res.data.percent || 0,
@@ -547,6 +544,7 @@ const ModelsPage = () => {
         const confirmed = await confirm({
             title: 'Delete Model?',
             description: `Are you sure you want to delete "${model.name}"? This cannot be undone.`,
+            impact: { containers: [], callsInProgress: serverStats?.calls ?? null, downtime: 'None' },
             confirmText: 'Delete',
             variant: 'destructive'
         });
@@ -567,49 +565,13 @@ const ModelsPage = () => {
         }
     };
 
-    const getTypeIcon = (type: string) => {
-        switch (type) {
-            case 'stt': return <Mic className="w-4 h-4" />;
-            case 'tts': return <Volume2 className="w-4 h-4" />;
-            case 'llm': return <Brain className="w-4 h-4" />;
-            default: return <HardDrive className="w-4 h-4" />;
-        }
+    const modelKey = (value: string) => {
+        const parts = (value || '').trim().split('/').filter(Boolean);
+        return (parts[parts.length - 1] || '').trim();
     };
-
-    const filterByRegion = (models: ModelInfo[]) => {
-        if (selectedRegion === 'all') return models;
-        return models.filter(m => m.region === selectedRegion);
-    };
-
-    const getUniqueRegions = () => {
-        const regions = new Set<string>();
-        [...catalog.stt, ...catalog.tts].forEach(m => {
-            if (m.region) regions.add(m.region);
-        });
-        return Array.from(regions);
-    };
-
-    const normalizeModelKey = (value: string) => {
-        const raw = (value || '').trim();
-        if (!raw) return '';
-        const parts = raw.split('/').filter(Boolean);
-        return (parts[parts.length - 1] || raw).trim();
-    };
-
     const isModelInstalled = (modelPath: string) => {
-        const key = normalizeModelKey(modelPath);
-        if (!key) return false;
-        return installedModels.some(m => normalizeModelKey(m.path) === key);
-    };
-
-    // Get friendly display name for installed model by matching against catalog
-    const getModelDisplayName = (model: InstalledModel): string => {
-        const allCatalogModels = [...catalog.stt, ...catalog.tts, ...catalog.llm];
-        const installedKey = normalizeModelKey(model.path);
-        const catalogMatch = allCatalogModels.find(cm =>
-            cm.model_path && normalizeModelKey(cm.model_path) === installedKey
-        );
-        return catalogMatch?.name || model.name;
+        const key = modelKey(modelPath);
+        return !!key && installedModels.some(m => modelKey(m.path) === key);
     };
 
     const isTruthy = (value: string | undefined | null): boolean => {
@@ -629,7 +591,6 @@ const ModelsPage = () => {
     // client-side instead of failing after the long apply flow.
     const fasterWhisperDevice = (pendingSttExtra.device || envConfig.FASTER_WHISPER_DEVICE || 'cpu').trim().toLowerCase();
     const melottsDevice = (envConfig.MELOTTS_DEVICE || 'cpu').trim().toLowerCase();
-    const gpuStatusKnown = typeof envConfig.GPU_AVAILABLE !== 'undefined';
     const runtimeGpuKnown = runtimeGpu !== null && typeof runtimeGpu.runtime_detected === 'boolean';
     const runtimeGpuDetected = runtimeGpu?.runtime_detected === true;
     const runtimeGpuUsable = runtimeGpu?.runtime_usable === true;
@@ -833,11 +794,15 @@ const ModelsPage = () => {
                     silero_model_id: sileroModelId,
                 });
 
+                if (showServiceRecovery(rebuildRes.data)) {
+                    updateApplyProgress('error', 72, 'Changes were not applied', rebuildRes.data?.message);
+                    return;
+                }
                 if (!rebuildRes.data?.success) {
                     throw new Error(rebuildRes.data?.message || 'Local AI rebuild failed.');
                 }
                 updateApplyProgress('restarting', 72, 'Rebuild complete. Restarting Local AI service...', rebuildRes.data?.message || 'Rebuild completed');
-                showToast(rebuildRes.data?.message || 'Local AI rebuild completed.', 'success');
+                showToast(rebuildRes.data?.message || 'Local AI rebuild completed.', 'success', true);
 
                 if (requiresRebuild.fasterWhisper) delete remainingChanges.stt;
                 if (requiresRebuild.meloTts || requiresRebuild.silero) delete remainingChanges.tts;
@@ -873,6 +838,8 @@ const ModelsPage = () => {
                     llm_streaming_tts_overlap: pendingRuntimeConfig.llm_streaming_tts_overlap,
                     force_incompatible_apply: forceIncompatibleApply
                 });
+                const recovery = serviceRecoveryMessage(llmResponse.data);
+                if (recovery) throw new Error(recovery);
                 if (llmResponse.data.success === false) {
                     throw new Error(llmResponse.data.message || 'Failed to switch LLM');
                 }
@@ -916,7 +883,7 @@ const ModelsPage = () => {
                 await handleModelSwitch(type as 'stt' | 'tts', backend, pathParts.join(':'), forceIncompatibleApply, Object.keys(extra).length > 0 ? extra : undefined);
             }
 
-            showToast(requiresAnyRebuild ? 'Compatibility override applied. Local AI has been rebuilt/restarted.' : 'Model switch requested. Server will restart.', 'success');
+            showToast(requiresAnyRebuild ? 'Compatibility override applied. Local AI has been rebuilt/restarted.' : 'Model switch requested. Server will restart.', 'success', true);
             setPendingChanges({});
             setPendingSttExtra({});
             setPendingLlmConfig({});
@@ -939,117 +906,165 @@ const ModelsPage = () => {
         }
     };
 
+
+    // B2: fit verdicts for the library type in view (also feeds Model storage free space).
+    const fetchFit = useCallback(async (type: ModelType) => {
+        try {
+            const res = await axios.get('/api/local-ai/catalog/fit', { params: { type }, timeout: 20000 });
+            if (isMounted()) setCatalogFit(res.data && Array.isArray(res.data.models) ? res.data : null);
+        } catch {
+            if (isMounted()) setCatalogFit(null);
+        }
+    }, [isMounted]);
+
+    // B2 download jobs; only model jobs are kept (bulk/script jobs carry other ids).
+    const fetchDownloads = useCallback(async () => {
+        try {
+            const res = await axios.get('/api/local-ai/downloads', { timeout: 10000 });
+            if (isMounted()) setModelDownloads(Array.isArray(res.data?.downloads) ? res.data.downloads : []);
+        } catch { /* keep the last known list */ }
+    }, [isMounted]);
+
+    // B1: local_ai_server container CPU/RAM, host cores and calls in progress.
+    const fetchServerStats = useCallback(async () => {
+        try {
+            const { data } = await axios.get('/api/system/docker/overview', { timeout: 30000 });
+            const row = (data?.containers || []).find((c: any) => c.name === 'local_ai_server');
+            if (isMounted()) setServerStats({
+                cpu: row?.stats_available ? row.cpu_percent : null, memory: row?.stats_available ? row.memory_bytes : null,
+                cores: data?.host?.cpu_count ?? null, calls: data?.calls_in_progress_known ? data.calls_in_progress : null,
+            });
+        } catch {
+            if (isMounted()) setServerStats(null);
+        }
+    }, [isMounted]);
+
+    useEffect(() => { void fetchFit(fitType); }, [fetchFit, fitType]);
+    useEffect(() => { void fetchServerStats(); }, [fetchServerStats]);
+    const downloadsActive = !!downloadingModel || modelDownloads.some(d => d.state === 'downloading' || d.state === 'queued');
+    useEffect(() => {
+        void fetchDownloads();
+        if (!downloadsActive) return;
+        const timer = every(() => { void fetchDownloads(); }, 2000);
+        return () => clearEvery(timer);
+    }, [fetchDownloads, downloadsActive, every, clearEvery]);
+
+    const refreshAll = () => { void fetchModels(); void fetchActiveModels(); void fetchFit(fitType); void fetchDownloads(); void fetchServerStats(); };
+
+    const restartLocalAI = async () => {
+        const confirmed = await confirm({
+            title: 'Restart local AI server?',
+            description: 'Local models stop until it is back; calls using local STT, LLM or TTS fail meanwhile. The container is recreated so .env changes are read again.',
+            impact: { containers: ['local_ai_server'], callsInProgress: serverStats?.calls ?? null, downtime: 'About a minute, longer while large models load' },
+            confirmText: 'Restart',
+            variant: 'destructive',
+        });
+        if (!confirmed || !isMounted()) return;
+        setRestarting(true);
+        // recreate=true so env_file (.env) changes are applied (MED-R2); a plain restart does NOT re-read .env.
+        axios.post('/api/system/containers/local_ai_server/restart?recreate=true')
+            .then(response => {
+                if (showServiceRecovery(response.data)) { setRestarting(false); return; }
+                later(() => { fetchActiveModels(); setRestarting(false); }, 5000);
+            })
+            .catch(() => setRestarting(false));
+    };
+
+    const needsBackend = (model: ModelInfo, type: ModelType) => !!model.auto_download && !model.download_url
+        && (type === 'tts' ? !isModelInstalled(model.model_path || '') : type === 'stt' && !isBackendAvailable(model.backend));
+
+    const enableBackend = (model: ModelInfo, type: ModelType) => {
+        const backend = model.backend || (type === 'tts' ? 'melotts' : 'faster_whisper');
+        const names: Record<string, string> = { faster_whisper: 'Faster Whisper', whisper_cpp: 'Whisper.cpp', melotts: 'MeloTTS', kokoro: 'Kokoro' };
+        const seconds: Record<string, number> = { whisper_cpp: 240, melotts: 300 };
+        openRebuildDialog(backend, names[backend] || model.backend || 'Backend', seconds[backend] ?? 180);
+    };
+
+    const loadOf = (engine: LoadEngine) => loadState(engine, { serverStatus, runtimeMode, models: activeModels });
+    const sttName = activeModels ? activeModels.stt.display || getModelName(activeModels.stt.path) : '';
+    const llmName = activeModels ? activeModels.llm.display || getModelName(activeModels.llm.path) : '';
+    const ttsName = activeModels ? activeModels.tts.display || getModelName(activeModels.tts.path) : '';
+    const activePaths = activeModels ? [activeModels.stt.path, activeModels.tts.path, activeModels.llm.path].filter(Boolean) : [];
+    const onGpu = runtimeGpuKnown ? runtimeGpuUsable : gpuDetected;
+    const device = onGpu ? 'GPU' : 'CPU';
+    const serverLabel = serverStatus === 'connected' ? 'Local AI server reachable' : serverStatus === 'degraded' ? 'Local AI server degraded' : serverStatus === 'error' ? 'Local AI server unreachable' : 'Checking local AI server';
+    const loadedFact = (engine: LoadEngine) => `${engine.toUpperCase()} ${loadOf(engine).label.toLowerCase()}`;
+    const headerFacts = [device, gpuDetected || runtimeGpuDetected ? 'GPU' : 'no GPU', loadedFact('stt'), loadedFact('llm'), loadedFact('tts')];
+    const installedCount = (type: ModelType) => installedModels.filter(m => m.type === type).length;
+    const installedMb = installedModels.reduce((sum, m) => sum + (m.size_mb || 0), 0);
+    const probe = runtimeGpuKnown
+        ? `Runtime probe: ${runtimeGpuUsable ? 'GPU usable' : 'GPU not usable'}${runtimeGpu?.source ? ` via ${runtimeGpu.source}` : ''}${runtimeGpu?.error ? ` · ${runtimeGpu.error}` : ''}`
+        : serverStatus === 'error' ? 'The server did not answer the health check.' : 'Runtime probe did not report GPU details.';
+
+    const statusWord = serverStatus === 'connected' ? 'Reachable' : serverStatus === 'degraded' ? 'Degraded' : serverStatus === 'error' ? 'Unreachable' : '…';
+    const loadBadge = (engine: LoadEngine) => { const state = loadOf(engine); return <StatusBadge tone={state.tone}>{state.label}</StatusBadge>; };
+    const loadedRow = (engine: LoadEngine, name: string) => <div key={engine} className="flex items-center justify-between gap-3">
+        <span className="text-muted-foreground">{engine.toUpperCase()}</span>
+        <span className="flex min-w-0 items-center gap-2"><span className="min-w-0 truncate font-medium">{name}</span>{loadBadge(engine)}</span></div>;
+    const cards = <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <SummaryCard title="Server" meta="Local AI server" footnote={probe}>
+            <Figure className="mt-3" value={<span className={serverStatus === 'degraded' ? 'text-brand-text' : serverStatus === 'error' ? 'text-danger' : undefined}>{statusWord}</span>} caption="Status"/>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+                {serverStatus === 'degraded' && <StatusBadge>Reachable</StatusBadge>}
+                {checkedAt && <StatusBadge>{`Checked ${relativeTime(new Date(checkedAt).toISOString())}`}</StatusBadge>}
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Hardware" meta="Where models run" footnote="CPU and RAM are the local_ai_server container's, from Docker stats.">
+            <div className="mt-3 flex flex-wrap gap-6">
+                <Figure value={device} caption="Device"/>
+                <Figure value={serverStats?.cpu != null ? `${serverStats.cpu}%` : '—'} caption="CPU use"/>
+                <Figure value={serverStats?.memory != null ? formatBytes(serverStats.memory) : '—'} caption="RAM"/>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+                <StatusBadge tone={gpuDetected || runtimeGpuDetected ? 'neutral' : 'abandoned'}>{gpuDetected || runtimeGpuDetected ? 'GPU detected' : 'No GPU detected'}</StatusBadge>
+                {!onGpu && <StatusBadge tone="failed">LLM not recommended on CPU</StatusBadge>}
+                {serverStats?.cores ? <StatusBadge>{`${serverStats.cores} cores`}</StatusBadge> : null}
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Loaded models" meta="Ready for calls" footnote="Change the active model on the Runtime tab.">
+            <div className="mt-3 space-y-1.5 text-sm">
+                {loadedRow('stt', sttName)}
+                {loadedRow('llm', llmName)}
+                {loadedRow('tts', ttsName)}
+            </div>
+        </SummaryCard>
+        <SummaryCard title="Model storage" meta="On this server" footnote={downloadingModel
+            ? <span role="status">Downloading {downloadProgress?.current_file || downloadingModel} · <span>{downloadProgress && downloadProgress.total_bytes > 0 ? `${downloadProgress.percent}%` : 'starting'}</span></span>
+            : 'Delete unused models from the Model library.'}>
+            <div className="mt-3 flex flex-wrap gap-6">
+                <Figure value={installedModels.length} caption="Installed"/>
+                <Figure value={formatBytes(installedMb * 1024 * 1024)} caption="On disk"/>
+                <Figure value={catalogFit?.free_disk_bytes != null ? formatBytes(catalogFit.free_disk_bytes) : '—'} caption="Free"/>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+                {(['tts', 'stt', 'llm'] as const).map(type => <StatusBadge key={type}>{`${installedCount(type)} ${type.toUpperCase()}`}</StatusBadge>)}
+            </div>
+        </SummaryCard>
+    </div>;
+
     return (
         <>
-            <div className="p-6 space-y-6">
-                {/* Toast notifications */}
-                <div className="fixed top-4 right-4 z-50 space-y-2">
-                    {toasts.map(toast => (
-                        <div
-                            key={toast.id}
-                            className={`px-4 py-3 rounded-lg shadow-lg flex items-center gap-2 ${toast.type === 'success'
-                                ? 'bg-green-600 text-white'
-                                : toast.type === 'warning'
-                                    ? 'bg-yellow-600 text-white'
-                                    : 'bg-red-600 text-white'
-                                }`}
-                        >
-                            {toast.type === 'success' ? (
-                                <CheckCircle2 className="w-4 h-4" />
-                            ) : toast.type === 'warning' ? (
-                                <AlertTriangle className="w-4 h-4" />
-                            ) : (
-                                <XCircle className="w-4 h-4" />
-                            )}
-                            {toast.message}
-                        </div>
-                    ))}
-                </div>
+            <div className="space-y-6">
+                <PageHeader
+                    title="Models"
+                    description="Local AI server"
+                    readiness={{ label: serverLabel, facts: headerFacts, ready: serverStatus === 'loading' ? undefined : serverStatus === 'connected' }}
+                    actions={<>
+                        <Link to="/env" className={headerButton}>Configure</Link>
+                        <button type="button" onClick={() => void restartLocalAI()} disabled={restarting} className={headerButton}>
+                            {restarting ? 'Restarting…' : 'Restart local AI server'}
+                        </button>
+                        <Link to="/logs?container=local_ai_server" className={headerButton}>View logs</Link>
+                        <button type="button" onClick={refreshAll} disabled={loading} className={headerButton}>Refresh</button>
+                    </>}
+                />
 
-                {/* Local AI Server Section - Compact Header */}
-                <div className="rounded-lg border border-border bg-card">
-                    <div className="flex justify-between items-center px-4 py-3 border-b border-border">
-                        <div className="flex items-center gap-3">
-                            <Cpu className="w-5 h-5 text-blue-500" />
-                            <h3 className="font-semibold">Local AI Server</h3>
-                            <span className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 ${serverStatus === 'connected' ? 'bg-green-500/10 text-green-500' :
-                                serverStatus === 'degraded' ? 'bg-yellow-500/10 text-yellow-500' :
-                                serverStatus === 'error' ? 'bg-red-500/10 text-red-500' : 'bg-yellow-500/10 text-yellow-500'
-                                }`}>
-                                {serverStatus === 'connected' ? (
-                                    <><CheckCircle2 className="w-3 h-3" /> Connected</>
-                                ) : serverStatus === 'degraded' ? (
-                                    <><AlertTriangle className="w-3 h-3" /> Degraded</>
-                                ) : serverStatus === 'error' ? (
-                                    <><XCircle className="w-3 h-3" /> Error</>
-                                ) : (
-                                    'Loading...'
-                                )}
-                            </span>
-                            <div className="flex items-center gap-1 text-xs">
-                                <span className="text-muted-foreground">GPU Detected:</span>
-                                <span
-                                    className={`px-2 py-0.5 rounded-full font-medium ${gpuStatusKnown
-                                        ? (gpuDetected ? 'bg-green-500/10 text-green-500' : 'bg-amber-500/10 text-amber-500')
-                                        : 'bg-muted text-muted-foreground'
-                                        }`}
-                                    title={`Host/preflight signal from .env GPU_AVAILABLE=${envConfig.GPU_AVAILABLE ?? 'unset'}`}
-                                >
-                                    Host
-                                </span>
-                                <span className="text-muted-foreground">/</span>
-                                <span
-                                    className={`px-2 py-0.5 rounded-full font-medium ${runtimeGpuKnown
-                                        ? (runtimeGpuDetected ? 'bg-green-500/10 text-green-500' : 'bg-amber-500/10 text-amber-500')
-                                        : 'bg-muted text-muted-foreground'
-                                        }`}
-                                    title={runtimeGpu?.error || 'Runtime probe from local_ai_server status'}
-                                >
-                                    Runtime
-                                </span>
-                            </div>
-                        </div>
-                        <div className="flex gap-1">
-                            <Link
-                                to="/env"
-                                className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
-                                title="Configure"
-                            >
-                                <Settings className="w-4 h-4" />
-                            </Link>
-                            <button
-                                onClick={async () => {
-                                    const confirmed = await confirm({
-                                        title: 'Restart Local AI Server?',
-                                        description: 'This recreates the Local AI Server container so any .env changes (model paths, GPU settings) are re-read. Model inference will be interrupted briefly.',
-                                        confirmText: 'Restart',
-                                        variant: 'destructive'
-                                    });
-                                    if (!confirmed || !isMounted()) return;
-                                    setRestarting(true);
-                                    // recreate=true so env_file (.env) changes are applied (MED-R2);
-                                    // a plain restart does NOT re-read .env.
-                                    axios.post('/api/system/containers/local_ai_server/restart?recreate=true')
-                                        .then(() => later(() => { fetchActiveModels(); setRestarting(false); }, 5000))
-                                        .catch(() => setRestarting(false));
-                                }}
-                                disabled={restarting}
-                                className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
-                                aria-label="Restart"
-                                title="Restart"
-                            >
-                                <RefreshCw className={`w-4 h-4 ${restarting ? 'animate-spin' : ''}`} />
-                            </button>
-                            <Link
-                                to="/logs?container=local_ai_server"
-                                className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground transition-colors"
-                                title="View Logs"
-                            >
-                                <Terminal className="w-4 h-4" />
-                            </Link>
-                        </div>
-                    </div>
+                {cards}
 
+                <TabStrip tabs={MODEL_TABS} label="Models sections" />
+
+                {pageTab === 'runtime' && <div className="space-y-6">
+                    <section aria-label="Local AI runtime" className="rounded-lg border border-border bg-card">
                     {(serverStatus === 'connected' || serverStatus === 'degraded') && activeModels && (
                         <div className="p-4 space-y-4">
                             {serverStatus === 'degraded' && (
@@ -1057,18 +1072,7 @@ const ModelsPage = () => {
                                     Local AI Server is reachable but degraded. Model controls remain available; check unloaded models and runtime warnings before using local STT, LLM, or TTS in calls.
                                 </div>
                             )}
-                            <div className="text-xs text-muted-foreground">
-                                {runtimeGpuKnown ? (
-                                    <span>
-                                        Runtime probe: {runtimeGpuUsable ? 'GPU usable' : 'GPU not usable'}
-                                        {runtimeGpu?.source ? ` via ${runtimeGpu.source}` : ''}
-                                        {runtimeGpu?.name ? ` (${runtimeGpu.name}${runtimeGpu.memory_gb ? `, ${runtimeGpu.memory_gb} GB` : ''})` : ''}
-                                        {runtimeGpu?.error ? ` • ${runtimeGpu.error}` : ''}
-                                    </span>
-                                ) : (
-                                    <span>Runtime probe: unavailable (Local AI status did not report GPU details)</span>
-                                )}
-                            </div>
+                            {/* The runtime probe line is shown on the Server card. */}
                             {!gpuDetected && (fasterWhisperDevice === 'cuda' || melottsDevice === 'cuda') && (
                                 <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
                                     CUDA device is configured for Local AI while preflight reports no GPU. This can cause degraded startup. Update device settings in <Link to="/env" className="underline">Env</Link> or force apply changes knowingly.
@@ -1079,15 +1083,13 @@ const ModelsPage = () => {
                                     Runtime probe reports GPU unavailable in local_ai_server{runtimeGpu?.error ? ` (${runtimeGpu.error})` : ''}. CUDA-based STT/TTS may fail until runtime GPU is fixed.
                                 </div>
                             )}
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="space-y-4">
                                 {/* STT Model */}
-                                <div className="p-4 rounded-lg border border-border bg-muted/30">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Mic className="w-4 h-4 text-blue-500" />
-                                        <span className="text-sm font-medium">STT</span>
-                                        <HelpTooltip
-                                            content={
-                                                <>
+                                <section aria-labelledby="runtime-stt" className="rounded-xl border border-border bg-surface-1 p-5">
+                                    <h3 id="runtime-stt" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">STT{loadBadge('stt')}</h3>
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                    <div className="min-w-0">
+                                    <Field label="Model" help={<>
                                                     <strong>STT</strong> — speech-to-text engine currently loaded by the Local AI Server.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                                         <li><code>faster_whisper</code> — accurate, multilingual; needs more RAM.</li>
@@ -1095,16 +1097,9 @@ const ModelsPage = () => {
                                                         <li><code>sherpa</code> — streaming, low latency.</li>
                                                         <li><code>tone</code> — Russian-specialized.</li>
                                                     </ul>
-                                                </>
-                                            }
-                                        />
-                                        <span className={`ml-auto px-2 py-0.5 rounded text-xs ${activeModels.stt.loaded ? 'bg-green-500/10 text-green-500' : 'bg-yellow-500/10 text-yellow-500'
-                                            }`}>
-                                            {activeModels.stt.loaded ? 'Loaded' : 'Not Loaded'}
-                                        </span>
-                                    </div>
-                                    <select
-                                        className="w-full text-xs p-2 rounded border border-border bg-background"
+                                                </>}>
+                                    <Select
+                                        className="text-xs border-border"
                                         value={pendingChanges.stt || `${activeModels.stt.backend}:${activeModels.stt.path}`}
                                         onChange={(e) => {
                                             const val = e.target.value;
@@ -1139,7 +1134,8 @@ const ModelsPage = () => {
                                             <option value="faster_whisper:small">Whisper Small</option>
                                             <option value="faster_whisper:medium">Whisper Medium</option>
                                         </optgroup>
-                                    </select>
+                                    </Select>
+                                    </Field>
                                     <div className="mt-2 text-xs text-muted-foreground truncate" title={activeModels.stt.display || activeModels.stt.path}>
                                         {activeModels.stt.display || getModelName(activeModels.stt.path)}
                                     </div>
@@ -1148,6 +1144,8 @@ const ModelsPage = () => {
                                             Language: <span className="font-medium">{activeModels.stt.language}</span>
                                         </div>
                                     )}
+                                    </div>
+                                    <div className="min-w-0 md:col-span-2">
                                     {/* Language / mode quick-switch for STT backends that support it */}
                                     {(() => {
                                         const selectedStt = pendingChanges.stt || `${activeModels.stt.backend}:${activeModels.stt.path}`;
@@ -1155,32 +1153,31 @@ const ModelsPage = () => {
                                         if (selectedBackend === 'faster_whisper' || selectedBackend === 'whisper_cpp') {
                                             return (
                                                 <div className="mt-2 space-y-2">
-                                                    <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                        Language (ISO 639-1)
-                                                        <HelpTooltip
-                                                            content={
-                                                                <>
-                                                                    <strong>Language</strong> — ISO 639-1 code passed to Whisper to skip auto-detection.
-                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                        <li>Faster startup, more reliable transcription.</li>
-                                                                        <li>Examples: <code>en</code>, <code>es</code>, <code>fr</code>, <code>ru</code>.</li>
-                                                                    </ul>
-                                                                </>
-                                                            }
+                                                    <Field
+                                                        label="Language (ISO 639-1)"
+                                                        help={
+                                                            <>
+                                                                <strong>Language</strong> — ISO 639-1 code passed to Whisper to skip auto-detection.
+                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                    <li>Faster startup, more reliable transcription.</li>
+                                                                    <li>Examples: <code>en</code>, <code>es</code>, <code>fr</code>, <code>ru</code>.</li>
+                                                                </ul>
+                                                            </>
+                                                        }
+                                                    >
+                                                        <TextInput
+                                                            type="text"
+                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.language ? 'border-yellow-500' : 'border-border'}`}
+                                                            value={pendingSttExtra.language ?? (activeModels.stt.language || 'en')}
+                                                            onChange={(e) => {
+                                                                const lang = e.target.value.trim().toLowerCase();
+                                                                setPendingSttExtra(prev => ({ ...prev, language: lang }));
+                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                            }}
+                                                            placeholder="en"
+                                                            disabled={restarting}
                                                         />
-                                                    </label>
-                                                    <input
-                                                        type="text"
-                                                        className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.language ? 'border-yellow-500' : 'border-border'}`}
-                                                        value={pendingSttExtra.language ?? (activeModels.stt.language || 'en')}
-                                                        onChange={(e) => {
-                                                            const lang = e.target.value.trim().toLowerCase();
-                                                            setPendingSttExtra(prev => ({ ...prev, language: lang }));
-                                                            if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                        }}
-                                                        placeholder="en"
-                                                        disabled={restarting}
-                                                    />
+                                                    </Field>
                                                     {selectedBackend === 'faster_whisper' && (
                                                         (() => {
                                                             const fwDevice = pendingSttExtra.device ?? activeModels.stt.device ?? envConfig.FASTER_WHISPER_DEVICE ?? 'cpu';
@@ -1189,72 +1186,70 @@ const ModelsPage = () => {
                                                             return (
                                                                 <div className="grid grid-cols-2 gap-2">
                                                                     <div>
-                                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                            Device
-                                                                            <HelpTooltip
-                                                                                content={
-                                                                                    <>
-                                                                                        <strong>Device</strong> — where Faster-Whisper runs inference.
-                                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                                            <li><code>cpu</code> — works everywhere; slowest.</li>
-                                                                                            <li><code>cuda</code> — NVIDIA GPU; needs CUDA libs in image.</li>
-                                                                                            <li><code>auto</code> — pick GPU if available.</li>
-                                                                                        </ul>
-                                                                                    </>
-                                                                                }
-                                                                            />
-                                                                        </label>
-                                                                        <select
-                                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.device ? 'border-yellow-500' : 'border-border'}`}
-                                                                            value={fwDevice}
-                                                                            onChange={(e) => {
-                                                                                const device = e.target.value;
-                                                                                setPendingSttExtra(prev => {
-                                                                                    const currentCompute = prev.compute_type ?? activeModels.stt.compute_type ?? envConfig.FASTER_WHISPER_COMPUTE_TYPE ?? 'int8';
-                                                                                    return {
-                                                                                        ...prev,
-                                                                                        device,
-                                                                                        compute_type: device === 'cpu' && currentCompute === 'float16' ? 'int8' : prev.compute_type,
-                                                                                    };
-                                                                                });
-                                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                            }}
-                                                                            disabled={restarting}
+                                                                        <Field
+                                                                            label="Device"
+                                                                            help={
+                                                                                <>
+                                                                                    <strong>Device</strong> — where Faster-Whisper runs inference.
+                                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                                        <li><code>cpu</code> — works everywhere; slowest.</li>
+                                                                                        <li><code>cuda</code> — NVIDIA GPU; needs CUDA libs in image.</li>
+                                                                                        <li><code>auto</code> — pick GPU if available.</li>
+                                                                                    </ul>
+                                                                                </>
+                                                                            }
                                                                         >
-                                                                            <option value="cpu">CPU</option>
-                                                                            <option value="auto">Auto</option>
-                                                                            <option value="cuda">CUDA</option>
-                                                                        </select>
+                                                                            <Select
+                                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.device ? 'border-yellow-500' : 'border-border'}`}
+                                                                                value={fwDevice}
+                                                                                onChange={(e) => {
+                                                                                    const device = e.target.value;
+                                                                                    setPendingSttExtra(prev => {
+                                                                                        const currentCompute = prev.compute_type ?? activeModels.stt.compute_type ?? envConfig.FASTER_WHISPER_COMPUTE_TYPE ?? 'int8';
+                                                                                        return {
+                                                                                            ...prev,
+                                                                                            device,
+                                                                                            compute_type: device === 'cpu' && currentCompute === 'float16' ? 'int8' : prev.compute_type,
+                                                                                        };
+                                                                                    });
+                                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                                }}
+                                                                                disabled={restarting}
+                                                                            >
+                                                                                <option value="cpu">CPU</option>
+                                                                                <option value="auto">Auto</option>
+                                                                                <option value="cuda">CUDA</option>
+                                                                            </Select>
+                                                                        </Field>
                                                                     </div>
                                                                     <div>
-                                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                            Compute
-                                                                            <HelpTooltip
-                                                                                content={
-                                                                                    <>
-                                                                                        <strong>Compute Type</strong> — numeric precision Faster-Whisper uses for inference.
-                                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                                            <li><code>int8</code> — fastest on CPU, smallest memory.</li>
-                                                                                            <li><code>float16</code> — best speed on CUDA; CPU not supported.</li>
-                                                                                            <li><code>float32</code> — highest accuracy, slowest.</li>
-                                                                                        </ul>
-                                                                                    </>
-                                                                                }
-                                                                            />
-                                                                        </label>
-                                                                        <select
-                                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.compute_type ? 'border-yellow-500' : 'border-border'}`}
-                                                                            value={cpuDevice && fwCompute === 'float16' ? 'int8' : fwCompute}
-                                                                            onChange={(e) => {
-                                                                                setPendingSttExtra(prev => ({ ...prev, compute_type: e.target.value }));
-                                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                            }}
-                                                                            disabled={restarting}
+                                                                        <Field
+                                                                            label="Compute"
+                                                                            help={
+                                                                                <>
+                                                                                    <strong>Compute Type</strong> — numeric precision Faster-Whisper uses for inference.
+                                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                                        <li><code>int8</code> — fastest on CPU, smallest memory.</li>
+                                                                                        <li><code>float16</code> — best speed on CUDA; CPU not supported.</li>
+                                                                                        <li><code>float32</code> — highest accuracy, slowest.</li>
+                                                                                    </ul>
+                                                                                </>
+                                                                            }
                                                                         >
-                                                                            <option value="int8">INT8</option>
-                                                                            <option value="float16" disabled={cpuDevice}>Float16 {cpuDevice ? '(CUDA only)' : ''}</option>
-                                                                            <option value="float32">Float32</option>
-                                                                        </select>
+                                                                            <Select
+                                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.compute_type ? 'border-yellow-500' : 'border-border'}`}
+                                                                                value={cpuDevice && fwCompute === 'float16' ? 'int8' : fwCompute}
+                                                                                onChange={(e) => {
+                                                                                    setPendingSttExtra(prev => ({ ...prev, compute_type: e.target.value }));
+                                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                                }}
+                                                                                disabled={restarting}
+                                                                            >
+                                                                                <option value="int8">INT8</option>
+                                                                                <option value="float16" disabled={cpuDevice}>Float16 {cpuDevice ? '(CUDA only)' : ''}</option>
+                                                                                <option value="float32">Float32</option>
+                                                                            </Select>
+                                                                        </Field>
                                                                     </div>
                                                                 </div>
                                                             );
@@ -1267,89 +1262,85 @@ const ModelsPage = () => {
                                             return (
                                                 <div className="mt-2 space-y-1.5">
                                                     <div>
-                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                            Model Type
-                                                            <HelpTooltip
-                                                                content={
-                                                                    <>
-                                                                        <strong>Sherpa Model Type</strong> — streaming vs. batched inference mode.
-                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                            <li><code>online</code> — true streaming; lowest latency, partial transcripts.</li>
-                                                                            <li><code>offline</code> — VAD-gated batched chunks; better accuracy.</li>
-                                                                        </ul>
-                                                                    </>
-                                                                }
-                                                            />
-                                                        </label>
-                                                        <select
-                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_model_type ? 'border-yellow-500' : 'border-border'}`}
-                                                            value={pendingSttExtra.sherpa_model_type ?? (activeModels.stt as any).sherpa_model_type ?? 'online'}
-                                                            onChange={(e) => {
-                                                                setPendingSttExtra(prev => ({ ...prev, sherpa_model_type: e.target.value }));
-                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                            }}
-                                                            disabled={restarting}
+                                                        <Field
+                                                            label="Model Type"
+                                                            help={
+                                                                <>
+                                                                    <strong>Sherpa Model Type</strong> — streaming vs. batched inference mode.
+                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                        <li><code>online</code> — true streaming; lowest latency, partial transcripts.</li>
+                                                                        <li><code>offline</code> — VAD-gated batched chunks; better accuracy.</li>
+                                                                    </ul>
+                                                                </>
+                                                            }
                                                         >
-                                                            <option value="online">Online (Streaming)</option>
-                                                            <option value="offline">Offline (VAD-gated)</option>
-                                                        </select>
+                                                            <Select
+                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_model_type ? 'border-yellow-500' : 'border-border'}`}
+                                                                value={pendingSttExtra.sherpa_model_type ?? (activeModels.stt as any).sherpa_model_type ?? 'online'}
+                                                                onChange={(e) => {
+                                                                    setPendingSttExtra(prev => ({ ...prev, sherpa_model_type: e.target.value }));
+                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                }}
+                                                                disabled={restarting}
+                                                            >
+                                                                <option value="online">Online (Streaming)</option>
+                                                                <option value="offline">Offline (VAD-gated)</option>
+                                                            </Select>
+                                                        </Field>
                                                     </div>
                                                     {((pendingSttExtra.sherpa_model_type ?? (activeModels.stt as any).sherpa_model_type) === 'offline') && (
                                                         <div>
-                                                            <label className="text-[10px] text-muted-foreground">Silero VAD Path</label>
-                                                            <input
-                                                                type="text"
-                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_vad_model_path ? 'border-yellow-500' : 'border-border'}`}
-                                                                value={pendingSttExtra.sherpa_vad_model_path || ''}
-                                                                onChange={(e) => {
-                                                                    setPendingSttExtra(prev => ({ ...prev, sherpa_vad_model_path: e.target.value }));
-                                                                }}
-                                                                placeholder="/app/models/vad/silero_vad.onnx"
-                                                                disabled={restarting}
-                                                            />
+                                                            <Field label="Silero VAD Path" help="Voice activity model the offline Sherpa recogniser uses to split speech. Leave as is unless you installed a different one.">
+                                                                <TextInput
+                                                                    type="text"
+                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_vad_model_path ? 'border-yellow-500' : 'border-border'}`}
+                                                                    value={pendingSttExtra.sherpa_vad_model_path || ''}
+                                                                    onChange={(e) => {
+                                                                        setPendingSttExtra(prev => ({ ...prev, sherpa_vad_model_path: e.target.value }));
+                                                                    }}
+                                                                    placeholder="/app/models/vad/silero_vad.onnx"
+                                                                    disabled={restarting}
+                                                                />
+                                                            </Field>
                                                         </div>
                                                     )}
                                                     {(activeModels.stt.sherpa_model_family === 'sense_voice' || isSenseVoicePath(selectedStt)) && (
                                                         <div className="grid grid-cols-2 gap-1.5">
                                                             <div>
-                                                                <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                    <label htmlFor="models-sensevoice-language">SenseVoice Language</label>
-                                                                    <HelpTooltip content={<><strong>SenseVoice language hint</strong> — <code>auto</code> detects zh/en/ja/ko/yue per utterance; pin a language to avoid misdetection on short replies.</>} />
-                                                                </div>
-                                                                <select id="models-sensevoice-language"
-                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_language ? 'border-yellow-500' : 'border-border'}`}
-                                                                    value={senseVoiceLanguage}
-                                                                    onChange={(e) => {
-                                                                        setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_language: e.target.value }));
-                                                                        if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                    }}
-                                                                    disabled={restarting}
-                                                                >
-                                                                    <option value="auto">Auto-detect</option>
-                                                                    <option value="zh">Mandarin (zh)</option>
-                                                                    <option value="en">English (en)</option>
-                                                                    <option value="ja">Japanese (ja)</option>
-                                                                    <option value="ko">Korean (ko)</option>
-                                                                    <option value="yue">Cantonese (yue)</option>
-                                                                </select>
+                                                                <Field label="SenseVoice Language" htmlFor="models-sensevoice-language" help={<><strong>SenseVoice language hint</strong> — <code>auto</code> detects zh/en/ja/ko/yue per utterance; pin a language to avoid misdetection on short replies.</>}>
+                                                                    <Select id="models-sensevoice-language"
+                                                                        className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_language ? 'border-yellow-500' : 'border-border'}`}
+                                                                        value={senseVoiceLanguage}
+                                                                        onChange={(e) => {
+                                                                            setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_language: e.target.value }));
+                                                                            if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                        }}
+                                                                        disabled={restarting}
+                                                                    >
+                                                                        <option value="auto">Auto-detect</option>
+                                                                        <option value="zh">Mandarin (zh)</option>
+                                                                        <option value="en">English (en)</option>
+                                                                        <option value="ja">Japanese (ja)</option>
+                                                                        <option value="ko">Korean (ko)</option>
+                                                                        <option value="yue">Cantonese (yue)</option>
+                                                                    </Select>
+                                                                </Field>
                                                             </div>
                                                             <div>
-                                                                <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                    <label htmlFor="models-sensevoice-itn">Punctuation (ITN)</label>
-                                                                    <HelpTooltip content={<><strong>Inverse text normalization</strong> — adds punctuation and writes numbers as digits.</>} />
-                                                                </div>
-                                                                <select id="models-sensevoice-itn"
-                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_use_itn !== undefined ? 'border-yellow-500' : 'border-border'}`}
-                                                                    value={String(senseVoiceItn)}
-                                                                    onChange={(e) => {
-                                                                        setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_use_itn: e.target.value === 'true' }));
-                                                                        if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                    }}
-                                                                    disabled={restarting}
-                                                                >
-                                                                    <option value="true">On</option>
-                                                                    <option value="false">Off</option>
-                                                                </select>
+                                                                <Field label="Punctuation (ITN)" htmlFor="models-sensevoice-itn" help={<><strong>Inverse text normalization</strong> — adds punctuation and writes numbers as digits.</>}>
+                                                                    <Select id="models-sensevoice-itn"
+                                                                        className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_use_itn !== undefined ? 'border-yellow-500' : 'border-border'}`}
+                                                                        value={String(senseVoiceItn)}
+                                                                        onChange={(e) => {
+                                                                            setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_use_itn: e.target.value === 'true' }));
+                                                                            if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                        }}
+                                                                        disabled={restarting}
+                                                                    >
+                                                                        <option value="true">On</option>
+                                                                        <option value="false">Off</option>
+                                                                    </Select>
+                                                                </Field>
                                                             </div>
                                                         </div>
                                                     )}
@@ -1360,46 +1351,46 @@ const ModelsPage = () => {
                                             return (
                                                 <div className="mt-2 space-y-1.5">
                                                     <div>
-                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                            Decoder
-                                                            <HelpTooltip
-                                                                content={
-                                                                    <>
-                                                                        <strong>T-one Decoder</strong> — decoding strategy.
-                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                            <li><code>beam_search</code> — explores multiple hypotheses with KenLM rescoring; more accurate.</li>
-                                                                            <li><code>greedy</code> — takes the top token each step; faster, lower accuracy.</li>
-                                                                        </ul>
-                                                                    </>
-                                                                }
-                                                            />
-                                                        </label>
-                                                        <select
-                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_decoder_type ? 'border-yellow-500' : 'border-border'}`}
-                                                            value={pendingSttExtra.tone_decoder_type ?? (activeModels.stt as any).tone_decoder_type ?? 'beam_search'}
-                                                            onChange={(e) => {
-                                                                setPendingSttExtra(prev => ({ ...prev, tone_decoder_type: e.target.value }));
-                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                            }}
-                                                            disabled={restarting}
+                                                        <Field
+                                                            label="Decoder"
+                                                            help={
+                                                                <>
+                                                                    <strong>T-one Decoder</strong> — decoding strategy.
+                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                        <li><code>beam_search</code> — explores multiple hypotheses with KenLM rescoring; more accurate.</li>
+                                                                        <li><code>greedy</code> — takes the top token each step; faster, lower accuracy.</li>
+                                                                    </ul>
+                                                                </>
+                                                            }
                                                         >
-                                                            <option value="beam_search">Beam Search</option>
-                                                            <option value="greedy">Greedy</option>
-                                                        </select>
+                                                            <Select
+                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_decoder_type ? 'border-yellow-500' : 'border-border'}`}
+                                                                value={pendingSttExtra.tone_decoder_type ?? (activeModels.stt as any).tone_decoder_type ?? 'beam_search'}
+                                                                onChange={(e) => {
+                                                                    setPendingSttExtra(prev => ({ ...prev, tone_decoder_type: e.target.value }));
+                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                }}
+                                                                disabled={restarting}
+                                                            >
+                                                                <option value="beam_search">Beam Search</option>
+                                                                <option value="greedy">Greedy</option>
+                                                            </Select>
+                                                        </Field>
                                                     </div>
                                                     {(pendingSttExtra.tone_decoder_type ?? (activeModels.stt as any).tone_decoder_type ?? 'beam_search') === 'beam_search' && (
                                                         <div>
-                                                            <label className="text-[10px] text-muted-foreground">KenLM Path</label>
-                                                            <input
-                                                                type="text"
-                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_kenlm_path ? 'border-yellow-500' : 'border-border'}`}
-                                                                value={pendingSttExtra.tone_kenlm_path || ''}
-                                                                onChange={(e) => {
-                                                                    setPendingSttExtra(prev => ({ ...prev, tone_kenlm_path: e.target.value }));
-                                                                }}
-                                                                placeholder="/app/models/stt/t-one/kenlm.bin"
-                                                                disabled={restarting}
-                                                            />
+                                                            <Field label="KenLM Path" help="Optional language model that improves T-one beam search accuracy. Leave empty to decode without it.">
+                                                                <TextInput
+                                                                    type="text"
+                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_kenlm_path ? 'border-yellow-500' : 'border-border'}`}
+                                                                    value={pendingSttExtra.tone_kenlm_path || ''}
+                                                                    onChange={(e) => {
+                                                                        setPendingSttExtra(prev => ({ ...prev, tone_kenlm_path: e.target.value }));
+                                                                    }}
+                                                                    placeholder="/app/models/stt/t-one/kenlm.bin"
+                                                                    disabled={restarting}
+                                                                />
+                                                            </Field>
                                                         </div>
                                                     )}
                                                 </div>
@@ -1407,43 +1398,32 @@ const ModelsPage = () => {
                                         }
                                         return null;
                                     })()}
-                                </div>
+                                    </div>
+                                    </div>
+                                </section>
 
                                 {/* LLM Model */}
-                                <div className="p-4 rounded-lg border border-border bg-muted/30">
-                                    <div className="flex items-center gap-2 mb-3">
-                                        <Brain className="w-4 h-4 text-purple-500" />
-                                        <span className="text-sm font-medium">LLM</span>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>LLM</strong> — large language model loaded by <code>llama-cpp-python</code> in the Local AI Server.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>GGUF format only; quantized weights are fine (Q4_K_M is a good default).</li>
-                                                        <li>Larger models = better quality but slower TTFT.</li>
-                                                        <li>Chat format is auto-set when switching here.</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                        />
-                                        {runtimeMode === 'minimal' && (
-                                            <span className="ml-auto px-2 py-0.5 rounded text-xs bg-amber-500/10 text-amber-500">
-                                                Minimal mode
-                                            </span>
-                                        )}
-                                        <span className={`${runtimeMode === 'minimal' ? '' : 'ml-auto'} px-2 py-0.5 rounded text-xs ${activeModels.llm.loaded ? 'bg-green-500/10 text-green-500' : 'bg-yellow-500/10 text-yellow-500'
-                                            }`}>
-                                            {activeModels.llm.loaded ? 'Loaded' : 'Not Loaded'}
-                                        </span>
-                                    </div>
+                                <section aria-labelledby="runtime-llm" className="rounded-xl border border-border bg-surface-1 p-5">
+                                    <h3 id="runtime-llm" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">LLM{loadBadge('llm')}
+                                        {runtimeMode === 'minimal' && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
+                                    </h3>
                                     {runtimeMode === 'minimal' && (
                                         <div className="mb-3 flex items-start gap-1.5 text-xs text-amber-500 bg-amber-500/10 rounded px-2 py-1.5">
                                             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                                             <span>Minimal mode — no LLM loaded; tuning changes (context, max tokens, filler) have no effect. Set <code>LOCAL_AI_MODE=full</code> with an LLM model, or add a GPU.</span>
                                         </div>
                                     )}
-                                    <select
-                                        className="w-full text-xs p-2 rounded border border-border bg-background"
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                    <Field label="Model" help={<>
+                                                    <strong>LLM</strong> — large language model loaded by <code>llama-cpp-python</code> in the Local AI Server.
+                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                        <li>GGUF format only; quantized weights are fine (Q4_K_M is a good default).</li>
+                                                        <li>Larger models = better quality but slower TTFT.</li>
+                                                        <li>Chat format is auto-set when switching here.</li>
+                                                    </ul>
+                                                </>}>
+                                    <Select
+                                        className="text-xs border-border"
                                         value={pendingChanges.llm || activeModels.llm.path}
                                         onChange={(e) => {
                                             setPendingChanges(prev => ({ ...prev, llm: e.target.value }));
@@ -1453,73 +1433,72 @@ const ModelsPage = () => {
                                         {availableModels?.llm?.map((m: any) => (
                                             <option key={m.path} value={m.path}>{m.name}</option>
                                         ))}
-                                    </select>
+                                    </Select>
+                                    </Field>
 
                                     {/* Tuning Controls */}
-                                    <div className="mt-3 flex gap-2">
+                                    <div className="flex gap-2">
                                         <div className="flex-1 min-w-0">
-                                            <label className="block text-[10px] uppercase tracking-wide text-muted-foreground mb-1 flex items-center gap-1">
-                                                Context
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>Context</strong> — context-window size (<code>n_ctx</code>) passed to llama.cpp.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li>Larger = more memory of conversation, slower & more RAM.</li>
-                                                                <li>Must be {`≤`} the model's trained context length.</li>
-                                                                <li>Change requires LLM reload.</li>
-                                                            </ul>
-                                                        </>
-                                                    }
-                                                />
-                                            </label>
-                                            <select
-                                                value={pendingLlmConfig.context ?? activeModels.llm.config?.context ?? ''}
-                                                onChange={(e) => {
-                                                    const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
-                                                    setPendingLlmConfig(prev => ({ ...prev, context: v }));
-                                                }}
-                                                className="w-full px-2 py-1.5 text-xs rounded-md border border-border bg-background"
-                                                disabled={restarting}
-                                                title="Change requires LLM reload. Leave blank to keep current value."
+                                            <Field
+                                                label="Context"
+                                                help={
+                                                    <>
+                                                        <strong>Context</strong> — context-window size (<code>n_ctx</code>) passed to llama.cpp.
+                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                            <li>Larger = more memory of conversation, slower & more RAM.</li>
+                                                            <li>Must be {`≤`} the model's trained context length.</li>
+                                                            <li>Change requires LLM reload.</li>
+                                                        </ul>
+                                                    </>
+                                                }
                                             >
-                                                <option value="">(unchanged)</option>
-                                                {[768, 1024, 1536, 2048, 3072, 4096].map(v => (
-                                                    <option key={v} value={v}>{v}</option>
-                                                ))}
-                                            </select>
+                                                <Select
+                                                    value={pendingLlmConfig.context ?? activeModels.llm.config?.context ?? ''}
+                                                    onChange={(e) => {
+                                                        const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
+                                                        setPendingLlmConfig(prev => ({ ...prev, context: v }));
+                                                    }}
+                                                    className="px-2 py-1.5 text-xs border-border"
+                                                    disabled={restarting}
+                                                    title="Change requires LLM reload. Leave blank to keep current value."
+                                                >
+                                                    <option value="">(unchanged)</option>
+                                                    {[768, 1024, 1536, 2048, 3072, 4096].map(v => (
+                                                        <option key={v} value={v}>{v}</option>
+                                                    ))}
+                                                </Select>
+                                            </Field>
                                         </div>
                                         <div className="flex-1 min-w-0">
-                                            <label className="block text-[10px] uppercase tracking-wide text-muted-foreground mb-1 flex items-center gap-1">
-                                                Max Tokens
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>Max Tokens</strong> — upper bound on tokens generated per local LLM response.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li>Caps response length and worst-case TTS latency.</li>
-                                                                <li>For voice, 80–200 is usually enough.</li>
-                                                            </ul>
-                                                        </>
-                                                    }
+                                            <Field
+                                                label="Max Tokens"
+                                                help={
+                                                    <>
+                                                        <strong>Max Tokens</strong> — upper bound on tokens generated per local LLM response.
+                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                            <li>Caps response length and worst-case TTS latency.</li>
+                                                            <li>For voice, 80–200 is usually enough.</li>
+                                                        </ul>
+                                                    </>
+                                                }
+                                            >
+                                                <TextInput
+                                                    type="number"
+                                                    min={1}
+                                                    value={pendingLlmConfig.max_tokens ?? activeModels.llm.config?.max_tokens ?? ''}
+                                                    onChange={(e) => {
+                                                        const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
+                                                        setPendingLlmConfig(prev => ({ ...prev, max_tokens: v }));
+                                                    }}
+                                                    className="px-2 py-1.5 text-xs border-border"
+                                                    disabled={restarting}
+                                                    title="Upper bound for each local LLM response."
                                                 />
-                                            </label>
-                                            <input
-                                                type="number"
-                                                min={1}
-                                                value={pendingLlmConfig.max_tokens ?? activeModels.llm.config?.max_tokens ?? ''}
-                                                onChange={(e) => {
-                                                    const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
-                                                    setPendingLlmConfig(prev => ({ ...prev, max_tokens: v }));
-                                                }}
-                                                className="w-full px-2 py-1.5 text-xs rounded-md border border-border bg-background"
-                                                disabled={restarting}
-                                                title="Upper bound for each local LLM response."
-                                            />
+                                            </Field>
                                         </div>
                                     </div>
 
-                                    <div className="mt-3 grid grid-cols-1 gap-2 text-xs">
+                                    <div className="grid grid-cols-1 gap-2 text-xs">
                                         <label className="flex items-center justify-between gap-3 rounded-md border border-border bg-background px-2 py-1.5">
                                             <span className="text-muted-foreground flex items-center gap-1">
                                                 Filler audio
@@ -1535,8 +1514,8 @@ const ModelsPage = () => {
                                                     }
                                                 />
                                             </span>
-                                            <input
-                                                type="checkbox"
+                                            <Toggle
+                                                role="checkbox"
                                                 className="rounded border-border"
                                                 checked={pendingRuntimeConfig.enable_filler_audio ?? currentFillerAudio}
                                                 onChange={(e) => setPendingRuntimeConfig(prev => ({ ...prev, enable_filler_audio: e.target.checked }))}
@@ -1558,8 +1537,8 @@ const ModelsPage = () => {
                                                     }
                                                 />
                                             </span>
-                                            <input
-                                                type="checkbox"
+                                            <Toggle
+                                                role="checkbox"
                                                 className="rounded border-border"
                                                 checked={pendingRuntimeConfig.llm_streaming_tts_overlap ?? currentStreamingOverlap}
                                                 onChange={(e) => setPendingRuntimeConfig(prev => ({ ...prev, llm_streaming_tts_overlap: e.target.checked }))}
@@ -1567,11 +1546,12 @@ const ModelsPage = () => {
                                             />
                                         </label>
                                     </div>
+                                    </div>
 
                                     {/* Runtime Stats */}
                                     {(activeModels.llm.prompt_fit?.system_prompt_tokens != null || activeModels.llm.prompt_fit?.safe_max_tokens != null) && (
                                         <div className="mt-3 rounded-md border border-border bg-muted/20 px-3 py-2">
-                                            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                                            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs md:grid-cols-4">
                                                 <div>
                                                     <span className="text-muted-foreground">Prompt tokens</span>
                                                     <span className="ml-1 font-mono font-medium">{activeModels.llm.prompt_fit?.system_prompt_tokens ?? '—'}</span>
@@ -1589,7 +1569,7 @@ const ModelsPage = () => {
                                                     <span className="ml-1 font-mono font-medium">{resolveToolPolicy()}</span>
                                                 </div>
                                                 {activeModels.llm.auto_context?.enabled && (
-                                                    <div className="col-span-2">
+                                                    <div className="col-span-2 md:col-span-4">
                                                         <span className="text-muted-foreground">Auto ctx</span>
                                                         <span className="ml-1 font-mono font-medium">{activeModels.llm.auto_context?.source || 'auto'}</span>
                                                     </div>
@@ -1597,16 +1577,14 @@ const ModelsPage = () => {
                                             </div>
                                         </div>
                                     )}
-                                </div>
+                                </section>
 
                                 {/* TTS Model */}
-                                <div className="p-4 rounded-lg border border-border bg-muted/30">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Volume2 className="w-4 h-4 text-green-500" />
-                                        <span className="text-sm font-medium">TTS</span>
-                                        <HelpTooltip
-                                            content={
-                                                <>
+                                <section aria-labelledby="runtime-tts" className="rounded-xl border border-border bg-surface-1 p-5">
+                                    <h3 id="runtime-tts" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">TTS{loadBadge('tts')}</h3>
+                                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                    <div className="min-w-0">
+                                    <Field label="Model" help={<>
                                                     <strong>TTS</strong> — text-to-speech engine currently loaded by the Local AI Server.
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                                         <li><code>piper</code> — fast, lightweight, good voice quality.</li>
@@ -1614,16 +1592,9 @@ const ModelsPage = () => {
                                                         <li><code>melotts</code> — multilingual; requires backend rebuild.</li>
                                                         <li><code>silero</code> — Russian/EU languages; rebuild required.</li>
                                                     </ul>
-                                                </>
-                                            }
-                                        />
-                                        <span className={`ml-auto px-2 py-0.5 rounded text-xs ${activeModels.tts.loaded ? 'bg-green-500/10 text-green-500' : 'bg-yellow-500/10 text-yellow-500'
-                                            }`}>
-                                            {activeModels.tts.loaded ? 'Loaded' : 'Not Loaded'}
-                                        </span>
-                                    </div>
-                                    <select
-                                        className="w-full text-xs p-2 rounded border border-border bg-background"
+                                                </>}>
+                                    <Select
+                                        className="text-xs border-border"
                                         value={pendingChanges.tts || `${activeModels.tts.backend}:${activeModels.tts.path}`}
                                         onChange={(e) => {
                                             const val = e.target.value;
@@ -1647,11 +1618,14 @@ const ModelsPage = () => {
                                             <option value="melotts:EN-BR">MeloTTS UK</option>
                                             <option value="melotts:EN-AU">MeloTTS AU</option>
                                         </optgroup>
-                                    </select>
+                                    </Select>
+                                    </Field>
                                     <div className="mt-2 text-xs text-muted-foreground truncate" title={activeModels.tts.display || activeModels.tts.path}>
                                         {activeModels.tts.display || getModelName(activeModels.tts.path)}
                                     </div>
-                                </div>
+                                    </div>
+                                    </div>
+                                </section>
                             </div>
                         </div>
                     )}
@@ -1735,14 +1709,15 @@ const ModelsPage = () => {
                                         </div>
                                     )}
                                     <label className="mt-2 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
-                                        <input
-                                            type="checkbox"
+                                        <Toggle
+                                            role="checkbox"
                                             className="rounded border-amber-500/50"
                                             checked={forceIncompatibleApply}
                                             onChange={(e) => setForceIncompatibleApply(e.target.checked)}
                                             disabled={restarting}
                                         />
                                         Force apply incompatible selections
+                                        <HelpTooltip content="Apply even though the checks above found problems. A rebuild may run and calls using local models can fail meanwhile." ariaLabel="Force apply help" />
                                     </label>
                                 </div>
                             )}
@@ -1780,425 +1755,31 @@ const ModelsPage = () => {
                             </div>
                         </div>
                     )}
-                </div>
+                    </section>
+                    <LLMPage scope="local" />
+                </div>}
 
-                {/* Model Library Section - Full Width */}
-                <div className="rounded-lg border border-border bg-card">
-                    <div className="flex justify-between items-center px-4 py-3 border-b border-border">
-                        <div>
-                            <h3 className="font-semibold">Model Library</h3>
-                            <p className="text-sm text-muted-foreground">Download and manage STT, TTS, and LLM models</p>
-                        </div>
-                        <button
-                            onClick={fetchModels}
-                            disabled={loading}
-                            className="p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                            aria-label="Refresh"
-                            title="Refresh"
-                        >
-                            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                        </button>
-                    </div>
-                    {/* Tabs and Region Filter */}
-                    <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-border">
-                        <button
-                            onClick={() => setSelectedTab('installed')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${selectedTab === 'installed'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            Installed ({installedModels.length})
-                        </button>
-                        <button
-                            onClick={() => setSelectedTab('stt')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1.5 ${selectedTab === 'stt'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            <Mic className="w-3.5 h-3.5" /> STT ({catalog.stt.length})
-                        </button>
-                        <button
-                            onClick={() => setSelectedTab('tts')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1.5 ${selectedTab === 'tts'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            <Volume2 className="w-3.5 h-3.5" /> TTS ({catalog.tts.length})
-                        </button>
-                        <button
-                            onClick={() => setSelectedTab('llm')}
-                            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1.5 ${selectedTab === 'llm'
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted hover:bg-muted/80'
-                                }`}
-                        >
-                            <Brain className="w-3.5 h-3.5" /> LLM ({catalog.llm.length})
-                        </button>
-                        {selectedTab !== 'installed' && selectedTab !== 'llm' && (
-                            <select
-                                value={selectedRegion}
-                                onChange={e => setSelectedRegion(e.target.value)}
-                                className="ml-auto px-3 py-1.5 rounded-md border border-input bg-background text-sm"
-                            >
-                                <option value="all">All Regions</option>
-                                {getUniqueRegions().map(region => (
-                                    <option key={region} value={region}>
-                                        {regionNames[region] || region}
-                                    </option>
-                                ))}
-                            </select>
-                        )}
-                    </div>
+                {pageTab === 'library' && <ModelLibrary
+                    catalog={catalog}
+                    installed={installedModels}
+                    fit={catalogFit}
+                    downloads={modelDownloads}
+                    activePaths={activePaths}
+                    languageNames={languageNames}
+                    regionNames={regionNames}
+                    loading={loading}
+                    downloadingModel={downloadingModel}
+                    downloadPercent={downloadProgress && downloadProgress.total_bytes > 0 ? downloadProgress.percent : null}
+                    deletingModel={deletingModel}
+                    onDownload={(model, type) => void handleDownload(model, type)}
+                    onDelete={model => void handleDelete(model)}
+                    onEnableBackend={enableBackend}
+                    needsBackend={needsBackend}
+                />}
 
-                    {/* Content Area */}
-                    <div className="p-4">
-                        {/* Download Progress Bar */}
-                        {downloadingModel && downloadProgress && (
-                            <div className="mb-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
-                                <div className="flex justify-between items-center mb-2">
-                                    <span className="text-sm font-medium text-blue-800 dark:text-blue-300">
-                                        Downloading: {downloadProgress.current_file || downloadingModel}
-                                    </span>
-                                    <span className="text-sm text-blue-600 dark:text-blue-400">
-                                        {downloadProgress.total_bytes > 0 ? `${downloadProgress.percent}%` : 'Downloading...'}
-                                    </span>
-                                </div>
-                                <div className="w-full bg-blue-200 dark:bg-blue-800 rounded-full h-2 mb-2 overflow-hidden">
-                                    {downloadProgress.total_bytes > 0 ? (
-                                        <div
-                                            className="bg-blue-600 dark:bg-blue-400 h-2 rounded-full transition-all duration-300"
-                                            style={{ width: `${downloadProgress.percent}%` }}
-                                        />
-                                    ) : (
-                                        <div className="bg-blue-600 dark:bg-blue-400 h-2 rounded-full animate-pulse w-full opacity-50" />
-                                    )}
-                                </div>
-                                <div className="flex justify-between text-xs text-blue-600 dark:text-blue-400">
-                                    <span>
-                                        {(downloadProgress.bytes_downloaded / (1024 * 1024)).toFixed(1)} MB
-                                        {downloadProgress.total_bytes > 0 && ` / ${(downloadProgress.total_bytes / (1024 * 1024)).toFixed(1)} MB`}
-                                    </span>
-                                    <span>
-                                        {downloadProgress.speed_bps > 0 && `${(downloadProgress.speed_bps / (1024 * 1024)).toFixed(2)} MB/s`}
-                                        {downloadProgress.eta_seconds !== null && downloadProgress.eta_seconds > 0 && (
-                                            <> • ETA: {Math.floor(downloadProgress.eta_seconds / 60)}m {downloadProgress.eta_seconds % 60}s</>
-                                        )}
-                                    </span>
-                                </div>
-                            </div>
-                        )}
-
-                        {loading ? (
-                            <div className="flex justify-center items-center py-12">
-                                <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
-                            </div>
-                        ) : (
-                            <>
-                                {/* Installed Models Tab */}
-                                {selectedTab === 'installed' && (
-                                    <div className="space-y-4">
-                                        {installedModels.length === 0 ? (
-                                            <div className="text-center py-12 text-muted-foreground">
-                                                <HardDrive className="w-12 h-12 mx-auto mb-4 opacity-50" />
-                                                <p>No models installed yet.</p>
-                                                <p className="text-sm mt-2">Browse the STT, TTS, and LLM tabs to download models.</p>
-                                            </div>
-                                        ) : (
-                                            <div className="grid gap-4">
-                                                {installedModels.map(model => (
-                                                    <ConfigCard key={model.path}>
-                                                        <div className="flex justify-between items-center">
-                                                            <div className="flex items-center gap-3">
-                                                                <div className={`p-2 rounded-lg ${model.type === 'stt' ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600' :
-                                                                    model.type === 'tts' ? 'bg-green-100 dark:bg-green-900/30 text-green-600' :
-                                                                        'bg-purple-100 dark:bg-purple-900/30 text-purple-600'
-                                                                    }`}>
-                                                                    {getTypeIcon(model.type)}
-                                                                </div>
-                                                                <div>
-                                                                    <p className="font-medium">{getModelDisplayName(model)}</p>
-                                                                    <p className="text-sm text-muted-foreground">
-                                                                        {model.type.toUpperCase()} • {model.size_mb.toFixed(0)} MB • {model.name}
-                                                                    </p>
-                                                                </div>
-                                                            </div>
-                                                            <button
-                                                                aria-label={deletingModel === model.name ? `Deleting model ${model.name}` : `Delete model ${model.name}`}
-                                                                title={deletingModel === model.name ? `Deleting model ${model.name}` : `Delete model ${model.name}`}
-                                                                onClick={() => handleDelete(model)}
-                                                                disabled={deletingModel === model.name}
-                                                                className="p-2 rounded-md bg-red-100 dark:bg-red-900/30 text-red-600 hover:bg-red-200 dark:hover:bg-red-900/50 transition-colors"
-                                                            >
-                                                                {deletingModel === model.name ? (
-                                                                    <Loader2 className="w-4 h-4 animate-spin" />
-                                                                ) : (
-                                                                    <Trash2 className="w-4 h-4" />
-                                                                )}
-                                                            </button>
-                                                        </div>
-                                                    </ConfigCard>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-
-                                {/* STT Models Tab */}
-                                {selectedTab === 'stt' && (
-                                    <div className="grid gap-4">
-                                        {filterByRegion(catalog.stt).map(model => (
-                                            <ConfigCard key={model.id}>
-                                                <div className="flex justify-between items-center">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className="p-2 rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-600">
-                                                            <Mic className="w-4 h-4" />
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <p className="font-medium">{model.name}</p>
-                                                                {model.source === 'user' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-full">
-                                                                        Community
-                                                                    </span>
-                                                                )}
-                                                                {!model.auto_download && isModelInstalled(model.model_path || '') && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-600 rounded-full">
-                                                                        Installed
-                                                                    </span>
-                                                                )}
-                                                                {model.system_recommended && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-full">
-                                                                        Recommended
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p className="text-sm text-muted-foreground">
-                                                                {languageNames[model.language || ''] || model.language} • {model.size_display} • {model.backend}
-                                                            </p>
-                                                            {(model.description || model.note) && (
-                                                                <div className="mt-1 space-y-1">
-                                                                    {model.description && (
-                                                                        <p className="text-xs text-muted-foreground">
-                                                                            {model.description}
-                                                                        </p>
-                                                                    )}
-                                                                    {model.note && (
-                                                                        <p className="text-xs text-amber-600 dark:text-amber-500">
-                                                                            {model.note}
-                                                                        </p>
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    {!isModelInstalled(model.model_path || '') && model.download_url && (
-                                                        <button
-                                                            onClick={() => handleDownload(model, 'stt')}
-                                                            disabled={downloadingModel === model.id}
-                                                            className="px-3 py-2 rounded-md bg-blue-600 text-white hover:bg-blue-700 transition-colors flex items-center gap-2 text-sm"
-                                                        >
-                                                            {downloadingModel === model.id ? (
-                                                                <Loader2 className="w-4 h-4 animate-spin" />
-                                                            ) : (
-                                                                <Download className="w-4 h-4" />
-                                                            )}
-                                                            Download
-                                                        </button>
-                                                    )}
-                                                    {model.auto_download && !model.download_url && !isBackendAvailable(model.backend) && (
-                                                        <div className="flex flex-col items-end gap-1">
-                                                            <button
-                                                                onClick={() => openRebuildDialog(
-                                                                    model.backend || 'faster_whisper',
-                                                                    model.backend === 'faster_whisper' ? 'Faster Whisper' :
-                                                                        model.backend === 'whisper_cpp' ? 'Whisper.cpp' :
-                                                                            model.backend || 'Backend',
-                                                                    model.backend === 'faster_whisper' ? 180 :
-                                                                        model.backend === 'whisper_cpp' ? 240 : 180
-                                                                )}
-                                                                className="px-3 py-2 rounded-md bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-900/50 text-sm flex items-center gap-2 transition-colors cursor-pointer"
-                                                            >
-                                                                <Wrench className="w-4 h-4" />
-                                                                Enable Backend
-                                                            </button>
-                                                            <span className="text-[10px] text-amber-600 dark:text-amber-500 max-w-[200px] text-right">
-                                                                {model.note || 'Requires container rebuild (~3 min)'}
-                                                            </span>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </ConfigCard>
-                                        ))}
-                                    </div>
-                                )}
-
-                                {/* TTS Models Tab */}
-                                {selectedTab === 'tts' && (
-                                    <div className="grid gap-4">
-                                        {filterByRegion(catalog.tts).map(model => (
-                                            <ConfigCard key={model.id}>
-                                                <div className="flex justify-between items-center">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className="p-2 rounded-lg bg-green-100 dark:bg-green-900/30 text-green-600">
-                                                            <Volume2 className="w-4 h-4" />
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <p className="font-medium">{model.name}</p>
-                                                                {model.source === 'user' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-full">
-                                                                        Community
-                                                                    </span>
-                                                                )}
-                                                                {model.gender && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-muted text-muted-foreground rounded-full">
-                                                                        {model.gender}
-                                                                    </span>
-                                                                )}
-                                                                {isModelInstalled(model.model_path || '') && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-600 rounded-full">
-                                                                        Installed
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p className="text-sm text-muted-foreground">
-                                                                {languageNames[model.language || ''] || model.language} • {model.size_display} • {model.quality || 'medium'}
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    {!isModelInstalled(model.model_path || '') && model.download_url && (
-                                                        <button
-                                                            onClick={() => handleDownload(model, 'tts')}
-                                                            disabled={downloadingModel === model.id}
-                                                            className="px-3 py-2 rounded-md bg-green-600 text-white hover:bg-green-700 transition-colors flex items-center gap-2 text-sm"
-                                                        >
-                                                            {downloadingModel === model.id ? (
-                                                                <Loader2 className="w-4 h-4 animate-spin" />
-                                                            ) : (
-                                                                <Download className="w-4 h-4" />
-                                                            )}
-                                                            Download
-                                                        </button>
-                                                    )}
-                                                    {!isModelInstalled(model.model_path || '') && model.auto_download && !model.download_url && (
-                                                        <div className="flex flex-col items-end gap-1">
-                                                            <button
-                                                                onClick={() => openRebuildDialog(
-                                                                    model.backend || 'melotts',
-                                                                    model.backend === 'melotts' ? 'MeloTTS' :
-                                                                        model.backend === 'kokoro' ? 'Kokoro' :
-                                                                            model.backend || 'Backend',
-                                                                    model.backend === 'melotts' ? 300 : 180
-                                                                )}
-                                                                className="px-3 py-2 rounded-md bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-900/50 text-sm flex items-center gap-2 transition-colors cursor-pointer"
-                                                            >
-                                                                <Wrench className="w-4 h-4" />
-                                                                Enable Backend
-                                                            </button>
-                                                            <span className="text-[10px] text-amber-600 dark:text-amber-500 max-w-[200px] text-right">
-                                                                {model.note || 'Requires container rebuild (~5 min)'}
-                                                            </span>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </ConfigCard>
-                                        ))}
-                                    </div>
-                                )}
-
-                                {/* LLM Models Tab */}
-                                {selectedTab === 'llm' && (
-                                    <div className="grid gap-4">
-                                        {catalog.llm.map(model => (
-                                            <ConfigCard key={model.id}>
-                                                <div className="flex justify-between items-center">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className="p-2 rounded-lg bg-purple-100 dark:bg-purple-900/30 text-purple-600">
-                                                            <Brain className="w-4 h-4" />
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <p className="font-medium">{model.name}</p>
-                                                                {model.source === 'user' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-full">
-                                                                        Community
-                                                                    </span>
-                                                                )}
-                                                                {isModelInstalled(model.model_path || '') && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-600 rounded-full">
-                                                                        Installed
-                                                                    </span>
-                                                                )}
-                                                                {model.tool_calling === 'recommended' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-full">
-                                                                        Tool calls
-                                                                    </span>
-                                                                )}
-                                                                {model.tool_calling === 'experimental' && (
-                                                                    <span className="px-2 py-0.5 text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 rounded-full">
-                                                                        Tool calls (exp)
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <p className="text-sm text-muted-foreground">
-                                                                {model.size_display}
-                                                                {model.recommended_ram_gb ? ` • RAM ${model.recommended_ram_gb}GB+` : ''}
-                                                            </p>
-                                                            {(model.description || model.tool_calling_note || model.note) && (
-                                                                <div className="mt-1 space-y-1">
-                                                                    {model.description && (
-                                                                        <p className="text-xs text-muted-foreground">
-                                                                            {model.description}
-                                                                        </p>
-                                                                    )}
-                                                                    {model.tool_calling_note && (
-                                                                        <p className="text-xs text-muted-foreground">
-                                                                            {model.tool_calling_note}
-                                                                        </p>
-                                                                    )}
-                                                                    {model.note && (
-                                                                        <p className="text-xs text-amber-600 dark:text-amber-500">
-                                                                            {model.note}
-                                                                        </p>
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    {!isModelInstalled(model.model_path || '') && model.download_url && (
-                                                        <button
-                                                            onClick={() => handleDownload(model, 'llm')}
-                                                            disabled={downloadingModel === model.id}
-                                                            className="px-3 py-2 rounded-md bg-purple-600 text-white hover:bg-purple-700 transition-colors flex items-center gap-2 text-sm"
-                                                        >
-                                                            {downloadingModel === model.id ? (
-                                                                <Loader2 className="w-4 h-4 animate-spin" />
-                                                            ) : (
-                                                                <Download className="w-4 h-4" />
-                                                            )}
-                                                            Download
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </ConfigCard>
-                                        ))}
-                                    </div>
-                                )}
-                            </>
-                        )}
-                    </div>
-                </div>
+                {pageTab === 'community' && <CustomModelsPanel onChanged={fetchModels} />}
             </div>
 
-            {/* Custom (community) models — off by default */}
-            <div className="max-w-7xl mx-auto px-6 pb-6">
-                <CustomModelsPanel onChanged={fetchModels} />
-            </div>
-
-            {/* Rebuild Backend Dialog */}
             <RebuildBackendDialog
                 isOpen={rebuildDialog.isOpen}
                 backend={rebuildDialog.backend}

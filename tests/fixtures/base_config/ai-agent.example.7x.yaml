@@ -1,0 +1,333 @@
+# Example ai-agent.yaml (General)
+# Copy this to config/ai-agent.yaml and customize for your environment.
+#
+# For validated starting points, see the golden baseline configs:
+#  - config/ai-agent.golden-openai.yaml
+#  - config/ai-agent.golden-deepgram.yaml
+#  - config/ai-agent.golden-google-live.yaml
+#  - config/ai-agent.golden-elevenlabs.yaml
+#  - config/ai-agent.golden-local-hybrid.yaml
+#  - config/ai-agent.golden-telnyx.yaml
+#
+# Secrets come from .env (see .env.example). YAML values may reference env using ${NAME}.
+
+# Default to the privacy-focused pipeline on clean installs (local STT/TTS + cloud LLM).
+# Override per-call via dialplan `AI_PROVIDER` when needed.
+default_provider: "local_hybrid"
+
+# ARI call-control keepalive. These defaults detect a silent network path in
+# approximately 20 seconds (interval + timeout) before reconnect begins.
+asterisk:
+  ws_ping_interval_sec: 10
+  ws_ping_timeout_sec: 10
+
+# Example pipelines. Pick one and set active_pipeline accordingly.
+pipelines:
+  # Cloud OpenAI across STT/LLM/TTS
+  cloud_openai:
+    stt: openai_stt
+    llm: openai_llm
+    tts: openai_tts
+    options:
+      stt:
+        base_url: "wss://api.openai.com/v1/realtime"
+      llm:
+        base_url: "https://api.openai.com/v1"
+        model: "gpt-realtime"
+      tts:
+        base_url: "https://api.openai.com/v1/audio/speech"
+        format:
+          encoding: linear16
+          sample_rate: 24000
+  # Local provider for all components
+  local_only:
+    stt: local_stt
+    llm: local_llm
+    tts: local_tts
+    options:
+      stt:
+        chunk_ms: 320
+        streaming: true
+        stream_format: "pcm16_16k"
+      llm:
+        temperature: 0.4
+        max_tokens: 64
+      tts:
+        format:
+          encoding: ulaw
+          sample_rate: 8000
+  # Privacy-focused hybrid: local STT/TTS with cloud LLM reasoning
+  local_hybrid:
+    stt: local_stt
+    llm: openai_llm
+    tts: local_tts
+    options:
+      stt:
+        chunk_ms: 320
+        streaming: true
+        stream_format: "pcm16_16k"
+      llm:
+        base_url: "https://api.openai.com/v1"
+        model: "gpt-4o-mini"
+        temperature: 0.4
+        max_tokens: 150
+      tts:
+        format:
+          encoding: ulaw
+          sample_rate: 8000
+  # Local STT + OpenAI LLM + ElevenLabs TTS (premium voice quality)
+  hybrid_elevenlabs:
+    stt: local_stt
+    llm: openai_llm
+    tts: elevenlabs_tts
+    options:
+      stt:
+        chunk_ms: 320
+        streaming: true
+        stream_format: "pcm16_16k"
+      llm:
+        base_url: "https://api.openai.com/v1"
+        model: "gpt-4o-mini"
+        temperature: 0.7
+        max_tokens: 150
+      tts:
+        format:
+          encoding: mulaw
+          sample_rate: 8000
+  # Local STT + OpenAI LLM + Deepgram TTS
+  hybrid_deepgram_openai:
+    stt: local_stt
+    llm: openai_llm
+    tts: deepgram_tts
+    options:
+      llm:
+        base_url: "https://api.openai.com/v1"
+        model: "gpt-4o-mini"
+      tts:
+        base_url: "https://api.deepgram.com"
+        voice: "aura-asteria-en"
+        format:
+          encoding: mulaw
+          sample_rate: 8000
+
+# Select an active pipeline when using the pipeline path.
+# Matches default_provider above (local_hybrid) so the example "just works" as a
+# privacy-focused local pipeline. Switch to cloud_openai for the cloud example.
+active_pipeline: local_hybrid
+
+# Transport modes
+# NOTE: For remote Asterisk deployments (AI engine on different machine than Asterisk):
+#   - AudioSocket is RECOMMENDED: works without shared storage
+#   - ExternalMedia requires shared storage (NFS mount) for file-based playback
+audio_transport: "audiosocket"   # audiosocket | externalmedia | websocket
+downstream_mode: "stream"        # stream | file
+
+# AudioSocket listener (when audio_transport=audiosocket)
+audiosocket:
+  host: "127.0.0.1"         # Bind host: IP the server listens on (use 0.0.0.0 for all interfaces)
+  # advertise_host: ""      # Advertise host: IP Asterisk connects to (optional, defaults to host)
+                            # Set this when AI engine is behind NAT/VPN:
+                            #   - VPN: your VPN IP (e.g., 10.8.0.5)
+                            #   - Port forward: your public IP or DDNS hostname
+                            #   - Same LAN: your LAN IP (e.g., 192.168.1.50)
+  port: 8090
+  format: "ulaw"            # ulaw (8 kHz) | slin (8 kHz PCM16) | slin16 (16 kHz PCM16)
+
+# ExternalMedia RTP (when audio_transport=externalmedia)
+external_media:
+  rtp_host: "127.0.0.1"     # Bind host: IP the RTP server listens on (use 0.0.0.0 for all interfaces)
+  # advertise_host: ""      # Advertise host: IP Asterisk sends RTP to (optional, defaults to rtp_host)
+                            # Set this when AI engine is behind NAT/VPN (same options as AudioSocket above)
+  rtp_port: 18080
+  port_range: "18080:18099"
+  codec: "ulaw"
+  direction: "both"
+
+# Asterisk Media WebSocket (when audio_transport=websocket; opt-in, version-gated)
+# Read docs/WebSocket-Transport.md before enabling. The media password comes only
+# from the env var named by auth.password_env (set in .env), never from YAML.
+# websocket_media:
+#   connection_name: "aava_media"        # must match the [section] in Asterisk websocket_client.conf
+#   bind_host: "127.0.0.1"
+#   advertise_host: "127.0.0.1"
+#   port: 8787
+#   path: "/media"
+#   fallback_format: "ulaw"              # ulaw | alaw | slin | slin16
+#   control_format: "json"               # plain: experimental, 20.17.0 only; auto: plain on 20.17.0, JSON on 20.18+/22.8+/23.2+
+#   allowed_remote_hosts: ["127.0.0.1"]  # IP literals or localhost only (no CIDR/DNS)
+#   auth:
+#     required: true
+#     username: "aava_media"
+#     password_env: "ASTERISK_MEDIA_WS_PASSWORD"
+#   tls:
+#     enabled: false
+
+# Optional VAD/barge-in and streaming tuning
+barge_in:
+  enabled: false
+  initial_protection_ms: 400    # Drop inbound during agent intro; 200–600 ms. Higher = less echo, more delay.
+  min_ms: 400                   # Sustained speech required to trigger; 250–600 ms. Lower = more sensitive.
+  energy_threshold: 1800        # RMS threshold for speech detection; 1000–3000. Raise on noisy lines.
+  cooldown_ms: 1000             # Ignore retriggers for this period after one fires; 500–1500 ms.
+  post_tts_end_protection_ms: 250  # Echo-tail guard; 0 disables. Larger values can clip early caller speech.
+
+streaming:
+  sample_rate: 8000
+  jitter_buffer_ms: 100         # 80–150 ms. Higher = more robust to jitter, slightly more latency.
+  keepalive_interval_ms: 5000
+  connection_timeout_ms: 10000
+  fallback_timeout_ms: 8000
+  chunk_size_ms: 20
+  min_start_ms: 300             # 250–400 ms. Warm-up buffer; too low risks underruns.
+  low_watermark_ms: 200         # Pause when buffer dips below this; raise if underruns occur.
+  provider_grace_ms: 500        # Absorb late chunks after cleanup; avoids tail-chop.
+  logging_level: "info"
+  # Troubleshooting only. false prevents playback-tap and full-call RCA writes.
+  # The empty restricted capture root may still exist; historical WAVs are not deleted.
+  diag_enable_taps: false
+  # Playback taps only; full-call RCA uses /tmp/ai-engine-captures/<call_id>/.
+  diag_out_dir: "/tmp/ai-engine-taps"
+
+# VAD: add a `vad:` block if you need utterance segmentation control; see docs/Configuration-Reference.md
+
+# Providers (secrets from .env)
+providers:
+  # Multi-instance full-agent example:
+  # Use a stable provider key per customer, and set `type` to the implementation kind.
+  # Route calls with AI_PROVIDER=acme_google_live, or via contexts.<name>.provider.
+  #
+  # acme_google_live:
+  #   enabled: true
+  #   type: google_live
+  #   display_name: "Acme Google Live"
+  #   customer: "Acme"
+  #   use_vertex_ai: true
+  #   vertex_project: "acme-gcp-project"
+  #   vertex_location: "us-central1"
+  #   credentials_path: "/app/project/secrets/providers/acme_google_live/vertex-service-account.json"
+  #   llm_model: "gemini-live-2.5-flash-native-audio"
+  #   # Gemini 3.8 Live forwards caller audio while speaking for server-side
+  #   # interruption; set false to restore legacy silence gating if needed.
+  #   # full_duplex_barge_in_3_8: false
+  #
+  # globex_google_live:
+  #   enabled: true
+  #   type: google_live
+  #   display_name: "Globex Google Live"
+  #   customer: "Globex"
+  #   api_key_file: "/app/project/secrets/providers/globex_google_live/api-key"
+  #   llm_model: "gemini-2.5-flash-native-audio-latest"
+
+  local:
+    enabled: true
+    # Local AI Server WebSocket URL. Default deployment uses host networking, so 127.0.0.1 is correct.
+    # If you run containers on a user-defined bridge network (no host networking), use ws://local_ai_server:8765.
+    ws_url: "${LOCAL_WS_URL:-ws://127.0.0.1:8765}"
+    # auto|strict|compatible|off (auto follows Local AI Server tool capability probe)
+    tool_call_policy: "${LOCAL_TOOL_CALL_POLICY:-auto}"
+    # Structured tool gateway for full local provider mode.
+    tool_gateway_enabled: "${LOCAL_TOOL_GATEWAY_ENABLED:-true}"
+    connect_timeout_sec: ${LOCAL_WS_CONNECT_TIMEOUT:=2.0}
+    response_timeout_sec: ${LOCAL_WS_RESPONSE_TIMEOUT:=5.0}
+    chunk_ms: ${LOCAL_WS_CHUNK_MS:=320}
+  openai:
+    enabled: true
+    api_key: "${OPENAI_API_KEY}"
+  openai_realtime:
+    enabled: true
+    api_key: "${OPENAI_API_KEY}"
+    api_version: "ga"  # Only supported value as of 2026-05-12 (Beta API was sunset on that date)
+    model: "gpt-realtime"  # GA models: gpt-realtime (default), gpt-realtime-1.5 (best audio quality), gpt-realtime-2 (reasoning), gpt-realtime-mini (cost-optimized)
+    voice: "alloy"
+    base_url: "wss://api.openai.com/v1/realtime"
+  # xAI Grok Voice Agent — full-agent realtime provider with native μ-law support.
+  # AVA logs a long-session warning at 28 minutes by default.
+  # Single-instance config: provider key == kind. See docs/Provider-Grok-Setup.md.
+  grok:
+    enabled: true
+    api_key: "${XAI_API_KEY}"
+    base_url: "wss://api.x.ai/v1/realtime"
+    model: "grok-voice-latest"  # or pin grok-voice-3.0
+    voice: "eve"  # any xAI built-in voice or a custom cloned voice ID
+    # Input: μ-law @ 8 kHz passthrough (no resample) — matches Asterisk's native telephony.
+    # Request 24 kHz PCM16 for the 8 kHz telephony target. The resampler honors the negotiated output rate.
+    input_encoding: "ulaw"
+    input_sample_rate_hz: 8000
+    provider_input_encoding: "ulaw"
+    provider_input_sample_rate_hz: 8000
+    output_encoding: "linear16"
+    output_sample_rate_hz: 24000
+    target_encoding: "ulaw"
+    target_sample_rate_hz: 8000
+    session_warn_after_seconds: 1680  # 28-minute AVA warning threshold
+    # Optional speech controls (also editable in Admin). Omit to use xAI defaults.
+    # speed: 1.15
+    # reasoning_effort: none
+    # keyterms: ["Acme Mobile"]
+    # language_hint: es-MX
+    # pronunciation_replacements: {"Acme Mobile": "Ack-mee Mobile"}
+    # Advanced (YAML-only): xAI-native tools (web_search, x_search, file_search, MCP).
+    # Each entry is forwarded verbatim into session.update.tools.
+    # extra_tools:
+    #   - {type: "web_search"}
+    #   - {type: "x_search", allowed_x_handles: ["xai"]}
+  # Multi-instance example: two isolated Grok configs with separate credential files
+  # at /app/project/secrets/providers/<key>/api-key. Route via Asterisk channel var
+  # AI_PROVIDER=acme_grok or contexts.<name>.provider: acme_grok.
+  # acme_grok:
+  #   enabled: true
+  #   type: grok
+  #   display_name: "Acme Grok"
+  #   customer: "Acme"
+  #   api_key_file: "/app/project/secrets/providers/acme_grok/api-key"
+  #   voice: "eve"
+  # globex_grok:
+  #   enabled: true
+  #   type: grok
+  #   display_name: "Globex Grok"
+  #   customer: "Globex"
+  #   api_key_file: "/app/project/secrets/providers/globex_grok/api-key"
+  #   voice: "rex"
+  deepgram:
+    enabled: true
+    api_key: "${DEEPGRAM_API_KEY}"
+    # nova-3 is the v6.5.0+ default (aligned with shipped config/ai-agent.yaml).
+    # For Flux conversational STT (built-in EOT VAD), set:
+    #   model: "flux-general-en"      # or "flux-general-multi"
+    # The provider auto-adds version: "v2" + eot_threshold/eager_eot_threshold
+    # to the Settings JSON when a Flux model is selected.
+    model: "nova-3"
+    tts_model: "aura-asteria-en"
+  # ElevenLabs TTS - Modular pipeline adapter for STT→LLM→TTS pipelines
+  # Use with pipelines (e.g., local_stt + openai_llm + elevenlabs_tts)
+  # Requires ELEVENLABS_API_KEY in .env
+  elevenlabs_tts:
+    type: elevenlabs
+    enabled: true
+    capabilities:
+      - tts
+    voice_id: "21m00Tcm4TlvDq8ikWAM"   # Rachel (warm, professional)
+    model_id: "eleven_turbo_v2_5"        # Fast, high-quality
+    output_format: "ulaw_8000"           # Telephony-optimized
+    stability: 0.5
+    similarity_boost: 0.75
+    style: 0.0
+    use_speaker_boost: true
+
+# Caller inactivity watchdog. Inbound calls are protected by default; outbound
+# calls require an explicit per-agent no_input.outbound_enabled override.
+no_input:
+  enabled: true
+  inbound_enabled: true
+  outbound_enabled: false
+  initial_timeout_sec: 30
+  grace_timeout_sec: 15
+  max_check_ins: 1
+  check_in_message: "Are you still there?"
+  final_message: "I still can't hear you, so I'll end the call now. Goodbye."
+
+# Canonical LLM defaults (used by providers/pipelines unless overridden)
+llm:
+  initial_greeting: "Hello, how can I help you today?"
+  prompt: "You are a concise and helpful voice assistant. Keep replies under 20 words unless asked for detail."
+  model: "gpt-4o"

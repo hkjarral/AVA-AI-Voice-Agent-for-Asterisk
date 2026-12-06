@@ -1,81 +1,145 @@
-import { useState, useEffect, useRef } from 'react';
-import { useConfirmDialog } from '../../hooks/useConfirmDialog';
-import { Container, RefreshCw, AlertCircle, Clock, CheckCircle2, XCircle, Trash2, Database, Layers, Box } from 'lucide-react';
-import { ConfigSection } from '../../components/ui/ConfigSection';
-import { EmptyState } from '../../components/ui/EmptyState';
-import { ConfigCard } from '../../components/ui/ConfigCard';
+import AgentInstallState from '../../components/avabot/AgentInstallState';
+import HelpTooltip from '../../components/ui/HelpTooltip';
+import { getSummary, type Summary } from '../../api/avaBotOnboarding';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import axios from 'axios';
-import { ApiErrorInfo, buildDockerAccessHints, describeApiError } from '../../utils/apiErrors';
-
+import { AlertCircle, ChevronDown, Container, RefreshCw } from 'lucide-react';
+import { notify } from '../../components/ui/notify';
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
+import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useDockerCleanup } from '../../hooks/useDockerCleanup';
-
-interface ContainerInfo {
-    id: string;
-    name: string;
-    image: string;
-    status: string;
-    state: string;
-    uptime?: string;
-    started_at?: string;
-    ports?: string[];
-    mounts?: MountInfo[];
-}
+import { EmptyState } from '../../components/ui/EmptyState';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { Pill } from '../../components/ui/Pill';
+import { Button } from '../../components/ui/Button';
+import { ShareBar } from '../../components/ui/ShareBar';
+import { StatusBadge } from '../../components/ui/StatusBadge';
+import { Figure, SummaryCard } from '../../components/ui/SummaryCard';
+import { formatDateHuman } from '../../utils/formatDate';
+import { ApiErrorInfo, buildDockerAccessHints, describeApiError } from '../../utils/apiErrors';
+import { PairingGuide, PairingNotes, useEnginePairing } from './EnginePairingCard';
+import { formatBytes, formatDuration, parseDockerSize, relativeTime } from './systemFormat';
 
 interface MountInfo {
-    type?: string;
-    source?: string;
-    destination?: string;
-    rw?: boolean;
-    mode?: string;
-    propagation?: string;
-    name?: string;
-    driver?: string;
+    type?: string; source?: string; destination?: string; rw?: boolean; mode?: string; propagation?: string; name?: string; driver?: string;
 }
 
-interface DiskUsage {
-    images: { total: number; active: number; size: string; reclaimable: string };
-    containers: { total: number; active: number; size: string; reclaimable: string };
-    volumes: { total: number; active: number; size: string; reclaimable: string };
-    build_cache: { total: number; active: number; size: string; reclaimable: string };
+interface ContainerInfo {
+    id: string; name: string; image: string; status: string; state: string;
+    uptime?: string; started_at?: string; ports?: string[]; mounts?: MountInfo[];
 }
 
-interface Toast {
-    id: number;
-    message: string;
-    type: 'success' | 'error' | 'warning';
+interface OverviewContainer {
+    id: string; name: string; image: string; image_created_at: string | null; image_older_than_release: boolean;
+    state: string; health: 'healthy' | 'unhealthy' | 'starting' | null; started_at: string | null; uptime_seconds: number | null;
+    restart_count: number; last_exit: { code: number | null; oom_killed: boolean; finished_at: string } | null;
+    cpu_percent: number | null; memory_bytes: number | null; memory_limit_bytes: number | null; stats_available: boolean;
+}
+
+interface Overview {
+    sampled_at: string;
+    host: {
+        cpu_percent: number; cpu_count: number; memory_total_bytes: number; memory_used_bytes: number; memory_percent: number;
+        disk_total_bytes: number; disk_used_bytes: number; disk_free_bytes: number; disk_percent: number;
+    } | null;
+    calls_in_progress: number | null;
+    calls_in_progress_known: boolean;
+    running_release: { version: string; updated_at: string | null };
+    containers: OverviewContainer[];
+}
+
+type UsageEntry = { total: number; active: number; size: string; reclaimable: string };
+interface DiskUsage { images: UsageEntry; containers: UsageEntry; volumes: UsageEntry; build_cache: UsageEntry }
+
+const RESTART_DOWNTIME = 'Usually under a minute';
+// AVA's own services first (mock order), then everything else as Docker lists it.
+const SERVICE_ORDER = ['ai_engine', 'admin_ui', 'local_ai_server', 'ava_bot'];
+
+const isVolume = (m: MountInfo) => (m.type || '').toLowerCase() === 'volume';
+const COMPOSE_PREFIX = /^asterisk-ai-voice-agent[_-]/;
+const volumeLabel = (m: MountInfo) => (m.name || m.source || 'volume').replace(COMPOSE_PREFIX, '');
+
+// Longest common directory of the bind sources ("/srv/app" for /srv/app/config + /srv/app/main.py).
+function sharedDir(sources: string[]): string {
+    if (sources.length === 0) return '';
+    const split = sources.map(s => s.split('/'));
+    // A lone source shares its parent directory; otherwise every segment all sources agree on.
+    const limit = Math.min(...split.map(parts => parts.length - 1));
+    let n = 0;
+    while (n < limit && split.every(parts => parts[n] === split[0][n])) n++;
+    return split[0].slice(0, n).join('/');
+}
+
+function MountRow({ from, to, readOnly }: { from: string; to: string; readOnly: boolean }) {
+    return <li className="flex min-w-0 items-center gap-2">
+        <span className="truncate font-mono">{`${from} → ${to}`}</span>
+        {readOnly && <StatusBadge>ro</StatusBadge>}
+    </li>;
+}
+
+function MountDetail({ mounts }: { mounts: MountInfo[] }) {
+    const binds = mounts.filter(m => !isVolume(m));
+    const volumes = mounts.filter(isVolume);
+    const prefix = sharedDir(binds.map(m => m.source || m.name || ''));
+    const strip = (source: string) => prefix && source.startsWith(`${prefix}/`) ? source.slice(prefix.length + 1) : source || '<unknown>';
+    return <div className="grid gap-4 text-xs md:grid-cols-2">
+        {binds.length > 0 && <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">Bind mounts</span>
+                {prefix && <span className="text-muted-foreground">{`under ${prefix}`}</span>}</div>
+            <ul className="space-y-1">{binds.map((m, idx) => <MountRow key={idx} from={strip(m.source || m.name || '')} to={m.destination || ''} readOnly={m.rw === false}/>)}</ul>
+        </div>}
+        {volumes.length > 0 && <div className="min-w-0 space-y-1">
+            <div className="font-medium">Volumes</div>
+            <ul className="space-y-1">{volumes.map((m, idx) => <MountRow key={idx} from={volumeLabel(m)} to={m.destination || ''} readOnly={m.rw === false}/>)}</ul>
+        </div>}
+    </div>;
+}
+
+const stateTone = (state: string) => state === 'running' ? 'success' : ['exited', 'dead'].includes(state) ? 'danger' : state === 'paused' || state === 'created' ? 'neutral' : 'info';
+
+function restartLine(row: OverviewContainer | undefined): string | null {
+    if (!row || (row.restart_count === 0 && !row.last_exit?.oom_killed)) return null;
+    const parts = [`Restarted ${row.restart_count} ${row.restart_count === 1 ? 'time' : 'times'}`];
+    if (row.last_exit) {
+        const why = row.last_exit.oom_killed ? 'out of memory (OOM)' : `exit code ${row.last_exit.code ?? 'unknown'}`;
+        parts.push(`last exit: ${why} ${relativeTime(row.last_exit.finished_at)}`);
+    }
+    return parts.join(' · ');
+}
+
+// "22 h", "1 d 20 h", "5 min" — the uptime pill in the Containers card.
+function shortDuration(seconds: number | null): string {
+    const full = formatDuration(seconds);
+    return full.replace(/^(\d+ h) \d+ min$/, '$1');
+}
+
+const checkedAgo = (at: number) => Date.now() - at < 10_000 ? 'just now' : relativeTime(new Date(at).toISOString());
+
+function callsSentence(calls: number | null): string {
+    if (calls === null) return 'Calls in progress could not be checked.';
+    if (calls === 0) return 'No calls in progress.';
+    return `${calls} ${calls === 1 ? 'call' : 'calls'} in progress will be dropped.`;
 }
 
 const DockerPage = () => {
+    const [botSummary, setBotSummary] = useState<Summary | null>(null);
     const [containers, setContainers] = useState<ContainerInfo[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<ApiErrorInfo | null>(null);
+    const [overview, setOverview] = useState<Overview | null>(null);
+    const [overviewError, setOverviewError] = useState<string | null>(null);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
-    const [toasts, setToasts] = useState<Toast[]>([]);
     const [diskUsage, setDiskUsage] = useState<DiskUsage | null>(null);
     const [diskLoading, setDiskLoading] = useState(false);
     const diskRequest = useRef<AbortController | null>(null);
     const [diskError, setDiskError] = useState(false);
     const [expandedMounts, setExpandedMounts] = useState<Record<string, boolean>>({});
+    const { confirm } = useConfirmDialog();
+    const pairing = useEnginePairing();
 
-    const mountSourceLabel = (m: MountInfo) => {
-        if ((m.type || '').toLowerCase() === 'volume') {
-            return m.name ? `volume:${m.name}` : (m.source || 'volume');
-        }
-        return m.source || m.name || '';
-    };
-
-    const isInterestingMount = (m: MountInfo) => {
-        const dest = (m.destination || '').toLowerCase();
-        return dest.includes('asterisk_media') || dest.includes('data') || dest.includes('/mnt/');
-    };
-
-    const showToast = (message: string, type: 'success' | 'error' | 'warning') => {
-        const id = Date.now();
-        setToasts(prev => [...prev, { id, message, type }]);
-        setTimeout(() => {
-            setToasts(prev => prev.filter(t => t.id !== id));
-        }, 4000);
-    };
+    // Restart results are long-running results: toast plus the bell's recent activity.
+    const showToast = (message: string, type: 'success' | 'error') => notify(type, message, { record: true });
 
     const fetchDiskUsage = async () => {
         diskRequest.current?.abort();
@@ -84,11 +148,8 @@ const DockerPage = () => {
         setDiskLoading(true);
         try {
             const res = await axios.get('/api/system/docker/disk-usage', { timeout: 65000, signal: abort.signal });
-            if (!abort.signal.aborted) {
-                setDiskUsage(res.data);
-                setDiskError(false);
-            }
-        } catch (err: any) {
+            if (!abort.signal.aborted) { setDiskUsage(res.data); setDiskError(false); }
+        } catch (err) {
             if (abort.signal.aborted) return;
             setDiskError(true);
             console.error('Failed to fetch Docker disk usage', err);
@@ -97,22 +158,32 @@ const DockerPage = () => {
         }
     };
 
-    const { confirm } = useConfirmDialog();
-
     const cleanup = useDockerCleanup(() => { void fetchDiskUsage(); });
     const pruning = cleanup.busy;
+    const cleanupStatus = useRef<string | null>(null);
+    useEffect(() => {
+        if (cleanup.notice) notify('info', cleanup.notice, { record: true });
+    }, [cleanup.notice]);
+    useEffect(() => {
+        const job = cleanup.job;
+        const wasRunning = cleanupStatus.current === 'running';
+        cleanupStatus.current = job?.status ?? null;
+        if (!job || !wasRunning || job.status === 'running') return;
+        const freed = job.steps.map(step => step.reclaimed).filter(Boolean).join(' + ') || 'no space';
+        notify(job.status === 'success' ? 'success' : 'error',
+            job.status === 'success' ? `Cleanup finished · ${freed} reclaimed` : `Cleanup ${job.status.replace('_', ' ')}${job.error ? ` · ${job.error}` : ''}`,
+            { record: true });
+    }, [cleanup.job]);
 
-    const handlePrune = async (type: 'build_cache' | 'images') => {
-        if (pruning) return;
-        const confirmed = await confirm({
-            title: type === 'build_cache' ? 'Clean Build Cache?' : 'Clean Unused Images?',
-            description: type === 'build_cache'
-                ? 'This will clear unused Docker build cache. Future builds may take longer. Continue?'
-                : 'This will remove Docker images unused by any container. Continue?',
-            confirmText: 'Clean',
-            variant: 'destructive'
-        });
-        if (confirmed) await cleanup.start(type);
+    const fetchOverview = async () => {
+        try {
+            const res = await axios.get('/api/system/docker/overview', { timeout: 30000 });
+            setOverview(res.data && Array.isArray(res.data.containers) ? res.data : null);
+            setOverviewError(null);
+        } catch (err) {
+            setOverview(null);
+            setOverviewError(describeApiError(err, '/api/system/docker/overview').detail || 'Docker figures could not be read.');
+        }
     };
 
     const fetchContainers = async () => {
@@ -121,7 +192,7 @@ const DockerPage = () => {
         try {
             const res = await axios.get('/api/system/containers');
             setContainers(res.data);
-        } catch (err: any) {
+        } catch (err) {
             const info = describeApiError(err, '/api/system/containers');
             console.error('Failed to fetch containers', info);
             setError(info);
@@ -130,339 +201,280 @@ const DockerPage = () => {
         }
     };
 
+    const refresh = () => {
+        void fetchContainers(); void fetchOverview();
+        void getSummary().then(setBotSummary).catch(() => setBotSummary(null));
+    };
+
     useEffect(() => {
-        fetchContainers();
-        fetchDiskUsage();
+        refresh();
+        void fetchDiskUsage();
         return () => diskRequest.current?.abort();
     }, []);
 
-    const handleRestart = async (id: string, name: string) => {
-        setActionLoading(id);
+    const calls = overview?.calls_in_progress_known ? overview.calls_in_progress : null;
+
+    const usageEntries: [string, UsageEntry | undefined, boolean][] = [
+        ['Build cache', diskUsage?.build_cache, false], ['Images', diskUsage?.images, true], ['Containers', diskUsage?.containers, true], ['Volumes', diskUsage?.volumes, true],
+    ];
+    const reclaimableBytes = diskUsage
+        ? usageEntries.reduce((sum, [, entry]) => sum + (parseDockerSize(entry?.reclaimable) ?? 0), 0)
+        : null;
+    const reclaimable = reclaimableBytes === null ? null : formatBytes(reclaimableBytes, 1000);
+
+    const handlePrune = async (type: 'build_cache' | 'images') => {
+        if (pruning) return;
+        const size = (type === 'build_cache' ? diskUsage?.build_cache : diskUsage?.images)?.reclaimable;
+        const freed = size ? `Frees about ${size.replace(/\s*\(.*\)$/, '')}.` : 'The space it frees is not known yet.';
+        const confirmed = await confirm({
+            title: type === 'build_cache' ? 'Clean build cache?' : 'Clean unused images?',
+            description: `${freed} ${type === 'build_cache' ? 'Future builds may take longer.' : 'Removes images no container uses.'} Running containers and your data are not touched.`,
+            impact: { containers: [], callsInProgress: calls, downtime: 'None' },
+            confirmText: 'Clean',
+            variant: 'destructive',
+        });
+        if (confirmed) await cleanup.start(type);
+    };
+
+    const handleRestart = async (name: string) => {
+        const confirmed = await confirm({
+            title: `Restart ${name}?`,
+            description: `${name} stops and starts again. ${callsSentence(calls)}`,
+            impact: { containers: [name], callsInProgress: calls, downtime: RESTART_DOWNTIME },
+            confirmText: 'Restart now',
+            variant: 'destructive',
+        });
+        if (!confirmed) return;
+        setActionLoading(name);
         try {
-            await axios.post(`/api/system/containers/${id}/restart`, {}, { timeout: 30000 });
-            showToast(`Container "${name}" restarted successfully`, 'success');
-            await fetchContainers();
+            const response = await axios.post(`/api/system/containers/${name}/restart`, {}, { timeout: 30000 });
+            if (!showServiceRecovery(response.data)) showToast(`Container "${name}" restarted successfully`, 'success');
+            refresh();
         } catch (err: any) {
             // Network error when restarting admin_ui is expected - the container restarts before response
             if (name === 'admin_ui' && (err.message === 'Network Error' || err.code === 'ECONNABORTED')) {
                 showToast('Admin UI is restarting... Page will reload shortly.', 'success');
-                // Wait for container to come back up, then reload
                 setTimeout(() => window.location.reload(), 5000);
                 return;
             }
-            showToast('Failed to restart: ' + (err.response?.data?.detail || err.message), 'error');
+            showToast('Failed to restart: ' + serviceRefusalMessage(err.response?.data?.detail, err.message), 'error');
         } finally {
             setActionLoading(null);
         }
     };
 
-    const getStatusColor = (status: string) => {
-        if (status.includes('running')) return 'bg-green-500/10 text-green-500 border-green-500/20';
-        if (status.includes('exited')) return 'bg-red-500/10 text-red-500 border-red-500/20';
-        return 'bg-gray-500/10 text-gray-500 border-gray-500/20';
-    };
+    const live = new Map((overview?.containers ?? []).map(row => [row.name.replace(/^\//, ''), row]));
+    const listed = containers.map(c => ({ ...c, name: c.name.replace(/^\//, '') }));
+    const rows: ContainerInfo[] = [
+        ...listed,
+        ...[...live.values()].filter(row => !listed.some(c => c.name === row.name))
+            .map(row => ({ id: row.id, name: row.name, image: row.image, status: row.state, state: row.state, mounts: [] })),
+    ].map((row, index) => ({ row, rank: SERVICE_ORDER.includes(row.name) ? SERVICE_ORDER.indexOf(row.name) : SERVICE_ORDER.length, index }))
+        .sort((a, b) => a.rank - b.rank || a.index - b.index).map(({ row }) => row);
+    const stateOf = (c: ContainerInfo) => live.get(c.name)?.state ?? c.state ?? c.status;
+    const running = rows.filter(c => stateOf(c) === 'running').length;
+    const removing = rows.filter(c => stateOf(c) === 'removing').length;
+    const host = overview?.host ?? null;
+
+    const pairingStatus = pairing.state ? { paired: 'Paired', not_paired: 'Not paired', unavailable: 'Unavailable' }[pairing.state.status] : pairing.error ? 'Unknown' : '…';
+    const job = cleanup.job;
+    const reclaimed = job?.steps.map(step => step.reclaimed).filter(Boolean).join(' + ');
+
+    const facts = [
+        ...(removing > 0 ? [`${removing} removing`] : []),
+        ...(pairing.state ? [pairing.state.status === 'paired' ? 'Engine paired' : 'Engine not paired'] : []),
+        ...(reclaimable ? [`${reclaimable} reclaimable`] : []),
+        ...(host ? [`host disk ${formatBytes(host.disk_free_bytes)} free`, `Host CPU ${Math.round(host.cpu_percent)}%`, `RAM ${Math.round(host.memory_percent)}%`] : []),
+    ];
+
+    const sampledAgo = overview ? relativeTime(overview.sampled_at) : '';
+    const outlined = 'inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
 
     return (
         <div className="space-y-6">
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Docker Containers</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Monitor and manage the containerized services.
-                    </p>
-                </div>
-                <button
-                    onClick={fetchContainers}
-                    disabled={loading}
-                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
-                >
-                    <RefreshCw className={`w-4 h-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-                    Refresh
-                </button>
-            </div>
+            <PageHeader
+                title="Docker services"
+                readiness={{
+                    label: `${running} ${running === 1 ? 'container' : 'containers'} running`,
+                    facts,
+                    ready: loading ? undefined : !error && removing === 0 && pairing.state?.status === 'paired',
+                }}
+                actions={<>
+                    {pairing.state && pairing.state.mounts !== 'unsafe' && <Button variant="secondary" size="sm" onClick={() => void pairing.repair()} disabled={pairing.busy}>Re-pair engine</Button>}
+                    <Button variant="secondary" size="sm" onClick={refresh} disabled={loading}>Refresh</Button>
+                </>}
+            />
 
             {error && (
-                <div className="bg-destructive/10 border border-destructive/20 text-destructive p-4 rounded-md flex items-center">
-                    <AlertCircle className="w-5 h-5 mr-2" />
+                <div className="flex items-center rounded-md border border-destructive/20 bg-destructive/10 p-4 text-destructive">
+                    <AlertCircle className="mr-2 h-5 w-5"/>
                     <div className="min-w-0">
                         <div className="font-medium">Unable to load container status</div>
-                        <div className="text-sm text-muted-foreground break-words">
-                            {error.status ? `HTTP ${error.status}` : error.kind}
-                            {error.detail ? ` - ${error.detail}` : ''}
+                        <div className="break-words text-sm text-muted-foreground">
+                            {error.status ? `HTTP ${error.status}` : error.kind}{error.detail ? ` - ${error.detail}` : ''}
                         </div>
                         <details className="mt-2 text-sm text-muted-foreground">
                             <summary className="cursor-pointer hover:text-foreground">Troubleshooting steps</summary>
-                            <ul className="list-disc pl-5 mt-2 space-y-1">
-                                {buildDockerAccessHints(error).map((h, idx) => (
-                                    <li key={idx}>{h}</li>
-                                ))}
-                            </ul>
+                            <ul className="mt-2 list-disc space-y-1 pl-5">{buildDockerAccessHints(error).map((h, idx) => <li key={idx}>{h}</li>)}</ul>
                         </details>
                     </div>
                 </div>
             )}
+            {overviewError && <p role="status" className="text-sm text-muted-foreground">Live figures unavailable: {overviewError}</p>}
 
-            {/* Docker Disk Usage Section */}
-            <ConfigSection title="Docker Disk Usage" description="Monitor and clean up Docker storage to prevent disk space issues.">
-                <ConfigCard className="p-4">
-                    {cleanup.notice && <p role="status" className="text-sm mb-3">{cleanup.notice}</p>}
-                    {cleanup.error && <p role="alert" className="text-sm text-destructive mb-3">{cleanup.error}</p>}
-                    {cleanup.job && (
-                        <div role="status" className="text-sm space-y-1 mb-4">
-                            <p>Cleanup {cleanup.job.status.replace('_', ' ')} · {Math.floor(cleanup.job.elapsed_seconds)}s elapsed</p>
-                            {cleanup.job.status === 'running' && <p>Large cleanups can take up to {cleanup.job.timeout_seconds / 60} minutes.</p>}
-                            {cleanup.job.steps.map(step => (
-                                <p key={step.resource}>
-                                    {({ build_cache: 'Build cache', images: 'Unused images', containers: 'Stopped containers' } as Record<string, string>)[step.resource]} — {step.status.replace('_', ' ')}
-                                    {step.reclaimed ? ` · ${step.reclaimed} reclaimed` : step.status !== 'pending' && step.status !== 'running' ? ' · Reclaimed space unavailable' : ''}
-                                </p>
-                            ))}
-                            {cleanup.job.error && <p className="text-destructive">{cleanup.job.error}</p>}
-                        </div>
-                    )}
-                    <div className="flex justify-end mb-2">
-                                <button
-                                    onClick={() => fetchDiskUsage()}
-                                    disabled={diskLoading}
-                                    className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-md bg-muted hover:bg-muted/80 disabled:opacity-50"
-                                >
-                                    <RefreshCw className={`w-3.5 h-3.5 ${diskLoading ? 'animate-spin' : ''}`} />
-                                    Refresh
-                                </button>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                <SummaryCard title="Containers" meta="System services">
+                    <div className="mt-3 flex gap-6"><Figure value={running} caption="Running"/><Figure value={removing} caption="Removing"/></div>
+                    {live.size > 0 && <div className="mt-3 flex flex-wrap gap-1.5">
+                        {[...live.values()].filter(row => row.state === 'running').map(row => row.restart_count > 0
+                            ? <StatusBadge key={row.name} tone="abandoned">{`${row.name} · restarted ${row.restart_count}×`}</StatusBadge>
+                            : <StatusBadge key={row.name}>{`${row.name} ${shortDuration(row.uptime_seconds)}`}</StatusBadge>)}
+                    </div>}
+                </SummaryCard>
+
+                <SummaryCard title="Docker disk" meta={<span className="inline-flex items-center gap-2">Reclaimable storage
+                    <button type="button" onClick={() => void fetchDiskUsage()} disabled={diskLoading} aria-label="Refresh disk usage"
+                        className="font-medium text-primary hover:underline disabled:opacity-50">Refresh</button></span>}>
+                    <Figure className="mt-3" value={reclaimable ?? '—'} caption="Reclaimable"/>
+                    <div className="mt-3 space-y-0.5 text-xs">
+                        {diskLoading && !diskUsage && <p className="text-muted-foreground">Loading disk usage...</p>}
+                        {!diskLoading && !diskUsage && <p className="text-muted-foreground">Unable to load Docker disk usage</p>}
+                        {diskUsage && usageEntries.map(([label, entry, counted]) => <div key={label} className="flex justify-between gap-2">
+                            <span className="text-muted-foreground">{counted && entry ? `${label} · ${entry.total} total${label === 'Volumes' ? '' : `, ${entry.active} active`}` : label}</span>
+                            <span className="tabular-nums">{entry?.size ?? '—'}</span>
+                        </div>)}
+                        {job && <div role="status" className="flex justify-between gap-2">
+                            {job.status === 'running'
+                                ? <span className="text-muted-foreground">{`Cleanup running · ${Math.floor(job.elapsed_seconds)} s elapsed`}</span>
+                                : <><span className="text-muted-foreground">{`Last cleanup · ${formatDuration(job.elapsed_seconds)}${job.status === 'success' ? '' : ` · ${job.status.replace('_', ' ')}`}`}</span>
+                                    <span className="tabular-nums text-success">{`${reclaimed || 'no space'} reclaimed`}</span></>}
+                        </div>}
+                        {diskError && <p role="alert" className="text-destructive">Disk usage refresh failed. Displayed values may be outdated.</p>}
+                        {job?.error && <p className="text-destructive">{job.error}</p>}
+                        {cleanup.error && <p role="alert" className="text-destructive">{cleanup.error}</p>}
                     </div>
-                    {diskError && <p role="alert" className="text-sm text-destructive mb-3">Disk usage refresh failed. Displayed values may be outdated.</p>}
-
-                    {diskLoading && !diskUsage ? (
-                        <div className="text-center py-4 text-muted-foreground">Loading disk usage...</div>
-                    ) : diskUsage ? (
-                        <div className="space-y-4">
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                                {/* Build Cache */}
-                                <div className="p-3 bg-orange-500/10 rounded-lg border border-orange-500/20">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Layers className="w-4 h-4 text-orange-500" />
-                                        <span className="text-sm font-medium">Build Cache</span>
-                                    </div>
-                                    <div className="text-lg font-bold">{diskUsage.build_cache.size}</div>
-                                    <div className="text-xs text-muted-foreground">
-                                        {diskUsage.build_cache.reclaimable} reclaimable
-                                    </div>
-                                </div>
-                                
-                                {/* Images */}
-                                <div className="p-3 bg-blue-500/10 rounded-lg border border-blue-500/20">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Box className="w-4 h-4 text-blue-500" />
-                                        <span className="text-sm font-medium">Images</span>
-                                    </div>
-                                    <div className="text-lg font-bold">{diskUsage.images.size}</div>
-                                    <div className="text-xs text-muted-foreground">
-                                        {diskUsage.images.total} total, {diskUsage.images.active} active
-                                    </div>
-                                </div>
-                                
-                                {/* Containers */}
-                                <div className="p-3 bg-green-500/10 rounded-lg border border-green-500/20">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Container className="w-4 h-4 text-green-500" />
-                                        <span className="text-sm font-medium">Containers</span>
-                                    </div>
-                                    <div className="text-lg font-bold">{diskUsage.containers.size}</div>
-                                    <div className="text-xs text-muted-foreground">
-                                        {diskUsage.containers.total} total, {diskUsage.containers.active} active
-                                    </div>
-                                </div>
-                                
-                                {/* Volumes */}
-                                <div className="p-3 bg-purple-500/10 rounded-lg border border-purple-500/20">
-                                    <div className="flex items-center gap-2 mb-2">
-                                        <Database className="w-4 h-4 text-purple-500" />
-                                        <span className="text-sm font-medium">Volumes</span>
-                                    </div>
-                                    <div className="text-lg font-bold">{diskUsage.volumes.size}</div>
-                                    <div className="text-xs text-muted-foreground">
-                                        {diskUsage.volumes.total} total
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="text-center py-4 text-muted-foreground">
-                            Unable to load Docker disk usage
-                        </div>
-                    )}
-                    {/* Cleanup Actions */}
-                    <div className="flex flex-wrap gap-2 pt-2 border-t">
-                        <button
-                            onClick={() => handlePrune('build_cache')}
-                            disabled={pruning}
-                            className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-md bg-orange-500/10 text-orange-600 hover:bg-orange-500/20 disabled:opacity-50 border border-orange-500/20"
-                        >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Clean Build Cache
-                        </button>
-                        <button
-                            onClick={() => handlePrune('images')}
-                            disabled={pruning}
-                            className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-md bg-blue-500/10 text-blue-600 hover:bg-blue-500/20 disabled:opacity-50 border border-blue-500/20"
-                        >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Clean Unused Images
-                        </button>
-
+                    <div className="mt-auto flex flex-wrap gap-2 pt-3">
+                        <button type="button" onClick={() => void handlePrune('build_cache')} disabled={pruning} className={outlined}>Clean build cache</button>
+                        <button type="button" onClick={() => void handlePrune('images')} disabled={pruning} className={outlined}>Clean unused images</button>
                     </div>
-                </ConfigCard>
-            </ConfigSection>
+                </SummaryCard>
 
-            <ConfigSection title="Service Status" description="Current state of system containers.">
-                <div className="grid gap-4">
-                    {loading && containers.length === 0 ? (
-                        <div className="text-center p-8 text-muted-foreground">Loading container status...</div>
-                    ) : containers.length === 0 && !error ? (
-                        <EmptyState icon={Container} title="No containers found." heading="h4" className="border-0 bg-transparent p-8" />
-                    ) : (
-                        containers.map(container => {
-                            const containerName = container.name.replace(/^\//, '');
-                            const isRestarting = actionLoading === containerName;
-                            const mounts = container.mounts || [];
-                            const expanded = !!expandedMounts[container.id];
-                            const filtered = mounts.filter(isInterestingMount);
-                            const collapsed = (filtered.length > 0 ? filtered : mounts).slice(0, 2);
-                            const mountsToShow = expanded ? mounts : collapsed;
-                            const canToggleMounts = mounts.length > collapsed.length;
-                            
-                            return (
-                                <ConfigCard key={container.id} className="p-4">
-                                    <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-4">
-                                            <div className="p-3 bg-primary/10 rounded-lg">
-                                                <Container className="w-6 h-6 text-primary" />
-                                            </div>
-                                            <div>
-                                                <h4 className="font-semibold text-lg">{containerName}</h4>
-                                                <p className="text-xs text-muted-foreground font-mono truncate max-w-[200px]" title={container.image}>
-                                                    {container.image}
-                                                </p>
-                                            </div>
-                                        </div>
-
-                                        <div className="flex items-center gap-6">
-                                            {/* Uptime */}
-                                            {container.uptime && (
-                                                <div className="text-right hidden sm:block">
-                                                    <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                                                        <Clock className="w-3 h-3" />
-                                                        <span>Uptime</span>
-                                                    </div>
-                                                    <div className="text-sm font-medium">{container.uptime}</div>
-                                                </div>
-                                            )}
-                                            
-                                            {/* Ports */}
-                                            {container.ports && container.ports.length > 0 && (
-                                                <div className="text-right hidden md:block">
-                                                    <div className="text-xs text-muted-foreground">Ports</div>
-                                                    <div className="text-xs font-mono">
-                                                        {container.ports.slice(0, 2).join(', ')}
-                                                        {container.ports.length > 2 && ` +${container.ports.length - 2}`}
-                                                    </div>
-                                                </div>
-                                            )}
-
-                                            {/* Status Badge */}
-                                            <div className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${getStatusColor(container.status)}`}>
-                                                {isRestarting ? 'RESTARTING' : container.status.toUpperCase()}
-                                            </div>
-                                            
-                                            {/* Restart Button */}
-                                            <button
-                                                onClick={() => handleRestart(containerName, containerName)}
-                                                disabled={isRestarting}
-                                                className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
-                                                aria-label={`Restart container ${containerName}`}
-                                                title={`Restart container ${containerName}`}
-                                            >
-                                                <RefreshCw className={`w-4 h-4 ${isRestarting ? 'animate-spin' : ''}`} />
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {mounts.length > 0 && (
-                                        <div className="mt-3 pt-3 border-t">
-                                            <div className="flex items-center justify-between">
-                                                <div className="text-xs font-medium text-muted-foreground">Mounts</div>
-                                                {canToggleMounts && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setExpandedMounts(prev => ({ ...prev, [container.id]: !expanded }))}
-                                                        className="text-xs text-primary hover:underline"
-                                                    >
-                                                        {expanded ? 'Hide' : `Show all (${mounts.length})`}
-                                                    </button>
-                                                )}
-                                            </div>
-                                            <div className="mt-2 space-y-1">
-                                                {mountsToShow.map((m, idx) => {
-                                                    const dest = m.destination || '';
-                                                    const src = mountSourceLabel(m) || '<unknown>';
-                                                    const mode = m.rw === false ? 'ro' : 'rw';
-                                                    const isMedia = dest.includes('/mnt/asterisk_media') || dest.toLowerCase().includes('asterisk_media');
-
-                                                    return (
-                                                        <div
-                                                            key={`${container.id}-mount-${idx}`}
-                                                            className={`flex items-center justify-between gap-2 rounded border px-2 py-1 ${
-                                                                isMedia ? 'bg-blue-500/10 border-blue-500/20' : 'bg-muted/30 border-border'
-                                                            }`}
-                                                            title={`${src} → ${dest}`}
-                                                        >
-                                                            <div className="flex items-center gap-2 min-w-0">
-                                                                <span className="text-xs font-mono truncate">{src}</span>
-                                                                <span className="text-xs text-muted-foreground">→</span>
-                                                                <span className="text-xs font-mono truncate">{dest}</span>
-                                                            </div>
-                                                            <span className="text-[11px] text-muted-foreground flex-shrink-0">{mode}</span>
-                                                        </div>
-                                                    );
-                                                })}
-                                                {!expanded && mounts.length > mountsToShow.length && (
-                                                    <div className="text-[11px] text-muted-foreground">
-                                                        +{mounts.length - mountsToShow.length} more (click “Show all”)
-                                                    </div>
-                                                )}
-                                                <div className="text-[11px] text-muted-foreground">
-                                                    Left is host path/volume, right is container path.
-                                                </div>
-                                            </div>
-                                        </div>
-                                    )}
-                                </ConfigCard>
-                            );
-                        })
-                    )}
-                </div>
-            </ConfigSection>
-
-            {/* Toast Notifications */}
-            <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">
-                {toasts.map(toast => (
-                    <div
-                        key={toast.id}
-                        className={`flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg text-sm font-medium animate-in slide-in-from-right ${
-                            toast.type === 'success' 
-                                ? 'bg-green-500 text-white' 
-                                : 'bg-red-500 text-white'
-                        }`}
-                    >
-                        {toast.type === 'success' ? (
-                            <CheckCircle2 className="w-4 h-4" />
-                        ) : (
-                            <XCircle className="w-4 h-4" />
-                        )}
-                        {toast.message}
+                <SummaryCard title="Engine pairing" meta="Admin ↔ engine trust" footnote={<span className="block space-y-2">
+                    <span className="block">Re-pair if the engine was recreated outside the Admin UI.</span>
+                    <span className="block text-foreground"><PairingGuide/></span>
+                </span>}>
+                    <Figure className="mt-3" value={pairingStatus} caption="Status"/>
+                    {pairing.checkedAt && <div className="mt-3 flex flex-wrap gap-1.5"><StatusBadge>{`Checked ${checkedAgo(pairing.checkedAt)}`}</StatusBadge></div>}
+                    <div className="mt-2 space-y-2 text-xs text-muted-foreground">
+                        <PairingNotes state={pairing.state} error={pairing.error}/>
+                        {(pairing.error || pairing.state?.mounts === 'unsafe') && <button type="button" onClick={pairing.recheck} className={outlined}>Check pairing again</button>}
                     </div>
-                ))}
+                </SummaryCard>
+
+                {host && <SummaryCard title="Host" meta={`This server · ${host.cpu_count} cores · ${formatBytes(host.memory_total_bytes)}`}
+                    footnote={`${formatBytes(host.disk_free_bytes)} free · sampled ${sampledAgo}`}>
+                    <div className="mt-3 space-y-3">
+                        <ShareBar value={host.cpu_percent} label="CPU" valueLabel={`${Math.round(host.cpu_percent)}%`} ariaLabel="Host CPU use"/>
+                        <ShareBar value={host.memory_percent} label={`RAM · ${formatBytes(host.memory_used_bytes)} of ${formatBytes(host.memory_total_bytes)}`} valueLabel={`${Math.round(host.memory_percent)}%`} ariaLabel="Host RAM use"/>
+                        <ShareBar value={host.disk_percent} label={`Disk · ${formatBytes(host.disk_used_bytes)} of ${formatBytes(host.disk_total_bytes)}`} valueLabel={`${Math.round(host.disk_percent)}%`} ariaLabel="Host disk use"/>
+                    </div>
+                </SummaryCard>}
             </div>
+
+            <section aria-labelledby="docker-services" className="space-y-3">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <h2 id="docker-services" className="font-semibold">Service status</h2>
+                    <p className="text-xs text-muted-foreground">Current state of system containers · CPU and memory from Docker stats · left is host path or volume, right is container path</p>
+                </div>
+                {loading && rows.length === 0 ? (
+                    <div className="p-8 text-center text-muted-foreground">Loading container status...</div>
+                ) : rows.length === 0 && !error ? (
+                    <EmptyState icon={Container} title="No containers found." heading="h4" className="border-0 bg-transparent p-8"/>
+                ) : rows.length > 0 && (
+                    <div className="overflow-x-auto rounded-lg border bg-card">
+                        <table className="w-full text-sm">
+                            <thead className="text-left">
+                                <tr>
+                                    {['Container', 'Mounts', 'State', 'Uptime', 'CPU · memory'].map(header =>
+                                        <th key={header} scope="col" className="border-b px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{header}</th>)}
+                                    <th scope="col" className="border-b px-4 py-2"><span className="sr-only">Actions</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {rows.map(container => {
+                                    const name = container.name;
+                                    const row = live.get(name);
+                                    const state = stateOf(container);
+                                    const isRestarting = actionLoading === name;
+                                    const mounts = container.mounts || [];
+                                    const expanded = !!expandedMounts[container.id];
+                                    const volumeCount = mounts.filter(isVolume).length;
+                                    const detailId = `mounts-${container.id}`;
+                                    const restarts = restartLine(row);
+                                    const built = row?.image_created_at ? `built ${relativeTime(row.image_created_at)} · ${formatDateHuman(row.image_created_at.replace(/(\.\d{3})\d+/, '$1'))}` : null;
+                                    return <Fragment key={container.id}><tr className={`align-top ${expanded ? '' : 'border-b'}`}>
+                                        <td className="min-w-[14rem] px-4 py-3">
+                                            <div className="flex items-center gap-1 font-medium">{name === 'ava_bot' ? 'AVA Bot' : name}
+                                                {name === 'ava_bot' && <HelpTooltip ariaLabel="About the AVA Bot service" content="One optional service runs chat channels and the agent lane. Docker health checks channels; the agent lane reports separately. Restarting this service restarts both modules."/>}
+                                            </div>
+                                            {name === 'ava_bot' && <div className="mt-1 text-xs">
+                                                <p className="flex items-center gap-1">Channels: {botSummary?.connection?.status.replace(/_/g, ' ') || 'awaiting status'}
+                                                    <HelpTooltip ariaLabel="About channel readiness" content="Channel reporting comes from AVA Bot status. A running container alone does not prove that its modules are ready."/>
+                                                </p>
+                                                <AgentInstallState agent={botSummary?.agent} compact/>
+                                                <Link to="/ava-bot" className="text-brand-text hover:underline">Open AVA Bot</Link>
+                                            </div>}
+                                            <div className="max-w-[14rem] truncate text-xs text-muted-foreground" title={container.image}>
+                                                <span className="font-mono">{container.image}</span>{built && <span>{` · ${built}`}</span>}
+                                            </div>
+                                            {row?.image_older_than_release && <div className="mt-1 text-xs text-brand-text">
+                                                Image is older than the running release · <Link to="/updates" className="underline">rebuild from Updates</Link>
+                                            </div>}
+                                            {restarts && <div className={`mt-1 text-xs ${row?.last_exit?.oom_killed ? 'text-danger' : 'text-brand-text'}`}>{restarts}</div>}
+                                        </td>
+                                        <td className="px-4 py-3 text-xs">
+                                            {mounts.length === 0 ? <span className="text-muted-foreground">—</span> : <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                <span className="whitespace-nowrap">{`${mounts.length} ${mounts.length === 1 ? 'mount' : 'mounts'} · ${volumeCount} ${volumeCount === 1 ? 'volume' : 'volumes'}`}</span>
+                                                <button type="button" aria-expanded={expanded} aria-controls={detailId}
+                                                    onClick={() => setExpandedMounts(prev => ({ ...prev, [container.id]: !expanded }))}
+                                                    className="inline-flex items-center gap-0.5 whitespace-nowrap font-medium text-primary hover:underline">
+                                                    <ChevronDown aria-hidden="true" className={`h-3.5 w-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`}/>
+                                                    {expanded ? 'Hide mounts' : 'Show mounts'}
+                                                </button>
+                                            </div>}
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            <div className="flex flex-wrap gap-1">
+                                                <Pill tone={isRestarting ? 'info' : stateTone(state)}>{isRestarting ? 'Restarting' : state.charAt(0).toUpperCase() + state.slice(1)}</Pill>
+                                                {row?.health === 'healthy' && <Pill tone="success">Healthy</Pill>}
+                                                {row?.health === 'unhealthy' && <Pill tone="danger">Unhealthy</Pill>}
+                                                {row?.health === 'starting' && <Pill tone="info">Starting</Pill>}
+                                            </div>
+                                        </td>
+                                        <td className="whitespace-nowrap px-4 py-3 tabular-nums">{row ? formatDuration(row.uptime_seconds) : container.uptime || '—'}</td>
+                                        <td className="whitespace-nowrap px-4 py-3 tabular-nums">
+                                            {row?.stats_available ? `${row.cpu_percent ?? 0}% · ${formatBytes(row.memory_bytes)}` : '—'}
+                                        </td>
+                                        <td className="whitespace-nowrap px-4 py-3">
+                                            <div className="flex items-center justify-end gap-1.5">
+                                                <button type="button" onClick={() => void handleRestart(name)} disabled={isRestarting}
+                                                    aria-label={`Restart container ${name}`} className={outlined}>
+                                                    <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${isRestarting ? 'animate-spin' : ''}`}/>Restart
+                                                </button>
+                                                <Link to={`/logs?container=${encodeURIComponent(name)}`} aria-label={`Logs for ${name}`} className={outlined}>Logs</Link>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                    {expanded && <tr id={detailId} className="border-b last:border-0">
+                                        <td colSpan={6} className="bg-surface-2/40 px-4 pb-3 pt-1"><MountDetail mounts={mounts}/></td>
+                                    </tr>}
+                                    </Fragment>;
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </section>
         </div>
     );
 };

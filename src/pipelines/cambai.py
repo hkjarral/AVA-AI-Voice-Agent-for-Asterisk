@@ -139,11 +139,12 @@ class CambAiTTSAdapter(TTSComponent):
             "CAMB AI TTS synthesis started",
             call_id=call_id,
             request_id=request_id,
-            text_preview=text[:64],
+            text_length=len(text),
             voice_id=voice_id,
             speech_model=speech_model,
             language=language,
         )
+        logger.debug("CAMB AI TTS text preview", call_id=call_id, text_preview=text[:64])
 
         started_at = time.perf_counter()
 

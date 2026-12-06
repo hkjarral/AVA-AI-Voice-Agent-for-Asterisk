@@ -142,3 +142,18 @@ def test_unset_health_urls_keep_discovery_fallbacks(monkeypatch):
     assert result["local_ai_server"]["probe"]["selected"] == local_calls[-1]
     assert result["ai_engine"]["status"] == "connected"
     assert result["ai_engine"]["probe"]["selected"] == engine_calls[-1]
+
+
+def test_admin_reports_two_accessible_but_different_knowledge_mounts(monkeypatch):
+    from services import knowledge_startup
+    monkeypatch.setattr(knowledge_startup, "admin_observation", lambda: {"state":"ready", "identity":"admin-fixture"})
+    monkeypatch.setattr(_AIEngineResponse, "json", lambda self: {
+        "status":"healthy", "knowledge_mount":{"state":"ready","identity":"engine-fixture"}})
+    monkeypatch.setattr(system, "_dotenv_value", lambda _:None)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_:_AIEngineClient([], succeeds=lambda _:True))
+    monkeypatch.setattr(websockets, "connect", lambda url, **_:_LocalAIConnection(url, [], succeeds=False))
+    result = asyncio.run(system.get_system_health())["ai_engine"]
+    assert result["status"] == "connected"
+    assert result["knowledge_check"]["status"] == "error"
+    assert "different" in result["knowledge_check"]["message"]
+    assert "engine-fixture" not in str(result) and "admin-fixture" not in str(result)

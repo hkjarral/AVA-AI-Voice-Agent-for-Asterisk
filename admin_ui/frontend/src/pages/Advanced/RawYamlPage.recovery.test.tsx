@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { TextArea } from '@/components/ui';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -7,12 +8,14 @@ import { loadConfigYaml } from '../../utils/configCache';
 import RawYamlPage from './RawYamlPage';
 
 vi.mock('axios', () => ({ default: { post: vi.fn() } }));
-vi.mock('sonner', () => ({toast: {success: vi.fn(), error: vi.fn()}}));
+import {getActivity} from '../../components/ui/notify';
+vi.mock('sonner', () => ({toast: { custom: vi.fn(),success: vi.fn(), error: vi.fn()}}));
 vi.mock('@monaco-editor/react', () => ({
     default: ({value, onChange}: {value: string; onChange: (value: string) => void}) =>
-        <textarea aria-label="YAML editor" value={value} onChange={event => onChange(event.target.value)} />,
+        <TextArea aria-label="YAML editor" value={value} onChange={event => onChange(event.target.value)} />,
 }));
-vi.mock('../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: async () => true})}));
+const confirmImport = vi.hoisted(()=>vi.fn(async (_options:unknown)=>true));
+vi.mock('../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm:confirmImport})}));
 vi.mock('../../utils/configCache', () => ({
     getCachedConfig: () => ({content: 'stale: cached'}),
     loadConfigYaml: vi.fn(),
@@ -61,6 +64,7 @@ it('preserves a failed replacement draft without logging request or import data'
     expect(saveButton().disabled).toBe(false);
     const file = new File(['archive'], 'backup.zip', {type:'application/zip'});
     fireEvent.change(container.querySelector('input[type=file]')!, {target: {files:[file]}});
+    expect(confirmImport).toHaveBeenCalledWith(expect.objectContaining({description:expect.stringContaining('This import does not restore agents. The backup may contain an agent database snapshot. Agent text migration uses the database installed on this host.')}));
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
     expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).not.toContain(value);
     expect(log).not.toHaveBeenCalled();
@@ -79,7 +83,8 @@ it('opens a deliberate override repair, keeps revision on save, and offers reloa
     fireEvent.change(editor, {target: {value: 'logging: {}'}});
     fireEvent.click(saveButton());
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', {content: 'logging: {}', repair_revision: revision}));
-    expect((await screen.findByRole('alert')).textContent).toMatch(/reload/i);
+    // The save error is reported through notify(); toast rendering is mocked here.
+    await waitFor(() => expect(getActivity().entries[0]?.message).toMatch(/reload/i));
     expect((editor as HTMLTextAreaElement).value).toBe('logging: {}');
     fireEvent.click(screen.getByRole('button', {name: /reload/i}));
     await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(valid.content));

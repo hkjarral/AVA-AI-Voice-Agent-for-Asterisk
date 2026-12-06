@@ -3,7 +3,6 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_ROOT))
 
@@ -48,13 +47,19 @@ def _platform_check_inputs(docker_info: dict):
 
 def test_detect_docker_classifies_requests_adapter_failure_as_client_error(monkeypatch):
     monkeypatch.delenv("DOCKER_HOST", raising=False)
-    monkeypatch.setattr(system.os.path, "exists", lambda path: path == "/var/run/docker.sock")
+    monkeypatch.setattr(
+        system.os.path, "exists", lambda path: path == "/var/run/docker.sock"
+    )
     monkeypatch.setattr(
         system.os,
         "stat",
         lambda _path: SimpleNamespace(st_gid=os.getgid(), st_mode=0o660),
     )
-    monkeypatch.setattr(system.shutil, "which", lambda command: "/usr/bin/docker" if command == "docker" else None)
+    monkeypatch.setattr(
+        system.shutil,
+        "which",
+        lambda command: "/usr/bin/docker" if command == "docker" else None,
+    )
 
     def fail_from_env():
         raise RuntimeError(
@@ -106,8 +111,10 @@ def test_detect_docker_uses_rootless_docker_host_for_adapter_failure(monkeypatch
     docker_checks = [check for check in checks if check["id"].startswith("docker_")]
     assert any(check["id"] == "docker_client_adapter" for check in docker_checks)
     assert all(check["id"] != "docker_socket" for check in docker_checks)
-    adapter_check = next(check for check in docker_checks if check["id"] == "docker_client_adapter")
-    assert adapter_check["action"]["label"] == "Rebuild Admin UI"
+    adapter_check = next(
+        check for check in docker_checks if check["id"] == "docker_client_adapter"
+    )
+    assert adapter_check["action"]["label"] == "List Docker contexts before restoring access"
     assert "DOCKER_SOCK" not in adapter_check["action"]["value"]
 
 
@@ -167,7 +174,8 @@ def test_rootless_permission_failure_uses_resolved_socket_guidance(monkeypatch):
     )
     command = permission_check["action"]["value"]
     assert rootless_socket in command
-    assert "DOCKER_GID=1000" in command
+    assert "DOCKER_GID=1000" in permission_check["message"]
+    assert "sed -i" not in command and "--force-recreate" not in command
     assert "/var/run/docker.sock" not in command
 
 
@@ -217,10 +225,50 @@ def test_client_adapter_failure_never_recommends_installing_docker():
 
     checks = system._build_checks(**_platform_check_inputs(docker_info))
 
-    docker_check = next(check for check in checks if check["id"] == "docker_client_adapter")
-    assert docker_check["blocking"] is True
-    assert docker_check["action"]["label"] == "Rebuild Admin UI"
-    assert all(
-        (check.get("action") or {}).get("label") != "Install Docker"
-        for check in checks
+    docker_check = next(
+        check for check in checks if check["id"] == "docker_client_adapter"
     )
+    assert docker_check["blocking"] is True
+    assert docker_check["action"]["label"] == "List Docker contexts before restoring access"
+    assert all(
+        (check.get("action") or {}).get("label") != "Install Docker" for check in checks
+    )
+
+
+def test_unverified_preflight_stack_never_offers_a_hardcoded_recreate():
+    cases = [
+        {
+            "installed": False,
+            "socket_present": False,
+            "status": "error",
+            "message": "socket unavailable",
+        },
+        {
+            "installed": True,
+            "permission_denied": True,
+            "socket_path": "/run/user/1000/docker.sock",
+            "socket_gid": 1000,
+            "status": "error",
+            "message": "permission denied",
+        },
+        {
+            "installed": True,
+            "client_adapter_error": True,
+            "status": "error",
+            "message": "adapter mismatch",
+        },
+    ]
+    for state in cases:
+        checks = system._build_checks(**_platform_check_inputs(state))
+        selected = next(
+            check
+            for check in checks
+            if check["id"]
+            in {"docker_socket", "docker_socket_perms", "docker_client_adapter"}
+        )
+        command = selected["action"]["value"]
+        assert command.endswith(system._host_command_builder().inspection_command(service="admin_ui"))
+        assert "asterisk-ai-voice-agent" not in command
+        assert "--force-recreate" not in command
+        assert "compose-build.sh" not in command and "sed -i" not in command
+        assert "docker inspect" not in command and "docker compose" not in command

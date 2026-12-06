@@ -1,3 +1,4 @@
+import { TextInput } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 
@@ -7,15 +8,16 @@ export interface AgentAppearance {
 }
 
 export function AgentAvatar({ appearance, size = 'large' }: {
-    appearance: AgentAppearance; size?: 'large' | 'small';
+    appearance: AgentAppearance; size?: 'large' | 'small' | 'tiny';
 }) {
+    const px = size === 'large' ? 96 : size === 'small' ? 44 : 32;
     const fallback = `/ava-${appearance.avatar_preset === 'female' ? 'female' : 'male'}-icon.png`;
     return <img
         src={appearance.avatar_image || fallback}
         onError={event => { if (event.currentTarget.getAttribute('src') !== fallback) event.currentTarget.src = fallback; }}
         alt={`${appearance.avatar_preset === 'female' ? 'Female' : 'Male'} agent avatar${appearance.avatar_image ? ' (custom image)' : ''}`}
-        width={size === 'large' ? 96 : 44} height={size === 'large' ? 96 : 44}
-        className={`${size === 'large' ? 'h-24 w-24' : 'h-11 w-11'} shrink-0 rounded-full object-contain bg-secondary`}
+        width={px} height={px}
+        className={`${size === 'large' ? 'h-24 w-24' : size === 'small' ? 'h-11 w-11' : 'h-8 w-8'} shrink-0 rounded-full object-contain bg-secondary`}
     />;
 }
 
@@ -70,7 +72,7 @@ export function AgentAvatarPicker({ value, onChange, onBusyChange }: {
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             </div>
         </div>
-        <input ref={input} type="file" className="hidden" aria-label="Agent image file" accept="image/png,image/jpeg,image/webp"
+        <TextInput ref={input} type="file" className="hidden" aria-label="Agent image file" accept="image/png,image/jpeg,image/webp"
             onChange={event => { upload(event.target.files?.[0]); event.target.value = ''; }} />
     </div>;
 }

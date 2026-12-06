@@ -60,10 +60,27 @@ def _status_payload(*, stt_loaded=True, llm_loaded=False, tts_loaded=True):
 
 
 def _connect_factory(sent_messages, status_payload, auth_status="ok"):
-    def _connect(*_args, **_kwargs):
-        return _FakeLocalAIWebSocket(sent_messages, status_payload, auth_status)
+    class _connect(_FakeLocalAIWebSocket):
+        def __init__(self,*_args,**_kwargs):
+            super().__init__(sent_messages,status_payload,auth_status)
 
     return _connect
+
+
+@pytest.mark.asyncio
+async def test_local_validation_refuses_redirect_before_sending_auth(monkeypatch,tmp_path):
+    sent=[]
+    class Redirect(_FakeLocalAIWebSocket):
+        def __init__(self,*args,**kwargs): super().__init__(sent,_status_payload())
+        async def __aenter__(self):
+            error=RuntimeError('Synthetic redirect')
+            assert self.process_redirect(error) is error
+            raise error
+    monkeypatch.setattr(websockets,'connect',Redirect)
+    monkeypatch.setattr(config.settings,'ENV_PATH',str(tmp_path/'.env'))
+    result=await config.test_provider_connection(config.ProviderTestRequest(name='local',config={
+        'type':'local','ws_url':'ws://127.0.0.1:8765','auth_token':'synthetic-private'}))
+    assert not result['success'] and not sent
 
 
 @pytest.mark.asyncio
@@ -241,11 +258,12 @@ def test_saved_websocket_probe_reports_only_readiness(monkeypatch, field, fallba
     payload = {**_status_payload(), "stt_backend": private}
     attempts = []
 
-    def connect(target, **_kwargs):
-        attempts.append(target)
-        if fallback and len(attempts) == 1:
-            raise OSError("unavailable")
-        return _FakeLocalAIWebSocket([], payload)
+    class connect(_FakeLocalAIWebSocket):
+        def __init__(self,target,**_kwargs):
+            attempts.append(target)
+            if fallback and len(attempts)==1:
+                raise OSError("unavailable")
+            super().__init__([],payload)
 
     monkeypatch.setattr(websockets, "connect", connect)
     app = FastAPI()

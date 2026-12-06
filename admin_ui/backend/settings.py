@@ -1,5 +1,4 @@
 import os
-import shutil
 from pathlib import Path
 
 # Determine if running in Docker or Local
@@ -24,9 +23,17 @@ def ensure_env_file():
     This ensures ai-engine can start with default/placeholder values
     before the wizard updates them with real credentials.
     """
-    if not os.path.exists(ENV_PATH) and os.path.exists(ENV_EXAMPLE_PATH):
-        shutil.copy(ENV_EXAMPLE_PATH, ENV_PATH)
-        return True
+    if os.path.exists(ENV_PATH) or not os.path.exists(ENV_EXAMPLE_PATH):
+        return False
+    from services.config_actor import current_actor
+    from services.config_writers import configuration_lock
+    from services.env_writes import write_env_text
+
+    with configuration_lock:
+        if not os.path.exists(ENV_PATH) and os.path.exists(ENV_EXAMPLE_PATH):
+            write_env_text(Path(ENV_EXAMPLE_PATH).read_bytes().decode(), actor=current_actor(),
+                           summary="Environment initialized", path=ENV_PATH)
+            return True
     return False
 
 

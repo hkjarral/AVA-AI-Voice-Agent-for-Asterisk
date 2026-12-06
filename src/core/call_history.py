@@ -7,20 +7,82 @@ Stores call records in SQLite for historical analysis and debugging.
 import asyncio
 import json
 import logging
+import math
 import os
 import sqlite3
+import statistics
 import threading
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from src.core import activity_history, call_feed_events, callback_requests, export_outbox, transfer_followups
+from src.core.export_outbox import enqueue_export
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_EXTERNAL_ACTIVITY_MAX_ROWS = 5000
+
+
+# Stage events whose gaps time the modular pipeline stages (speech recognised, first reply token, first audio).
+STAGE_TIMING_EVENTS = ("caller_frame_first_received", "user_transcript_first_final", "model_output_first",
+                       "reply_audio_first_sent")
+
+
+def ordinary_call_predicate(db):
+    """SQL condition for customer-call statistics, including pre-routing histories."""
+    columns = db.execute("PRAGMA table_info(call_records)")
+    return "routing_method IS NOT 'system_phone'" if any(row[1] == "routing_method" for row in columns) else "1"
+
+
+def _utc_stamp(raw):
+    try:
+        parsed = datetime.fromisoformat(raw)
+        parsed = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed.isoformat(timespec="microseconds")
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _history_json(value, fallback):
+    """Encode optional evidence without stringifying private runtime objects."""
+    try:
+        return json.dumps(value, allow_nan=False)
+    except Exception:
+        pass
+
+    active = set()
+
+    def clean(item, depth):
+        if depth >= 64:
+            return None
+        if item is None or isinstance(item, (str, bool, int)):
+            return item
+        if isinstance(item, float):
+            return item if math.isfinite(item) else None
+        if not isinstance(item, (dict, list, tuple)) or id(item) in active:
+            return None
+        active.add(id(item))
+        try:
+            if isinstance(item, dict):
+                return {key: clean(child, depth + 1) for key, child in item.items()
+                        if key is None or isinstance(key, (str, bool, int))
+                        or isinstance(key, float) and math.isfinite(key)}
+            return [clean(child, depth + 1) for child in item]
+        finally:
+            active.remove(id(item))
+
+    try:
+        safe = clean(value, 0)
+        return json.dumps(safe if safe is not None else fallback, allow_nan=False)
+    except Exception:
+        # Even a custom container or oversized integer cannot discard the call.
+        return json.dumps(fallback)
 
 
 def _migrate_v1(conn: sqlite3.Connection) -> None:
@@ -53,7 +115,114 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
             cur.execute(f"ALTER TABLE call_records ADD COLUMN {name} {sql_type}")
 
 
-MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [(1, _migrate_v1)]
+MAX_CALL_TURNS = 200
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS call_turns (
+            call_id TEXT NOT NULL, turn_index INTEGER NOT NULL, total_ms REAL NOT NULL,
+            stt_ms REAL, llm_ms REAL, tts_ms REAL, stack TEXT NOT NULL,
+            PRIMARY KEY (call_id, turn_index)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_call_turns_stack ON call_turns(stack)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_call_records_call_id ON call_records(call_id)")
+    # Older schemas do not guarantee uniqueness of call_id. Prune after the
+    # last matching parent, including when an older process handles retention.
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS prune_call_turns AFTER DELETE ON call_records
+        WHEN NOT EXISTS (SELECT 1 FROM call_records WHERE call_id = OLD.call_id)
+        BEGIN
+            DELETE FROM call_turns WHERE call_id = OLD.call_id;
+        END
+    """)
+
+
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    if "record_version" not in {row[1] for row in conn.execute("PRAGMA table_info(call_records)")}:
+        conn.execute("ALTER TABLE call_records ADD COLUMN record_version INTEGER NOT NULL DEFAULT 1")
+
+
+# This expression is shared with the read-only after-call subscription query.
+# Excluding SQLite's special "now" token keeps the maintained index deterministic.
+CALL_END_SECOND = ("CASE WHEN end_time GLOB '[0-9][0-9][0-9][0-9]-*' "
+                   "THEN CAST(strftime('%s', end_time) AS INTEGER) END")
+
+
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_call_records_end_second ON call_records({CALL_END_SECOND})")
+
+
+def _migrate_v8(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS call_notes (
+            id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL REFERENCES call_records(id) ON DELETE CASCADE,
+            author_id TEXT NOT NULL, author_name TEXT NOT NULL, text TEXT NOT NULL,
+            follow_up INTEGER NOT NULL, done INTEGER NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL,
+            request_key TEXT UNIQUE
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_call_notes_record ON call_notes(record_id, created_at, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_call_notes_open ON call_notes(record_id) WHERE follow_up=1 AND done=0")
+    # A supported older writer may prune a parent with foreign key enforcement disabled.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS prune_call_notes AFTER DELETE ON call_records BEGIN
+        DELETE FROM call_notes WHERE record_id=OLD.id;
+    END""")
+
+
+def _migrate_v10(conn: sqlite3.Connection) -> None:
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(call_notes)")}
+    if "kind" not in columns:
+        conn.execute("ALTER TABLE call_notes ADD COLUMN kind TEXT NOT NULL DEFAULT 'note' "
+                     "CHECK(kind IN ('note','follow_up','call_back'))")
+    if "origin" not in columns:
+        conn.execute("ALTER TABLE call_notes ADD COLUMN origin TEXT NOT NULL DEFAULT 'operator' "
+                     "CHECK(origin IN ('operator','agent'))")
+    for column in ("callback_number", "due_at"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE call_notes ADD COLUMN {column} TEXT")
+
+    conn.execute("UPDATE call_notes SET kind='follow_up' WHERE follow_up=1 AND kind='note'")
+    # Older writers supply only follow_up. Keep typed reads coherent during rollback and upgrade.
+    for event, suffix in (("INSERT", "insert"), ("UPDATE OF follow_up", "update")):
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS call_notes_legacy_{suffix} AFTER {event} ON call_notes
+            WHEN (NEW.follow_up=0 AND NEW.kind!='note') OR (NEW.follow_up=1 AND NEW.kind='note')
+            BEGIN
+              UPDATE call_notes SET kind=CASE WHEN NEW.follow_up=1 THEN 'follow_up' ELSE 'note' END,
+                                    callback_number=NULL, due_at=NULL WHERE id=NEW.id;
+            END""")
+
+
+def _migrate_v11(conn: sqlite3.Connection) -> None:
+    if "request_fingerprint" not in {row[1] for row in conn.execute("PRAGMA table_info(call_notes)")}:
+        conn.execute("ALTER TABLE call_notes ADD COLUMN request_fingerprint TEXT")
+
+
+def _migrate_v12(conn: sqlite3.Connection) -> None:
+    # Existing completed rows have no reliable author or completion time.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(call_notes)")}
+    for column in ("done_by", "done_by_id", "done_at"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE call_notes ADD COLUMN {column} TEXT")
+    # Older clients can reopen an item during a rollback. Do not let the next
+    # completion inherit the previous operator and time.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS clear_reopened_note_completion
+        AFTER UPDATE OF done ON call_notes WHEN NEW.done=0 AND OLD.done=1
+        BEGIN
+          UPDATE call_notes SET done_by=NULL, done_by_id=NULL, done_at=NULL WHERE id=NEW.id;
+        END""")
+
+
+MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
+    (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
+    (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
+    (7, _migrate_v7), (8, _migrate_v8),
+    (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11), (12, _migrate_v12), (13, callback_requests.migrate),
+    (14, activity_history.migrate), (15, transfer_followups.migrate),
+]
 
 
 def current_schema_version(conn: sqlite3.Connection) -> int:
@@ -182,6 +351,7 @@ class CallRecord:
     
     # Metadata
     created_at: Optional[datetime] = field(default_factory=lambda: datetime.now(timezone.utc))
+    record_version: int = 1
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -228,6 +398,16 @@ class CallRecord:
 
 class CallHistoryStore:
     """SQLite-based call history storage."""
+
+    @staticmethod
+    def _escape_like(value: str) -> str:
+        """Escape special characters for use in a SQL LIKE pattern with ESCAPE '\\'."""
+        return (
+            value
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
 
     @staticmethod
     def _transcript_matches(history: Optional[bytes], needle: str) -> bool:
@@ -279,6 +459,7 @@ class CallHistoryStore:
         transcript_search: Optional[str] = None,
         call_metadata_key: Optional[str] = None,
         call_metadata_value: Optional[str] = None,
+        normalize_time: bool = False,
     ) -> Tuple[List[str], List[Any]]:
         """Build the WHERE conditions shared by list(), count() and get_stats().
 
@@ -289,12 +470,26 @@ class CallHistoryStore:
         conditions: List[str] = []
         params: List[Any] = []
 
-        if start_date:
-            conditions.append("start_time >= ?")
-            params.append(start_date.isoformat())
-        if end_date:
-            conditions.append("start_time <= ?")
-            params.append(end_date.isoformat())
+        if normalize_time:
+            # Local-date fences can use the start-time index. Check the smaller
+            # candidate set at microsecond precision across historical UTC offsets.
+            for bound, comparison, padding in ((start_date, ">=", -1), (end_date, "<=", 2)):
+                if bound is None:
+                    continue
+                utc = bound.astimezone(timezone.utc) if bound.tzinfo else bound.replace(tzinfo=timezone.utc)
+                if 1 < utc.year < 9999:
+                    fence = (utc + timedelta(days=padding)).date().isoformat()
+                    conditions.append("start_time >= ?" if padding < 0 else "start_time < ?")
+                    params.append(fence)
+                conditions.append(f"call_utc(start_time) {comparison} ?")
+                params.append(utc.isoformat(timespec="microseconds"))
+        else:
+            if start_date:
+                conditions.append("start_time >= ?")
+                params.append(start_date.isoformat())
+            if end_date:
+                conditions.append("start_time <= ?")
+                params.append(end_date.isoformat())
         if caller_number:
             conditions.append("caller_number LIKE ?")
             params.append(f"%{caller_number}%")
@@ -332,9 +527,11 @@ class CallHistoryStore:
             conditions.append("duration_seconds <= ?")
             params.append(max_duration)
         if transcript_search:
-            # BLOB so that undecodable bytes reach the function instead of failing the query.
-            conditions.append("transcript_matches(CAST(conversation_history AS BLOB), ?)")
-            params.append(transcript_search.casefold())
+            # Spoken transcript content is decoded before matching; operator notes
+            # and metadata remain searchable without matching transcript JSON keys.
+            sql, values = self._search_match(transcript_search)
+            conditions.append("(" + " OR ".join(sql) + ")")
+            params.extend(values)
         if call_metadata_key is not None and call_metadata_value is not None:
             if "call_metadata" not in self._columns:
                 return ["0"], []
@@ -344,6 +541,21 @@ class CallHistoryStore:
             params.extend([call_metadata_json_path(call_metadata_key), call_metadata_value])
 
         return conditions, params
+
+    _has_call_notes = False
+
+    def _search_match(self, term: str) -> Tuple[List[str], List[Any]]:
+        """SQL for (transcript match, notes match); notes cover call notes and metadata values."""
+        pattern = f"%{self._escape_like(term)}%"
+        transcript = "transcript_matches(CAST(conversation_history AS BLOB), ?)"
+        notes = []
+        if self._has_call_notes:
+            notes.append("EXISTS (SELECT 1 FROM call_notes n WHERE n.record_id = call_records.id "
+                         "AND LOWER(n.text) LIKE LOWER(?) ESCAPE '\\')")
+        if "call_metadata" in getattr(self, "_columns", ()):
+            notes.append("(json_valid(call_metadata) AND EXISTS (SELECT 1 FROM json_each(call_metadata) m "
+                         "WHERE LOWER(m.value) LIKE LOWER(?) ESCAPE '\\'))")
+        return [transcript, *notes], [term.casefold(), *([pattern] * len(notes))]
 
     _CREATE_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS call_records (
@@ -396,6 +608,7 @@ class CallHistoryStore:
         "CREATE INDEX IF NOT EXISTS idx_call_records_provider ON call_records(provider_name)",
         "CREATE INDEX IF NOT EXISTS idx_call_records_pipeline ON call_records(pipeline_name)",
         "CREATE INDEX IF NOT EXISTS idx_call_records_context ON call_records(context_name)",
+        "CREATE INDEX IF NOT EXISTS idx_call_records_agent_recent ON call_records(context_name, julianday(start_time) DESC, id DESC)",
     ]
 
     def __init__(self, db_path: Optional[str] = None):
@@ -414,8 +627,12 @@ class CallHistoryStore:
         except ValueError:
             self._retention_days = 0
         self._enabled = os.getenv("CALL_HISTORY_ENABLED", "true").lower() in ("true", "1", "yes")
+        self._export_requested = os.getenv("AAVA_EXPORT_ENABLED", "").lower() in {"true", "yes", "1"}
+        self._export_ready = False
+        self._export_warning_issued = False
         self._lock = threading.Lock()
         self._initialized = False
+        self._callback_ready = False
         
         if self._enabled:
             self._init_db()
@@ -452,13 +669,56 @@ class CallHistoryStore:
                     except Exception as exc:
                         _warn_optional_migration(self._db_path, type(exc).__name__)
                     self._columns = {row[1] for row in cursor.execute("PRAGMA table_info(call_records)")}
+                    # Exhaust the catalog read before BEGIN IMMEDIATE. Leaving a
+                    # PRAGMA table_info cursor half-read pins an old WAL snapshot.
+                    tables = {row[0] for row in cursor.execute("""
+                        SELECT name FROM sqlite_master WHERE type='table' AND name IN ('export_keys', 'call_turns', 'call_notes')
+                    """)}
+                    self._export_ready = "export_source_seq" in self._columns and "export_keys" in tables
+                    self._has_call_turns = "call_turns" in tables
+                    self._has_call_notes = "call_notes" in tables
+                    self._callback_ready = (
+                        {"call_id", "record_id", "note_id", "created_at"}
+                        <= {
+                            r[1]
+                            for r in conn.execute(
+                                "PRAGMA table_info(agent_callback_requests)"
+                            )
+                        }
+                        and {"record_id"}
+                        <= {
+                            r[1]
+                            for r in conn.execute(
+                                "PRAGMA table_info(agent_callback_erased_records)"
+                            )
+                        }
+                        and {
+                            "kind",
+                            "origin",
+                            "callback_number",
+                            "due_at",
+                            "request_key",
+                        }
+                        <= {r[1] for r in conn.execute("PRAGMA table_info(call_notes)")}
+                    )
+                    self._version_update = (
+                        ", record_version = record_version + 1" if "record_version" in self._columns else ""
+                    )
+                    if current_schema_version(conn) == MIGRATIONS[-1][0] and "export_source_seq" in self._columns:
+                        with conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            self._check_export_schema(conn)
+                            if self._export_ready and self._export_requested and not conn.execute(
+                                "SELECT 1 FROM export_state WHERE key='source_capture'"
+                            ).fetchone():
+                                export_outbox.configure_source_tracking(conn, True)
                     # Only application-owned identifiers are interpolated. Newer schemas
                     # may have additional columns that must retain their own defaults.
-                    writable = [name for name in CallRecord.__dataclass_fields__ if name in self._columns]
+                    writable = [name for name in CallRecord.__dataclass_fields__ if name in self._columns and name != "record_version"]
                     writable.append("calendly_erasure_required")
                     placeholders = ", ".join(":" + name for name in writable)
                     self._insert_record_sql = (
-                        f"INSERT OR REPLACE INTO call_records ({', '.join(writable)}) VALUES ({placeholders})"
+                        f"INSERT INTO call_records ({', '.join(writable)}) VALUES ({placeholders})"
                     )
                     cursor.execute("BEGIN IMMEDIATE")
                     for idx_sql in self._CREATE_INDEXES_SQL:
@@ -468,6 +728,15 @@ class CallHistoryStore:
                             if "no such column:" not in str(exc):
                                 raise
                     conn.commit()
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        self._activity_enabled = current_schema_version(conn) >= 14 and conn.execute(
+                            "SELECT 1 FROM schema_migrations WHERE version=14"
+                        ).fetchone() is not None
+                        if self._activity_enabled:
+                            activity_history.repair(conn, self._db_path)
+                    self._activity_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                    self._export_schema_cookie = self._activity_schema_cookie
                     self._initialized = True
                     logger.info(f"Call history database initialized: {self._db_path}")
                 finally:
@@ -525,7 +794,7 @@ class CallHistoryStore:
             raise
         return conn
     
-    async def save(self, record: CallRecord) -> bool:
+    async def save(self, record: CallRecord, turns: Optional[List[dict]] = None, *, callback_request=None) -> bool:
         """
         Save a call record to the database.
         
@@ -543,11 +812,21 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cursor = conn.cursor()
+                    self._begin_history_write(conn)
+                    if (
+                        callback_request is not None
+                        and self._callback_ready
+                        and callback_requests.erased(conn, record.id)
+                    ):
+                        return False
                     # Check if record with same call_id already exists (prevent duplicates)
                     cursor.execute("SELECT id FROM call_records WHERE call_id = ?", (record.call_id,))
                     existing = cursor.fetchone()
                     if existing:
-                        # Already saved, skip duplicate
+                        # A callback can attach only to this exact saved parent.
+                        self._save_callback(conn,existing[0],record.call_id,callback_request)
+                        self._save_transfer_followups(conn, existing[0])
+                        conn.commit()
                         return True
                     
                     from src.core.call_metadata import history_metadata
@@ -565,7 +844,7 @@ class CallHistoryStore:
                         provider_name=(record.provider_name or "unknown").lower(),
                         call_metadata=call_metadata,
                         call_metadata_updates=call_metadata_updates,
-                        diagnostics_snapshot=record.diagnostics_snapshot or {},
+                        diagnostics_snapshot=record.diagnostics_snapshot if record.diagnostics_snapshot is not None else {},
                         calendly_erasure_required=0,
                     )
                     for key in ("start_time", "end_time", "created_at"):
@@ -575,8 +854,31 @@ class CallHistoryStore:
                         "call_metadata", "call_metadata_updates", "tool_calls", "pre_call_tool_calls",
                         "post_call_tool_calls", "diagnostics_snapshot",
                     ):
-                        values[key] = json.dumps(values[key])
+                        fallback = [] if key in {"conversation_history", "call_metadata_updates", "tool_calls",
+                                                 "pre_call_tool_calls", "post_call_tool_calls"} else {}
+                        values[key] = _history_json(values[key], fallback)
                     cursor.execute(self._insert_record_sql, values)
+                    if cursor.rowcount == 0:  # An erased call cannot be recreated by a late save.
+                        return False
+                    self._save_transfer_followups(conn, record.id)
+                    if turns and self._has_call_turns:
+                        cursor.execute("SAVEPOINT save_turns")
+                        try:
+                            cursor.executemany("""
+                                INSERT INTO call_turns(call_id, turn_index, total_ms, stt_ms, llm_ms, tts_ms, stack)
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """, (
+                                (record.call_id, turn["turn_index"], turn["total_ms"], turn.get("stt_ms"),
+                                 turn.get("llm_ms"), turn.get("tts_ms"), turn["stack"])
+                                for turn in turns[:MAX_CALL_TURNS]
+                            ))
+                        except Exception:
+                            cursor.execute("ROLLBACK TO save_turns")
+                            logger.warning("Omitted invalid call turn measurements")
+                        finally:
+                            cursor.execute("RELEASE save_turns")
+                    self._save_callback(conn,record.id,record.call_id,callback_request)
+                    self._best_effort_export(conn, enqueue_export, record.call_id, 1)
                     conn.commit()
                     return True
                 except Exception as e:
@@ -588,6 +890,59 @@ class CallHistoryStore:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, _save_sync)
     
+    async def callback_target_available(self, record_id, call_id):
+        if not self._enabled or not self._callback_ready:
+            return False
+
+        def check():
+            try:
+                with closing(
+                    sqlite3.connect(
+                        Path(self._db_path).absolute().as_uri() + "?mode=ro",
+                        uri=True,
+                        timeout=1,
+                    )
+                ) as db:
+                    db.execute("BEGIN")
+                    return (
+                        not callback_requests.erased(db, record_id)
+                        and not db.execute(
+                            "SELECT 1 FROM call_records WHERE call_id=? AND id!=? LIMIT 1",
+                            (call_id, record_id),
+                        ).fetchone()
+                    )
+            except (sqlite3.Error, OSError):
+                return False
+
+        return await asyncio.to_thread(check)
+
+    def _save_transfer_followups(self, conn, record_id):
+        conn.execute("SAVEPOINT transfer_followup_note")
+        try:
+            transfer_followups.capture(conn, record_id)
+        except Exception:
+            conn.execute("ROLLBACK TO transfer_followup_note")
+            logger.warning("Transfer follow-up could not be saved; Call History is retained")
+        finally:
+            conn.execute("RELEASE transfer_followup_note")
+
+    def _save_callback(self, conn, record_id, call_id, pending):
+        if pending is None:
+            return
+        conn.execute("SAVEPOINT agent_callback_note")
+        try:
+            if not callback_requests.insert(conn, record_id, call_id, pending):
+                logger.warning(
+                    "Pending callback request could not be saved; Call History is retained"
+                )
+        except Exception:
+            conn.execute("ROLLBACK TO agent_callback_note")
+            logger.warning(
+                "Pending callback request could not be saved; Call History is retained"
+            )
+        finally:
+            conn.execute("RELEASE agent_callback_note")
+
     # ---------------------------------------------------------------
     # Phase-tool execution metadata (pre-call / post-call)
     #
@@ -621,6 +976,7 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cur = conn.cursor()
+                    self._begin_history_write(conn)
                     cur.execute(f"SELECT {column} FROM call_records WHERE call_id = ?", (call_id,))
                     row = cur.fetchone()
                     if row is None:
@@ -634,9 +990,10 @@ class CallHistoryStore:
                         entries = []
                     entries.append(record)
                     cur.execute(
-                        f"UPDATE call_records SET {column} = ? WHERE call_id = ?",
-                        (json.dumps(entries), call_id),
+                        f"UPDATE call_records SET {column} = ?{self._version_update} WHERE call_id = ?",
+                        (_history_json(entries, []), call_id),
                     )
+                    self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
                     conn.commit()
                     return True
                 except Exception as exc:
@@ -675,6 +1032,7 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cur = conn.cursor()
+                    self._begin_history_write(conn)
                     cur.execute(f"SELECT {column} FROM call_records WHERE call_id = ?", (call_id,))
                     row = cur.fetchone()
                     if row is None:
@@ -705,9 +1063,10 @@ class CallHistoryStore:
                         entries[target_idx] = {**entries[target_idx], **updates}
 
                     cur.execute(
-                        f"UPDATE call_records SET {column} = ? WHERE call_id = ?",
-                        (json.dumps(entries), call_id),
+                        f"UPDATE call_records SET {column} = ?{self._version_update} WHERE call_id = ?",
+                        (_history_json(entries, []), call_id),
                     )
+                    self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
                     conn.commit()
                     return True
                 except Exception as exc:
@@ -751,6 +1110,404 @@ class CallHistoryStore:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, _get_sync)
     
+    def _check_export_schema(self, conn):
+        # Always remove dangling triggers if repair cannot complete. Optional
+        # export DDL must not make SQLite reject a subsequent call-record write.
+        conn.execute("SAVEPOINT repair_export")
+        try:
+            self._export_ready = export_outbox.repair_capture_dependencies(conn, self._export_requested)
+        except (sqlite3.Error, ValueError):
+            conn.execute("ROLLBACK TO repair_export")
+            export_outbox._remove_triggers(conn)
+            self._export_ready = False
+            _warn_optional_migration(self._db_path, "CaptureUnavailable")
+        finally:
+            conn.execute("RELEASE repair_export")
+
+    def _begin_history_write(self, conn):
+        conn.execute("BEGIN IMMEDIATE")
+        cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+        if "export_source_seq" in self._columns and cookie != self._export_schema_cookie:
+            self._check_export_schema(conn)
+            self._export_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+        if self._activity_enabled and conn.execute("PRAGMA schema_version").fetchone()[0] != self._activity_schema_cookie:
+            activity_history.repair(conn, self._db_path)
+            self._activity_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+
+    def _best_effort_export(self, conn, operation, *args):
+        """Keep optional queue work atomic without rolling back the call write."""
+        if not self._export_requested or not self._export_ready:
+            return
+        conn.execute("SAVEPOINT capture_export")
+        try:
+            operation(conn, *args)
+        except Exception:
+            conn.execute("ROLLBACK TO capture_export")
+            if not self._export_warning_issued:
+                logger.warning("Call export deferred. Call history will reconcile the local queue.")
+                self._export_warning_issued = True
+            # The source stamp survives the savepoint and lets the worker repair
+            # the missed version. Show the affected range before its next poll.
+            try:
+                if isinstance(args[0], str):
+                    stamp = conn.execute("SELECT strftime('%s', start_time) FROM call_records WHERE call_id=?",
+                                         (args[0],)).fetchone()
+                    if stamp and stamp[0] is not None:
+                        export_outbox._record_source_gap(conn, [int(stamp[0])])
+            except sqlite3.Error:
+                pass
+        finally:
+            conn.execute("RELEASE capture_export")
+
+    async def fail_export_key(self, call_id, version, category) -> bool:
+        return await self._export_transaction(export_outbox.delivery_failure, call_id, version, category)
+
+    async def _export_transaction(self, operation, *args):
+        def run():
+            with closing(self._get_connection()) as db, db:
+                self._begin_history_write(db)
+                return operation(db, *args)
+
+        return await asyncio.to_thread(run)
+
+    async def configure_export_capture(self) -> None:
+        """Only engine startup sets capture mode shared by all SQLite connections."""
+        if self._export_ready:
+            await self._export_transaction(export_outbox.configure_source_tracking, self._export_requested)
+
+    async def claim_export_batch(self, limit: int = 100) -> list[tuple[str, int]]:
+        if not self._export_requested or not self._export_ready:
+            return []
+        await self._export_transaction(export_outbox.reconcile_page)
+        return await self._export_transaction(export_outbox.claim, limit)
+
+    async def ack_export(self, items: list[tuple[str, int]]) -> None:
+        if self._export_requested and self._export_ready and items:
+            await self._export_transaction(export_outbox.ack, items)
+
+    async def _finish_export_reconcile(self, job: str) -> int:
+        total = 0
+        while True:
+            count, done = await self._export_transaction(export_outbox.reconcile_page, job)
+            total += count
+            if done:
+                return total
+
+    async def enqueue_range(self, since_ts: float, until_ts: float) -> int:
+        if not self._export_requested or not self._export_ready:
+            return 0
+        job = await self._export_transaction(export_outbox.start_range, since_ts, until_ts)
+        return await self._finish_export_reconcile(job)
+
+    async def prepare_export_policy(self, transcripts: str, numbers: str) -> int:
+        if not self._export_requested or not self._export_ready:
+            return 0
+        job = await self._export_transaction(export_outbox.start_policy, transcripts, numbers)
+        return await self._finish_export_reconcile(job)
+
+    async def set_export_state(self, key: str, value: Any) -> None:
+        if key not in {"last_success_at", "last_error_at", "last_error"}:
+            raise ValueError("Unknown export status key")
+        if self._export_ready:
+            await self._export_transaction(export_outbox.write_state, key, value)
+
+    async def get_export_status(self) -> dict:
+        status = {"enabled": self._export_requested, "ready": self._export_ready, "backlog": 0,
+                  "oldest_enqueued_at": None, "last_success_at": None, "last_error": None,
+                  "last_error_at": None, "last_gap_at": None, "gap_since_ts": None, "gap_until_ts": None,
+                  "privacy_reexport": None, "quarantine_errors": {}}
+        if not self._export_ready:
+            return status
+
+        def read():
+            with closing(self._get_connection()) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='export_outbox'").fetchone():
+                    status["backlog"], status["oldest_enqueued_at"] = db.execute(
+                        "SELECT COUNT(*), MIN(enqueued_at) FROM export_outbox"
+                    ).fetchone()
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='export_failures'").fetchone():
+                    status["quarantine_errors"] = dict(db.execute("""SELECT f.error_class,COUNT(*)
+                        FROM export_failures f JOIN export_keys k ON k.call_id=f.call_id
+                        AND k.record_version=f.record_version WHERE f.attempts>=?
+                        GROUP BY f.error_class""", (export_outbox.MAX_DELIVERY_FAILURES,)))
+                for key, value in db.execute("SELECT key,value FROM export_state"):
+                    if key in status:
+                        status[key] = json.loads(value)
+                return status
+
+        return await asyncio.to_thread(read)
+
+    async def read_export_record(self, call_id: str) -> tuple[dict | None, list[dict], int | None]:
+        """Read the current record, children and version from one SQLite snapshot."""
+        if not self._export_ready:
+            return None, [], None
+
+        def read():
+            with closing(self._get_connection()) as db:
+                db.execute("BEGIN")
+                deleted = db.execute("SELECT record_version FROM export_keys WHERE call_id=? AND deleted_at IS NOT NULL",
+                                     (call_id,)).fetchone()
+                if deleted is not None:
+                    return None, [], deleted[0]
+                row = db.execute("SELECT * FROM call_records WHERE call_id=? ORDER BY record_version DESC LIMIT 1",
+                                 (call_id,)).fetchone()
+                if row is None:
+                    return None, [], None
+                record = CallRecord.from_dict(dict(row)).to_dict()
+                turns = [dict(item) for item in db.execute(
+                    "SELECT * FROM call_turns WHERE call_id=? ORDER BY turn_index", (call_id,)
+                )]
+                return record, turns, record["record_version"]
+
+        return await asyncio.to_thread(read)
+
+    async def get_turns(self, call_id: str) -> List[Dict[str, Any]]:
+        """Return only observed turn samples, in call order."""
+        if not self._enabled or not self._has_call_turns:
+            return []
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                return [dict(row) for row in conn.execute(
+                    "SELECT * FROM call_turns WHERE call_id = ? ORDER BY turn_index", (call_id,)
+                )]
+
+        return await asyncio.to_thread(read)
+
+    def _turn_medians(self, conn, where: str, params: List[Any]) -> Dict[str, float]:
+        """Per-call median of observed turn latency for the matching call records."""
+        if not self._has_call_turns:
+            return {}
+        samples: Dict[str, List[float]] = {}
+        for call_id, total in conn.execute(
+            f"SELECT call_id, total_ms FROM call_turns WHERE call_id IN (SELECT call_id FROM call_records WHERE {where})",
+            params,
+        ):
+            if type(total) in (int, float) and math.isfinite(total) and total >= 0:
+                samples.setdefault(call_id, []).append(total)
+        return {call_id: statistics.median(values) for call_id, values in samples.items()}
+
+    def _measure_rows(self, conn, where: str, params: List[Any], *, search: Optional[str] = None,
+                      include_tools: bool = False, include_providers: bool = False,
+                      tail: str = "") -> List[Dict[str, Any]]:
+        """Per-call measures without transcript or caller identity payloads.
+
+        ``median_latency_ms`` is the per-turn median when turns were recorded, else the
+        stored per-call average (pre-8.0 calls).
+        """
+        side = ("CASE WHEN json_valid(diagnostics_snapshot) THEN "
+                "json_extract(diagnostics_snapshot, '$.stage_events.hangup.side') END"
+                if "diagnostics_snapshot" in self._columns else "NULL")
+        cols = [
+            "id", "call_id", "call_utc(start_time) AS start_utc", "context_name", "outcome", "duration_seconds",
+            "total_turns", "barge_in_count",
+            "avg_turn_latency_ms" if "avg_turn_latency_ms" in self._columns else "NULL AS avg_turn_latency_ms",
+            f"{side} AS hangup_side",
+            "CASE WHEN json_valid(conversation_history) AND json_type(conversation_history) = 'array' "
+            "THEN json_array_length(conversation_history) > 0 ELSE 0 END AS has_transcript",
+        ]
+        search_params: List[Any] = []
+        if include_tools:
+            cols.append("tool_calls")
+        if include_providers:
+            cols += ["provider_name", "pipeline_name", "pipeline_components", "error_message"]
+            for event in STAGE_TIMING_EVENTS:
+                cols.append(f"CASE WHEN json_valid(diagnostics_snapshot) THEN json_extract(diagnostics_snapshot, "
+                            f"'$.stage_events.events.{event}.at_ms') END AS {event}_ms"
+                            if "diagnostics_snapshot" in self._columns else f"NULL AS {event}_ms")
+        if search:
+            sql, search_params = self._search_match(search)
+            cols.append(f"{sql[0]} AS transcript_match")
+            cols.append(f"({' OR '.join(sql[1:]) or '0'}) AS notes_match")
+        rows = [dict(row) for row in conn.execute(
+            f"SELECT {', '.join(cols)} FROM call_records WHERE {where} {tail}", [*search_params, *params])]
+        medians = self._turn_medians(conn, where, params) if not tail else self._turn_medians(
+            conn, f"id IN ({', '.join('?' for _ in rows)})" if rows else "0", [r["id"] for r in rows])
+        for row in rows:
+            average = row.pop("avg_turn_latency_ms")
+            fallback = average if type(average) in (int, float) and math.isfinite(average) and average > 0 else None
+            row["median_latency_ms"] = medians.get(row["call_id"], fallback)
+        return rows
+
+    async def call_measures(self, record_ids: Optional[List[str]] = None, *, search: Optional[str] = None,
+                            include_tools: bool = False, include_providers: bool = False,
+                            **filters: Any) -> List[Dict[str, Any]]:
+        """Measures for the given records, or for every call matching the history filters (as the list counts them)."""
+        if not self._enabled:
+            return []
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
+                conn.execute("BEGIN")  # One snapshot for records and their turn samples.
+                if record_ids is not None:
+                    if not record_ids:
+                        return []
+                    where = f"id IN ({', '.join('?' for _ in record_ids)})"
+                    return self._measure_rows(conn, where, list(record_ids), search=search, include_tools=include_tools)
+                # Same conditions as list()/count() (system-phone calls included), so a summary and its list agree.
+                conditions, params = self._build_filter_conditions(**filters)
+                return self._measure_rows(conn, " AND ".join(conditions) or "1=1", params, include_tools=include_tools,
+                                          include_providers=include_providers)
+
+        return await asyncio.to_thread(read)
+
+    async def detail_context(self, record: CallRecord, *, baseline_size: int = 50) -> Dict[str, Any]:
+        """This call's measures, its note kinds and its agent's recent completed-call baseline."""
+        if not self._enabled:
+            return {"measures": None, "notes": [], "baseline": []}
+        start = record.start_time
+        if start is not None:
+            start = start.astimezone(timezone.utc) if start.tzinfo else start.replace(tzinfo=timezone.utc)
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
+                conn.execute("BEGIN")
+                own = self._measure_rows(conn, "id = ?", [record.id])
+                notes = [dict(row) for row in conn.execute(
+                    "SELECT created_at, kind FROM call_notes WHERE record_id = ? ORDER BY created_at, id", (record.id,)
+                )] if self._has_call_notes else []
+                baseline: List[Dict[str, Any]] = []
+                if record.context_name and start is not None:
+                    baseline = self._measure_rows(
+                        conn,
+                        f"context_name = ? AND outcome = 'completed' AND id != ? AND call_utc(start_time) < ? "
+                        f"AND {ordinary_call_predicate(conn)}",
+                        [record.context_name, record.id, start.isoformat(timespec="microseconds")],
+                        tail=f"ORDER BY call_utc(start_time) DESC, id DESC LIMIT {int(baseline_size)}",
+                    )
+                return {"measures": own[0] if own else None, "notes": notes, "baseline": baseline}
+
+        return await asyncio.to_thread(read)
+
+    async def latency_by_stack(self, *, since_ts: float, until_ts: float | None = None) -> List[Dict[str, Any]]:
+        """Median and linearly interpolated 95th percentile of observed turn times."""
+        if not self._enabled or not self._has_call_turns:
+            return []
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                rows = conn.execute(f"""
+                    WITH ranked AS (
+                        SELECT t.stack, t.total_ms,
+                               ROW_NUMBER() OVER (PARTITION BY t.stack ORDER BY t.total_ms) - 1 AS i,
+                               COUNT(*) OVER (PARTITION BY t.stack) AS n
+                        FROM call_turns t
+                        WHERE EXISTS (
+                            SELECT 1 FROM call_records c WHERE c.call_id = t.call_id AND {ordinary_call_predicate(conn)}
+                              AND julianday(c.start_time) >= julianday(?, 'unixepoch')
+                              AND (? IS NULL OR julianday(c.start_time) <= julianday(?, 'unixepoch'))
+                        )
+                    )
+                    SELECT stack, COUNT(*) AS samples,
+                           AVG(CASE WHEN i IN ((n - 1) / 2, n / 2) THEN total_ms END) AS median_ms,
+                           MAX(CASE WHEN i = ((n - 1) * 95) / 100 THEN total_ms END) AS p95_lo,
+                           MAX(CASE WHEN i = ((n - 1) * 95 + 99) / 100 THEN total_ms END) AS p95_hi
+                    FROM ranked GROUP BY stack ORDER BY stack
+                """, (since_ts, until_ts, until_ts))
+                result = []
+                for stack, samples, median, lo, hi in rows:
+                    weight = (95 * (samples - 1) % 100) / 100
+                    result.append({"stack": stack, "samples": samples, "median_ms": median,
+                                   "p95_ms": lo + (hi - lo) * weight})
+                return result
+
+        return await asyncio.to_thread(read)
+
+    async def previous_successful_call(self, record: CallRecord):
+        """Find the most recent supported comparison for this resolved agent."""
+        from src.core.call_stages import comparison_basis
+
+        if not record.context_name or not record.start_time:
+            return None
+        start = record.start_time
+        start = start.astimezone(timezone.utc) if start.tzinfo else start.replace(tzinfo=timezone.utc)
+        lower = start - timedelta(days=30)
+
+        def read():
+            with closing(self._get_connection()) as db:
+                db.create_function("call_utc", 1, _utc_stamp, deterministic=True)
+                # The indexed local-date range includes historical UTC offsets.
+                # Normalize the smaller candidate set for exact ordering and bounds.
+                rows = db.execute("""SELECT * FROM call_records WHERE context_name=? AND outcome='completed'
+                    AND start_time>=? AND start_time<? AND call_utc(start_time)>=? AND call_utc(start_time)<?
+                    ORDER BY call_utc(start_time) DESC, id DESC""",
+                    (record.context_name, (lower - timedelta(days=1)).date().isoformat(),
+                     (start + timedelta(days=2)).date().isoformat(),
+                     lower.isoformat(timespec="microseconds"), start.isoformat(timespec="microseconds")))
+                for row in rows:
+                    candidate = CallRecord.from_dict(dict(row))
+                    basis = comparison_basis(vars(candidate))
+                    if basis:
+                        return candidate, basis
+            return None
+
+        return await asyncio.to_thread(read)
+
+    async def update_stage_hangup(self, call_id: str, observation: dict, *, terminal_cause=False, record_id=None) -> bool:
+        """Merge delayed ARI release evidence without overwriting other record updates."""
+        if not self._enabled:
+            return False
+
+        if observation.get("during_greeting") and not record_id:
+            return False
+        def merge():
+            with self._lock, closing(self._get_connection()) as conn, conn:
+                self._begin_history_write(conn)
+                row = conn.execute(
+                    "SELECT diagnostics_snapshot,id FROM call_records WHERE call_id=? AND id=COALESCE(?,id)",
+                    (call_id, record_id),
+                ).fetchone()
+                if not row:
+                    return False
+                snapshot = json.loads(row[0] or "{}")
+                prior = (snapshot.get("stage_events") or {}).get("hangup")
+                if not prior:
+                    return False
+                from src.core.stage_events import merge_hangup
+                merged = merge_hangup(prior, observation, terminal_cause=terminal_cause)
+                if merged == prior:
+                    return False
+                snapshot["stage_events"]["hangup"] = merged
+                conn.execute(f"UPDATE call_records SET diagnostics_snapshot=?{self._version_update} WHERE id=?",
+                             (_history_json(snapshot, {}), row[1]))
+                if self._export_requested:
+                    self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
+                return True
+
+        return await asyncio.to_thread(merge)
+
+    async def recent_summaries(self, *, limit: int = 2, call_ids=None):
+        """Small scalar-only history projection; never deserialize raw call payloads."""
+        if type(limit) is not int or not 1 <= limit <= 10:
+            raise ValueError("limit must be between 1 and 10")
+        if call_ids is not None and (not 1 <= len(call_ids) <= 10 or
+                any(not isinstance(value, str) or not 1 <= len(value) <= 160 for value in call_ids)):
+            raise ValueError("call_ids must contain 1 to 10 references")
+        if not self._enabled:
+            return []
+        def read():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    # Bound source strings in SQLite, before loading into Python.
+                    columns = ["substr(" + key + ",1,160) AS " + key for key in
+                               ("call_id", "start_time", "context_name", "provider_name", "outcome")]
+                    columns += ["duration_seconds", "total_turns", "avg_turn_latency_ms"]
+                    where = ordinary_call_predicate(conn)
+                    values = []
+                    if call_ids is not None:
+                        where += " AND call_id IN (" + ",".join("?" for _ in call_ids) + ")"
+                        values.extend(call_ids)
+                    values.append(limit if call_ids is None else len(call_ids))
+                    return [dict(row) for row in conn.execute(
+                        "SELECT " + ",".join(columns) + " FROM call_records WHERE " + where +
+                        " ORDER BY start_time DESC,id DESC LIMIT ?", values)]
+                finally:
+                    conn.close()
+        return await asyncio.to_thread(read)
+
     async def get_by_call_id(self, call_id: str) -> Optional[CallRecord]:
         """
         Get a call record by Asterisk call ID.
@@ -809,6 +1566,7 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cursor = conn.cursor()
+                    self._begin_history_write(conn)
                     cursor.execute(
                         "SELECT external_metadata FROM call_records WHERE call_id = ?",
                         (call_id,),
@@ -841,9 +1599,9 @@ class CallHistoryStore:
                         ]
 
                     cursor.execute(
-                        """
+                        f"""
                         UPDATE call_records
-                        SET external_disposition = ?, external_metadata = ?
+                        SET external_disposition = ?, external_metadata = ?{self._version_update}
                         WHERE call_id = ?
                         """,
                         (
@@ -852,6 +1610,7 @@ class CallHistoryStore:
                             call_id,
                         ),
                     )
+                    self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
                     conn.commit()
                     return True
                 except Exception as exc:
@@ -889,6 +1648,7 @@ class CallHistoryStore:
         order_by: str = "start_time",
         order_dir: str = "DESC",
         include_details: bool = True,
+        normalize_time: bool = False,
     ) -> List[CallRecord]:
         """
         List call records with filtering and pagination.
@@ -923,7 +1683,10 @@ class CallHistoryStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    if normalize_time:
+                        conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
                     conditions, params = self._build_filter_conditions(
+                        normalize_time=normalize_time,
                         start_date=start_date,
                         end_date=end_date,
                         caller_number=caller_number,
@@ -950,6 +1713,10 @@ class CallHistoryStore:
                     safe_order_by = order_by if order_by in valid_columns else 'start_time'
                     safe_order_dir = order_dir.upper() if order_dir.upper() in ['ASC', 'DESC'] else 'DESC'
                     
+                    ordering = f"{safe_order_by} {safe_order_dir}"
+                    if normalize_time and safe_order_by == "start_time":
+                        ordering = f"call_utc(start_time) {safe_order_dir}, id {safe_order_dir}"
+
                     where_clause = " AND ".join(conditions) if conditions else "1=1"
 
                     select_cols = "*"
@@ -988,7 +1755,7 @@ class CallHistoryStore:
                     query = f"""
                         SELECT {select_cols} FROM call_records 
                         WHERE {where_clause}
-                        ORDER BY {safe_order_by} {safe_order_dir}
+                        ORDER BY {ordering}
                         LIMIT ? OFFSET ?
                     """
                     params.extend([limit, offset])
@@ -1139,13 +1906,19 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cursor = conn.cursor()
-                    cursor.execute("BEGIN IMMEDIATE")
+                    self._begin_history_write(conn)
                     rows = cursor.execute("SELECT call_id, calendly_erasure_required FROM call_records WHERE id = ?", (record_id,)).fetchall()
+                    exporting = self._export_requested and self._export_ready
+                    if exporting:
+                        for row in rows:
+                            self._best_effort_export(conn, export_outbox.track_live, row[0])
                     configured = _calendly_erasure_tracking_required()
                     cursor.executemany("INSERT OR IGNORE INTO pending_calendly_purges(call_id) VALUES(?)",
                                        [(row[0],) for row in rows if configured or row[1] != 0])
                     cursor.execute("DELETE FROM call_records WHERE id = ?", (record_id,))
                     deleted = cursor.rowcount > 0
+                    if exporting:
+                        self._best_effort_export(conn, export_outbox.enqueue_deleted, rows)
                     conn.commit()
                     return deleted
                 finally:
@@ -1166,8 +1939,12 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cursor = conn.cursor()
-                    cursor.execute("BEGIN IMMEDIATE")
+                    self._begin_history_write(conn)
                     rows = cursor.execute("SELECT call_id, calendly_erasure_required FROM call_records WHERE start_time < ?", (before_date.isoformat(),)).fetchall()
+                    exporting = self._export_requested and self._export_ready
+                    if exporting:
+                        for row in rows:
+                            self._best_effort_export(conn, export_outbox.track_live, row[0])
                     configured = _calendly_erasure_tracking_required()
                     cursor.executemany("INSERT OR IGNORE INTO pending_calendly_purges(call_id) VALUES(?)",
                                        [(row[0],) for row in rows if configured or row[1] != 0])
@@ -1176,6 +1953,8 @@ class CallHistoryStore:
                         (before_date.isoformat(),)
                     )
                     deleted = cursor.rowcount
+                    if exporting:
+                        self._best_effort_export(conn, export_outbox.enqueue_deleted, rows)
                     conn.commit()
                     return deleted
                 finally:
@@ -1232,13 +2011,16 @@ class CallHistoryStore:
         self,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
+        *,
+        normalize_time: bool = False,
+        summary_only: bool = False,
+        by_agent: bool = False,
         **filters: Any,
     ) -> Dict[str, Any]:
         """
         Get aggregate statistics for the dashboard.
 
-        Accepts the same filters as list()/count() so the statistics always
-        describe the records the operator is currently looking at.
+        Accepts the history filters and excludes internal Call AVA attempts from totals.
         
         Returns:
             Dictionary with stats: total_calls, avg_duration, outcomes, providers, etc.
@@ -1250,12 +2032,17 @@ class CallHistoryStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    if normalize_time:
+                        conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
+                    if by_agent:
+                        conn.execute("BEGIN")  # Keep the capped Agent breakdown and total on one snapshot.
                     cursor = conn.cursor()
                     
                     conditions, params = self._build_filter_conditions(
-                        start_date=start_date, end_date=end_date, **filters
+                        start_date=start_date, end_date=end_date, normalize_time=normalize_time, **filters
                     )
-                    where_clause = " AND ".join(conditions) if conditions else "1=1"
+                    conditions.append(ordinary_call_predicate(conn))
+                    where_clause = " AND ".join(conditions)
                     
                     # Total calls and duration stats
                     cursor.execute(f"""
@@ -1290,6 +2077,25 @@ class CallHistoryStore:
                     """, params)
                     stats["outcomes"] = {row[0]: row[1] for row in cursor.fetchall()}
                     
+                    if summary_only:
+                        # Historic completed/transferred outcomes do not establish whether
+                        # Asterisk confirmed an answer on the original caller channel.
+                        cursor.execute(f"""SELECT COUNT(*) FROM call_records WHERE {where_clause} AND
+                            CASE WHEN json_valid(diagnostics_snapshot) THEN
+                                json_extract(diagnostics_snapshot, '$.stage_events.v') = 1 AND
+                                json_extract(diagnostics_snapshot, '$.stage_events.events.caller_answered.source') = 'asterisk' AND
+                                json_type(diagnostics_snapshot, '$.stage_events.events.caller_answered.at_ms') = 'integer' AND
+                                json_extract(diagnostics_snapshot, '$.stage_events.events.caller_answered.at_ms') >= 0
+                            ELSE 0 END""", params)
+                        stats["answered"] = cursor.fetchone()[0]
+                        stats["answer_unknown"] = stats["total_calls"] - stats["answered"]
+                        if by_agent:
+                            cursor.execute(f"""SELECT context_name,COUNT(*) AS n FROM call_records
+                                WHERE {where_clause} GROUP BY context_name
+                                ORDER BY n DESC,context_name LIMIT 8""", params)
+                            stats["agent_counts"] = [(name, count) for name, count in cursor]
+                        return stats
+
                     # Provider usage
                     cursor.execute(f"""
                         SELECT provider_name, COUNT(*) as count

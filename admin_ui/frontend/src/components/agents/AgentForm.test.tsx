@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import referenceErrors from '../../pages/__payloads__/referenceErrors.json';
+import {MemoryRouter} from 'react-router-dom';
+import type {ReactElement} from 'react';
 import { StrictMode } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as testingRender, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import AgentForm, { type Agent } from './AgentForm';
 
+const render = (ui: ReactElement) => testingRender(ui,{wrapper:MemoryRouter});
 vi.mock('axios');
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+import { getActivity } from '../ui/notify';
+// Save errors are reported through notify(); toast rendering is mocked here, so read the recorded entry.
+const latestError = () => getActivity().entries[0]?.message ?? '';
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), custom: vi.fn() } }));
 const agent: Agent = {
     slug: 'sales', display_name: 'Sales', provider: 'managed', voice: 'keep-this-voice',
     prompt: 'Keep the prompt', is_active: 1, is_default: 1, is_operator_managed: 0,
@@ -37,7 +44,7 @@ describe('Agent settings', () => {
         }) };
         render(<AgentForm isOpen agent={savedFallback} onClose={vi.fn()} onSaved={vi.fn()} />);
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: /Save changes/i }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_preset: 'female' }));
     });
 
@@ -48,7 +55,8 @@ describe('Agent settings', () => {
         render(<AgentForm isOpen agent={savedFallback} initialSection="advanced" onClose={vi.fn()} onSaved={vi.fn()} />);
         await userEvent.click(screen.getByText('Caller Inactivity Overrides'));
         await userEvent.type(screen.getByLabelText('Transfer message'), 'Please hold.');
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: /Save changes/i }));
+        await waitFor(() => expect(latestError()).toContain('Choose an available fallback destination within this Agent’s transfer scope'));
         expect(axios.patch).not.toHaveBeenCalled();
     });
 
@@ -64,7 +72,7 @@ describe('Agent settings', () => {
         await userEvent.selectOptions(screen.getByLabelText('Fallback destination'), 'sales');
         expect(screen.getByLabelText('Transfer message')).toBeVisible();
         expect(screen.queryByLabelText('Final Message')).not.toBeInTheDocument();
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: /Save changes/i }));
         await waitFor(() => expect(saved).toHaveBeenCalledOnce());
         const payload = vi.mocked(axios.patch).mock.calls[0][1] as Record<string, unknown>;
         const extra = JSON.parse(payload.extra_json as string);
@@ -72,6 +80,22 @@ describe('Agent settings', () => {
         expect(extra.future_setting).toEqual({ keep: true });
         expect(payload.tools_json).toBeUndefined();
     });
+    it('uses a named hosted instance and the local draft prompt to explain Knowledge availability', async () => {
+        const originalGet = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url, config) => String(url).endsWith('/knowledge/tree')
+            ? Promise.resolve({ data: { folders: ['Desk'] } }) : originalGet(url, config));
+        render(<AgentForm isOpen agent={{ ...agent, prompt: '', tool_configs_json: '{"search_knowledge":{"folders":["Desk"]}}' }}
+            initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()} />);
+        expect(await screen.findByText('search_knowledge(query: string)')).toBeVisible();
+        expect(screen.getByText(/Knowledge is inactive until you save a local prompt/)).toBeVisible();
+        await userEvent.click(screen.getByRole('tab', { name: 'Conversation' }));
+        await userEvent.type(screen.getByLabelText('Prompt'), 'Use the desk handbook.');
+        await userEvent.click(screen.getByRole('tab', { name: 'Tools' }));
+        expect(screen.getByText('search_knowledge(query: string)')).toBeVisible();
+        expect(screen.queryByText(/Knowledge is inactive until you save a local prompt/)).not.toBeInTheDocument();
+        expect(axios.patch).not.toHaveBeenCalled();
+    });
+
     it.each([true, false])('shows loading instead of zero counts until the catalog resolves (has tools: %s)', async hasTools => {
         let complete!: (response: { data: { tools: { name: string; phase: string; source: string }[] } }) => void;
         const pending = new Promise<{ data: { tools: { name: string; phase: string; source: string }[] } }>(resolve => { complete = resolve; });
@@ -103,9 +127,9 @@ describe('Agent settings', () => {
         expect(screen.queryByRole('status', { name: 'Loading tools' })).not.toBeInTheDocument();
         expect(screen.getByText(/Couldn.t load the tool catalog/)).toBeVisible();
         expect(screen.queryByText(/0 selected/)).not.toBeInTheDocument();
-        await userEvent.click(screen.getByRole('button', { name: 'General' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'General' }));
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_preset: 'female' }));
     });
 
@@ -114,36 +138,40 @@ describe('Agent settings', () => {
         render(<StrictMode><AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={saved} /></StrictMode>);
         await screen.findByDisplayValue('Sales');
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(saved).toHaveBeenCalledOnce());
         expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_preset: 'female' });
     });
 
     it('keeps hidden fields mounted while changing sections and only sends the edited prompt', async () => {
         render(<AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={vi.fn()} />);
-        await userEvent.click(screen.getByRole('button', { name: 'Conversation' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'Conversation' }));
         const prompt = screen.getByLabelText('Prompt');
         await userEvent.clear(prompt); await userEvent.type(prompt, 'Updated instructions');
-        await userEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { prompt: 'Updated instructions' }));
     });
 
-    it('keeps a failed save editable and does not dismiss the editor', async () => {
-        vi.mocked(axios.patch).mockRejectedValue({ response: { data: { detail: 'Image could not be saved' } } });
+    it.each([
+        {detail: 'Image could not be saved'},
+        referenceErrors.unknownPipeline.data,
+        referenceErrors.unknownProvider.data,
+    ])('keeps a rejected save editable and displays $detail without dismissing the editor', async data => {
+        vi.mocked(axios.patch).mockRejectedValue({ response: {status: 422, data} });
         const saved = vi.fn();
         render(<AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={saved} />);
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-        expect(await screen.findByRole('alert')).toHaveTextContent('Image could not be saved');
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        await waitFor(() => expect(latestError()).toContain(data.detail));
         expect(saved).not.toHaveBeenCalled();
-        expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
     });
 
     it('can remove a custom image and explicitly clear it on save', async () => {
         render(<AgentForm isOpen agent={{ ...agent, avatar_preset: 'female', avatar_image: 'data:image/png;base64,aA==' }} onClose={vi.fn()} onSaved={vi.fn()} />);
         await userEvent.click(screen.getByRole('button', { name: 'Use default image' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_image: null }));
     });
 });
@@ -161,10 +189,39 @@ it('keeps all five opaque legacy settings on a normal save and reopening the for
     const name = screen.getByLabelText('Display Name');
     await userEvent.clear(name);
     await userEvent.type(name, 'Renamed agent');
-    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { display_name: 'Renamed agent' }));
     first.unmount();
     renderEditor();
     expect(screen.getByLabelText('Display Name')).toHaveValue('Renamed agent');
     for (const column of columns) expect(row[column]).toBe(opaque);
+});
+
+it.each([false,true])('saves completion with knowledge/opaque policy and explicit prompt mode (builtin=%s)', async builtin=>{
+    const originalGet=vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation((url,config)=>String(url).endsWith('/yaml')
+        ? Promise.resolve({data:{content:'providers:\n  managed:\n    type: elevenlabs_agent\n    enabled: true\ntools:\n  hangup_call:\n    enabled: true\n    completion:\n      destination_keys: [menu, survey]\n  transfer:\n    enabled: true\n    destinations:\n      menu:\n        type: dialplan\n        target: s\n        dialplan_context: menu\n      survey:\n        type: dialplan\n        target: s\n        dialplan_context: survey\n        requires_opt_in: true\n'}})
+        : String(url).endsWith('/knowledge/tree') ? Promise.resolve({data:{folders:['Desk']}}) : originalGet(url,config));
+    const policies={search_knowledge:{folders:['Desk']},future_tool:{deny:['private']},transfer:{destination_policy:'selected',destination_keys:['menu','survey']}};
+    const combined={...agent,tool_configs_json:JSON.stringify(policies)};
+    vi.mocked(axios.patch).mockImplementation(async(_url,payload)=>({data:{...combined,...payload as object}}));
+    const view=render(<AgentForm isOpen agent={combined} initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole('checkbox',{name:'Desk'});
+    await userEvent.selectOptions(screen.getByLabelText('Agent completion destinations'),'selected');
+    await userEvent.click(screen.getByRole('checkbox',{name:'survey · caller opt-in required'}));
+    expect(screen.queryByRole('option',{name:'Hand off to survey'})).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab',{name:'Conversation'}));
+    await userEvent.clear(screen.getByLabelText('Prompt'));
+    if(builtin) await userEvent.click(screen.getByLabelText('Use the built-in prompt'));
+    await userEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.patch).toHaveBeenCalledOnce());
+    const payload=vi.mocked(axios.patch).mock.calls[0][1] as Record<string,unknown>;
+    expect(payload.text_modes).toEqual({prompt:builtin?'builtin':'inherit'});
+    expect(JSON.parse(payload.tool_configs_json as string)).toEqual({...policies,hangup_call:{destination_keys:['survey']}});
+    expect(payload.tools_json).toBeUndefined();
+    expect(payload.extra_json).toBeUndefined();
+    view.unmount();
+    render(<AgentForm isOpen agent={{...combined,...payload} as Agent} initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()}/>);
+    expect(await screen.findByRole('checkbox',{name:'survey · caller opt-in required'})).toBeChecked();
+    expect(await screen.findByRole('checkbox',{name:'Desk'})).toBeChecked();
 });

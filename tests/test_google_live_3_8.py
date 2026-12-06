@@ -127,10 +127,14 @@ async def test_3_8_uses_shared_tool_policy_for_declaration_and_result(monkeypatc
     assert sent[0]["setup"]["tools"][0]["functionDeclarations"][0]["behavior"] == "NON_BLOCKING"
 
     monkeypatch.setattr(ToolExecutionContext, "get_tool_block_response", AsyncMock(return_value={"status": "success"}))
-    await provider._handle_tool_call({"toolCall": {"functionCalls": [
-        {"id": "fc-policy", "name": "readonly_lookup", "args": {}}
-    ]}})
-    assert sent[-1]["toolResponse"]["functionResponses"][0]["response"]["scheduling"] == "SILENT"
+    for call_id in ("first-fixture-call", "second-fixture-call"):
+        await provider._handle_tool_call({"toolCall": {"functionCalls": [
+            {"id": call_id, "name": "readonly_lookup", "args": {}}
+        ]}})
+        response, = sent[-1]["toolResponse"]["functionResponses"]
+        assert response["id"] == call_id
+        assert response["name"] == "readonly_lookup"
+        assert response["response"]["scheduling"] == "SILENT"
 
 
 @pytest.mark.asyncio

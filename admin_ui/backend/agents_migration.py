@@ -3,7 +3,9 @@ Merge semantics mirror the engine's effective configuration: base
 ``ai-agent.yaml`` contexts, deep-merged operator overrides from
 ``ai-agent.local.yaml``, then external context files for names not already
 present. Parity is covered by fixture tests, not cross-imports (admin_ui does
-not import src/ — decision D4)."""
+not import src/ — decision D4).
+Keep this direct pre-Agent upgrade path through 8.x. Removal is planned for 9.0.
+"""
 import glob
 import hashlib
 import json
@@ -223,22 +225,16 @@ def _migrated_tool_configs(ctx: dict) -> dict:
     )
 
 
-def run_migration(store: AgentsStore, yaml_path: str, contexts_dir: str) -> dict:
-    """One-time import of merged YAML contexts into agents.db.
+def run_migration(store: AgentsStore, yaml_path: str, contexts_dir: str, *, publish=None) -> dict:
+    """Journal imported contexts and their migration marker as one transaction."""
+    from services.agent_writes import audit_mutation
+    from services.config_actor import MIGRATION
+    result, _ = audit_mutation(store, lambda: _import_contexts(store, yaml_path, contexts_dir),
+                               actor=MIGRATION, summary="Import legacy agents", publish=publish)
+    return result
 
-    Idempotent: returns immediately if the migration record already exists or
-    any agents row is present.  Per-context validation errors are *skipped*
-    (not raised), so a single invalid context does not block valid ones.
 
-    Transaction strategy: AgentsStore opens its connection with the default
-    isolation_level (autocommit OFF).  Python's sqlite3 module auto-issues an
-    implicit BEGIN before the first DML, so calling conn.execute("BEGIN")
-    explicitly would raise "cannot start a transaction within a transaction".
-    We use ``with store.conn:`` (the context-manager form) instead — it commits
-    on success and rolls back on any exception.  Per-context skips are plain
-    ``continue`` statements *outside* the context manager, so they do not
-    trigger a rollback; only an unexpected exception does.
-    """
+def _import_contexts(store, yaml_path, contexts_dir):
     already = store.conn.execute(
         "SELECT 1 FROM schema_migrations WHERE version=?", (MIGRATION_VERSION,)
     ).fetchone()
@@ -332,20 +328,19 @@ def run_migration(store: AgentsStore, yaml_path: str, contexts_dir: str) -> dict
             email_enabled,
         ))
 
-    with store.conn:
-        for r in rows:
-            store.conn.execute(
-                """INSERT INTO agents (id, slug, display_name, provider, voice, greeting,
-                   prompt, tools_json, tool_configs_json, hangup_policy_json, audio_profile, extra_json, is_operator_managed,
-                   is_active, is_default, source_file, created_at, updated_at,
-                   email_recipient, email_from, email_enabled)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,1,?,?,?,?,?,?,?)""",
-                r,
-            )
+    for r in rows:
         store.conn.execute(
-            "INSERT INTO schema_migrations (version, applied_at, contexts_hash) VALUES (?,?,?)",
-            (MIGRATION_VERSION, _now(), h),
+            """INSERT INTO agents (id, slug, display_name, provider, voice, greeting,
+               prompt, tools_json, tool_configs_json, hangup_policy_json, audio_profile, extra_json, is_operator_managed,
+               is_active, is_default, source_file, created_at, updated_at,
+               email_recipient, email_from, email_enabled)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,1,?,?,?,?,?,?,?)""",
+            r,
         )
+    store.conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at, contexts_hash) VALUES (?,?,?)",
+        (MIGRATION_VERSION, _now(), h),
+    )
 
     store._ensure_default_invariant()
     # LOW-A6: surface which agent became the default. When no context is literally
@@ -386,9 +381,17 @@ def migrate_if_needed(op_dir: str, yaml_path: str, contexts_dir: str,
     basename differs from the default, so the seed path matches the stores' read
     path (the temp file is derived from it: ``<db_filename>.migrating``).
     """
-    os.makedirs(op_dir, exist_ok=True)
-    final = os.path.join(op_dir, db_filename)
+    from services.config_writers import writer_lock
+    from services.revisions import RevisionStore
+    from pathlib import Path
 
+    os.makedirs(op_dir, exist_ok=True)
+    from services.admin_state_migration import journal_path
+    with writer_lock(RevisionStore(journal_path(Path(op_dir) / db_filename))):
+        return _migrate_at_path(os.path.join(op_dir, db_filename), yaml_path, contexts_dir)
+
+
+def _migrate_at_path(final, yaml_path, contexts_dir):
     if os.path.exists(final):
         store = AgentsStore(db_path=final)
         try:
@@ -396,35 +399,28 @@ def migrate_if_needed(op_dir: str, yaml_path: str, contexts_dir: str,
         finally:
             store.close()
 
-    tmp = os.path.join(op_dir, db_filename + ".migrating")
-    for ext in ("", "-wal", "-shm"):
-        try:
-            os.remove(tmp + ext)
-        except OSError:
-            pass
-
-    store = AgentsStore(db_path=tmp)
-    try:
-        result = run_migration(store, yaml_path, contexts_dir)
-        try:
-            # Fold the WAL back into the main file so a single rename is complete.
-            store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error:
-            pass
-    finally:
-        store.close()
-
-    if result.get("imported", 0) > 0:
-        os.replace(tmp, final)
-    # Remove any temp leftovers (the unpromoted tmp file, or stray -wal/-shm).
-    for ext in ("", "-wal", "-shm"):
-        leftover = tmp + ext
-        if os.path.exists(leftover):
+    tmp = final + ".migrating"
+    def clean_tmp():
+        for suffix in ("", "-wal", "-shm"):
             try:
-                os.remove(leftover)
-            except OSError:
+                os.remove(tmp + suffix)
+            except FileNotFoundError:
                 pass
-    return result
+
+    clean_tmp()
+    with AgentsStore(db_path=tmp) as store:
+        def publish(result):
+            if result["imported"]:
+                if store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    raise sqlite3.OperationalError("Could not checkpoint imported agents")
+                store.close()
+                os.replace(tmp, final)
+
+        try:
+            return run_migration(store, yaml_path, contexts_dir, publish=publish)
+        finally:
+            store.close()
+            clean_tmp()
 
 
 def current_drift(store: AgentsStore, yaml_path: str, contexts_dir: str) -> dict | None:
@@ -444,8 +440,8 @@ def current_drift(store: AgentsStore, yaml_path: str, contexts_dir: str) -> dict
 def acknowledge_drift(store: AgentsStore, yaml_path: str, contexts_dir: str) -> None:
     """Update the stored hash to the current YAML state (marks drift as acknowledged)."""
     current = contexts_hash(merged_effective_contexts(yaml_path, contexts_dir))
-    with store.conn:
-        store.conn.execute(
-            "UPDATE schema_migrations SET contexts_hash=? WHERE version=?",
-            (current, MIGRATION_VERSION),
-        )
+    store.conn.execute(
+        "UPDATE schema_migrations SET contexts_hash=? WHERE version=?", (current, MIGRATION_VERSION)
+    )
+    if not store._writing_agents:
+        store.conn.commit()

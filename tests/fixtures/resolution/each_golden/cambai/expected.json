@@ -1,0 +1,86 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "golden_desk",
+    "provider": null,
+    "pipeline": "cambai_pipeline",
+    "outcome": "fallback_default",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "41a08bbcd6964d33eedff568da643cc6dc65f0ceeb4de3a89314c7b3d8edf50c",
+    "greeting_source": "llm_defaults",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "golden_desk",
+    "agent": "golden_desk",
+    "provider": null,
+    "pipeline": "cambai_pipeline",
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "41a08bbcd6964d33eedff568da643cc6dc65f0ceeb4de3a89314c7b3d8edf50c",
+    "greeting_source": "llm_defaults",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": null,
+    "pipeline": "cambai_pipeline",
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "41a08bbcd6964d33eedff568da643cc6dc65f0ceeb4de3a89314c7b3d8edf50c",
+    "greeting_source": "llm_defaults",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "GOLDEN-DESK",
+    "agent": "golden_desk",
+    "provider": null,
+    "pipeline": "cambai_pipeline",
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "41a08bbcd6964d33eedff568da643cc6dc65f0ceeb4de3a89314c7b3d8edf50c",
+    "greeting_source": "llm_defaults",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": null,
+    "pipeline": "cambai_pipeline",
+    "outcome": "resolved",
+    "greeting": "Hello, how can I help you today?",
+    "prompt_sha256": "41a08bbcd6964d33eedff568da643cc6dc65f0ceeb4de3a89314c7b3d8edf50c",
+    "greeting_source": "llm_defaults",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "default",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "demo_cambai",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  }
+]

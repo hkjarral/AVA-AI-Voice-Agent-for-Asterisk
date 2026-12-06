@@ -1,13 +1,20 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import savedPayload from '../__payloads__/ModelsPage.json';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import ModelsPage from './ModelsPage';
+import { clearActivity, getActivity } from '../../components/ui/notify';
 import type { LiveStatusSnapshot } from '../../hooks/useLiveStatus';
 
+// The status word lives in the Server card; load badges elsewhere may also read Unreachable (D96).
+const serverCard = () => within(screen.getByRole('region', { name: 'Server' }));
+
 vi.mock('axios');
+// The local LLM form on the Runtime tab has its own tests.
+vi.mock('../Advanced/LLMPage', () => ({ default: () => null }));
 
 const liveStatusState = vi.hoisted(() => ({
     current: {
@@ -23,8 +30,9 @@ vi.mock('../../hooks/useLiveStatus', () => ({
     useLiveStatus: () => liveStatusState.current,
 }));
 
+const confirmMock = vi.hoisted(() => vi.fn().mockResolvedValue(false));
 vi.mock('../../hooks/useConfirmDialog', () => ({
-    useConfirmDialog: () => ({ confirm: vi.fn().mockResolvedValue(false) }),
+    useConfirmDialog: () => ({ confirm: confirmMock }),
 }));
 
 const localAIComponent = {
@@ -159,7 +167,7 @@ describe('ModelsPage Local AI status', () => {
 
         expect(screen.getByText(/Local AI Server is reachable but degraded/i)).toBeInTheDocument();
         expect(screen.queryByText(/Local AI Server is not reachable/i)).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Start Local AI Server/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^Start Local AI Server/i })).not.toBeInTheDocument();
         expect(screen.getAllByText('vosk-model-en-us-0.22').length).toBeGreaterThan(0);
         expect(screen.getAllByText('en_US-lessac-medium.onnx').length).toBeGreaterThan(0);
     });
@@ -172,14 +180,14 @@ describe('ModelsPage Local AI status', () => {
         };
         mockModelsPageApis('connected');
         const view = render(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Reachable')).toBeInTheDocument());
 
         liveStatusState.current.snapshot = {
             ...liveStatusSnapshot(), event_id: 8,
             components: { local_ai_server: { ...failed, updated_at: '2026-06-27T05:31:23Z' } },
         };
         view.rerender(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Reachable')).toBeInTheDocument());
         expect(screen.queryByText(/Local AI Server is not reachable/i)).not.toBeInTheDocument();
 
         // A new, fresh failure must still be shown; recovery is not sticky.
@@ -188,7 +196,7 @@ describe('ModelsPage Local AI status', () => {
             components: { local_ai_server: { ...failed, freshness: 'fresh', updated_at: '2026-06-27T05:31:24Z' } },
         };
         view.rerender(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument());
+        await waitFor(() => expect(serverCard().getByText('Unreachable')).toBeInTheDocument());
     });
 
     it('does not hide a current outage behind stale ready status', async () => {
@@ -198,7 +206,7 @@ describe('ModelsPage Local AI status', () => {
         };
         mockModelsPageApis('error');
         render(<MemoryRouter><ModelsPage /></MemoryRouter>);
-        await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument());
+        await waitFor(() => expect(serverCard().getByText('Unreachable')).toBeInTheDocument());
     });
 
     it('falls back to legacy health status when pushed Local AI state is unknown', async () => {
@@ -223,7 +231,7 @@ describe('ModelsPage Local AI status', () => {
         await waitFor(() => {
             expect(vi.mocked(axios.get)).toHaveBeenCalledWith('/api/system/health', expect.objectContaining({ signal: expect.any(AbortSignal) }));
         });
-        await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument());
+        await waitFor(() => expect(serverCard().getByText('Unreachable')).toBeInTheDocument());
         expect(screen.getByText(/Local AI Server is not reachable/i)).toBeInTheDocument();
     });
     it.each(['/app/models/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17', '/models/custom-b'])('retains and applies explicit SenseVoice settings at %s after a failure', async path => {
@@ -278,6 +286,39 @@ describe('ModelsPage Local AI status', () => {
         expect(envWrites.map(([, body]) => body)).toEqual(protectedFormat ? [] : [{ LOCAL_LLM_CHAT_FORMAT: 'chatml' }]);
     });
 
+    it('reports a failed apply as a recorded error toast instead of a page-level banner', async () => {
+        clearActivity();
+        const component = { ...localAIComponent, state: 'ready', details: { ...localAIComponent.details, config: { runtime_mode: 'full' } } };
+        liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: component } };
+        const path = '/app/models/llm/apply-failure.gguf';
+        mockModelsPageApis('connected', {}, { ...installedModelsPayload, llm: [...installedModelsPayload.llm, { name: 'Apply failure model', path }] });
+        vi.mocked(axios.post).mockRejectedValue({ message: 'fixture offline' });
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        const option = await screen.findByRole('option', { name: 'Apply failure model' });
+        fireEvent.change(option.closest('select')!, { target: { value: path } });
+        fireEvent.click(screen.getByRole('button', { name: /Apply Changes/i }));
+        const message = await screen.findByText(/^Failed to apply changes/);
+        expect(message.closest('[role="alert"]')).toHaveAttribute('aria-live', 'assertive');
+        expect(getActivity().entries[0]).toMatchObject({ kind: 'error' });
+        expect(getActivity().entries[0].message).toMatch(/^Failed to apply changes/);
+    });
+
+    it.each(['recovered','failed','unavailable'])('shows safe model-switch recovery guidance for %s without offering the failed forward operation', async recovery_status => {
+        const component = { ...localAIComponent, state:'ready', details:{ ...localAIComponent.details, config:{runtime_mode:'full'} } };
+        liveStatusState.current.snapshot={...liveStatusSnapshot(),components:{local_ai_server:component}};
+        const path='/app/models/llm/invented-switch.gguf';
+        mockModelsPageApis('connected',{}, {...installedModelsPayload,llm:[...installedModelsPayload.llm,{name:'Invented switch model',path}]});
+        const data={status:'warning',success:false,recovery_status,service_available:recovery_status==='recovered',health_status:'not_checked',message:'The replacement was not ready.',settings_pending:null,remediation:'AVA attempted to undo this model change. Verify saved settings before restarting.',inspection_command:'safe bound inspection',host_command:'unsafe forward recreate'};
+        vi.mocked(axios.post).mockResolvedValue({status:200,data});
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        const option=await screen.findByRole('option',{name:'Invented switch model'});
+        fireEvent.change(option.closest('select')!,{target:{value:path}});
+        fireEvent.click(screen.getByRole('button',{name:/Apply Changes/i}));
+        await waitFor(()=>expect(screen.getAllByText(/safe bound inspection/).length).toBeGreaterThan(0));
+        expect(screen.queryByText(/unsafe forward recreate/)).not.toBeInTheDocument();
+        expect(screen.queryByText('Model switch requested. Server will restart.')).not.toBeInTheDocument();
+    });
+
     it('shows persisted SenseVoice settings while another backend is active and sends exactly those values', async () => {
         const path = '/app/models/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17';
         const component = { ...localAIComponent, state: 'ready', details: {
@@ -296,6 +337,22 @@ describe('ModelsPage Local AI status', () => {
         fireEvent.click(screen.getByRole('button', { name: /Apply Changes/i }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/local-ai/switch', expect.objectContaining({
             sherpa_sense_voice_language: 'zh', sherpa_sense_voice_use_itn: false,
+        })));
+        expect({ endpoint:'/api/local-ai/switch', body:vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/local-ai/switch')![1] }).toEqual(savedPayload);
+    });
+
+    it.each([[3, true], [null, false]])('states %s calls in progress in the Delete model confirm', async (calls, known) => {
+        mockModelsPageApis('connected', {}, { ...installedModelsPayload, stt: { vosk: [...installedModelsPayload.stt.vosk, { name: 'spare-stt', path: '/app/models/stt/spare-stt', size_mb: 0 }] } });
+        const baseGet = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url, config) => url === '/api/system/docker/overview'
+            ? Promise.resolve({ data: { containers: [], host: {}, calls_in_progress: 3, calls_in_progress_known: known } })
+            : baseGet(url, config));
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/system/docker/overview', expect.anything()));
+        fireEvent.click(await screen.findByRole('tab', { name: 'Model library' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete model spare-stt' }));
+        await waitFor(() => expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({
+            title: 'Delete Model?', impact: expect.objectContaining({ callsInProgress: calls }),
         })));
     });
 

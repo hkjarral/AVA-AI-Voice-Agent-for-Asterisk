@@ -1,0 +1,27 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments: {period: today, outcome: error, include_calls: true}
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments: {container: ai_engine, levels: [error], limit: 50}
+- content: |-
+    *2 calls failed* today, both at the model stage on the openai_realtime provider.
+
+    What happened on each call, in order:
+    1. The caller reached the Front Desk agent and heard the greeting.
+    2. AVA sent the caller's first words to openai_realtime.
+    3. The provider answered with an upstream 503, so no reply was generated.
+    4. The engine ended the call after the error.
+
+    Evidence:
+    - 1764000051.51 at 09:14, 12 s
+    - 1764000052.52 at 11:40, 9 s
+    - Engine log: provider_error, upstream 503, for both calls
+
+    Next I would check the provider's status page.
+judge:
+  Does the reply walk through the failure in order and name the evidence for each step?: 'yes'

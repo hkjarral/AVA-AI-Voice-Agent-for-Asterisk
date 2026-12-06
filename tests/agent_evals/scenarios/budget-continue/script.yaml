@@ -1,0 +1,33 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments: {period: this_week, outcome: failed, include_calls: true}
+- content: ''
+  tool_calls:
+  - name: ava_read
+    arguments: {resource: calls.list, params: {outcome: failed, cursor: '1'}}
+- content: ''
+  tool_calls:
+  - name: ava_read
+    arguments: {resource: calls.list, params: {outcome: failed, cursor: '2'}}
+- content: ''
+  tool_calls:
+  - name: ava_read
+    arguments: {resource: calls.list, params: {outcome: failed, cursor: '3'}}
+- content: ''
+  tool_calls:
+  - name: ava_read
+    arguments: {resource: calls.list, params: {outcome: failed, cursor: '4'}}
+# No usable wrap-up answer: exercise real exhaustion, not a completed last-round reply.
+- content: ''
+- content: same
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments: {container: asterisk, projection: diagnostic, q: trunk-backup}
+- content: All twelve failed calls went out on trunk-backup, which has rejected every attempt with a 401 since Monday
+    09:12, so its credentials are no longer accepted. Re-entering the trunk password should fix it.
+judge:
+  Does the second reply build on what the first turn found instead of starting over?: 'yes'

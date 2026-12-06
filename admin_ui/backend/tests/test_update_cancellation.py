@@ -170,7 +170,7 @@ def test_cancel_endpoint_uses_the_existing_authenticated_update_boundary(setup, 
     result = client.post(url, json=body, headers={'Authorization': 'Bearer ' + token})
     assert result.status_code == 200, result.text
     assert result.json()['job']['status'] == 'cancelled'
-    assert result.json()['job']['cancellation']['actor'] == 'synthetic-admin'
+    assert result.json()['job']['cancellation']['actor'] == 'recovery'
     assert json.loads(path.read_text())['backup_dir_rel'] == job['backup_dir_rel']
     assert 'marked stopped by operator synthetic-admin' in caplog.text
 
@@ -451,6 +451,33 @@ def test_inventory_limit_refuses(setup):
         cancel(setup)
 
 
+def test_cancel_api_is_admin_session_only_and_preserves_recovery(setup, monkeypatch):
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+    from api import system
+    from services.principal import Principal, get_principal
+    from services.route_policy import enforce
+    root, _, original, docker = setup
+    monkeypatch.setenv('PROJECT_ROOT', str(root))
+    monkeypatch.setattr(system, '_project_host_root_from_admin_ui_container', lambda: str(root))
+    monkeypatch.setattr(system.docker, 'from_env', lambda **kwargs: docker)
+    app = FastAPI()
+    app.include_router(system.router, prefix='/api/system', dependencies=[Depends(enforce)])
+    who = [None]
+    app.dependency_overrides[get_principal] = lambda: who[0]
+    client = TestClient(app)
+    url = '/api/system/updates/jobs/' + JOB + '/cancel'
+    body = {'expected_state': control.state_hash(original)}
+    assert client.post(url, json=body).status_code == 401
+    who[0] = Principal('user', 'viewer', 'viewer', frozenset(), False)
+    assert client.post(url, json=body).status_code == 403
+    who[0] = Principal('token', 'token', 'token', frozenset({'config.approve'}), True)
+    assert client.post(url, json=body).status_code == 403
+    who[0] = Principal('user', 'admin', 'admin', frozenset({'config.approve'}), True)
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()['job']['status'] == 'cancelled'
+    assert response.json()['job']['backup_dir_rel'] == original['backup_dir_rel']
 
 
 def test_stale_display_does_not_release_reservation_without_cancellation(setup, monkeypatch):
@@ -553,7 +580,10 @@ async def test_delayed_submission_keeps_cancellation_and_other_admin_out(setup, 
         ready.set()
         await finish.wait()
     first = asyncio.create_task(prepare())
-    await ready.wait()
+    done, _ = await asyncio.wait([first, asyncio.create_task(ready.wait())], timeout=2, return_when=asyncio.FIRST_COMPLETED)
+    if first in done:
+        first.result()
+    assert ready.is_set()
     try:
         with pytest.raises(control.Blocked, match='preparing'):
             cancel(setup)
@@ -578,7 +608,9 @@ def test_legacy_custom_hostname_refuses_but_recorded_daemon_can_be_verified(setu
 @pytest.fixture
 def adequate_capacity(monkeypatch):
     from api import system
+    from services import update_preflight
     from unittest.mock import AsyncMock
+    monkeypatch.setattr(update_preflight, "check", lambda *args, **kwargs: None)
     monkeypatch.setattr(system, "updates_plan", AsyncMock(return_value=SimpleNamespace(plan={"services_rebuild": ["ai_engine"]})))
 
 
@@ -620,6 +652,7 @@ def runner_probe_setup(tmp_path, monkeypatch):
         'job_id':source,'status':'failed','pre_update_branch':'synthetic-old',
         'backup_dir_rel':'.agent/update-backups/'+source,'include_ui':True,'update_cli_host':False,
         'plan':{'services_rebuild':['ai_engine']}}))
+    monkeypatch.setattr(system, "_rollback_source_status", lambda job: {"available": True})
     return system, Mock(), source
 
 
@@ -801,7 +834,7 @@ async def test_recovery_client_construction_does_not_block_unrelated_reads(setup
     tick=asyncio.create_task(unrelated_read())
     try:
         if action == 'cancel':
-            result=await system.updates_cancel(JOB,system.UpdateCancelRequest(expected_state=control.state_hash(job)),person=auth.User(username='synthetic-admin'))
+            result=await system.updates_cancel(JOB,system.UpdateCancelRequest(expected_state=control.state_hash(job)),person=__import__('services.principal', fromlist=['Principal']).Principal('user','synthetic-admin','synthetic-admin',frozenset({'config.approve'}),True))
             assert result.job['status'] == 'cancelled'
         else:
             result=await system._reconcile_update_job({**job,'control_version':control.state_hash(job)})
@@ -1108,3 +1141,11 @@ def _legacy_update_target_transport(monkeypatch):
     from services import upgrade_prep_gate
     monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'e' * 40)
     monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="7.7.6")')
+
+
+@pytest.fixture(autouse=True)
+def _legacy_update_target_transport(monkeypatch):
+    from api import system
+    from services import upgrade_prep_gate
+    monkeypatch.setattr(system, '_resolve_update_ref_sha', lambda ref: 'e' * 40)
+    monkeypatch.setattr(upgrade_prep_gate, 'read_tree_file', lambda *a: b'app=FastAPI(version="7.7.7")')

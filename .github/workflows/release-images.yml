@@ -93,6 +93,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           {
+            echo "ava_bot_tags<<EOF"
+            echo "ghcr.io/${OWNER}/asterisk-ai-voice-agent-ava-bot:${TAG}"
+            if [ "$PUBLISH_LATEST" = "true" ]; then
+              echo "ghcr.io/${OWNER}/asterisk-ai-voice-agent-ava-bot:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          {
             echo "updater_tags<<EOF"
             echo "ghcr.io/${OWNER}/asterisk-ai-voice-agent-updater:${TAG}"
             if [ "$PUBLISH_LATEST" = "true" ]; then
@@ -147,3 +156,20 @@ jobs:
             AAVA_CLI_VERSION=${{ steps.meta.outputs.version }}
             AAVA_SOURCE_SHA=${{ steps.meta.outputs.source_sha }}
           tags: ${{ steps.meta.outputs.updater_tags }}
+
+      - name: Build and push AVA Bot
+        id: bot_preview
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        with:
+          context: ./ava_bot
+          file: ./ava_bot/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.ava_bot_tags }}
+
+      - name: Report unpublished AVA Bot preview
+        if: ${{ steps.bot_preview.outcome == 'failure' }}
+        env:
+          PREVIEW_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          printf 'AVA Bot preview image not published for %s; core images are complete\n' "$PREVIEW_TAG" >> "$GITHUB_STEP_SUMMARY"

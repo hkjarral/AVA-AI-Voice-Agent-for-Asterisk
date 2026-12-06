@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,12 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import type { LiveStatusSnapshot } from '../../hooks/useLiveStatus';
 import ModelsPage from './ModelsPage';
 
+// The status word lives in the Server card; load badges elsewhere may also read Unreachable (D96).
+const serverCard = () => within(screen.getByRole('region', { name: 'Server' }));
+
 vi.mock('axios');
+// The local LLM form on the Runtime tab has its own tests.
+vi.mock('../Advanced/LLMPage', () => ({ default: () => null }));
 const live = vi.hoisted(() => ({ snapshot: null as LiveStatusSnapshot | null, error: null as string | null }));
 vi.mock('../../hooks/useLiveStatus', () => ({ useLiveStatus: () => ({ ...live, loading: false, connected: !live.error, mode: 'stream' }) }));
 vi.mock('../../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn().mockResolvedValue(false) }) }));
@@ -52,7 +57,7 @@ beforeEach(() => {
     });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
-const page = () => <MemoryRouter><ModelsPage /></MemoryRouter>;
+const page = (route = '/models') => <MemoryRouter initialEntries={[route]}><ModelsPage /></MemoryRouter>;
 
 describe('Models lifecycle ownership', () => {
     it('retains discovered download progress while pinned reads fail', async () => {
@@ -76,10 +81,10 @@ describe('Models lifecycle ownership', () => {
         await act(async () => {});
         live.snapshot = snapshot('ready', 2);
         view.rerender(page());
-        expect(screen.getByText('Connected')).toBeInTheDocument();
+        expect(screen.getByText('Reachable')).toBeInTheDocument();
         await act(async () => { old.resolve({ data: snapshot('error', 1) }); });
-        expect(screen.getByText('Connected')).toBeInTheDocument();
-        expect(screen.queryByText('Error')).not.toBeInTheDocument();
+        expect(screen.getByText('Reachable')).toBeInTheDocument();
+        expect(screen.queryByText('Unreachable')).not.toBeInTheDocument();
     });
 
     it('does not replace a newer pushed failure with an older ready HTTP snapshot', async () => {
@@ -90,19 +95,19 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = snapshot('unreachable', 2);
         view.rerender(page());
         await act(async () => { old.resolve({ data: snapshot('ready', 1) }); });
-        expect(screen.getByText('Error')).toBeInTheDocument();
-        expect(screen.queryByText('Connected')).not.toBeInTheDocument();
+        expect(serverCard().getByText('Unreachable')).toBeInTheDocument();
+        expect(screen.queryByText('Reachable')).not.toBeInTheDocument();
     });
 
     it('uses HTTP fallback when the stream disconnects instead of retaining cached readiness', async () => {
         live.snapshot = snapshot('ready', 2);
         const view = render(page());
         await act(async () => {});
-        expect(screen.getByText('Connected')).toBeInTheDocument();
+        expect(screen.getByText('Reachable')).toBeInTheDocument();
         live.error = 'Synthetic stream disconnect';
         view.rerender(page());
         await act(async () => {});
-        expect(screen.getByText('Error')).toBeInTheDocument();
+        expect(serverCard().getByText('Unreachable')).toBeInTheDocument();
     });
 
     it('uses a newer HTTP failure even when a ready stream event arrived during the request', async () => {
@@ -113,15 +118,15 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = snapshot('ready', 2);
         view.rerender(page());
         await act(async () => { pending.resolve({ data: snapshot('unreachable', 3) }); });
-        expect(screen.getByText('Error')).toBeInTheDocument();
-        expect(screen.queryByText('Connected')).not.toBeInTheDocument();
+        expect(serverCard().getByText('Unreachable')).toBeInTheDocument();
+        expect(screen.queryByText('Reachable')).not.toBeInTheDocument();
     });
 
     it.each([
-        ['stale', 'unreachable', 'connected', 'Connected'],
-        ['expired', 'unreachable', 'connected', 'Connected'],
-        ['stale', 'ready', 'error', 'Error'],
-        ['expired', 'ready', 'error', 'Error'],
+        ['stale', 'unreachable', 'connected', 'Reachable'],
+        ['expired', 'unreachable', 'connected', 'Reachable'],
+        ['stale', 'ready', 'error', 'Unreachable'],
+        ['expired', 'ready', 'error', 'Unreachable'],
     ])('uses health when the newest stream event is %s instead of resurrecting HTTP %s', async (freshness, state, healthStatus, expected) => {
         const auxiliary = deferred<Reply>();
         loadCapabilities = () => auxiliary.promise;
@@ -135,8 +140,8 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = newer;
         view.rerender(page());
         await act(async () => { auxiliary.resolve({ data: {} }); });
-        expect(screen.getByText(expected)).toBeInTheDocument();
-        expect(screen.queryByText(expected === 'Connected' ? 'Error' : 'Connected')).not.toBeInTheDocument();
+        expect(serverCard().getByText(expected)).toBeInTheDocument();
+        expect(screen.queryByText(expected === 'Reachable' ? 'Unreachable' : 'Reachable')).not.toBeInTheDocument();
     });
 
     it.each(['unknown', 'unsupported'])('keeps HTTP fallback when a newer stream state is %s', async (state) => {
@@ -148,8 +153,8 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = snapshot(state, 2);
         view.rerender(page());
         await act(async () => { auxiliary.resolve({ data: {} }); });
-        expect(screen.getByText('Connected')).toBeInTheDocument();
-        expect(screen.queryByText('Error')).not.toBeInTheDocument();
+        expect(screen.getByText('Reachable')).toBeInTheDocument();
+        expect(screen.queryByText('Unreachable')).not.toBeInTheDocument();
     });
 
     it('keeps HTTP fallback when a newer stream snapshot has no Local AI component', async () => {
@@ -161,7 +166,7 @@ describe('Models lifecycle ownership', () => {
         live.snapshot = { ...snapshot('unknown', 2), components: {} };
         view.rerender(page());
         await act(async () => { auxiliary.resolve({ data: {} }); });
-        expect(screen.getByText('Connected')).toBeInTheDocument();
+        expect(screen.getByText('Reachable')).toBeInTheDocument();
     });
 
     it('aborts outstanding status reads on unmount and ignores a late failure', async () => {
@@ -220,9 +225,8 @@ describe('Models lifecycle ownership', () => {
         const submission = deferred<Reply>();
         vi.mocked(axios.post).mockReturnValue(submission.promise);
         let view!: ReturnType<typeof render>;
-        await act(async () => { view = render(page()); });
-        fireEvent.click(screen.getByRole('button', { name: 'STT (1)' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+        await act(async () => { view = render(page('/models?tab=library&type=stt')); });
+        fireEvent.click(screen.getByRole('button', { name: 'Download Fixture Model' }));
         expect(axios.post).toHaveBeenCalledTimes(1);
         view.unmount();
         const count = vi.mocked(axios.get).mock.calls.length;

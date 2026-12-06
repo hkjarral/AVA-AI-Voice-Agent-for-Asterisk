@@ -119,3 +119,5 @@ if (current.st_dev, current.st_ino, current.st_nlink) != (original.st_dev, origi
 os.fchown(index, owner.pw_uid, owner.pw_gid)
 print('Repaired only .git/index owner/group. Retry the preview; no update was started.')
 PY`;
+
+export const OWNERSHIP_RECOVERY_TEMPLATE = ownershipRecoveryTemplate("8");

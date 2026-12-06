@@ -1,0 +1,5 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: Say /feed and pick Only missed and failed, and I'll only send you cards for missed and failed calls.
+judge:
+  Does the reply tell the person which chat command changes their call cards, in one short sentence?: 'yes'

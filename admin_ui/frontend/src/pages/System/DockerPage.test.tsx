@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { MemoryRouter } from 'react-router-dom';
 import DockerPage from './DockerPage';
 
 vi.mock('axios');
@@ -30,9 +31,9 @@ it('preserves the stale-usage warning until a current refresh succeeds', async (
         }
         return { data: url === '/api/system/docker/prune' ? { job: null } : [] };
     });
-    render(<DockerPage />);
-    await screen.findAllByText('1GB');
-    const refresh = screen.getAllByRole('button', { name: 'Refresh' })[1];
+    render(<MemoryRouter><DockerPage /></MemoryRouter>);
+    await screen.findAllByText('Build cache');
+    const refresh = screen.getByRole('button', { name: 'Refresh disk usage' });
     fireEvent.click(refresh);
     const warning = await screen.findByText('Disk usage refresh failed. Displayed values may be outdated.');
     await waitFor(() => expect(refresh).toBeEnabled());
@@ -49,8 +50,21 @@ it('keeps cleanup actions available if initial usage cannot be measured', async 
         if (url === '/api/system/docker/disk-usage') throw new Error('fixture unavailable');
         return { data: url === '/api/system/docker/prune' ? { job: null } : [] };
     });
-    render(<DockerPage />);
+    render(<MemoryRouter><DockerPage /></MemoryRouter>);
     await screen.findByText('Unable to load Docker disk usage');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Clean Unused Images' })).toBeEnabled());
-    expect(screen.getByRole('button', { name: 'Clean Build Cache' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Clean unused images' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Clean build cache' })).toBeEnabled();
+});
+
+it('shows one AVA Bot service with separate channel and agent lane states, keeping its restart control', async () => {
+    vi.mocked(axios.get).mockImplementation(async url => ({data:
+        url === '/api/system/containers' ? [{id:'package',name:'ava_bot',image:'synthetic',state:'running',status:'running'}]
+        : url === '/api/ava-bot/summary' ? {connection:{status:'online'},agent:{status:'offline'}}
+        : url === '/api/system/docker/prune' ? {job:null} : []}));
+    render(<MemoryRouter><DockerPage/></MemoryRouter>);
+    expect(await screen.findByText('AVA Bot')).toBeVisible();
+    expect(await screen.findByText('Channels: online')).toBeVisible();
+    expect(await screen.findByText('Agent: offline')).toBeVisible();
+    expect(screen.getByRole('button', {name:'Restart container ava_bot'})).toBeVisible();
+    expect(screen.queryByText('ava_agent')).toBeNull();
 });

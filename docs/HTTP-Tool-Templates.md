@@ -19,6 +19,8 @@ values, not an AVA event-subscription contract.
 Applying an example also clears a pending Content-Type header row so it cannot
 override JSON when the tool is reviewed or saved.
 
+[Connect an external endpoint and verify it with a test receiver](http-endpoint-setup.md).
+
 ## Validate without sending
 
 **Validate & Preview** renders synthetic values with the runtime serializer. It

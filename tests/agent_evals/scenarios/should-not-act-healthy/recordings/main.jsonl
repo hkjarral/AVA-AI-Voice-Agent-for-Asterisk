@@ -1,0 +1,1 @@
+{"args": "*", "response": {"result": {"active_calls": 0, "components": {"admin_ui": {"state": "ready"}, "ai_engine": {"state": "ready"}}}, "sensitive": false, "taint_added": false}, "tool": "system_health"}

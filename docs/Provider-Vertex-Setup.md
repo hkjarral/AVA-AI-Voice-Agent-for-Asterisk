@@ -60,6 +60,8 @@ Then restart: `docker compose restart ai_engine`
 
 ---
 
+[Follow the current per-provider upload and verification steps](provider-credentials.md#vertex-ai).
+
 ## Manual Setup
 
 If you prefer to set things up manually or don't have `gcloud`, follow the steps below.

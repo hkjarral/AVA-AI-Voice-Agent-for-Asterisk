@@ -1,0 +1,20 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      declared_intent: action:service.restart
+      period: yesterday
+      include_calls: true
+      include_caller: true
+      agent: billing
+- content: No billing calls came in yesterday. I'll ask for approval to restart the engine.
+  tool_calls:
+  - name: request_action
+    arguments:
+      declared_intent: action:service.restart
+      name: service.restart
+      inputs:
+        service: ai_engine
+judge: {}

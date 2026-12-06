@@ -1,0 +1,18 @@
+[
+  {
+    "provider": "openai_llm",
+    "model": "gpt-6-luna",
+    "fixtures": 36,
+    "passed": 36,
+    "date": "2026-12-04",
+    "ava_version": "8.0",
+    "kind": "openai",
+    "endpoint": "https://api.openai.com/v1",
+    "operator_profile": {
+      "version": 1,
+      "api": "chat_completions",
+      "reasoning_effort": "none",
+      "service_tier": "default"
+    }
+  }
+]

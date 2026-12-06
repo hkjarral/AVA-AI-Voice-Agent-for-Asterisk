@@ -20,6 +20,13 @@ application rollback does not rewind integration state. Call History's additive
 legacy erasure flag and Calendly privacy marker retain cleanup obligations even
 when adapter files are temporarily absent.
 
+### Admin authentication and journal storage
+
+Default Compose gives Admin its own persistent `admin_state` volume at `/var/lib/ava-admin` and points `AAVA_ADMIN_STATE_DIR` there. The runtime user must own the directory with mode 0700. Startup checks create a private temporary file to confirm writes before migration or serving requests. `services/admin_state.py` supplies the common path resolver and connection check used by the Admin platform report, preflight and `agent check`.
+
+The volume holds `accounts.db` (account password hashes, API token hashes, service token hashes and the access-audit outbox), the revision journal and its co-migrated HMAC key, the login-origin database, and separate 0600 service credential files. Account changes and audit events commit together, then the revision store de-duplicates delivery by event ID. On startup and operator history refresh, pending events are retried. The engine sees its existing configuration and telephony data mounts. It has no mount for this volume. The legacy recovery credential at `config/users.json` remains compatible with 7.x.
+
+
 ### v7.7 state boundaries
 
 Agent appearance uses additive nullable SQLite columns and never selects a voice.
@@ -99,19 +106,15 @@ See [tool lifecycle and validation](../TOOL_CALLING_GUIDE.md#ari-lifecycle-valid
 
 ### Hybrid ARI + SessionStore + Conversation Coordinator
 
-The production code still follows the **Hybrid ARI** call-control pattern and is in the process of migrating its state into the new `SessionStore` APIs:
+The engine’s hybrid Stasis handler answers the caller, creates the mixing bridge and selects the media transport. `SessionStore` owns active `CallSession` records, channel indexes and playback references. Handlers look up a channel with `get_by_channel_id()` and enumerate calls with `list_active_calls()`. `ConversationCoordinator` handles capture gating and barge-in state. `PlaybackManager` uses these shared records when playback starts or ends.
 
-- **Hybrid ARI**: `_handle_caller_stasis_start_hybrid()` answers the caller, creates a mixing bridge, and either originates a Local channel or spawns an ExternalMedia channel before handing media over to the rest of the engine.
-- **SessionStore (in-progress)**: The engine now instantiates `SessionStore` and `PlaybackManager` (see `src/core/`), and new flows such as playback gating and RTP SSRC mapping query this shared store. Legacy dictionaries like `self.active_calls` and `self.caller_channels` still exist for backwards compatibility and will be phased out as handlers are rewritten to push/read data exclusively through `SessionStore`.
-- **ConversationCoordinator (new)**: `ConversationCoordinator` subscribes to session changes, toggles audio capture, records barge-in attempts, schedules capture fallbacks, and keeps Prometheus gauges aligned with each call’s state. PlaybackManager delegates all gating changes to the coordinator.
-- **Local Provider Tuning**: The local AI server now reads `LOCAL_LLM_*` and `LOCAL_STT/TTS_*` environment variables so operators can swap GGUF/ONNX assets or lower response latency without rebuilding images.
+### Agent routing and conversation text
 
-This staged architecture provides:
+The engine resolves `AI_AGENT`, legacy `AI_CONTEXT`, or the default Agent through the Agent store. An explicit missing or inactive Agent is rejected. The selected Agent can specify a provider or pipeline, and the dialplan can override the provider. The engine resolves each owned greeting and prompt from the Agent. An unmarked, empty field follows the selected provider or pipeline’s existing precedence, including its text-rendering rules and defaults. An explicitly configured Agent text still takes precedence on existing installations. Context import happens at startup for an empty store.
 
-- **Improved State Consistency**: Critical paths (playback gating, RTP routing, TTS cleanup) now rely on a single store.
-- **Type Safety for New Code**: New helpers work with dataclasses (`CallSession`, `PlaybackRef`) instead of ad-hoc dicts, while older handlers are refactored gradually.
-- **Observability**: `/metrics` now exposes `ai_agent_tts_gating_active`, `ai_agent_audio_capture_enabled`, and `ai_agent_barge_in_events_total` counters, while `/health` includes a `conversation` block summarising gating and capture status.
-- **Maintainability Path**: The separation between call control, state management, and observability is documented and enforced for new features, while older sections remain untouched until their migration tickets are completed.
+To check a routing change offline, load the effective YAML with `src.config.load_config`, then call `src.core.resolution_snapshot.snapshot(config, AgentSource(path))` against a fixture Agent database. Each row records the selector and outcome, Agent, provider or pipeline, greeting and prompt digest. This exercises configured routing without dialing or contacting a provider. The release rehearsal compares those fields to the pinned 7.7.4 image on the same volumes. [Routing rehearsal](../../tests/upgrade/README.md)
+
+The legacy farewell delay, provider-VAD flag and Telnyx component spelling remain readable in 8.0. Startup reports their exact configured paths. [Compatibility and replacement settings](../MIGRATION.md#retired-configuration-keys)
 
 ### Streaming Transport Defaults (Milestone 5)
 

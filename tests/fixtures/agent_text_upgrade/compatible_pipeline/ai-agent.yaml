@@ -1,0 +1,28 @@
+config_version: 6
+asterisk:
+  app_name: fixture-routing
+audio_transport: audiosocket
+default_provider: local
+active_pipeline: reception
+llm:
+  initial_greeting: Welcome to reception.
+  prompt: Help visitors with the building directory.
+providers:
+  local:
+    enabled: false
+  local_stt:
+    type: local
+  local_llm:
+    type: local
+  local_tts:
+    type: local
+pipelines:
+  reception:
+    stt: local_stt
+    llm: local_llm
+    tts: local_tts
+  after_hours:
+    stt: local_stt
+    llm: local_llm
+    tts: local_tts
+contexts: {}

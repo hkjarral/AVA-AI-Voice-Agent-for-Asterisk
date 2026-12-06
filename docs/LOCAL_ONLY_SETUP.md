@@ -767,7 +767,7 @@ larger than the card's VRAM still answers at conversational speed. The built-in
 llama.cpp server next to it and uses it as an OpenAI-compatible LLM in a modular
 pipeline. STT and TTS keep using `local_ai_server`.
 
-Measured example (one host, your numbers will differ): Qwen3-30B-A3B-Instruct-2507
+Contributor-measured example (one host, not release qualification; your numbers will differ): Qwen3-30B-A3B-Instruct-2507
 Q4_K_M on an 8 GB NVIDIA GPU, expert weights in DDR4 system RAM, about 240
 tokens/s prompt processing and 17 tokens/s generation.
 

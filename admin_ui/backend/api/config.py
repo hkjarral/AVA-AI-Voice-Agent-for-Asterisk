@@ -1,3 +1,6 @@
+from services.save_receipt import attach_receipt, collect_receipt
+from fastapi import Response
+from services.route_policy import ADMIN, cap, policy
 from fastapi import APIRouter, HTTPException, UploadFile, File, Depends, Request
 from services.private_inputs import PrivateInputRoute
 import yaml
@@ -68,7 +71,8 @@ router = APIRouter(route_class=PrivateInputRoute)
 logger = logging.getLogger(__name__)
 # Transactions call _write_local_config(), which re-enters this lock while
 # preserving the writer's direct-call safety for tests and synchronous helpers.
-_CONFIG_UPDATE_LOCK = threading.RLock()
+from services.config_writers import configuration_lock as _CONFIG_UPDATE_LOCK
+from services.agent_references import AgentReferenceError, assert_removed_unreferenced, dangling_references
 
 
 def _assert_in_use_audio_profiles_unchanged(
@@ -220,27 +224,9 @@ def _running_container_names() -> set:
 
 def _upsert_env_key(key: str, value: str) -> None:
     """Insert or update a single key in the project .env file."""
-    env_path = settings.ENV_PATH
-    lines: list[str] = []
-    if os.path.exists(env_path):
-        with open(env_path, "r") as f:
-            lines = f.readlines()
-
-    found = False
-    for i, line in enumerate(lines):
-        stripped = line.lstrip("# ").strip()
-        if stripped.startswith(f"{key}="):
-            lines[i] = f"{key}={value}\n"
-            found = True
-            break
-
-    if not found:
-        if lines and not lines[-1].endswith("\n"):
-            lines.append("\n")
-        lines.append(f"{key}={value}\n")
-
-    with open(env_path, "w") as f:
-        f.writelines(lines)
+    from services.config_actor import current_actor
+    from services.env_writes import write_env
+    write_env({key: value}, actor=current_actor(), summary="Credential file location updated")
 
 
 def _ai_engine_env_key(key: str) -> bool:
@@ -248,7 +234,7 @@ def _ai_engine_env_key(key: str) -> bool:
         # Track .env-owned health settings that require ai_engine recreate when changed.
         # Keep HEALTH_BIND_HOST excluded because compose can inject it even when unset,
         # which otherwise causes perpetual drift in Env UI.
-        _is_prefix(key, ("ASTERISK_", "LOG_", "DIAG_", "CALL_HISTORY_", "HEALTH_CHECK_"))
+        _is_prefix(key, ("ASTERISK_", "LOG_", "DIAG_", "CALL_HISTORY_", "AAVA_EXPORT_", "HEALTH_CHECK_"))
         or key in ("HEALTH_API_TOKEN", "HEALTH_BIND_PORT")
         or key in (
             "OPENAI_API_KEY",
@@ -740,7 +726,7 @@ def _keep_local_comments(previous: bytes, content: str) -> str:
         return content
 
 
-def _write_local_config(content: str, *, keep_comments: bool = True) -> None:
+def _write_local_config(content: str, *, keep_comments: bool = True, apply_steps=None) -> None:
     """
     Write *content* to the local override config file.
 
@@ -751,130 +737,10 @@ def _write_local_config(content: str, *, keep_comments: bool = True) -> None:
     rollback to the backup if the rewrite fails. Comments in the existing
     file are kept unless *keep_comments* is false.
     """
-    with _CONFIG_UPDATE_LOCK:
-        _write_local_config_locked(content, keep_comments=keep_comments)
+    from services.config_actor import current_actor
+    from services.config_writers import write_yaml
 
-
-def _write_local_config_locked(content: str, *, keep_comments: bool = True) -> None:
-    """Persist local config while the process-wide writer lock is held."""
-    import datetime
-    dir_path = os.path.dirname(settings.LOCAL_CONFIG_PATH)
-    if dir_path:
-        os.makedirs(dir_path, exist_ok=True)
-
-    # Backup existing local file
-    previous_bytes: Optional[bytes] = None
-    backup_path: Optional[str] = None
-    if os.path.exists(settings.LOCAL_CONFIG_PATH):
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        backup_path = f"{settings.LOCAL_CONFIG_PATH}.bak.{timestamp}"
-        with open(settings.LOCAL_CONFIG_PATH, "rb") as src:
-            previous_bytes = src.read()
-            with open(backup_path, "wb") as dst:
-                dst.write(previous_bytes)
-                dst.flush()
-                os.fsync(dst.fileno())
-        _rotate_backups(settings.LOCAL_CONFIG_PATH)
-        if keep_comments:
-            content = _keep_local_comments(previous_bytes, content)
-
-    # Preserve permissions from existing local or base file
-    original_mode = None
-    for candidate in (settings.LOCAL_CONFIG_PATH, settings.CONFIG_PATH):
-        if os.path.exists(candidate):
-            original_mode = os.stat(candidate).st_mode
-            break
-
-    desired_bytes = content.encode("utf-8")
-    with tempfile.NamedTemporaryFile("wb", dir=dir_path, delete=False, suffix=".tmp") as f:
-        f.write(desired_bytes)
-        f.flush()
-        os.fsync(f.fileno())
-        temp_path = f.name
-
-    if original_mode is not None:
-        os.chmod(temp_path, original_mode)
-
-    try:
-        os.replace(temp_path, settings.LOCAL_CONFIG_PATH)
-        temp_path = ""
-    except OSError as exc:
-        if exc.errno != errno.EBUSY:
-            raise
-
-        # A file mounted directly into a container is a mount point and cannot
-        # be replaced, even when the mount is writable. The desired content has
-        # already passed schema validation and is staged in the adjacent temp
-        # file. Rewrite the mounted inode, fsync it, and restore the pre-write
-        # snapshot if any part of the fallback fails.
-        try:
-            target_stat = os.stat(settings.LOCAL_CONFIG_PATH)
-        except OSError as stat_exc:
-            raise OSError(
-                errno.EBUSY,
-                "Refusing bind-mount fallback because the local config target "
-                "cannot be inspected",
-                settings.LOCAL_CONFIG_PATH,
-            ) from stat_exc
-        if previous_bytes is None or not stat.S_ISREG(target_stat.st_mode):
-            raise OSError(
-                errno.EBUSY,
-                "Refusing bind-mount fallback without an existing regular "
-                "local config file",
-                settings.LOCAL_CONFIG_PATH,
-            ) from exc
-
-        logger.warning(
-            "Atomic config replace unavailable for bind-mounted file; "
-            "using fsynced in-place rewrite",
-            extra={"path": settings.LOCAL_CONFIG_PATH},
-        )
-        try:
-            with open(settings.LOCAL_CONFIG_PATH, "r+b") as dst:
-                dst.seek(0)
-                dst.write(desired_bytes)
-                dst.truncate()
-                dst.flush()
-                os.fsync(dst.fileno())
-            with open(settings.LOCAL_CONFIG_PATH, "rb") as current:
-                if current.read() != desired_bytes:
-                    raise OSError(
-                        errno.EIO,
-                        "Bind-mounted local config verification failed",
-                    )
-        except Exception as write_exc:
-            try:
-                with open(settings.LOCAL_CONFIG_PATH, "r+b") as dst:
-                    dst.seek(0)
-                    dst.write(previous_bytes)
-                    dst.truncate()
-                    dst.flush()
-                    os.fsync(dst.fileno())
-                with open(settings.LOCAL_CONFIG_PATH, "rb") as restored:
-                    if restored.read() != previous_bytes:
-                        raise OSError(
-                            errno.EIO,
-                            "Bind-mounted local config rollback verification failed",
-                        )
-            except Exception as rollback_exc:
-                recovery_path = backup_path or "unavailable"
-                raise OSError(
-                    errno.EIO,
-                    "Bind-mounted local config write failed and automatic "
-                    f"recovery failed; restore backup {recovery_path}",
-                    settings.LOCAL_CONFIG_PATH,
-                ) from rollback_exc
-            raise write_exc
-    finally:
-        if temp_path:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                logger.warning(
-                    "Failed to remove staged local config temp file",
-                    extra={"path": temp_path},
-                    exc_info=True,
-                )
+    write_yaml(content, actor=current_actor(), summary="Configuration saved", keep_comments=keep_comments, apply_steps=apply_steps)
 
 
 # Regex to strip ANSI escape codes from logs
@@ -954,6 +820,7 @@ def _rotate_backups(base_path: str) -> None:
 
 class ConfigUpdate(BaseModel):
     content: str
+    preserve_agent_text: bool = False
     repair_revision: Optional[str] = None
 
 @contextmanager
@@ -1447,6 +1314,8 @@ def _persist_config_content_locked(
     from services.a2a_tools import protect_assigned_tools
     protect_assigned_tools(old_merged, new_parsed)
 
+    assert_removed_unreferenced(old_merged, new_parsed)
+
     # Convert desired merged config into a minimal local override (supports deletions).
     base = _read_base_config_dict()
     local_override = _compute_local_override(base, new_parsed)
@@ -1485,19 +1354,14 @@ def _persist_config_content_locked(
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
 
-    # Write to LOCAL override file (keeps base ai-agent.yaml clean for git)
-    for provider_key, credential_name, contents in secret_writes or ():
-        _write_provider_secret(provider_key, credential_name, contents)
-    if secret_writes or recovery_baseline is not None or aliases:
-        # Migrations discard comments that could contain old credentials. For
-        # aliases, the exact serialized layout was already checked above.
-        _write_local_config(local_content, keep_comments=False)
-    else:
-        _write_local_config(local_content)
-
     decision = classify_config_change(old_merged, new_parsed)
     recommended_method = decision.recommended_apply_method
     apply_plan = decision.apply_plan()
+    for provider_key, credential_name, contents in secret_writes or ():
+        _write_provider_secret(provider_key, credential_name, contents)
+    # Aliases must retain the exact serialized layout checked above.
+    _write_local_config(local_content, keep_comments=not (secret_writes or recovery_baseline is not None or aliases),
+                        apply_steps=apply_plan)
 
     return {
         "status": "success",
@@ -1538,6 +1402,8 @@ async def reconcile_apply_result_with_engine_state(result: dict) -> dict:
         return result
 
     reconciled = dict(result)
+    reconciled["save_apply_plan"] = result.get("apply_plan", [])
+    reconciled["runtime_restart_pending"] = True
     reconciled["restart_required"] = True
     reconciled["recommended_apply_method"] = "restart"
     reconciled["apply_plan"] = [{
@@ -1704,6 +1570,7 @@ async def reset_pipeline_audio(pipeline_name: str):
     pipelines = merged.get("pipelines")
     if not isinstance(pipelines, dict) or pipeline_name not in pipelines:
         raise HTTPException(status_code=404, detail=f"Pipeline '{pipeline_name}' not found")
+    before_pipelines = deepcopy(pipelines)
     pipeline = pipelines.get(pipeline_name)
     removed: Dict[str, Dict[str, Any]] = {}
     if isinstance(pipeline, dict):
@@ -1739,6 +1606,8 @@ async def reset_pipeline_audio(pipeline_name: str):
         }
 
     result = await _persist_audio_reset(merged)
+    if isinstance(result, dict) and result.get("status") == "success":
+        await asyncio.to_thread(record_pipeline_edits, before_pipelines, merged)
     return {
         **result,
         "pipeline_name": pipeline_name,
@@ -1932,7 +1801,35 @@ def _repair_editor_override(content, revision):
                                               recovery_baseline=baseline)
 
 
-def _save_editor_config(content):
+def _preserve_form_persona(submitted, current):
+    """Keep unsubmitted legacy fields on surviving sections; removal of a provider still deletes it."""
+    def preserve(target, original, keys):
+        if isinstance(target, dict) and isinstance(original, dict):
+            for key in keys:
+                if key in original:
+                    target.setdefault(key, original[key])
+
+    preserve(submitted.get("llm"), current.get("llm"), ("initial_greeting", "prompt"))
+    for section in ("providers", "pipelines"):
+        new, old = submitted.get(section), current.get(section)
+        if not isinstance(new, dict) or not isinstance(old, dict):
+            continue
+        for name, target in new.items():
+            original = old.get(name)
+            if not isinstance(target, dict) or not isinstance(original, dict):
+                continue
+            if section == "providers":
+                preserve(target, original, ("greeting", "instructions", "prompt"))
+                continue
+            options = original.get("options")
+            llm = options.get("llm") if isinstance(options, dict) else None
+            if isinstance(llm, dict) and "system_prompt" in llm:
+                new_options = target.setdefault("options", {})
+                if isinstance(new_options, dict):
+                    preserve(new_options.setdefault("llm", {}), llm, ("system_prompt",))
+
+
+def _save_editor_config(content, *, preserve_agent_text=False):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
     with _CONFIG_UPDATE_LOCK:
@@ -1941,6 +1838,10 @@ def _save_editor_config(content):
             raise HTTPException(400, "Config YAML must be a mapping at the top level")
         _assert_finite_config_numbers(incoming)
         current = _read_merged_config_dict()
+        before_pipelines = deepcopy(current.get("pipelines"))
+        if preserve_agent_text:
+            _preserve_form_persona(incoming, current)
+            content = yaml.safe_dump(incoming, sort_keys=False, allow_unicode=True)
         try:
             restored = restore_config(incoming, current)
         except ValueError as exc:
@@ -1953,17 +1854,56 @@ def _save_editor_config(content):
                     "message": "Configuration unchanged.",
                 }
             content = yaml.safe_dump(restored, sort_keys=False, allow_unicode=True)
-        return persist_config_content(content)
+        result = persist_config_content(content)
+        if isinstance(result, dict) and result.get("status") == "success":
+            record_pipeline_edits(before_pipelines, content)
+        return result
+
+
+def record_pipeline_edits(before, saved):
+    """Stamp pipeline edit times after a successful Admin write; ``saved`` is the saved document or its YAML."""
+    from services import pipeline_edits
+    try:
+        if isinstance(saved, str):
+            saved = yaml.safe_load(saved)
+        if isinstance(saved, dict):
+            pipeline_edits.record(before, saved.get("pipelines"))
+    except Exception:
+        # The edit time is display metadata; a saved configuration stays saved.
+        logger.warning("Unable to record pipeline edit times")
+
+
+@router.get("/pipelines")
+async def list_pipeline_edits():
+    """Configured pipelines with the UTC time each was last saved here; null when never saved through the Admin UI."""
+    from services.config_actor import run_actor_io
+    return await run_actor_io(_pipeline_edit_list)
+
+
+def _pipeline_edit_list():
+    from services import pipeline_edits
+    pipelines = _read_merged_config_dict().get("pipelines")
+    try:
+        edits = pipeline_edits.read()
+    except Exception:
+        edits = {}
+    return {"pipelines": [{"name": name, "updated_at": edits.get(name)}
+                          for name in (pipelines if isinstance(pipelines, dict) else {})]}
 
 
 @router.post("/yaml")
 async def update_yaml_config(update: ConfigUpdate):
     try:
-        if update.repair_revision is None:
-            result = await asyncio.to_thread(_save_editor_config, update.content)
-        else:
-            result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
-        return await reconcile_apply_result_with_engine_state(result)
+        with collect_receipt() as receipt:
+            if update.repair_revision is None:
+                options = {"preserve_agent_text": True} if update.preserve_agent_text else {}
+                result = await asyncio.to_thread(_save_editor_config, update.content, **options)
+            else:
+                result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
+            result = await reconcile_apply_result_with_engine_state(result)
+        return attach_receipt(result, receipt)
+    except AgentReferenceError as exc:
+        return exc.response()
     except HTTPException:
         raise
     except yaml.YAMLError as exc:
@@ -1973,8 +1913,25 @@ async def update_yaml_config(update: ConfigUpdate):
         raise HTTPException(500, "Unable to save configuration") from None
 
 
+@router.get("/state")
+async def agent_text_state(section: str):
+    """Return persisted ownership for editable Admin forms, including pending engine changes."""
+    if section != "deprecations":
+        raise HTTPException(400, "Unknown configuration section.")
+    from migrations.m4_agent_text import read_agent_text_state
+    result = await asyncio.to_thread(read_agent_text_state)
+    if result.get("status") == "unavailable":
+        raise HTTPException(503, "Agent text usage is temporarily unavailable.")
+    return result
+
+
 @router.get("/yaml")
 async def get_yaml_config():
+    from services.config_actor import run_actor_io
+    return await run_actor_io(_get_yaml_config)
+
+
+def _get_yaml_config():
     if not os.path.exists(settings.CONFIG_PATH):
         raise HTTPException(404, "Config file not found")
     try:
@@ -2056,28 +2013,18 @@ async def update_env(env_data: Dict[str, Any]):
     def save():
         with _CONFIG_UPDATE_LOCK:
             return _update_env_locked(env_data)
-    return await asyncio.to_thread(save)
+    with collect_receipt() as receipt:
+        result = await asyncio.to_thread(save)
+    return attach_receipt(result, receipt)
 
 
 def _update_env_locked(env_data):
+    from dotenv import dotenv_values
+
     try:
         references = _credential_env_references()
-        # Index complete dotenv bindings, including exported and multiline
-        # assignments. Removing a credential must remove each complete binding.
-        from collections import defaultdict
-        from dotenv.parser import parse_stream
-
         path = Path(settings.ENV_PATH)
-        original = path.read_text() if path.exists() else ""
-        lines = []
-        key_occurrences = defaultdict(list)
-        existing_values = {}
-        for binding in parse_stream(io.StringIO(original)):
-            if binding.key is not None:
-                key_occurrences[binding.key].append(len(lines))
-                existing_values[binding.key] = binding.value
-            lines.append(binding.original.string)
-
+        existing_values = dotenv_values(path, interpolate=False)
         changes = {}
         for key, value in env_data.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
@@ -2094,6 +2041,16 @@ def _update_env_locked(env_data):
                 raise HTTPException(400, f"Control characters not allowed in value: {key}")
             changes[key] = value
         env_data = changes
+
+        if any(key.startswith("AAVA_EXPORT_") for key in env_data):
+            from src.core.call_export_worker import export_enabled, export_settings
+            # Validate the effective file after all supplied edits, including
+            # unchanged secret markers, replacements and explicit deletions.
+            projected = {**dotenv_values(path), **{k: (None if v == "__DELETE__" else v) for k, v in env_data.items()}}
+            try:
+                export_settings(projected, require_url=export_enabled(projected))
+            except ValueError:
+                raise HTTPException(400, "Check the export database URL, table prefix and privacy settings") from None
 
         redaction_mode = env_data.get("CALL_HISTORY_TOOL_REDACTION_MODE")
         if redaction_mode not in (None, "__DELETE__"):
@@ -2118,136 +2075,26 @@ def _update_env_locked(env_data):
         except Exception:
             pass
 
-        # Update existing keys or append new ones
-        new_lines = lines.copy()
-        
-        # Ensure we have a newline at the end if the file is not empty
-        if new_lines and not new_lines[-1].endswith('\n'):
-            new_lines[-1] += '\n'
+        from services.config_actor import current_actor
+        from services.env_writes import patch_env
 
-        # Track keys to delete (value is None or special marker)
-        keys_to_delete = set()
-        # Track keys being updated (to remove duplicate earlier occurrences)
-        keys_to_update = set()
-        
-        for key, value in env_data.items():
-            # Skip empty keys
-            if not key:
-                continue
-            
-            # Support deletion: None or special "__DELETE__" marker removes the key
-            # SECURITY: Actually remove the line to avoid leaking old secrets
-            if value is None or value == "__DELETE__":
-                if key in key_occurrences:
-                    keys_to_delete.add(key)
-                continue
-            
-            str_value = str(value)
-            
-            # Only track as changed if value actually differs from existing
-            existing_val = existing_values.get(key)
-            # Normalize for comparison: strip quotes from incoming if present
-            cmp_value = str_value
-            if (cmp_value.startswith('"') and cmp_value.endswith('"')) or (cmp_value.startswith("'") and cmp_value.endswith("'")):
-                cmp_value = cmp_value[1:-1]
-            if existing_val == cmp_value and len(key_occurrences[key]) == 1:
-                continue
-            keys_to_update.add(key)
-            
-            # Check if value is already properly quoted (from UI round-trip)
-            # Don't double-quote values that are already quoted
-            already_quoted = (
-                (str_value.startswith('"') and str_value.endswith('"') and len(str_value) >= 2) or
-                (str_value.startswith("'") and str_value.endswith("'") and len(str_value) >= 2)
-            )
-            
-            if already_quoted:
-                # Value is already quoted, use as-is
-                line_content = f"{key}={str_value}\n"
-            else:
-                # Determine if quoting is needed
-                needs_quoting = (
-                    not str_value or  # Empty string
-                    ' ' in str_value or  # Spaces
-                    '#' in str_value or  # Comments
-                    '"' in str_value or  # Internal quotes need escaping
-                    "'" in str_value or  # Single quotes
-                    '$' in str_value or  # Variable expansion
-                    '`' in str_value or  # Command substitution
-                    '\\' in str_value    # Backslashes
-                )
-                
-                if needs_quoting:
-                    # Escape internal double quotes and backslashes, then wrap in quotes
-                    escaped_value = str_value.replace('\\', '\\\\').replace('"', '\\"')
-                    line_content = f'{key}="{escaped_value}"\n'
-                else:
-                    line_content = f"{key}={str_value}\n"
-            
-            occurrences = key_occurrences.get(key, [])
-            if occurrences:
-                # Update the LAST occurrence, mark earlier ones for removal
-                last_idx = occurrences[-1]
-                new_lines[last_idx] = line_content
-                # SECURITY: Remove all earlier occurrences (may contain old secrets)
-                for idx in occurrences[:-1]:
-                    new_lines[idx] = None  # Mark for removal
-            else:
-                # Append new key
-                new_lines.append(line_content)
-        
-        # SECURITY: Remove ALL occurrences of deleted keys (not just last)
-        for key in keys_to_delete:
-            for idx in key_occurrences.get(key, []):
-                new_lines[idx] = None  # Mark for removal
-        
-        # Filter out removed lines
-        new_lines = [line for line in new_lines if line is not None]
+        updates = {key: None if value == "__DELETE__" else value for key, value in env_data.items()}
+        _, result = patch_env(updates, actor=current_actor(), summary="Environment settings updated",
+                              backup=True, credential_names=updates.keys() if references is None else references)
+        changed_keys = result.changed_keys
+        apply_plan = result.apply_steps
 
-        changed_keys = sorted(keys_to_update | keys_to_delete)
-        if changed_keys:
-            from datetime import datetime
-            from services.fs import atomic_write_text
-
-            if path.exists():
-                # Backups contain credentials. Create them privately even when
-                # the operator's project directory or process umask is public.
-                with tempfile.NamedTemporaryFile(
-                    "w", dir=path.parent, prefix=f"{path.name}.bak.{datetime.now():%Y%m%d_%H%M%S}.",
-                    delete=False,
-                ) as backup:
-                    backup.write(original)
-                _rotate_backups(settings.ENV_PATH)
-            atomic_write_text(settings.ENV_PATH, "".join(new_lines))
-
-        impacts_ai_engine = any(references is None or k in references or _ai_engine_env_key(k) for k in changed_keys)
-        impacts_local_ai = any(_local_ai_env_key(k) for k in changed_keys)
-        impacts_admin_ui = any(_admin_ui_env_key(k) for k in changed_keys)
-
-        # Only suggest restart for containers that are actually running.
-        # This avoids confusing "Apply Changes" prompts for e.g. local_ai_server
-        # when it is not deployed.
-        running = _running_container_names() if changed_keys else set()
-
-        apply_plan = []
-        # NOTE: For ai_engine/local_ai_server, env_file (.env) changes require a force-recreate.
-        # The frontend calls /restart?recreate=true for these services.
-        if impacts_ai_engine and "ai_engine" in running:
-            apply_plan.append({"service": "ai_engine", "method": "recreate", "endpoint": "/api/system/containers/ai_engine/restart"})
-        if impacts_local_ai and "local_ai_server" in running:
-            apply_plan.append({"service": "local_ai_server", "method": "recreate", "endpoint": "/api/system/containers/local_ai_server/restart"})
-        if impacts_admin_ui and "admin_ui" in running:
-            # Admin UI reads .env from disk at startup; a restart is sufficient in most cases.
-            apply_plan.append({"service": "admin_ui", "method": "restart", "endpoint": "/api/system/containers/admin_ui/restart"})
-
-        message = "Environment saved. Restart impacted services to apply changes."
-        if impacts_admin_ui:
+        methods = {step["method"] for step in apply_plan}
+        recommended_method = "recreate" if "recreate" in methods else "restart" if methods else "none"
+        message = ("Environment saved. Restart impacted services to apply changes." if methods else
+                   "Environment saved. No service action was recommended for this save.")
+        if any(step["service"] == "admin_ui" for step in apply_plan):
             message += " (Restarting Admin UI will invalidate sessions if JWT_SECRET changed.)"
 
         return {
             "status": "success",
             "restart_required": bool(apply_plan),
-            "recommended_apply_method": "recreate",
+            "recommended_apply_method": recommended_method,
             "apply_plan": apply_plan,
             "changed_keys": changed_keys,
             "message": message,
@@ -2339,6 +2186,148 @@ async def get_env_status():
         },
     }
 
+
+@router.get("/env/pending")
+async def get_env_pending():
+    """Name the saved .env variables each running container was not started with. Never returns values."""
+    return await asyncio.to_thread(_env_pending)
+
+
+def _env_pending():
+    import hashlib
+    from datetime import datetime, timezone
+    from dotenv import dotenv_values
+    from api.system import _find_compose_service_container
+
+    try:
+        raw = dotenv_values(settings.ENV_PATH, interpolate=False)
+        saved = {k: str(v) for k, v in dotenv_values(settings.ENV_PATH).items() if k and v is not None}
+    except Exception:
+        raise HTTPException(503, "Saved environment could not be read")
+    references = _credential_env_references()
+    monitored = saved.keys() if references is None else references
+    consumes = {
+        "ai_engine": lambda key: key in monitored or _ai_engine_env_key(key),
+        "local_ai_server": _local_ai_env_key,
+        "admin_ui": _admin_ui_env_key,
+    }
+    digest = lambda value: hashlib.sha256(value.encode()).digest()
+    found, unknown, restart = {}, [], []
+    try:
+        import docker  # type: ignore
+        client = docker.from_env()
+    except Exception:
+        client = None
+    for service, predicate in consumes.items():
+        container = _find_compose_service_container(client, service) if client else None
+        if container is None or getattr(container, "status", None) != "running":
+            unknown.append(service)
+            continue
+        running = dict(item.split("=", 1) for item in (container.attrs.get("Config") or {}).get("Env") or []
+                       if isinstance(item, str) and "=" in item)
+        for key in sorted(k for k in saved.keys() | running.keys() if predicate(k)):
+            if key not in running:
+                change = "added"
+            elif key not in saved:
+                change = "removed"
+            elif digest(saved[key]) != digest(running[key]):
+                change = "changed"
+            else:
+                continue
+            entry = found.setdefault(key, {
+                "name": key, "containers": [], "change": change,
+                "secret": is_secret_env_value(key, raw.get(key) or "", references),
+            })
+            entry["containers"].append(service)
+            if entry["change"] != change:
+                entry["change"] = "changed"
+            if service not in restart:
+                restart.append(service)
+    variables = [found[key] for key in sorted(found)]
+    return {
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "pending": bool(variables),
+        "count": len(variables),
+        "variables": variables,
+        "containers_to_restart": restart,
+        "unknown_containers": unknown,
+    }
+
+@router.get("/vad/resolved")
+async def get_vad_resolved():
+    """What the saved VAD mode and barge-in policy resolve to for each configured engine."""
+    return await asyncio.to_thread(_vad_resolved)
+
+
+def _active_agent_extras():
+    from services.agent_writes import _agent_reader
+
+    with _agent_reader() as db:
+        if db is None:
+            return []
+        return [(row["slug"], row["extra_json"])
+                for row in db.execute("SELECT slug,extra_json FROM agents WHERE is_active=1 ORDER BY slug")]
+
+
+def _vad_resolved():
+    from src.config import BargeInConfig, VADConfig
+    from src.config.provider_instances import FULL_AGENT_KINDS, provider_kind
+
+    merged = _read_merged_config_dict()
+    vad = VADConfig.model_validate(merged.get("vad") or {})
+    barge = BargeInConfig.model_validate(merged.get("barge_in") or {})
+    # Same precedence as the engine: legacy use_provider_vad upgrades Auto to provider.
+    mode = "provider" if vad.vad_mode == "auto" and vad.use_provider_vad else vad.vad_mode
+
+    engines = []
+    for key, block in (merged.get("providers") or {}).items():
+        kind = provider_kind(key, block)
+        if kind in FULL_AGENT_KINDS and (not isinstance(block, dict) or block.get("enabled") is not False):
+            engines.append((key, kind, "full_agent"))
+    engines += [(name, None, "pipeline") for name in (merged.get("pipelines") or {})]
+
+    allow = set(barge.provider_fallback_providers or [])
+    overrides = barge.provider_fallback_min_ms_by_provider or {}
+    vad_rows, barge_rows = [], []
+    for name, kind, engine_kind in engines:
+        # Auto skips local VAD only for providers declaring native VAD, barge-in and
+        # echo cancellation (engine `_should_use_local_vad`); no shipped provider declares AEC.
+        vad_rows.append({"engine": name, "kind": engine_kind,
+                         "resolves_to": "provider_vad" if mode == "provider" else "local_vad"})
+        handling, after = "engine", None
+        if engine_kind == "full_agent" and kind != "local":
+            handling = "provider"
+            if barge.enabled and barge.provider_fallback_enabled and (not allow or name in allow or kind in allow):
+                handling = "provider_with_engine_fallback"
+                scoped = name in overrides or kind in overrides
+                after = max(40 if scoped else 1, int(overrides.get(name, overrides.get(kind, barge.min_ms))))
+        barge_rows.append({"engine": name, "kind": engine_kind, "handling": handling, "fallback_after_ms": after})
+
+    try:
+        agents = _active_agent_extras()
+    except Exception:
+        logger.debug("Agent inactivity overrides unavailable", exc_info=True)
+        inactivity = None
+    else:
+        overridden = []
+        for slug, extra in agents:
+            try:
+                parsed = json.loads(extra or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict) and isinstance(parsed.get("no_input"), dict) and parsed["no_input"]:
+                overridden.append(slug)
+        inactivity = {"count": len(overridden), "total_agents": len(agents), "agents": overridden}
+
+    return {
+        "transport": merged.get("audio_transport") or "externalmedia",
+        "vad_mode": mode,
+        "vad_resolved": vad_rows,
+        "barge_in_resolved": barge_rows,
+        "inactivity_overrides": inactivity,
+    }
+
+
 class ProviderTestRequest(BaseModel):
     name: str
     config: Dict[str, Any]
@@ -2363,6 +2352,7 @@ class SmtpTestRequest(BaseModel):
 @router.post("/providers/test")
 async def test_provider_connection(request: ProviderTestRequest):
     """Test connection to a provider based on its configuration"""
+    from services.checklist import note_http_verification
     try:
         import httpx
         import os
@@ -2520,7 +2510,11 @@ async def test_provider_connection(request: ProviderTestRequest):
                     return url
 
                 async def _try_connect(url: str):
-                    async with websockets.connect(url, open_timeout=5.0, proxy=None) as ws:
+                    class NoRedirect(websockets.connect):
+                        def process_redirect(self, exc):
+                            return exc
+
+                    async with NoRedirect(url, open_timeout=5.0, proxy=None) as ws:
                         if auth_token:
                             await ws.send(json.dumps({"type": "auth", "auth_token": auth_token}))
                             response = await asyncio.wait_for(ws.recv(), timeout=5.0)
@@ -2669,6 +2663,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                     headers={"xi-api-key": api_key, "Accept": "application/json"},
                     timeout=10.0
                 )
+                await note_http_verification("elevenlabs", api_key, response.status_code, authenticated=False)
                 if response.status_code == 200:
                     data = response.json()
                     voice_count = len(data.get('voices', []))
@@ -2689,6 +2684,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                     headers={"Authorization": f"Bearer {api_key}"},
                     timeout=10.0
                 )
+                await note_http_verification("openai",api_key,response.status_code)
                 if response.status_code == 200:
                     return {"success": True, "message": f"Connected to OpenAI (HTTP {response.status_code})"}
                 return {"success": False, "message": f"OpenAI API error: HTTP {response.status_code}"}
@@ -2704,6 +2700,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                     headers={"x-goog-api-key": api_key},
                     timeout=10.0
                 )
+                await note_http_verification("google",api_key,response.status_code)
                 if response.status_code == 200:
                     return {"success": True, "message": f"Connected to Google API (HTTP {response.status_code})"}
                 return {"success": False, "message": f"Google API error: HTTP {response.status_code}"}
@@ -2764,6 +2761,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                         headers={"Authorization": f"Token {api_key}"},
                         timeout=10.0
                     )
+                    await note_http_verification("deepgram",api_key,response.status_code)
                     if response.status_code == 200:
                         return {"success": True, "message": f"Connected to Deepgram (HTTP {response.status_code})"}
                     return {"success": False, "message": f"Deepgram API error: HTTP {response.status_code}"}
@@ -2779,6 +2777,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                                 headers={"Authorization": f"Bearer {api_key}"},
                                 timeout=5.0
                             )
+                            await note_http_verification("openai",api_key,response.status_code)
                             if response.status_code == 200:
                                 return {"success": True, "message": f"Connected to OpenAI (HTTP {response.status_code})"}
                         except:
@@ -2842,7 +2841,9 @@ def _snapshot_agents_for_export():
     """Keep the private standalone snapshot alive only while the archive reads it."""
     with ExitStack() as resources:
         try:
+            from services import archive_privacy
             path = os.getenv("AGENTS_DB_PATH", "/app/data/operator/agents.db")
+            archive_privacy.allowed_source(path)
             try:
                 mode = os.stat(path).st_mode
             except FileNotFoundError:
@@ -2871,6 +2872,9 @@ def _snapshot_agents_for_export():
                     source.backup(target, pages=128, progress=progress, sleep=0.01)
                     if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                         raise RuntimeError("Agents snapshot integrity check failed")
+                    tables = {row[0] for row in target.execute("SELECT name FROM sqlite_schema WHERE type='table'") if not row[0].startswith("sqlite_")}
+                    if "agents" not in tables or tables - {"agents", "schema_migrations"}:
+                        raise ValueError("Unexpected agent database schema")
                     target.execute("SELECT 1 FROM agents LIMIT 1")
                     target.execute("PRAGMA journal_mode=DELETE")
         except Exception:
@@ -2889,7 +2893,19 @@ async def retired_export():
     raise HTTPException(405, "Use POST to export a backup.", headers={"Allow": "POST"})
 
 
-def _build_configuration_export(include_secrets: bool) -> tuple[io.BytesIO, str, str]:
+@router.get("/export/knowledge-summary")
+@policy(ADMIN)
+def knowledge_export_summary(response: Response):
+    from services import knowledge_backup
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return knowledge_backup.summary()
+    except (OSError, ValueError):
+        raise HTTPException(409, "The knowledge vault is unavailable. Review its mount and retry.") from None
+
+
+def _build_configuration_export(include_secrets: bool, include_knowledge: bool = True) -> tuple[io.BytesIO, str, str]:
+    from services import archive_privacy
     import zipfile
     from datetime import datetime
 
@@ -2903,18 +2919,45 @@ def _build_configuration_export(include_secrets: bool) -> tuple[io.BytesIO, str,
         with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
             # Add YAML config (base + local override)
             if os.path.exists(settings.CONFIG_PATH):
-                zip_file.write(settings.CONFIG_PATH, 'ai-agent.yaml')
+                zip_file.write(archive_privacy.allowed_source(settings.CONFIG_PATH), 'ai-agent.yaml')
             if os.path.exists(settings.LOCAL_CONFIG_PATH):
-                zip_file.write(settings.LOCAL_CONFIG_PATH, 'ai-agent.local.yaml')
+                zip_file.write(archive_privacy.allowed_source(settings.LOCAL_CONFIG_PATH), 'ai-agent.local.yaml')
 
             # .env contains credentials — excluded by default; opt-in via include_secrets=true
             env_actually_included = include_secrets and os.path.exists(settings.ENV_PATH)
             if env_actually_included:
-                zip_file.write(settings.ENV_PATH, '.env')
+                zip_file.write(archive_privacy.allowed_source(settings.ENV_PATH), '.env')
+            # The local WhatsApp service's credentials and instance key are needed for a restore.
+            from services import whatsapp_service
+            whatsapp_files = whatsapp_service.backup_files() if include_secrets else []
+            for name, data in whatsapp_files:
+                zip_file.writestr("whatsapp/" + name, data)
 
             if agents_snapshot is not None:
                 zip_file.write(agents_snapshot, "operator/agents.db")
 
+            from services import account_backup, knowledge_backup
+            try:
+                note_count = knowledge_backup.add_snapshot(zip_file) if include_knowledge else None
+            except knowledge_backup.KnowledgeBackupLimit:
+                raise HTTPException(413, "The knowledge vault exceeds the backup size or note limit.") from None
+            except (OSError, ValueError):
+                raise HTTPException(409, "The knowledge vault is unavailable or changed during export. Review Knowledge and retry.",
+                                    headers={"X-AVA-Backup-Error": "knowledge_unavailable"}) from None
+            knowledge_line = (f"Confidential business data: {note_count} Markdown notes and their folder order.\n"
+                              if note_count is not None else "")
+            if not include_knowledge:
+                knowledge_line = "Knowledge vault excluded by request.\n"
+            elif note_count is not None:
+                knowledge_line += "Config import preserves your installed knowledge vault. See docs/knowledge-restore.md to restore these files.\n"
+            if include_secrets:
+                snapshot = account_backup.export_snapshot()
+                zip_file.writestr(account_backup.MEMBER, snapshot)
+                access_line = ("Included: named operator accounts, password hashes and scoped API token hashes. "
+                               "Restoring replaces named accounts, ends their sessions and re-issues service credentials.\n")
+            else:
+                access_line = "Excluded: operator accounts and scoped API token hashes. Existing access is preserved on restore.\n"
+            access_line += "Service tokens and their hashes are never archived. Service credentials are re-issued on an account restore.\n"
             # README explaining what is (and is not) included — three distinct cases:
             # (1) secrets requested and .env present  (2) requested but no .env on disk
             # (3) not requested (default).
@@ -2935,6 +2978,11 @@ def _build_configuration_export(include_secrets: bool) -> tuple[io.BytesIO, str,
                 + "Included: " + ", ".join(zip_file.namelist()) + "\n"
                 + env_line
                 + agents_line
+                + access_line + knowledge_line
+                + ("Included: whatsapp/ (REQUESTED — the local WhatsApp service's credentials and instance key). "
+                   "To restore, copy these files to data/whatsapp (mode 0700, files 0600) before starting the WhatsApp service. "
+                   "The paired session is in the service's Docker volumes; without them, pair the number again.\n"
+                   if whatsapp_files else "")
             )
             zip_file.writestr("EXPORT_README.txt", readme)
 
@@ -2952,6 +3000,10 @@ def _build_configuration_export(include_secrets: bool) -> tuple[io.BytesIO, str,
             }
             zip_file.writestr("export_manifest.json", json.dumps(manifest, indent=2))
         
+        with zipfile.ZipFile(zip_buffer) as ready:
+            archive_privacy.check_members(ready)
+            if account_backup.archive_contains_issued_secret(ready):
+                raise HTTPException(409, "Remove copied AVA credentials from exportable configuration before downloading.")
         zip_buffer.seek(0)
     return zip_buffer, agents_status, f"config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
 
@@ -2961,13 +3013,17 @@ async def export_configuration(
     payload: BackupExportRequest,
     request: Request,
     include_secrets: bool = False,
+    include_knowledge: bool = True,
     current_user: auth.UserInDB = Depends(auth.get_current_user),
 ):
     """Reauthenticate the signed-in operator before reading any backup contents."""
     await auth.verify_export_password(request, current_user, payload.password.get_secret_value())
     try:
-        zip_buffer, agents_status, filename = await asyncio.to_thread(_build_configuration_export, include_secrets)
+        zip_buffer, agents_status, filename = await asyncio.to_thread(_build_configuration_export, include_secrets, include_knowledge)
         from fastapi.responses import StreamingResponse
+        from services.config_actor import actor_from_user
+        from services.config_writers import record_export
+        await asyncio.to_thread(record_export, actor_from_user(current_user))
         actor = current_user.username.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
         actor = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in actor)
         logger.info("config_export actor=%s", actor)
@@ -3108,56 +3164,65 @@ async def export_logs():
     )
 
 @router.post("/import")
-async def import_configuration(file: UploadFile = File(...)):
+async def import_configuration(request: Request, file: UploadFile = File(...)):
     """Import configuration from a ZIP file"""
     try:
         import zipfile
         import io
-        import shutil
-        import datetime
-        
+        from services.config_actor import current_actor
+        from services.config_writers import import_backup
+        from services import account_backup
+
         content = await file.read()
         zip_buffer = io.BytesIO(content)
-        
         if not zipfile.is_zipfile(zip_buffer):
-             raise HTTPException(status_code=400, detail="Invalid file format. Must be a ZIP file.")
-        
-        # Create backups of current config
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        
-        if os.path.exists(settings.LOCAL_CONFIG_PATH):
-            backup_path = f"{settings.LOCAL_CONFIG_PATH}.bak.{timestamp}"
-            shutil.copy2(settings.LOCAL_CONFIG_PATH, backup_path)
-            
-        if os.path.exists(settings.ENV_PATH):
-            backup_path = f"{settings.ENV_PATH}.bak.{timestamp}"
-            shutil.copy2(settings.ENV_PATH, backup_path)
-        
-        with zipfile.ZipFile(zip_buffer, 'r') as zip_ref:
-            # Check contents
-            file_names = zip_ref.namelist()
-            if 'ai-agent.yaml' not in file_names and 'ai-agent.local.yaml' not in file_names and '.env' not in file_names:
-                raise HTTPException(status_code=400, detail="ZIP must contain ai-agent.yaml, ai-agent.local.yaml, or .env")
-            
-            # Extract: imported ai-agent.yaml content goes to the LOCAL override
-            # so the git-tracked base stays clean.
-            if 'ai-agent.local.yaml' in file_names:
-                with open(settings.LOCAL_CONFIG_PATH, 'wb') as f:
-                    f.write(zip_ref.read('ai-agent.local.yaml'))
-            elif 'ai-agent.yaml' in file_names:
-                with open(settings.LOCAL_CONFIG_PATH, 'wb') as f:
-                    f.write(zip_ref.read('ai-agent.yaml'))
-                    
-            if '.env' in file_names:
-                with open(settings.ENV_PATH, 'wb') as f:
-                    f.write(zip_ref.read('.env'))
-                    
-        return {"success": True, "message": "Configuration imported successfully."}
+            raise HTTPException(status_code=400, detail="Invalid file format. Must be a ZIP file.")
+        with zipfile.ZipFile(zip_buffer) as archive:
+            names = set(archive.namelist())
+            yaml_name = next((n for n in ("ai-agent.local.yaml", "ai-agent.yaml") if n in names), None)
+            accounts = None
+            members = [entry for entry in archive.infolist() if entry.filename == account_backup.MEMBER]
+            if members:
+                password = (await request.form()).get('password')
+                if not isinstance(password, str) or not password or len(password) > 1024:
+                    raise HTTPException(401, 'Enter your current password to restore operator accounts.',
+                                        headers={'X-AVA-Reauthentication': 'required'})
+                user = await auth.get_current_user(request, await auth.oauth2_scheme(request))
+                await auth.verify_session_password(request, user, password)
+                if len(members) != 1 or members[0].file_size > account_backup.MAX_BYTES:
+                    raise HTTPException(400, "Invalid operator account backup.")
+                try:
+                    accounts = account_backup.parse(archive.read(members[0]))
+                    await asyncio.to_thread(account_backup.check_destination, accounts)
+                except (account_backup.InvalidSnapshot, zipfile.BadZipFile, RuntimeError):
+                    raise HTTPException(400, "Invalid operator account backup.") from None
+            if not yaml_name and ".env" not in names and accounts is None:
+                raise HTTPException(400, "ZIP must contain ai-agent.yaml, ai-agent.local.yaml, or .env")
+            try:
+                yaml_text = archive.read(yaml_name).decode() if yaml_name else None
+                env_text = archive.read(".env").decode() if ".env" in names else None
+            except UnicodeDecodeError:
+                raise HTTPException(400, "Configuration files must be UTF-8 text") from None
+        if accounts is None:
+            await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor())
+        else:
+            await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor(), accounts=accounts)
+        from migrations.m4_agent_text import run_pending
+        ready = await asyncio.to_thread(run_pending)
+        message = "Configuration imported successfully. The installed knowledge vault was preserved."
+        if not ready:
+            message += " Agent text upgrade is pending. Check configuration and Change History."
+        try:
+            warnings = await asyncio.to_thread(dangling_references)
+        except HTTPException:
+            warnings = []  # Import already committed; reference reporting is best effort.
+        return {"success": True, "message": message, "knowledge_recovery": "/knowledge#restore",
+                "warnings": warnings}
         
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+    except Exception:
+        raise HTTPException(500, "Import failed. Check Change History for the recovery status.") from None
 
 
 def update_yaml_provider_field(provider_name: str, field: str, value: Any) -> bool:
@@ -4283,9 +4348,15 @@ async def delete_provider_credential(provider_key: str, credential_name: str):
 
 @router.post("/providers/{provider_key}/credentials/verify")
 async def verify_provider_credentials(provider_key: str):
-    import httpx
-
     _merged, provider_cfg, kind = _get_provider_block(provider_key)
+    return await _verify_provider_credentials(provider_key, provider_cfg, kind)
+
+
+async def _verify_provider_credentials(provider_key: str, provider_cfg: Dict[str, Any], kind: str):
+    """Shared normal credential validation, including an already-frozen config."""
+    import httpx
+    from services.checklist import note_http_verification
+
     helpers = _provider_instances_module()
     if kind in {"openai", "telnyx", "telenyx", "minimax"}:
         effective_config = {**provider_cfg, "type": kind}
@@ -4319,18 +4390,8 @@ async def verify_provider_credentials(provider_key: str):
     )
     try:
         if kind == "google_live" and provider_cfg.get("credentials_path"):
-            from google.oauth2 import service_account
-            from google.auth.transport.requests import Request
-
-            def _refresh_credentials():
-                creds = service_account.Credentials.from_service_account_file(
-                    provider_cfg["credentials_path"],
-                    scopes=["https://www.googleapis.com/auth/cloud-platform"],
-                )
-                creds.refresh(Request())
-                return creds
-
-            credentials = await asyncio.to_thread(_refresh_credentials)
+            from services.google_live_validation import refresh_vertex_credentials
+            credentials = await asyncio.to_thread(refresh_vertex_credentials, provider_cfg["credentials_path"])
             return {
                 "status": "success",
                 "message": "Vertex credentials verified successfully",
@@ -4341,7 +4402,8 @@ async def verify_provider_credentials(provider_key: str):
                 raise HTTPException(status_code=400, detail="OpenAI API key is not configured")
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {api_key}"})
-            if resp.status_code >= 400:
+            await note_http_verification("openai", api_key, resp.status_code)
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="OpenAI API key verification failed")
             return {"status": "success", "message": "OpenAI API key verified"}
         if kind == "deepgram":
@@ -4349,7 +4411,8 @@ async def verify_provider_credentials(provider_key: str):
                 raise HTTPException(status_code=400, detail="Deepgram API key is not configured")
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.deepgram.com/v1/projects", headers={"Authorization": f"Token {api_key}"})
-            if resp.status_code >= 400:
+            await note_http_verification("deepgram", api_key, resp.status_code)
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Deepgram API key verification failed")
             return {"status": "success", "message": "Deepgram API key verified"}
         if kind == "google_live":
@@ -4366,7 +4429,8 @@ async def verify_provider_credentials(provider_key: str):
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     headers={"x-goog-api-key": api_key},
                 )
-            if resp.status_code >= 400:
+            await note_http_verification("google", api_key, resp.status_code)
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
             return {"status": "success", "message": "Google Developer API key verified"}
         if kind == "elevenlabs_agent":
@@ -4381,7 +4445,8 @@ async def verify_provider_credentials(provider_key: str):
                 raise HTTPException(status_code=400, detail="ElevenLabs API key and agent_id are required")
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": api_key})
-            if resp.status_code >= 400:
+            await note_http_verification("elevenlabs", api_key, resp.status_code, authenticated=False)
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="ElevenLabs API key verification failed")
             return {"status": "success", "message": "ElevenLabs credentials verified"}
         if kind == "grok":
@@ -4390,7 +4455,8 @@ async def verify_provider_credentials(provider_key: str):
             # xAI exposes an OpenAI-compatible /v1/models endpoint for credential check.
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.x.ai/v1/models", headers={"Authorization": f"Bearer {api_key}"})
-            if resp.status_code >= 400:
+            await note_http_verification("grok", api_key, resp.status_code)
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="xAI API key verification failed")
             return {"status": "success", "message": "xAI API key verified"}
         if kind == "fishaudio":
@@ -4409,6 +4475,7 @@ async def verify_provider_credentials(provider_key: str):
                     params={"page_size": 1},
                     headers={"Authorization": f"Bearer {api_key}"},
                 )
+            await note_http_verification("fish", api_key, resp.status_code, authenticated=False)
             if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Fish Audio API key verification failed")
             return {"status": "success", "message": "Fish Audio API key verified"}
@@ -4420,7 +4487,8 @@ async def verify_provider_credentials(provider_key: str):
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     headers={"x-goog-api-key": api_key},
                 )
-            if resp.status_code >= 400:
+            await note_http_verification("google", api_key, resp.status_code)
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
             return {"status": "success", "message": "Google API key verified"}
     except HTTPException:
@@ -4539,7 +4607,8 @@ async def upload_vertex_credentials(file: UploadFile = File(...)):
         # persists across container recreates.  The container mount path is
         # /app/project/secrets/gcp-service-account.json (see docker-compose.yml).
         try:
-            _upsert_env_key("GOOGLE_APPLICATION_CREDENTIALS", "/app/project/secrets/gcp-service-account.json")
+            from services.config_actor import run_actor_io
+            await run_actor_io(_upsert_env_key, "GOOGLE_APPLICATION_CREDENTIALS", "/app/project/secrets/gcp-service-account.json")
         except Exception:
             logger.warning("Could not auto-set GOOGLE_APPLICATION_CREDENTIALS in .env")
 
@@ -6174,6 +6243,7 @@ async def get_provider_voice_catalog(kind: str):
 
 
 @router.get("/providers/meta")
+@policy(cap("config.read"))
 async def get_providers_voice_meta():
     """Per-provider voice metadata for the Agent form (v7.3.0).
 

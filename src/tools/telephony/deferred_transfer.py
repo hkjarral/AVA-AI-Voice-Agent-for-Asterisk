@@ -88,16 +88,11 @@ async def store_pending_deferred_transfer(
         action["handoff"] = handoff
     store = context.session_store
     from src.core.session_store import SessionStore
+    admission = "armed"
     if isinstance(store, SessionStore):
-        if not await store.store_deferred_transfer(session, action):
-            pending = session.pending_deferred_transfer
-            if isinstance(pending, dict):
-                same = all(
-                    str(pending.get(key) or "") == str(action.get(key) or "")
-                    for key in ("transfer_type", "target", "dialplan_context")
-                )
-                return ("duplicate" if same else "conflict"), pending
-            return "owned", None
+        admission = await store.store_deferred_transfer(session, action)
+        if admission not in {"armed", "updated"}:
+            return admission, session.pending_deferred_transfer
     elif callable(inspect.getattr_static(store, "arm_deferred_transfer", None)):
         status, pending = await store.arm_deferred_transfer(session, action)
         if status != "armed":
@@ -106,6 +101,9 @@ async def store_pending_deferred_transfer(
         session.pending_deferred_transfer = dict(action)
         await store.upsert_call(session)
     pending = session.pending_deferred_transfer
+    recorder = getattr(session, "stage_events", None)
+    if admission == "armed" and recorder and action.get("source_tool") != "leave_voicemail" and action.get("transfer_type"):
+        recorder.transfer(action["transfer_type"], "requested", evidence="deferred transfer armed", attempt_id=action["id"])
     logger.info(
         "Deferred transfer armed",
         call_id=context.call_id,

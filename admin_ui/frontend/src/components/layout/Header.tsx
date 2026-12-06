@@ -1,18 +1,25 @@
 import React from 'react';
 import { useLocation } from 'react-router-dom';
-import { ChevronRight, Sun, Moon, Monitor } from 'lucide-react';
+import { ChevronRight, Sun, Moon, Monitor, Menu } from 'lucide-react';
 import { useTheme } from '../../hooks/useTheme';
 
-const Header = () => {
+import { useAuth } from '../../auth/AuthContext';
+import { openAskAva } from '../assistant/AskAvaDrawer';
+import { NotificationsBell } from './NotificationsBell';
+
+const Header = ({onOpenNavigation, navigationOpen}: {onOpenNavigation?: () => void; navigationOpen?: boolean} = {}) => {
+    const {capabilities,isAdmin} = useAuth();
     const location = useLocation();
     const { theme, cycleTheme } = useTheme();
     const pathSegments = location.pathname.split('/').filter(Boolean);
 
     const getBreadcrumbName = (segment: string) => {
         const map: Record<string, string> = {
+            'users': 'Users & Roles',
+            'changes': 'Change History',
             'providers': 'Providers',
             'pipelines': 'Pipelines',
-            'contexts': 'Contexts',
+            'contexts': 'Agents',
             'tools': 'Tools',
             'vad': 'Voice Activity Detection',
             'streaming': 'Streaming',
@@ -26,9 +33,10 @@ const Header = () => {
     };
 
     return (
-        <header className="h-14 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 flex items-center justify-between px-6 z-10 sticky top-0">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span className="font-medium text-foreground">Admin</span>
+        <header className="h-14 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 flex items-center justify-between gap-2 px-2 sm:px-6 z-10 sticky top-0">
+            <div className="flex min-w-0 items-center gap-1 overflow-hidden text-sm text-muted-foreground">
+                {onOpenNavigation && <button type="button" aria-label="Open navigation" aria-expanded={navigationOpen} onClick={onOpenNavigation} className="shrink-0 rounded p-2 hover:bg-accent"><Menu size={20}/></button>}
+                <span className="font-medium text-foreground">{isAdmin ? 'Admin' : 'AVA'}</span>
                 {pathSegments.length > 0 && <ChevronRight className="w-4 h-4" />}
                 {pathSegments.map((segment, index) => (
                     <React.Fragment key={segment}>
@@ -41,6 +49,8 @@ const Header = () => {
             </div>
 
             <div className="flex items-center gap-2">
+                <NotificationsBell serverNotices={capabilities.includes('config.read')}/>
+                {capabilities.includes('calls.read') && <button onClick={() => openAskAva()} className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent">Ask AVA</button>}
                 <button
                     type="button"
                     onClick={cycleTheme}

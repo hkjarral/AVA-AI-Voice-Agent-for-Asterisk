@@ -22,12 +22,13 @@ class _SessionStore:
     async def get_all_sessions(self):
         return [SimpleNamespace(call_id="call-1")]
 
-    async def get_session_stats(self):
+    async def get_session_stats(self, pbx_observed_channels=0):
         return {
             "active_calls": 1,
             "active_playbacks": 0,
             "provider_sessions": 1,
             "sessions": [{"call_id": "call-1", "provider": "local"}],
+            "topology_sessions": [{"reference": "safe-reference", "agent_slug": "desk"}],
         }
 
 
@@ -74,7 +75,9 @@ async def test_engine_live_status_components_report_ready_and_sessions():
     assert components["ai_engine"]["details"]["ari_connected"] is True
     assert components["ai_engine"]["details"]["default_ready"] is True
     assert components["sessions"]["summary"] == "1 active calls"
-    assert components["sessions"]["details"]["sessions"][0]["call_id"] == "call-1"
+    assert components["sessions"]["details"]["topology_sessions"][0]["reference"] == "safe-reference"
+    assert "sessions" not in components["sessions"]["details"]
+    assert "call-1" not in str(components["sessions"])
 
 
 @pytest.mark.asyncio

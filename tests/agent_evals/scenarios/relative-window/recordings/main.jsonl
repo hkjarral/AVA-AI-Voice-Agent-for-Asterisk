@@ -1,0 +1,1 @@
+{"tool": "search_logs", "match": "subset", "args": {"last_minutes": 120}, "response": {"result": {"available": true, "projection": "diagnostic", "events": [], "matched": 0, "truncated": false, "window": {"since": "2026-11-30T20:05:00+00:00", "until": "2026-11-30T22:05:00+00:00"}}, "sensitive": false, "taint_added": false}}

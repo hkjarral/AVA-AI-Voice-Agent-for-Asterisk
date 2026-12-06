@@ -5,22 +5,88 @@ import os
 import sqlite3
 import uuid
 from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
+from threading import Lock
 
 import settings
 from services.fs import atomic_write_text
 
 
+_effective_config_lock = Lock()
+_effective_config_cache = None
+
+
+class _ConfigChanged(OSError):
+    """A document changed while its config snapshot was being assembled."""
+
+
+def _file_identity(stat):
+    # ctime also invalidates rewrites that deliberately preserve size and mtime.
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _config_identity(paths):
+    identities = []
+    for path in paths:
+        try:
+            identities.append(_file_identity(path.stat()))
+        except (FileNotFoundError, NotADirectoryError):
+            identities.append(None)
+    return tuple(identities)
+
+
+def _read_config_document(path, identity):
+    from api.config import _safe_load_no_duplicates
+    if identity is None:
+        return None
+    with path.open("r", encoding="utf-8") as stream:
+        # Pin the opened inode, not just the name: an atomic replacement or
+        # symlink change must never publish another file under this cache key.
+        if _file_identity(os.fstat(stream.fileno())) != identity:
+            raise _ConfigChanged("Configuration changed while reading")
+        content = stream.read()
+        if _file_identity(os.fstat(stream.fileno())) != identity:
+            raise _ConfigChanged("Configuration changed while reading")
+    value = _safe_load_no_duplicates(content)
+    if value is not None and not isinstance(value, dict):
+        raise ValueError("Configuration must be a YAML mapping")
+    return value
+
+
 def effective_config() -> dict:
-    """Do not silently replace an unreadable operator override with base defaults."""
-    from api.config import _read_merged_config_dict, _safe_load_no_duplicates
-    for filename in (settings.CONFIG_PATH, settings.LOCAL_CONFIG_PATH):
-        path = Path(filename)
-        if path.exists():
-            value = _safe_load_no_duplicates(path.read_text())
-            if value is not None and not isinstance(value, dict):
-                raise ValueError("Configuration must be a YAML mapping")
-    return _read_merged_config_dict() or {}
+    """Return an isolated, current config; never reuse a changed invalid file."""
+    from api.config import _deep_merge_dicts
+    global _effective_config_cache
+    paths = tuple(Path(filename).absolute() for filename in (settings.CONFIG_PATH, settings.LOCAL_CONFIG_PATH))
+    # A single cold reader parses both documents; concurrent health/page requests
+    # share that result without sharing mutable dictionaries or caching errors.
+    with _effective_config_lock:
+        for _ in range(3):
+            identities = _config_identity(paths)
+            key = (paths, identities)
+            if _effective_config_cache is not None and _effective_config_cache[0] == key:
+                result = deepcopy(_effective_config_cache[1])
+                if _config_identity(paths) == identities:
+                    return result
+                _effective_config_cache = None
+                continue
+            _effective_config_cache = None
+            try:
+                base, local = [_read_config_document(path, identity) for path, identity in zip(paths, identities)]
+                # Validate an orphan local file, but never let it replace a missing base.
+                merged = {} if identities[0] is None else (base or {})
+                if identities[0] is not None and local is not None:
+                    merged = _deep_merge_dicts(merged, local)
+                result = deepcopy(merged)
+            except Exception as exc:
+                if isinstance(exc, _ConfigChanged) or _config_identity(paths) != identities:
+                    continue
+                raise
+            if _config_identity(paths) == identities:
+                _effective_config_cache = (key, merged)
+                return result
+        raise _ConfigChanged("Configuration changed repeatedly while reading")
 
 
 def state_path() -> Path:

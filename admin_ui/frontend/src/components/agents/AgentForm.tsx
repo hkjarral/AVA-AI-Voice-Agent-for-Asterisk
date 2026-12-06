@@ -1,12 +1,21 @@
+import {Toggle} from '../ui/Toggle';
+import {AgentTextRoutes, useTextOwnership} from '../config/SetPerAgentNotice';
+import { Field } from '@/components/ui/Field';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
-import { toast } from 'sonner';
 import yaml from 'js-yaml';
-import { ArrowLeft, Save } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { SettingsPage } from '../shell/SettingsPage';
+import {Button} from '../ui/Button';
+import { SaveBar } from '../ui/SaveBar';
+import { useSettingsForm, type SaveResult } from '../../hooks/useSettingsForm';
+import { settingsSaveResult } from '../../hooks/settingsSaveResult';
+import { TextInput } from '../ui/TextInput';
+import { TextArea } from '../ui/TextArea';
+import { Select } from '../ui/Select';
 import { AgentAvatarPicker, type AgentAppearance } from './AgentAvatar';
 import { FormInput, FormSelect, FormLabel } from '../ui/FormComponents';
-import HelpTooltip from '../ui/HelpTooltip';
-import { isFullAgentProvider } from '../../utils/providerNaming';
+import { getEffectiveFullAgentKind, isFullAgentProvider } from '../../utils/providerNaming';
 import AgentToolPicker from './AgentToolPicker';
 import {
     transferDestinationsFromConfig,
@@ -18,12 +27,15 @@ import {
     ToolDef, AgentToolState, parseAgentConfig, serializeAgentConfig, phaseOf, isToolChecked,
 } from './agentToolConfig';
 import { PromptToolHighlight } from '../ui/PromptToolHighlight';
+import { notify } from '../ui/notify';
 import { canonicalToolName, type ToolStatus } from '../../utils/promptTools';
 import { voiceControlState, type ProviderVoiceMeta } from '../../utils/agentVoice';
 
 export interface Agent {
     avatar_preset?: string | null;
     avatar_image?: string | null;
+    greeting_owned_at?: string | null;
+    prompt_owned_at?: string | null;
     slug: string;
     display_name: string;
     extension?: string;
@@ -57,46 +69,84 @@ interface AgentTemplate {
 }
 
 interface AgentFormProps {
+    actions?: React.ReactNode;
     isOpen: boolean;
     onClose: () => void;
-    onSaved: () => void;
+    onSaved: (agent: Agent | undefined, receipt: SaveResult) => void;
+    savedResult?: SaveResult;
     agent?: Agent | null;
     initialSection?: string;
-    onDirtyChange?: (dirty: boolean) => void;
-    onSavingChange?: (saving: boolean) => void;
 }
 
 const slugify = (name: string): string =>
     name.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
 
-const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, initialSection = 'general', onDirtyChange, onSavingChange }) => {
+function initialDraft(agent?: Agent | null) {
+    return {
+        displayName: agent?.display_name || '', slug: agent?.slug || '', voice: agent?.voice || '',
+        audioProfile: agent?.audio_profile || '', extension: agent?.extension || '', roleLabel: agent?.role_label || '',
+        greeting: agent?.greeting || '',
+        builtinGreeting: Boolean(agent?.greeting_owned_at && !agent.greeting),
+        builtinPrompt: Boolean(agent?.prompt_owned_at && !agent.prompt),
+        prompt: agent?.prompt || '', notes: agent?.notes || '',
+        isActive: agent?.is_active ?? 1, emailRecipient: agent?.email_recipient || '', emailFrom: agent?.email_from || '',
+        emailEnabled: agent?.email_enabled == null ? '' : agent.email_enabled ? 'enabled' : 'disabled',
+        appearance: {avatar_preset: agent?.avatar_preset || 'male', avatar_image: agent?.avatar_image || null} as AgentAppearance,
+        toolState: parseAgentConfig(agent ?? null),
+    };
+}
+type AgentDraft = ReturnType<typeof initialDraft>;
+
+const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSection = 'general', savedResult, actions }) => {
     const isNew = !agent;
-    const [section, setSection] = useState(initialSection);
-    const [appearance, setAppearance] = useState<AgentAppearance>({});
+    const [sectionParams, setSectionParams] = useSearchParams();
+    const section = ['general', 'conversation', 'tools', 'advanced'].includes(
+        sectionParams.get('tab') || ''
+    )
+        ? sectionParams.get('tab')!
+        : initialSection;
+    useEffect(() => {
+        if ((!['general','conversation','tools','advanced'].includes(sectionParams.get('tab') || '') && (sectionParams.has('tab') || initialSection !== 'general'))) {
+            const next = new URLSearchParams(sectionParams);
+            next.set('tab', initialSection);
+            setSectionParams(next, { replace: true });
+        }
+    }, [initialSection, sectionParams, setSectionParams]);
+    const ownership = useTextOwnership(isOpen && !!agent && section === 'conversation');
     const [readingImage, setReadingImage] = useState(false);
-    const [initialized, setInitialized] = useState(false);
-    const [baseline, setBaseline] = useState<string | null>(null);
-    const initialPayload = useRef<Record<string, unknown>>({});
-    const [saveError, setSaveError] = useState('');
-
-    const [displayName, setDisplayName] = useState('');
-    const [slug, setSlug] = useState('');
     const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
-    const [voice, setVoice] = useState('');
-    const [audioProfile, setAudioProfile] = useState('');
-    const [extension, setExtension] = useState('');
-    const [roleLabel, setRoleLabel] = useState('');
-    const [greeting, setGreeting] = useState('');
-    const [prompt, setPrompt] = useState('');
-    const [notes, setNotes] = useState('');
-    const [isActive, setIsActive] = useState(1);
-    const [emailRecipient, setEmailRecipient] = useState('');
-    const [emailFrom, setEmailFrom] = useState('');
-    // Tri-state as a select value: '' = inherit (null), 'enabled' = true, 'disabled' = false.
-    const [emailEnabled, setEmailEnabled] = useState('');
-
-    // Tool/engine config — single source of truth, round-tripped losslessly via the helper.
-    const [toolState, setToolState] = useState<AgentToolState>(() => parseAgentConfig(null));
+    const original = useMemo(() => initialDraft(agent), [agent]);
+    const accepted = useRef(original);
+    const returned = useRef<Agent | undefined>(undefined);
+    const form = useSettingsForm<AgentDraft>({
+        initial: () => original,
+        load: async () => original,
+        save: persist,
+        preparing: readingImage,
+        canSave: () => isOpen && !readingImage,
+        invalidate: ['agents', 'changes', 'home'],
+    });
+    const {saving} = form;
+    // A create error is a click result: the shared toast and bell, never text in the header row.
+    useEffect(() => { if (isNew && form.error instanceof Error) notify('error', form.error.message); }, [isNew, form.error]);
+    const { displayName, slug, voice, audioProfile, extension, roleLabel, greeting, prompt, notes, isActive,
+        emailRecipient, emailFrom, emailEnabled, appearance, toolState } = form.value ?? original;
+    function setField<K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) {
+        form.setValue(previous => ({...previous,[key]:value,
+            ...(key==='greeting' && value && {builtinGreeting:false}),
+            ...(key==='prompt' && value && {builtinPrompt:false}),
+        }));
+    }
+    function setToolState(change: React.SetStateAction<AgentToolState>) {
+        form.setValue(previous=>({...previous,toolState:typeof change==='function'?change(previous.toolState):change}));
+    }
+    const notified = useRef<SaveResult | undefined>(undefined);
+    useEffect(() => {
+        if (form.lastResult && notified.current !== form.lastResult) {
+            notified.current = form.lastResult;
+            onSaved(returned.current, form.lastResult);
+        }
+    }, [form.lastResult, onSaved]);
 
     // Tool catalog (for the picker) + engine option sources.
     const [catalog, setCatalog] = useState<ToolDef[]>([]);
@@ -138,7 +188,6 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
     const [templates, setTemplates] = useState<AgentTemplate[]>([]);
     const [selectedTemplate, setSelectedTemplate] = useState('');
 
-    const [saving, setSaving] = useState(false);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -148,47 +197,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
         if (isNew) loadTemplates();
     }, [isOpen, isNew]);
 
-    useEffect(() => {
-        if (!isOpen) return;
-        setAppearance({ avatar_preset: agent?.avatar_preset || 'male', avatar_image: agent?.avatar_image || null });
-        setInitialized(true);
-        if (agent) {
-            setDisplayName(agent.display_name);
-            setSlug(agent.slug);
-            setSlugManuallyEdited(false);
-            setVoice(agent.voice || '');
-            setAudioProfile(agent.audio_profile || '');
-            setExtension(agent.extension || '');
-            setRoleLabel(agent.role_label || '');
-            setGreeting(agent.greeting || '');
-            setPrompt(agent.prompt || '');
-            setNotes(agent.notes || '');
-            setIsActive(agent.is_active);
-            setEmailRecipient(agent.email_recipient || '');
-            setEmailFrom(agent.email_from || '');
-            setEmailEnabled(
-                agent.email_enabled == null ? '' : (agent.email_enabled ? 'enabled' : 'disabled'),
-            );
-            setToolState(parseAgentConfig(agent));
-        } else {
-            setDisplayName('');
-            setSlug('');
-            setSlugManuallyEdited(false);
-            setVoice('');
-            setAudioProfile('');
-            setExtension('');
-            setRoleLabel('');
-            setGreeting('Hi, how can I help you today?');
-            setPrompt('You are a helpful voice assistant.');
-            setNotes('');
-            setIsActive(1);
-            setEmailRecipient('');
-            setEmailFrom('');
-            setEmailEnabled('');
-            setToolState(parseAgentConfig(null));
-            setSelectedTemplate('');
-        }
-    }, [isOpen, agent]);
+
 
     const loadConfig = async () => {
         setFallbackTransferEnabled(false);
@@ -328,14 +337,14 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
 
     const handleDisplayNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const val = e.target.value;
-        setDisplayName(val);
+        setField('displayName', val);
         if (!slugManuallyEdited) {
-            setSlug(slugify(val));
+            setField('slug', slugify(val));
         }
     };
 
     const handleSlugChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        setSlug(e.target.value);
+        setField('slug', e.target.value);
         setSlugManuallyEdited(true);
     };
 
@@ -345,63 +354,60 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
         if (!id) return;
         const tpl = templates.find((t) => t.id === id);
         if (!tpl) return;
-        setPrompt(tpl.prompt);
-        setGreeting(tpl.greeting);
-        if (tpl.role_label) setRoleLabel(tpl.role_label);
+        setField('prompt', tpl.prompt);
+        setField('greeting', tpl.greeting);
+        if (tpl.role_label) setField('roleLabel', tpl.role_label);
     };
 
-    const handleSubmit = async () => {
-        if (!displayName.trim()) { toast.error('Display name is required'); return; }
-        if (isNew && !slug.trim()) { toast.error('Slug is required'); return; }
-        if (!toolState.provider && !toolState.pipeline) {
-            toast.error('Choose an AI engine (a provider or a pipeline)'); return;
+    async function persist(draft: AgentDraft): Promise<SaveResult> {
+        if (!draft.displayName.trim()) throw new Error('Display name is required');
+        if (isNew && !draft.slug.trim()) throw new Error('Slug is required');
+        if (!draft.toolState.provider && !draft.toolState.pipeline) throw new Error('Choose a provider or pipeline');
+        if (draft.toolState.hangupMarkerStrategy !== 'inherit' && !draft.toolState.hangupEndCallMarkers.some(marker=>marker.trim())) {
+            throw new Error('Add at least one end-call marker or select Inherit global');
         }
-        const baseBody = buildPayload();
-        const changed = Object.fromEntries(Object.entries(baseBody).filter(
-            ([key, value]) => JSON.stringify(value) !== JSON.stringify(initialPayload.current[key]),
-        ));
+        const payload = buildPayload(draft);
+        const previous = buildPayload(accepted.current);
+        const changed = Object.fromEntries(Object.entries(payload).filter(([key,value]) => JSON.stringify(value)!==JSON.stringify(previous[key])));
         const fallbackChanged = isNew || 'extra_json' in changed || 'tool_configs_json' in changed;
-        const timeoutAction = noInputString('timeout_action') || 'hangup';
+        const noInput = (key: string): string => typeof draft.toolState.noInput[key] === 'string' ? draft.toolState.noInput[key] as string : '';
+        const timeoutAction = noInput('timeout_action') || 'hangup';
         if (fallbackChanged && !['hangup', 'transfer'].includes(timeoutAction)) {
-            toast.error('Choose a supported inbound timeout action'); return;
+            throw new Error('Choose a supported inbound timeout action');
         }
-        if (fallbackChanged && timeoutAction === 'transfer' && (!fallbackTransferEnabled || !fallbackDestinations.some(
-            destination => destination.key === noInputString('fallback_destination'),
+        const scopedFallbacks = inactivityFallbackDestinations(
+            transferDestinations, draft.toolState.transferDestinationPolicy, draft.toolState.transferDestinationKeys,
+        );
+        if (fallbackChanged && timeoutAction === 'transfer' && (!fallbackTransferEnabled || !scopedFallbacks.some(
+            destination => destination.key === noInput('fallback_destination'),
         ))) {
-            toast.error('Choose an available fallback destination within this Agent’s transfer scope'); return;
+            throw new Error('Choose an available fallback destination within this Agent’s transfer scope');
         }
-        if (fallbackChanged && noInputString('transfer_message').trim().length > 500) {
-            toast.error('Keep the transfer message within 500 characters'); return;
+        if (fallbackChanged && noInput('transfer_message').trim().length > 500) {
+            throw new Error('Keep the transfer message within 500 characters');
         }
-        if (
-            toolState.hangupMarkerStrategy !== 'inherit'
-            && !toolState.hangupEndCallMarkers.some((marker) => marker.trim())
-        ) {
-            toast.error('Add at least one end-call marker or select Inherit global'); return;
-        }
-
-        setSaveError('');
-        setSaving(true);
-        onSavingChange?.(true);
         try {
-            if (isNew) {
-                await axios.post('/api/agents', { ...baseBody, slug: slug.trim() });
-                toast.success('Agent created');
-            } else {
-                if (Object.keys(changed).length) await axios.patch(`/api/agents/${agent!.slug}`, changed);
-                toast.success('Agent saved');
+            const textModes: Record<string,'builtin'|'inherit'> = {};
+            for (const [field,flag] of [['greeting','builtinGreeting'],['prompt','builtinPrompt']] as const) {
+                if (!draft[field].trim() && (draft[flag] !== accepted.current[flag] || (!isNew && accepted.current[field].trim()))) {
+                    textModes[field] = draft[flag] ? 'builtin' : 'inherit';
+                }
             }
-            onSaved();
-        } catch (e: unknown) {
-            const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-            const message = typeof detail === 'string' ? detail : 'Save failed. Check the selected image and settings, then try again.';
-            setSaveError(message);
-            toast.error(message);
-        } finally {
-            setSaving(false);
-            onSavingChange?.(false);
+            const intent = Object.keys(textModes).length ? {text_modes:textModes} : {};
+            Object.assign(changed,intent);
+            const response = isNew
+                ? await axios.post('/api/agents', {...payload, ...intent, slug: draft.slug.trim()})
+                : Object.keys(changed).length
+                    ? await axios.patch(`/api/agents/${encodeURIComponent(agent!.slug)}`, changed)
+                    : undefined;
+            accepted.current=draft;
+            returned.current=response?.data;
+            return settingsSaveResult(response?.data ?? {});
+        } catch (error) {
+            const detail = (error as {response?:{data?:{detail?:unknown}}}).response?.data?.detail;
+            throw new Error(typeof detail==='string'?detail:'Save failed. Check the selected image and settings, then try again.');
         }
-    };
+    }
 
     const engineOptions = [
         { value: '', label: '— select provider or pipeline —' },
@@ -471,7 +477,9 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
         ...templates.map((t) => ({ value: t.id, label: t.display_name })),
     ];
 
-    const buildPayload = (): Record<string, unknown> => {
+    const buildPayload = (draft: AgentDraft): Record<string, unknown> => {
+        const {displayName,voice,audioProfile,extension,roleLabel,greeting,prompt,notes,isActive,emailRecipient,emailFrom,emailEnabled,appearance,toolState}=draft;
+        const engineValue = toolState.pipeline ? 'pipeline:'+toolState.pipeline : toolState.provider ? 'provider:'+toolState.provider : '';
         const cfg = serializeAgentConfig(toolState);
         const original = parseAgentConfig(agent);
         const engineChanged = cfg.provider !== original.provider || toolState.pipeline !== original.pipeline;
@@ -503,18 +511,6 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
             ...(!isNew ? { is_active: isActive } : {}),
         };
     };
-    const snapshot = JSON.stringify({ displayName, slug, voice, audioProfile, extension, roleLabel,
-        greeting, prompt, notes, isActive, emailRecipient, emailFrom, emailEnabled, toolState, appearance });
-    const payloadBuilder = useRef(buildPayload);
-    payloadBuilder.current = buildPayload;
-    useEffect(() => {
-        if (initialized && baseline === null) {
-            initialPayload.current = payloadBuilder.current();
-            setBaseline(snapshot);
-        }
-    }, [initialized, baseline, snapshot]);
-    const dirty = baseline !== null && snapshot !== baseline;
-    useEffect(() => { onDirtyChange?.(dirty || readingImage); }, [dirty, readingImage, onDirtyChange]);
     const sections = [
         { id: 'general', label: 'General', description: 'Identity, appearance and voice' },
         { id: 'conversation', label: 'Conversation', description: 'Greeting and instructions' },
@@ -524,29 +520,66 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
 
     if (!isOpen) return null;
     return (
-        <div className="mx-auto max-w-5xl space-y-6 pb-6">
-            <button type="button" onClick={onClose} disabled={saving}
-                className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-                <ArrowLeft className="h-4 w-4" /> Back to agents
-            </button>
-            <div>
-                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Agent settings</p>
-                <h1 className="mt-2 break-words text-3xl font-semibold tracking-tight">{isNew ? 'Create an agent' : agent?.display_name}</h1>
-                <p className="mt-2 text-sm text-muted-foreground">{isNew ? 'Set up the voice and capabilities for your next agent.' : 'Changes apply to new calls after saving.'}</p>
-            </div>
-            <div className="flex flex-wrap gap-2 border-b border-border pb-3" aria-label="Settings sections">
-                {sections.map(item => <button key={item.id} type="button" onClick={() => setSection(item.id)}
-                    aria-current={section === item.id ? 'page' : undefined}
-                    className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring ${section === item.id ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}`}>
-                    {item.label}
-                </button>)}
-            </div>
-            {saveError && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{saveError}</div>}
+        <div className="max-w-6xl space-y-6 pb-6">
+            <SettingsPage
+                back={{ to: '/agents', label: 'Back to agents' }}
+                eyebrow="Agent settings"
+                name={isNew ? 'Create an agent' : agent?.display_name}
+                pills={
+                    !isNew && (
+                        <>
+                            {agent?.is_default === 1 && (
+                                <span className="rounded bg-primary/10 px-2 py-1 text-xs text-primary">
+                                    Default
+                                </span>
+                            )}
+                            <span className="rounded bg-secondary px-2 py-1 text-xs">
+                                {agent?.is_active === 1 ? 'Enabled' : 'Disabled'}
+                            </span>
+                        </>
+                    )
+                }
+                onSave={() => void form.save()}
+                savedResult={isNew ? form.lastResult : undefined}
+                saving={saving || readingImage}
+                tabs={sections}
+                actions={
+                    isNew ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                                loading={saving || readingImage}
+                                onClick={() => void form.save()}
+                            >
+                                Create agent
+                            </Button>
+                        </div>
+                    ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                            {actions}
+                            <SaveBar
+                                dirty={form.dirty}
+                                saving={saving || readingImage}
+                                error={form.error}
+                                applyHint="Applies to new calls"
+                                lastResult={form.lastResult ?? savedResult}
+                                onSave={() => {
+                                    void form.save();
+                                }}
+                                onReset={() => {
+                                    form.reset();
+                                    setSlugManuallyEdited(false);
+                                    setSelectedTemplate('');
+                                }}
+                            />
+                        </div>
+                    )
+                }
+            >
             <fieldset disabled={saving} className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-6 space-y-6 disabled:opacity-70">
                 <div><h2 className="text-lg font-semibold">{sections.find(item => item.id === section)?.label}</h2>
                     <p className="mt-1 text-sm text-muted-foreground">{sections.find(item => item.id === section)?.description}</p></div>
                 <section hidden={section !== 'general'} className="space-y-5" aria-label="General settings">
-                    <AgentAvatarPicker value={appearance} onChange={setAppearance} onBusyChange={setReadingImage} />
+                    <AgentAvatarPicker value={appearance} onChange={value=>setField('appearance',value)} onBusyChange={setReadingImage} />
                 {/* Template picker — create only */}
                 {isNew && templates.length > 0 && (
                     <FormSelect
@@ -568,14 +601,8 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                 />
 
                 {isNew && (
-                    <div className="mb-4">
-                        <div className="flex items-center gap-1.5 mb-1.5">
-                            <label htmlFor="agent-slug" className="block text-sm font-medium">
-                                Slug
-                            </label>
-                            <HelpTooltip content="Unique identifier used in dialplan and API. Auto-generated from display name; cannot be changed after creation." />
-                        </div>
-                        <input
+                    <Field className="mb-4" htmlFor="agent-slug" label="Slug" help="Unique identifier used in dialplan and API. Auto-generated from display name; cannot be changed after creation.">
+                        <TextInput
                             id="agent-slug"
                             value={slug}
                             onChange={handleSlugChange}
@@ -583,12 +610,12 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         />
                         <p className="text-xs text-muted-foreground mt-1">Lowercase letters, digits, and underscores only.</p>
-                    </div>
+                    </Field>
                 )}
 
                 <FormSelect
                     id="agent-engine"
-                    label="AI Engine"
+                    label="Provider or pipeline"
                     options={engineOptions}
                     value={engineValue}
                     onChange={(e) => handleEngineChange(e.target.value)}
@@ -599,32 +626,25 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                     const vc = voiceControlState(voiceMeta, engineValue, voice);
                     const inputClass = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
                     return (
-                        <div className="mb-4">
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                                <label htmlFor="agent-voice" className="block text-sm font-medium">
-                                    {toolState.provider && vc.control !== 'disabled'
-                                        ? `Voice for ${toolState.provider}` : 'Voice'}
-                                </label>
-                                <HelpTooltip content="Choose a voice for the selected AI Engine. Leave empty to use its default. When a call is routed to Grok, a voice recognized as belonging to another provider falls back to the Grok instance’s default." />
-                            </div>
+                        <Field className="mb-4" htmlFor="agent-voice" label={toolState.provider && vc.control !== 'disabled' ? `Voice for ${toolState.provider}` : 'Voice'} help="Choose a voice for the selected provider or pipeline. Leave empty to use its default. When a call is routed to Grok, a voice recognized as belonging to another provider falls back to the Grok instance’s default.">
                             {vc.control === 'select' && (
-                                <select
+                                <Select
                                     id="agent-voice"
                                     value={voice}
-                                    onChange={(e) => setVoice(e.target.value)}
+                                    onChange={(e) => setField('voice', e.target.value)}
                                     className={inputClass}
                                 >
                                     {vc.options.map((o) => (
                                         <option key={o.id || '__default'} value={o.id}>{o.label}</option>
                                     ))}
-                                </select>
+                                </Select>
                             )}
                             {vc.control === 'combo' && (
                                 <>
-                                    <input
+                                    <TextInput
                                         id="agent-voice"
                                         value={voice}
-                                        onChange={(e) => setVoice(e.target.value)}
+                                        onChange={(e) => setField('voice', e.target.value)}
                                         placeholder="— provider default —"
                                         list="agent-voice-options"
                                         className={inputClass}
@@ -637,7 +657,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                                 </>
                             )}
                             {vc.control === 'disabled' && (
-                                <input
+                                <TextInput
                                     id="agent-voice"
                                     value=""
                                     disabled
@@ -667,7 +687,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                                     the override after confirming the provider default matches.
                                 </p>
                             )}
-                        </div>
+                        </Field>
                     );
                 })()}
 
@@ -676,7 +696,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                     label="Audio Profile"
                     options={profileOptions}
                     value={audioProfile}
-                    onChange={(e) => setAudioProfile(e.target.value)}
+                    onChange={(e) => setField('audioProfile', e.target.value)}
                     tooltip="Audio codec/transport profile. Leave blank to use the system default."
                 />
 
@@ -685,7 +705,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         id="agent-extension"
                         label="Extension"
                         value={extension}
-                        onChange={(e) => setExtension(e.target.value)}
+                        onChange={(e) => setField('extension', e.target.value)}
                         placeholder="e.g. 100"
                         tooltip="Dialplan extension that routes to this agent (informational)."
                     />
@@ -693,43 +713,42 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         id="agent-role-label"
                         label="Role Label"
                         value={roleLabel}
-                        onChange={(e) => setRoleLabel(e.target.value)}
+                        onChange={(e) => setField('roleLabel', e.target.value)}
                         placeholder="e.g. Receptionist"
                         tooltip="Human-readable role shown on the card."
                     />
                 </div>
 
                 <div className="mb-4">
-                    <FormLabel htmlFor="agent-notes" tooltip="Internal notes about this agent — not used at runtime.">
-                        Notes
-                    </FormLabel>
-                    <textarea
-                        id="agent-notes"
-                        value={notes}
-                        onChange={(e) => setNotes(e.target.value)}
-                        rows={3}
-                        placeholder="Internal notes about this agent…"
-                        className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
-                    />
+                    <Field label="Notes" htmlFor="agent-notes" help="Internal notes about this agent — not used at runtime.">
+                        <TextArea
+                            id="agent-notes"
+                            value={notes}
+                            onChange={(e) => setField('notes', e.target.value)}
+                            rows={3}
+                            placeholder="Internal notes about this agent…"
+                            className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
+                        />
+                    </Field>
                 </div>
 
                 {!isNew && (
-                    <div className="mb-4 flex items-center justify-between p-3 border border-border rounded-lg bg-card/50">
+                    <Field htmlFor="agent-active" label="Active" help="Inactive agents are excluded from call routing. Changes apply to new calls after saving." className="mb-4 p-3 border border-border rounded-lg bg-card/50">
                         <div>
-                            <p className="text-sm font-medium">Active</p>
                             <p className="text-xs text-muted-foreground">Inactive agents are excluded from call routing.</p>
                         </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                            <input
+                        <span className="relative inline-flex items-center cursor-pointer">
+                            <TextInput
+                                id="agent-active"
                                 type="checkbox"
                                 aria-label="Agent active"
-                                className="sr-only peer"
+                                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 peer"
                                 checked={isActive === 1}
-                                onChange={(e) => setIsActive(e.target.checked ? 1 : 0)}
+                                onChange={(e) => setField('isActive', e.target.checked ? 1 : 0)}
                             />
                             <div className="w-9 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
-                        </label>
-                    </div>
+                        </span>
+                    </Field>
                 )}
 
 
@@ -740,33 +759,34 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         Greeting
                     </FormLabel>
                     <p className="text-xs text-muted-foreground">This text is visible in configuration. Keep credentials in dedicated credential fields.</p>
-                    <input
+                    <TextInput
                         id="agent-greeting"
                         value={greeting}
-                        onChange={(e) => setGreeting(e.target.value)}
+                        onChange={(e) => setField('greeting', e.target.value)}
                         placeholder="Hi, how can I help you today?"
                         className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     />
+                    {!greeting.trim() && <div className="space-y-1">
+                        <Field label="Use the built-in greeting" help="Use AVA's built-in greeting instead of inheriting it from the selected call route." className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
+                            checked={(form.value ?? original).builtinGreeting}
+                            onChange={e=>setField('builtinGreeting',e.target.checked)}/></Field>
+                        <p className="text-xs text-muted-foreground">Leave unchecked to inherit the greeting from the selected call route.</p>
+                    </div>}
+                    {agent && <AgentTextRoutes slug={agent.slug} field="greeting" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('greeting',value)}/>}
                 </div>
 
-                <div className="mb-4 border border-border rounded-lg bg-card/50 p-3">
+                <Field htmlFor="agent-connection-audio-enabled" label="Play ringback while connecting" help="Plays caller-only audio after answer while the selected provider or pipeline initializes, then stops it when the greeting audio is ready. It is not sent to the AI audio leg." className="mb-4 border border-border rounded-lg bg-card/50 p-3">
                     <div className="flex items-center justify-between gap-4">
                         <div>
-                            <div className="flex items-center gap-1.5">
-                                <label htmlFor="agent-connection-audio-enabled" className="text-sm font-medium">
-                                    Play ringback while connecting
-                                </label>
-                                <HelpTooltip content="Plays caller-only audio after answer while the selected provider or pipeline initializes, then stops it when the greeting audio is ready. It is not sent to the AI audio leg." />
-                            </div>
                             <p className="text-xs text-muted-foreground mt-1">
                                 Avoids silent wait time during provider and pipeline startup.
                             </p>
                         </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                            <input
+                        <span className="relative inline-flex items-center cursor-pointer">
+                            <TextInput
                                 id="agent-connection-audio-enabled"
                                 type="checkbox"
-                                className="sr-only peer"
+                                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 peer"
                                 checked={Boolean(toolState.connectionAudio)}
                                 onChange={(e) => setToolState((s) => ({
                                     ...s,
@@ -774,7 +794,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                                 }))}
                             />
                             <div className="w-9 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
-                        </label>
+                        </span>
                     </div>
                     {toolState.connectionAudio && (
                         <div className="mt-3">
@@ -788,7 +808,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                             />
                         </div>
                     )}
-                </div>
+                </Field>
 
                 <div className="mb-4">
                     <FormLabel htmlFor="agent-prompt" tooltip="System prompt passed to the LLM. Use {company} as a placeholder for the business name.">
@@ -798,12 +818,19 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                     <PromptToolHighlight
                         id="agent-prompt"
                         value={prompt}
-                        onChange={setPrompt}
+                        onChange={value=>setField('prompt',value)}
                         knownNames={knownToolNames}
                         statusMap={toolStatusMap}
                         rows={6}
                         placeholder="You are a helpful voice assistant…"
                     />
+                    {!prompt.trim() && <div className="space-y-1">
+                        <Field label="Use the built-in prompt" help="Use AVA's built-in prompt instead of inheriting it from the selected call route." className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
+                            checked={(form.value ?? original).builtinPrompt}
+                            onChange={e=>setField('builtinPrompt',e.target.checked)}/></Field>
+                        <p className="text-xs text-muted-foreground">Leave unchecked to inherit the prompt from the selected call route.</p>
+                    </div>}
+                    {agent && <AgentTextRoutes slug={agent.slug} field="prompt" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('prompt',value)}/>}
                 </div>
 
 
@@ -815,6 +842,8 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                     catalog={catalog}
                     catalogError={catalogError}
                     state={toolState}
+                    providerKind={toolState.pipeline ? null : getEffectiveFullAgentKind(providersRaw[toolState.provider], toolState.provider)}
+                    hasLocalPrompt={Boolean(prompt.trim())}
                     onChange={setToolState}
                     transferDestinations={transferDestinations}
                     completionGlobalDefault={completionGlobalDefault}
@@ -969,17 +998,17 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         id="agent-email-recipient"
                         label="Email Recipient"
                         value={emailRecipient}
-                        onChange={(e) => setEmailRecipient(e.target.value)}
+                        onChange={(e) => setField('emailRecipient', e.target.value)}
                         placeholder="e.g. ops@example.com"
-                        tooltip="Email address that receives this agent's call summaries. Overrides the global/per-context recipient. Leave blank to inherit."
+                        tooltip="Email address that receives this agent's call summaries. Overrides the inherited recipient. Leave blank to inherit."
                     />
                     <FormInput
                         id="agent-email-from"
                         label="Email From Address"
                         value={emailFrom}
-                        onChange={(e) => setEmailFrom(e.target.value)}
+                        onChange={(e) => setField('emailFrom', e.target.value)}
                         placeholder="e.g. ava@example.com"
-                        tooltip="From address for this agent's call-summary emails. Leave blank to inherit the global/per-context setting."
+                        tooltip="From address for this agent's call-summary emails. Leave blank to inherit the inherited setting."
                     />
                 </div>
 
@@ -992,8 +1021,8 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         { value: 'disabled', label: 'Disabled' },
                     ]}
                     value={emailEnabled}
-                    onChange={(e) => setEmailEnabled(e.target.value)}
-                    tooltip="Whether this agent sends call-summary emails. 'Inherit' uses the global/per-context setting; 'Enabled'/'Disabled' override it for this agent."
+                    onChange={(e) => setField('emailEnabled', e.target.value)}
+                    tooltip="Whether this agent sends call-summary emails. 'Inherit' uses the inherited setting; 'Enabled'/'Disabled' override it for this agent."
                 />
 
                 <details className="mt-4 border border-border rounded-lg bg-card/50">
@@ -1024,23 +1053,19 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         />
                         {toolState.hangupMarkerStrategy !== 'inherit' && (
                             <div>
-                                <FormLabel
-                                    htmlFor="agent-hangup-end-call-markers"
-                                    tooltip="One literal phrase per line. Matching is case-insensitive."
-                                >
-                                    End-Call Markers
-                                </FormLabel>
-                                <textarea
-                                    id="agent-hangup-end-call-markers"
-                                    value={toolState.hangupEndCallMarkers.join('\n')}
-                                    onChange={(e) => setToolState((state) => ({
-                                        ...state,
-                                        hangupEndCallMarkers: e.target.value.split('\n'),
-                                    }))}
-                                    rows={6}
-                                    placeholder={'да\nнет\nдо свидания'}
-                                    className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
-                                />
+                                <Field label="End-Call Markers" htmlFor="agent-hangup-end-call-markers" help="One literal phrase per line. Matching is case-insensitive.">
+                                    <TextArea
+                                        id="agent-hangup-end-call-markers"
+                                        value={toolState.hangupEndCallMarkers.join('\n')}
+                                        onChange={(e) => setToolState((state) => ({
+                                            ...state,
+                                            hangupEndCallMarkers: e.target.value.split('\n'),
+                                        }))}
+                                        rows={6}
+                                        placeholder={'да\nнет\nдо свидания'}
+                                        className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
+                                    />
+                                </Field>
                                 {toolState.hangupEndCallMarkers.some((marker) =>
                                     marker.trim() && marker.trim().split(/\s+/).length === 1
                                 ) && (
@@ -1056,16 +1081,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
 
                 </section>
             </fieldset>
-            <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
-                <p className="text-sm text-muted-foreground" role="status">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : isNew ? 'Not created yet' : 'All changes saved'}</p>
-                <div className="flex gap-2">
-                    <button type="button" onClick={onClose} disabled={saving} className="min-h-11 rounded-lg border border-border px-4 text-sm font-medium hover:bg-accent disabled:opacity-50">Cancel</button>
-                    <button type="button" onClick={handleSubmit} disabled={saving || readingImage || !initialized}
-                        className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring">
-                        <Save className="h-4 w-4" />{saving ? 'Saving…' : isNew ? 'Create agent' : 'Save changes'}
-                    </button>
-                </div>
-            </div>
+            </SettingsPage>
         </div>
     );
 };

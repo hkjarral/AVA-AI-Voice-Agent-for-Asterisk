@@ -17,6 +17,23 @@ checks and tag it only after the applicable release gates pass.
 
 ## Manual Golden Baselines (Must Pass Before Tagging)
 
+### v8.0.0 release gates
+
+Use the [8.0.0 matrix](baselines/golden/v8.0.0-validation-matrix.md) and
+[release security disposition](releases/v8.0.0.md#security-disposition).
+Record exact reviewed source, all required public CI/checks and contributor
+regressions, release artifacts and tag-time image scans before completing the
+publication facts. Known dependency alerts remain disclosed for 8.0.1.
+
+For this release, originated-call qualification is **NOT RUN** until actual
+results are entered in the matrix. After execution, label those calls **SMOKE**
+only: ARI, transport, greeting TTS and history creation, with no caller speech.
+The live caller ladder is **NOT RUN** until actually exercised. Do not relabel
+older-version calls as 8.0 PASS. Live-call qualification is pending and will be
+recorded in the matrix.
+Record actual backup coverage explicitly; file-level backup is not a VM snapshot.
+Final public matrix facts and published digests must be filled from actual runs.
+
 ### v7.7.7 release gates
 
 Use the [7.7.7 validation matrix](baselines/golden/v7.7.7-validation-matrix.md).
@@ -310,6 +327,7 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 - [ ] `python3 scripts/check_release_docs.py` passes on the frozen release head
 - [ ] In the release commit that finalizes `CHANGELOG.md` and empties `[Unreleased]`, replace the recovery help's verified-tag placeholder with the exact release being cut. Run the release-doc checker before tagging; after publication, verify that tag's raw recovery-script URL serves those corrected bytes.
 - [ ] `docs/INSTALLATION.md` contains the target release, exact pinned recovery commands, Compose preflight, and partial-deployment recovery path
+- [ ] After publishing the corrected 8.0 release or RC tag, state that exact tag in the [ownership recovery section](UPGRADE_8.md#update-file-ownership) and the Updates ownership notice and copy template. Verify `https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/<TAG>/scripts/update-recover.sh` serves the corrected script from that tag before recommending it.
 - [ ] `docs/MIGRATION.md` marks the target release as shipped and describes its operator-visible migration/compatibility boundaries
 - [ ] `SECURITY.md` lists the two most recent minor release trains as supported
 - [ ] `docs/ROADMAP.md` and `docs/contributing/README.md` identify the target as latest stable

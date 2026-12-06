@@ -12,6 +12,8 @@ recipient list, templates, summary settings and description. The Tool Type selec
 links directly to the [official Pushover setup/API documentation](https://pushover.net/api).
 This guide is also available in AVA's Documentation menu as **Pushover Tool**.
 
+To create the application token and obtain the recipient or group key, follow [Set up Pushover notifications](tool-integration-setup.md#set-up-pushover-notifications). The same steps appear in the tool editor.
+
 ## Configure a tool
 
 1. Choose a phase, click **Add Tool**, and select **Pushover** as the tool type.

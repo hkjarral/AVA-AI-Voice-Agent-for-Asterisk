@@ -1,3 +1,6 @@
+import {ProviderFormSection} from './ProviderSettingsSections';
+import {InheritedField} from '../SetPerAgentNotice';
+import { Field, TextArea, TextInput, Toggle } from '@/components/ui';
 import { modelIds, providerVoices } from '../../../config/providerCatalog';
 import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
@@ -10,6 +13,7 @@ import { MODULAR_SUBTYPES, inferSubtype } from '../../../config/modularProviderS
 import type { ProviderSubtype, Capability as SubtypeCapability } from '../../../config/modularProviderSubtypes';
 import ModularSubtypeForm from './ModularSubtypeForm';
 import ProviderCredentialsCard from './ProviderCredentialsCard';
+import { endpointCredentialProcedure } from './ProviderCredentialGuide';
 
 interface GenericProviderFormProps {
     config: any;
@@ -31,7 +35,9 @@ const CAPABILITIES: { value: Capability; label: string }[] = [
 
 const GOOGLE_LIVE_SUGGESTED_MODELS = GOOGLE_LIVE_MODEL_OPTIONS.map((modelOption) => modelOption.value);
 
+const PERSONA_KEYS = ['greeting','instructions','prompt'];
 const CORE_CONFIG_KEYS = [
+    ...PERSONA_KEYS,
     'name',
     'type',
     'base_url',
@@ -44,6 +50,13 @@ const CORE_CONFIG_KEYS = [
     'api_key_file',
     'api_key_env',
 ];
+
+function credentialProcedure(subtype: ProviderSubtype, config: GenericProviderFormProps['config']) {
+    const endpoint = subtype.fields.find(field => ['chat_base_url', 'llm_base_url', 'stt_base_url'].includes(field.key));
+    if (!endpoint) return undefined;
+    const address = config[endpoint.key] || config.base_url || endpoint.default;
+    return endpointCredentialProcedure(address);
+}
 
 const getManagedSubtypeKeys = (subtype?: ProviderSubtype) =>
     new Set(subtype?.fields.map(field => field.key) ?? []);
@@ -239,6 +252,10 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
 
     const handleFieldChange = (index: number, field: 'key' | 'value', value: string) => {
         const activeSubtype = selectedSubtype ?? inferSubtype(config);
+        if (field === 'key' && PERSONA_KEYS.includes(value)) {
+            toast.error('Manage greeting and prompt on the Agents page.');
+            return;
+        }
         if (field === 'key' && getManagedSubtypeKeys(activeSubtype).has(value)) {
             toast.error(`“${value}” is configured in Provider Configuration above.`);
             return;
@@ -330,7 +347,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
         <div className="space-y-8">
             {/* Core Identity */}
             <div className="space-y-4 border-b border-border pb-6">
-                <div className="flex justify-between items-start">
+                <ProviderFormSection tab="connection"><div className="flex justify-between items-start">
                     <h4 className="font-semibold flex items-center gap-2">
                         Provider Details
                         <HelpTooltip content="Basic identification for this provider." />
@@ -342,52 +359,46 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                             onChange={(e) => updateConfig({ enabled: e.target.checked })}
                         />
                     </div>
-                </div>
+                </div></ProviderFormSection>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <FormInput
+                    <ProviderFormSection tab="models"><FormInput
                         label="Provider Name"
                         value={config.name || ''}
                         onChange={(e) => updateConfig({ name: (e.target.value || '').toLowerCase() })}
                         placeholder={config.type === 'full' ? "e.g., my-openai-agent" : "e.g., my_provider_stt"}
                         disabled={!isNew || (config.type !== 'full' && nameLocked)}
                         tooltip={config.type === 'full' ? "Unique identifier for this agent." : "Suffix (_stt, _llm, _tts) is enforced after capability selection."}
-                    />
+                    /></ProviderFormSection>
 
-                    <FormSelect
+                    <ProviderFormSection tab="connection"><FormSelect
                         label="Provider Type"
                         options={PROVIDER_TYPES}
                         value={config.type === 'full' ? 'full' : 'modular'}
                         onChange={(e) => handleTypeChange(e.target.value)}
                         tooltip="Full Agent = all-in-one; Modular = single capability (STT/LLM/TTS)."
-                    />
+                    /></ProviderFormSection>
                 </div>
 
-                <div className="space-y-2">
+                <ProviderFormSection tab="models"><div className="space-y-2">
                     <FormLabel>Capabilities</FormLabel>
                     <div className="flex gap-4">
                         {config.type === 'full' ? (
                             CAPABILITIES.map(cap => (
-                                <label key={cap.value} className="flex items-center space-x-2 opacity-70 cursor-not-allowed">
-                                    <input type="checkbox" className="rounded border-input" checked disabled />
-                                    <span className="text-sm">{cap.label}</span>
-                                </label>
+                                <Field key={cap.value} className="flex items-center space-x-2 opacity-70 cursor-not-allowed" label={<><span className="text-sm">{cap.label}</span></>} help="Select which pipeline capability this provider supplies. Provider keys must use the matching capability suffix."><Toggle role="checkbox" checked disabled /></Field>
                             ))
                         ) : (
                             CAPABILITIES.map(cap => {
                                 const selected = (config.capabilities || []).includes(cap.value);
                                 const lockChange = !isNew && (config.capabilities || []).length === 1;
                                 return (
-                                    <label key={cap.value} className={`flex items-center space-x-2 ${lockChange ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                                        <input
-                                            type="checkbox"
-                                            className="rounded border-input text-primary focus:ring-primary"
+                                    <Field key={cap.value} className={`flex items-center space-x-2 ${lockChange ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`} label={<><span className="text-sm">{cap.label}</span></>} help="Select which pipeline capability this provider supplies. Provider keys must use the matching capability suffix."><Toggle
+                                            role="checkbox"
+                                            className="text-primary"
                                             checked={selected}
                                             disabled={lockChange}
                                             onChange={() => handleCapabilityChange(cap.value)}
-                                        />
-                                        <span className="text-sm">{cap.label}</span>
-                                    </label>
+                                        /></Field>
                                 );
                             })
                         )}
@@ -397,11 +408,11 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                             Select exactly one capability. Name will auto-suffix (e.g., <code>_stt</code>) and then lock.
                         </p>
                     )}
-                </div>
+                </div></ProviderFormSection>
 
                 {/* Unregistered Provider Warning */}
                 {config.type && !isRegisteredProvider(config) && (
-                    <div className="bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 p-4 rounded-md">
+                    <ProviderFormSection tab="models"><div className="bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 p-4 rounded-md">
                         <div className="flex items-start gap-3">
                             <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" />
                             <div className="space-y-2">
@@ -415,12 +426,12 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                 </p>
                             </div>
                         </div>
-                    </div>
+                    </div></ProviderFormSection>
                 )}
 
                 {/* Groq Tool Calling Warning */}
                 {(config.name || '').toLowerCase().includes('groq') && (
-                    <div className="bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 p-4 rounded-md">
+                    <ProviderFormSection tab="models"><div className="bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 p-4 rounded-md">
                         <div className="flex items-start gap-3">
                             <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" />
                             <div className="space-y-2">
@@ -429,11 +440,11 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                     Groq does not support function/tool calling reliably and will return errors if tools are enabled.
                                 </p>
                                 <p className="text-sm">
-                                    Tools are allowlisted per <strong>Context</strong>. If this provider is backed by Groq, keep context tools empty.
+                                    Tools are allowlisted for each <strong>agent</strong>. If this provider is backed by Groq, leave agent tools empty.
                                 </p>
                             </div>
                         </div>
-                    </div>
+                    </div></ProviderFormSection>
                 )}
             </div>
 
@@ -443,12 +454,12 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                 const subtypes = MODULAR_SUBTYPES[cap] || [];
                 return (
                     <div className="space-y-4 border-b border-border pb-6">
-                        <h4 className="font-semibold flex items-center gap-2">
+                        <ProviderFormSection tab="connection"><h4 className="font-semibold flex items-center gap-2">
                             Provider Configuration
                             <HelpTooltip content="Select the type of provider to see its specific settings." />
-                        </h4>
+                        </h4></ProviderFormSection>
 
-                        <FormSelect
+                        <ProviderFormSection tab="connection"><FormSelect
                             label={`${cap.toUpperCase()} Provider Type`}
                             options={[
                                 { value: '', label: 'Select provider type...' },
@@ -457,7 +468,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                             value={selectedSubtype?.id || ''}
                             onChange={(e) => handleSubtypeChange(e.target.value)}
                             tooltip="Choose which type of provider this is. This determines the available settings and correct YAML field names."
-                        />
+                        /></ProviderFormSection>
 
                         {selectedSubtype && (
                             <div className="space-y-4">
@@ -467,10 +478,11 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                     onChange={handleSubtypeFieldChange}
                                 />
                                 {((cap === 'llm' && ['openai', 'google', 'telnyx', 'telenyx', 'minimax'].includes(selectedSubtype.yamlType)) || (cap === 'stt' && ['deepgram', 'deepgram_flux', 'google'].includes(selectedSubtype.id))) && (
-                                    <ProviderCredentialsCard
+                                    <ProviderFormSection tab="connection"><ProviderCredentialsCard
                                         providerKey={isNew ? undefined : config.name}
                                         credentialType="api-key"
                                         label={`${selectedSubtype.label} API Key`}
+                                        procedure={credentialProcedure(selectedSubtype, config)}
                                         placeholder="Paste provider API key"
                                         envVarFallback={cap === 'stt' ? `${selectedSubtype.yamlType.toUpperCase()}_API_KEY` : `${String(config.name || selectedSubtype.yamlType).replace(/_llm$/i, '').toUpperCase()}_API_KEY`}
                                         inlineValue={
@@ -489,10 +501,10 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                             Object.keys(next).forEach((key) => next[key] === undefined && delete next[key]);
                                             onChange(next);
                                         }}
-                                    />
+                                    /></ProviderFormSection>
                                 )}
                                 {cap === 'tts' && selectedSubtype.yamlType === 'fishaudio' && (
-                                    <ProviderCredentialsCard
+                                    <ProviderFormSection tab="connection"><ProviderCredentialsCard
                                         providerKey={isNew ? undefined : config.name}
                                         credentialType="api-key"
                                         label="Fish Audio API Key"
@@ -510,15 +522,15 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                             Object.keys(next).forEach((key) => next[key] === undefined && delete next[key]);
                                             onChange(next);
                                         }}
-                                    />
+                                    /></ProviderFormSection>
                                 )}
                             </div>
                         )}
 
                         {!selectedSubtype && subtypes.length > 0 && (
-                            <p className="text-sm text-muted-foreground italic">
+                            <ProviderFormSection tab="connection"><p className="text-sm text-muted-foreground italic">
                                 Select a provider type above to configure connection settings.
-                            </p>
+                            </p></ProviderFormSection>
                         )}
                     </div>
                 );
@@ -526,7 +538,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
 
             {/* Connection Details — only for Full Agents (modular providers use subtype form above) */}
             {(config.type === 'full' || (config.type !== 'full' && (config.capabilities || []).length !== 1)) && (
-                <div className="space-y-4 border-b border-border pb-6">
+                <ProviderFormSection tab="connection"><div className="space-y-4 border-b border-border pb-6">
                     <h4 className="font-semibold flex items-center gap-2">
                         Connection Settings
                     </h4>
@@ -544,12 +556,12 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                     ) : (
                         <p className="text-sm text-muted-foreground">Select a capability to configure connection settings.</p>
                     )}
-                </div>
+                </div></ProviderFormSection>
             )}
 
             {/* Dynamic Configuration */}
             <div className="space-y-4">
-                <div className="flex justify-between items-center">
+                <ProviderFormSection tab="advanced"><div className="flex justify-between items-center">
                     <h4 className="font-semibold flex items-center gap-2">
                         {selectedSubtype ? 'Additional Configuration Fields' : 'Configuration Fields'}
                         <HelpTooltip content={selectedSubtype
@@ -565,14 +577,14 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                     >
                         <Plus className="w-3 h-3" /> Add Field
                     </button>
-                </div>
+                </div></ProviderFormSection>
 
                 {selectedSubtype ? (
-                    <div className="text-xs text-muted-foreground">
+                    <ProviderFormSection tab="models"><div className="text-xs text-muted-foreground">
                         Optional advanced settings only. Fields already shown in Provider Configuration are kept in sync there and are not repeated here.
-                    </div>
+                    </div></ProviderFormSection>
                 ) : config.type !== 'full' && (
-                    <div className="text-xs text-muted-foreground">
+                    <ProviderFormSection tab="models"><div className="text-xs text-muted-foreground">
                         {(() => {
                             const cap = (config.capabilities || [])[0];
                             if (cap === 'stt') return 'Examples: model / stt_model (e.g., whisper-1, nova-2)';
@@ -580,10 +592,15 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                             if (cap === 'tts') return 'Examples: voice_name / tts_voice, tts_model';
                             return 'Select a capability to see example fields.';
                         })()}
-                    </div>
+                    </div></ProviderFormSection>
                 )}
 
-                <div className="space-y-3">
+                {PERSONA_KEYS.filter(key=>!isNew && typeof config[key] === 'string').map(key=>(
+                    <ProviderFormSection tab="models" key={key}><InheritedField name={key}><Field label={key === 'greeting' ? 'Greeting' : key === 'instructions' ? 'System Instructions' : 'Prompt'} help="Provider text is a fallback for agents that inherit it. Configure agent-specific conversation text on the agent page.">
+                        <TextArea value={config[key]} onChange={event=>updateConfig({[key]:event.target.value})}/>
+                    </Field></InheritedField></ProviderFormSection>
+                ))}
+                <ProviderFormSection tab="advanced"><div className="space-y-3">
                     {customFields.length === 0 && (
                         <div className="text-sm text-muted-foreground italic p-2 border border-dashed rounded">
                             {selectedSubtype
@@ -597,18 +614,19 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                         return (
                             <div key={index} className="flex gap-3 items-start">
                                 <div className="flex-1">
-                                    <input
+                                    <TextInput
                                         type="text"
-                                        className="w-full p-2 text-sm rounded border border-input bg-background font-mono"
+                                        className="font-mono"
+                                        aria-label={`Configuration key ${index + 1}`}
                                         placeholder={selectedSubtype ? 'Additional key' : 'Key (e.g. model)'}
                                         value={field.key}
                                         onChange={(e) => handleFieldChange(index, 'key', e.target.value)}
                                     />
                                 </div>
                                 <div className="flex-1 flex items-center gap-2">
-                                    <input
+                                    <TextInput
                                         type="text"
-                                        className="w-full p-2 text-sm rounded border border-input bg-background"
+                                        aria-label={`Value for ${field.key || `configuration key ${index + 1}`}`}
                                         placeholder="Value (e.g. gpt-4o)"
                                         value={field.value}
                                         onChange={(e) => handleFieldChange(index, 'value', e.target.value)}
@@ -634,17 +652,17 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                             </div>
                         );
                     })}
-                </div>
+                </div></ProviderFormSection>
 
                 {config.type === 'full' && (
-                    <div className="bg-blue-50/50 dark:bg-blue-900/10 p-3 rounded text-xs text-muted-foreground border border-blue-100 dark:border-blue-900/20">
+                    <ProviderFormSection tab="models"><div className="bg-blue-50/50 dark:bg-blue-900/10 p-3 rounded text-xs text-muted-foreground border border-blue-100 dark:border-blue-900/20">
                         <p className="font-semibold mb-1">Tip: Full Agents usually require:</p>
                         <ul className="list-disc list-inside space-y-1">
                             <li><code>continuous_input</code>: true (Required)</li>
                             <li><code>input_encoding</code>: mulaw</li>
                             <li><code>output_encoding</code>: mulaw</li>
                         </ul>
-                    </div>
+                    </div></ProviderFormSection>
                 )}
             </div>
         </div>

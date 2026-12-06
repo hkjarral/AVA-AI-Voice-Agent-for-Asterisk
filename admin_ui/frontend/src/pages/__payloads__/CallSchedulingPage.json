@@ -1,0 +1,26 @@
+{
+  "endpoint": "/api/outbound/campaigns",
+  "body": {
+    "name": "Synthetic disabled campaign",
+    "timezone": "UTC",
+    "daily_window_start_local": "09:00",
+    "daily_window_end_local": "17:00",
+    "max_concurrent": 1,
+    "min_interval_seconds_between_calls": 5,
+    "default_context": "default",
+    "voicemail_drop_enabled": false,
+    "voicemail_drop_media_uri": "sound:ai-generated/aava-voicemail-default",
+    "consent_enabled": false,
+    "consent_media_uri": "",
+    "consent_timeout_seconds": 5,
+    "amd_options": {
+      "initial_silence_ms": 2000,
+      "greeting_ms": 2000,
+      "after_greeting_silence_ms": 1000,
+      "total_analysis_time_ms": 5000,
+      "minimum_word_length_ms": 100,
+      "between_words_silence_ms": 50,
+      "maximum_number_of_words": 10
+    }
+  }
+}

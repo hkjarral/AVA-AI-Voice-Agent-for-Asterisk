@@ -303,6 +303,10 @@ class GoogleSTTAdapter(STTComponent):
             call_id=call_id,
             request_id=request_id,
             latency_ms=round(latency_ms, 2),
+            transcript_length=len(transcript),
+        )
+        logger.debug(
+            "Caller transcript preview", call_id=call_id,
             transcript_preview=transcript[:80],
         )
         return transcript
@@ -416,14 +420,15 @@ class GoogleLLMAdapter(LLMComponent):
                 request_id=request_id,
                 response_keys=list(data.keys()),
                 candidates_count=len(data.get("candidates", [])),
-                raw_response=body[:500] if len(body) <= 500 else body[:500] + "...",
             )
+            logger.debug("Google LLM empty response body", call_id=call_id, request_id=request_id, raw_response=body[:500] if len(body) <= 500 else body[:500] + "...")
         logger.info(
             "Google LLM response received",
             call_id=call_id,
             request_id=request_id,
-            preview=text[:80] if text else "(empty)",
+            response_length=len(text),
         )
+        logger.debug("Google LLM response preview", call_id=call_id, request_id=request_id, preview=text[:80] if text else "(empty)")
         return LLMResponse(text=text or "")
 
     async def _ensure_session(self) -> None:
@@ -686,8 +691,9 @@ class GoogleTTSAdapter(TTSComponent):
             call_id=call_id,
             request_id=request_id,
             latency_ms=round(latency_ms, 2),
-            text_preview=text[:64],
+            text_length=len(text),
         )
+        logger.debug("Google TTS text preview", call_id=call_id, text_preview=text[:64])
 
         chunk_value = merged.get("chunk_size_ms")
         chunk_ms = int(chunk_value if chunk_value is not None else self._default_chunk_ms)

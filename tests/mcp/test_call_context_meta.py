@@ -106,6 +106,40 @@ async def test_missing_session_still_gives_call_details():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replacement_present", [True, False])
+async def test_retired_owner_omits_metadata_after_lookup(replacement_present):
+    ctx = _context([{"role": "user", "content": "original-private"}], "original-current")
+    ctx.expected_session = ctx.session_store.session
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def lookup(call_id):
+        entered.set()
+        await resume.wait()
+        return ctx.session_store.session
+
+    ctx.session_store.get_by_call_id = lookup
+    manager = _Manager()
+    execution = asyncio.create_task(_tool(manager, True).execute({}, ctx))
+    await entered.wait()
+    ctx.session_store.session = (
+        SimpleNamespace(conversation_history=[{"role": "user", "content": "replacement-private"}])
+        if replacement_present else None
+    )
+    resume.set()
+    await execution
+    assert manager.calls[0]["meta"] == {}
+
+
+@pytest.mark.asyncio
+async def test_legacy_context_binds_current_owner_for_metadata():
+    ctx = _context(HISTORY, "Hello")
+    session = ctx.session_store.session
+    meta = await call_context_meta(ctx)
+    assert ctx.expected_session is session
+    assert meta[CALL_CONTEXT_META_KEY]["heard"][-1] == "Hello"
+
+
+@pytest.mark.asyncio
 async def test_stdio_client_puts_meta_in_params():
     client = MCPStdioClient.__new__(MCPStdioClient)
     client.default_timeout_ms = 1000

@@ -9,7 +9,12 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional, Set, Dict, Any, List, TYPE_CHECKING
 import time
+import re
 from datetime import datetime
+from uuid import uuid4
+
+from .stage_events import StageRecorder
+from .transcript_log import TranscriptLog
 
 if TYPE_CHECKING:
     from .transport_orchestrator import TransportProfile as OrchestratorTransportProfile
@@ -60,6 +65,8 @@ class PlaybackRef:
     timestamp: float = field(default_factory=time.time)
     cancel_cleanup_pending: bool = False
     cancel_notify_no_input: bool = True
+    stage_event: Optional[str] = None
+    owner_record_id: Optional[str] = field(default=None, init=False, compare=False, repr=False)
 
 
 @dataclass
@@ -75,6 +82,43 @@ class GreetingMediaState:
     silence_samples: int = 0
     silence_until: float = 0.0
     fallback_started: bool = False
+
+
+def topology_identifier(value):
+    """Identifiers only: never send arbitrary config prose/addresses as labels."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value) else None
+
+
+def canonical_agent_slug(value):
+    """Agent-store identity grammar; words/digits in an identifier are not secrets."""
+    return value if isinstance(value,str) and re.fullmatch(r"[a-z0-9_]{1,64}",value) else None
+
+
+@dataclass(frozen=True)
+class EffectiveRoute:
+    """Call-local routing evidence, independent of playback labels/config edits."""
+    kind: str = "unresolved"
+    provider_instance: Optional[str] = None
+    provider_kind: Optional[str] = None
+    pipeline_name: Optional[str] = None
+    components: tuple[tuple[str, str], ...] = ()
+    mode: str = "unresolved"
+    local_components: tuple[str, ...] = ()
+
+    def public_fields(self):
+        from src.config.provider_instances import FULL_AGENT_KINDS
+        fields = {"kind": "unresolved", "provider_instance": None, "provider_kind": None,
+                  "pipeline_name": None, "components": {}, "mode": "unresolved", "local_components": []}
+        if self.kind == "provider" and topology_identifier(self.provider_instance) and self.provider_kind in FULL_AGENT_KINDS:
+            fields.update(kind="provider", provider_instance=self.provider_instance,
+                          provider_kind=self.provider_kind, mode="full_agent")
+        elif self.kind == "pipeline" and topology_identifier(self.pipeline_name):
+            components = dict(self.components)
+            if set(components) == {"stt", "llm", "tts"} and all(topology_identifier(value) for value in components.values()):
+                mode = self.mode if self.mode in {"pipeline", "hybrid", "fully_local"} else "unresolved"
+                fields.update(kind="pipeline", pipeline_name=self.pipeline_name, components=components, mode=mode,
+                              local_components=[role for role in ("stt", "llm", "tts") if role in self.local_components])
+        return fields
 
 
 @dataclass
@@ -117,6 +161,8 @@ class CallSession:
     bridge_id: Optional[str] = None
     
     # Provider and conversation state
+    agent_slug: Optional[str] = None
+    effective_route: EffectiveRoute = field(default_factory=EffectiveRoute)
     provider_name: str = "local"
     provider_kind: str = "local"
     pipeline_name: Optional[str] = None
@@ -134,6 +180,7 @@ class CallSession:
     # Per-call provider config overrides (do NOT mutate global provider templates).
     provider_overrides: Dict[str, Any] = field(default_factory=dict)
     conversation_state: str = "greeting"  # greeting | listening | processing
+    conversation_state_at: float = field(default_factory=time.time)
     status: str = "initializing"
     last_transcript: Optional[str] = None
     pipeline_speech_generation: int = 0  # accepted caller speech, including before STT finalizes
@@ -156,6 +203,8 @@ class CallSession:
     
     # Conversation tracking for email tools
     conversation_history: List[Dict[str, Any]] = field(default_factory=list)
+    # Bounded live transcript (caller/AVA text only), read by the live view.
+    transcript: TranscriptLog = field(default_factory=TranscriptLog, repr=False, compare=False)
     start_time: Optional[datetime] = None
     
     # Audio capture and TTS gating
@@ -271,6 +320,13 @@ class CallSession:
     error_message: Optional[str] = None                              # Error if call failed
     transfer_destination: Optional[str] = None                       # Transfer target if transferred
     
+    # Volatile caller-confirmed note; never copied to diagnostics or tool results.
+    human_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    human_invocations: Dict[str, str] = field(default_factory=dict, repr=False)
+    human_availability: Dict[str, Any] = field(default_factory=dict, repr=False)
+    callback_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    callback_invocations: Dict[str, str] = field(default_factory=dict, repr=False)
+
     notification_state: Any = None  # bounded, in-memory Pushover event ownership
 
     # Pre-call tool results (Milestone 24) - CRM lookup data injected into prompts
@@ -294,6 +350,10 @@ class CallSession:
     outbound_lead_id: Optional[str] = None
     outbound_attempt_id: Optional[str] = None
     outbound_custom_vars: Dict[str, Any] = field(default_factory=dict)
+    oneshot_attempt_id: Optional[str] = None
+    oneshot_tools: Optional[List[str]] = None
+    oneshot_tool_configs: Optional[Dict[str, Any]] = None
+    oneshot_hangup_policy: Optional[Dict[str, Any]] = None
 
     # External dialer ownership (VICIdial Remote Agent integration).
     # These are call-local snapshots so an operator edit cannot change the
@@ -312,6 +372,10 @@ class CallSession:
     external_disposition_payload: Dict[str, Any] = field(default_factory=dict)
     external_finalizing: bool = False
     external_finalized: bool = False
+
+    # Stable across teardown retries, including a delayed ARI event after cleanup.
+    history_record_id: str = field(default_factory=lambda: str(uuid4()), init=False, compare=False, repr=False)
+    stage_events: StageRecorder = field(default_factory=StageRecorder, repr=False, compare=False)
 
     def __post_init__(self):
         """Initialize default VAD and fallback state."""

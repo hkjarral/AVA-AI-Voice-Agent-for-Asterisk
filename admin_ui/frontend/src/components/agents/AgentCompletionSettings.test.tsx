@@ -50,3 +50,16 @@ it('resets an inherited-inventory default when an empty selection disables hando
     fireEvent.change(screen.getByLabelText('Agent completion destinations'),{target:{value:'selected'}});
     expect(screen.getByLabelText('Agent default after conversation')).toHaveValue('hangup');
 });
+
+
+it('returns a saved override to inherit without losing knowledge or unknown policy', () => {
+    const policies = {hangup_call:{default_next_step:'menu',destination_keys:['menu']},search_knowledge:{folders:['Desk']},future_tool:{opaque:true}};
+    function CombinedHarness() {
+        const [state,setState]=useState(parseAgentConfig({tool_configs_json:JSON.stringify(policies)}));
+        return <><AgentCompletionSettings state={state} destinations={destinations} globalDefault="menu" onChange={setState}/><output data-testid="combined">{serializeAgentConfig(state).tool_configs_json}</output></>;
+    }
+    render(<CombinedHarness/>);
+    fireEvent.change(screen.getByLabelText('Agent completion destinations'),{target:{value:'inherit'}});
+    fireEvent.change(screen.getByLabelText('Agent default after conversation'),{target:{value:''}});
+    expect(JSON.parse(screen.getByTestId('combined').textContent || '{}')).toEqual({search_knowledge:{folders:['Desk']},future_tool:{opaque:true}});
+});

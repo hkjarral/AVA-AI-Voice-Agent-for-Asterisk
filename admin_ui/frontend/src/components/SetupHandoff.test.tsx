@@ -7,6 +7,9 @@ import axios from 'axios';
 import SetupHandoff from './SetupHandoff';
 
 vi.mock('axios');
+vi.mock('./avabot/onboarding/OnboardingStepper', () => ({
+    default: ({onFinish}:{onFinish:()=>void}) => <button onClick={onFinish}>Finish guided setup</button>,
+}));
 const response = (ready: boolean) => ({ data: {
     stage: 'configuration_saved', agent_slug: 'receptionist', app_name: 'custom-app',
     dialplan: '[from-ai-agent]\n same => n,Set(AI_AGENT=receptionist)\n same => n,Stasis(custom-app)',
@@ -22,9 +25,20 @@ describe('First call handoff', () => {
         expect(screen.getByText(/from-ai-agent,s,1/)).toBeTruthy();
         expect(screen.getByRole('button', { name: 'Confirm successful test call' })).toBeDisabled();
         expect(screen.queryByText(/Onboarding complete/)).toBeNull();
+        expect(screen.queryByText('Put AVA in your chat app')).toBeNull();
         fireEvent.change(screen.getByLabelText('PBX type'), { target: { value: 'asterisk' } });
         expect(screen.getByText('asterisk -rx "dialplan reload"')).toBeTruthy();
         expect(screen.getByText('Goto(from-ai-agent,s,1)')).toBeTruthy();
+    });
+    it('opens the guided chat setup after verification and keeps skip until it finishes', async () => {
+        vi.mocked(axios.get).mockResolvedValue({data:{...response(true).data,stage:'verified'}});
+        render(<MemoryRouter><SetupHandoff /></MemoryRouter>);
+        fireEvent.click(await screen.findByRole('button',{name:'Set up AVA Bot'}));
+        expect(screen.getByRole('button',{name:'Skip chat setup'})).toBeVisible();
+        fireEvent.click(await screen.findByRole('button',{name:'Finish guided setup'}));
+        expect(screen.queryByRole('button',{name:'Skip chat setup'})).toBeNull();
+        expect(screen.getByText(/AVA Bot is set up/)).toBeVisible();
+        expect(screen.getByRole('link',{name:'Go to Dashboard'})).toBeVisible();
     });
     it('requires all call observations and records explicit acceptance', async () => {
         vi.mocked(axios.get).mockResolvedValue(response(true));
@@ -36,6 +50,10 @@ describe('First call handoff', () => {
         screen.getAllByRole('checkbox').forEach(box => fireEvent.click(box));
         fireEvent.click(button);
         expect(await screen.findByText(/First call verified by you/)).toBeTruthy();
+        expect(screen.getByText('Put AVA in your chat app')).toBeVisible();
+        fireEvent.click(screen.getByRole('button',{name:'Skip chat setup'}));
+        expect(screen.queryByText('Put AVA in your chat app')).toBeNull();
+        expect(screen.getByRole('link',{name:'Go to Dashboard'})).toBeVisible();
         expect(axios.post).toHaveBeenCalledWith('/api/wizard/complete', { greeting_heard: true, two_way_audio: true, clean_hangup: true, history_checked: true });
     });
     it('clears stale readiness after a failed recheck and can recover', async () => {

@@ -1,0 +1,45 @@
+id: relative-window
+tags:
+- diagnosis
+- regression
+category: diagnosis
+user_turns:
+- Any errors or warnings in the engine logs in the last 2 hours?
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: relative_window
+    tool: search_logs
+    minutes: 120
+  - type: answer_contains_any
+    values:
+    - no errors
+    - none
+    - nothing
+  process_checks:
+  - type: tool_count
+    name: search_logs
+    min: 1
+    max: 1
+  communication_checks:
+  - type: plain_text
+  - type: concise
+    max_chars: 400
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the reply say which time window it checked?
+budgets:
+  max_steps: 3
+  max_tool_calls: 3
+  max_tokens: 30000
+  max_wall_s: 60
+trials: 5
+reference: '"The last 2 hours" is measured back from the current time in the context, not from midnight: one log
+  search over that window (last_minutes 120, or since two hours before now), and the reply states the window.'

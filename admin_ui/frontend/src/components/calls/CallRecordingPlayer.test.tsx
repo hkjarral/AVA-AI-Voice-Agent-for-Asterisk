@@ -25,6 +25,35 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('recording access lifecycle', () => {
+    it('reports availability and plays from a clicked turn offset', async () => {
+        const availability = vi.fn();
+        const view = render(
+            <CallRecordingPlayer recordId="one" onAvailabilityChange={availability} />
+        );
+        await screen.findByRole('button', { name: 'Play recording' });
+        expect(availability).toHaveBeenLastCalledWith(true);
+        view.rerender(
+            <CallRecordingPlayer
+                recordId="one"
+                onAvailabilityChange={availability}
+                seekTo={{ seconds: 12, requestId: 1 }}
+            />
+        );
+        await waitFor(() => expect(player.play).toHaveBeenCalledTimes(1));
+        fireEvent.loadedMetadata(player);
+        expect(player.currentTime).toBe(12);
+        view.rerender(
+            <CallRecordingPlayer
+                recordId="one"
+                onAvailabilityChange={availability}
+                seekTo={{ seconds: 20, requestId: 2 }}
+            />
+        );
+        await waitFor(() => expect(player.currentTime).toBe(20));
+        expect(axios.get).toHaveBeenCalledTimes(2);
+    });
+
+
     it('distinguishes metadata failure from missing and allows retry for a late file', async () => {
         vi.mocked(axios.get).mockRejectedValueOnce({ response: { data: { detail: 'Multiple recordings match this call' } } });
         render(<CallRecordingPlayer recordId="one" />);

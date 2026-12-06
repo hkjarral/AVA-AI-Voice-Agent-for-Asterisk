@@ -98,6 +98,14 @@ The wizard writes to `config/ai-agent.local.yaml` (operator overrides), so upstr
 #### Agents
 Create and edit operator-managed agents, select their provider or pipeline, configure prompts/tools/voice, and copy a ready-to-use dialplan snippet. Resource access for transfers, Google Calendar, Microsoft Calendar, and voicemail can inherit the global inventory, allow selected resource keys, or deny that family. Under **Caller Inactivity Overrides**, an agent can partially override the global watchdog timing/messages. Inbound agents inherit the global policy; outbound agents must explicitly enable it here.
 
+##### Enable HTTPS for browser audio
+
+[Follow the numbered browser microphone setup and test](browser-audio.md).
+
+Open the Admin UI through a trusted HTTPS reverse proxy or through a local tunnel on `localhost`. Configure the proxy to preserve the browser’s `Host`, forward the original HTTPS scheme, and pass WebSocket upgrades under `/api/agents/`. Keep Admin and the engine on the same host with a loopback engine URL. Open the Agent’s test modal, choose **Talk**, press **Start**, and grant microphone permission.
+
+Each test lasts up to five minutes. Two tests can run at once. Use headphones. A hosted ElevenLabs Agent must use **Type** because its dashboard controls tools and AVA cannot disable server-side actions for a test. A provider labelled **Not verified for browser test** has no recorded hosted audio check.
+
 #### Providers
 
 The optional [local transcription API](OpenAI-Compatible-Transcription.md) is
@@ -282,6 +290,45 @@ The "best-effort" framing is genuine: catalog URL liveness, GGUF magic verificat
 - Path-traversal blocked on every endpoint that touches a model file
 - The `/delete-file` endpoint refuses to act on community-model files (community models must go through `DELETE /api/custom-models/{id}` so JSON and disk stay in sync)
 
+## Call AVA
+
+[Follow the numbered Call AVA setup and handset test](call-ava.md).
+
+Open **System → Asterisk → Call AVA** to select the voice engine, set allowed extensions or rotate the six-digit PIN. The default selection follows the active default Agent’s voice engine. The page shows whether an extension is routed. On a split-host installation the phone interface requires a same-host Admin and engine connection. If the page reports a pairing problem, check the trust volume permissions and use **Re-pair phone interface**.
+
+Select **Add an extension for Call AVA**, enter an unused internal number, review the dialplan and approve the change. The ordinary Agent test extension and Call AVA can use different numbers. Each can be changed or removed independently. The page verifies the loaded internal route and its fixed Stasis handler against the managed block. On a plain or remote PBX, the panel provides a dialplan to copy into your internal calling context. Check the number for conflicts, reload and verify the route on that PBX. Manual routes lack an AVA setup receipt.
+
+The PIN stays hidden until an administrator selects **Show PIN**. Leaving the allowlist empty asks every caller who reaches the extension for the PIN. Caller ID can be forged on the PBX. Five failed PIN attempts from one extension in fifteen minutes lock that extension for fifteen minutes. A spoofed caller ID can lock the reported extension. Administrators can see the affected extension in Home, then use **Clear lock** in Call AVA to release that incident. Silence and overflow use a prompt attempt without consuming the failure budget. Twenty access failures in an hour disable Call AVA until an administrator enables it again. Home reports the lockout. Regenerating the PIN invalidates active grants.
+
+At hangup, the engine revokes the grant for that call. If Admin is unreachable, the grant expires within its original ten-minute lifetime.
+
+A verified caller can ask for overall health, the number of active calls, call outcomes or recorded failure counts by stage. Time windows range from one hour to seven days. An unavailable source is reported as unavailable.
+
+### Provider restrictions for operator tools and tests
+
+| Feature | Hosted ElevenLabs Agent behavior |
+| --- | --- |
+| Call AVA | AVA refuses the hosted route because its dashboard can run tools outside the phone permission checks. Select a supported provider or pipeline. This also applies when the default Agent selects the hosted route. |
+| Browser **Talk** test | AVA refuses the connection before starting the hosted session. Use **Type**. |
+| **Type** test | AVA can use an explicitly enabled, labelled text stand-in. Without one the test reports that no text path is available. |
+| In-call Knowledge | To use assigned folders, configure a local Agent prompt and declare the client tool `search_knowledge` with the string parameter `question` in the hosted dashboard. Without the local boundary AVA returns no passages. |
+
+A pipeline that uses ElevenLabs only for speech synthesis can still enforce its own tools and instructions.
+
+### Provider actions on Call AVA
+
+The selected voice engine must let AVA enforce the four read-only phone tools. The same checks apply when Call AVA inherits the default Agent’s engine.
+
+| Voice engine | How the adapter handles actions | Call AVA availability |
+|---|---|---|
+| OpenAI Realtime | The session advertises AVA’s per-call function list. | Available with the four phone functions. |
+| Google Live | The session uses AVA’s function declarations. The adapter does not add Google Search or code execution. | Available with the four phone functions. |
+| Deepgram Voice Agent | The adapter supplies the allowed functions in the voice agent’s `think.functions` settings and handles their requests in AVA. | Available with the four phone functions. |
+| Grok | In addition to AVA functions, configured xAI `extra_tools` can run web search, X search, file search or remote MCP at the provider. | Available when `extra_tools` is empty. A nonempty list prevents the phone session from starting. |
+| ElevenLabs hosted Agent | Actions configured in the hosted dashboard can run outside AVA. | Unavailable for Call AVA. Choose a different voice engine. |
+| Local | The adapter sends the per-call function list to the local voice service and handles requests in AVA. | Available with the four phone functions. |
+| Modular pipeline | The LLM adapter receives AVA’s function declarations. Separate speech recognition and synthesis adapters carry audio or text. | Available. A pipeline can use ElevenLabs for speech synthesis. |
+
 ## Per-Instance Provider Credentials (v6.5.2)
 
 Full-agent provider forms (Grok, OpenAI Realtime, Deepgram, Google Live, ElevenLabs Agent) include a uniform **Provider Credentials** card. Paste the API key (or upload service-account JSON for Google Vertex) directly into the card; the Admin UI writes it to a per-instance file under `/app/project/secrets/providers/<provider_key>/` on the server (chmod 0600). The provider's `api_key_file` / `agent_id_file` / `credentials_path` field in YAML is updated automatically — no manual editing required, no secrets stored in `.env` or YAML.
@@ -382,7 +429,7 @@ lead state rules continue to control which actions are allowed.
 
 ## Prepare for 8.0
 
-On 7.7.6, open **System → Updates → Prepare for 8.0**. Choose the intended target
+On 7.7.7, open **System → Updates → Prepare for 8.0**. Choose the intended target
 and click **Check this server**. Read all seven results and their next steps;
 **Check again** refreshes observations without making a backup or starting an update.
 The page says **AVA 8.0 is not available yet.** until the target release declares
@@ -433,3 +480,21 @@ displays its ID and a storage warning. If that page has already closed, automati
 recovery is not guaranteed. After returning or reloading, check Recent Runs and
 **Follow job** before retrying an update or rollback. Backend locking and active-call safeguards remain
 in effect; rollback retains its separate active-call safety choice.
+
+### Change History after loss of the journal key
+
+If the private revision key is missing, Admin records **Digests re-keyed** in Change History. The first observation of each configuration file and the Agent directory establishes a new baseline. Pending writes from before recovery have an unknown outcome. Older revisions stay readable, and their Undo action is unavailable because Admin can no longer verify their original state.
+
+The engine records the time, version, operation and affected row count when it upgrades legacy Agents. Admin attributes a change to the migration when the retained configuration or the exact policy transition explains it. Ambiguous changes appear as external edits. Admin can verify older signed migration receipts with the original private journal key.
+
+## Ask AVA and call explanations
+
+Ask AVA starts disabled. In **Providers → Ask AVA**, an administrator can enable it, select one eligible text provider and save the setting. Apply the saved configuration to the AI Engine. Disabling Ask AVA stops further model rounds immediately. If the chosen provider becomes unavailable, call explanations use the recorded stages.
+
+The chosen provider receives questions and the tool results allowed by the signed-in user's grants. These can include call identifiers, recorded stages, transcript excerpts, phone numbers, logs or redacted configuration changes. Each account can make twenty requests per ten minutes and run two concurrently. Four requests can run across all accounts at once.
+
+**Explain this call** shows the finding from the recorded stages, even with Ask AVA off. The drawer labels model commentary separately and reports when a provider received call data before an interrupted answer.
+
+[Connect and verify an external read-only MCP client](mcp-client.md).
+
+[Connect a reporting database, test permissions and check the export queue](call-export.md).

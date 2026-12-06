@@ -9,7 +9,7 @@
   "example": {
     "schema_version": 1,
     "target_version": "8.0.0",
-    "min_source_version": "7.7.6",
+    "min_source_version": "7.7.7",
     "account_migration": {
       "state": "not_included",
       "note_id": "account_migration_not_included"

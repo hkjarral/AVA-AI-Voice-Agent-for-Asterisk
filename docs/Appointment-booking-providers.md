@@ -1,5 +1,7 @@
 # Appointment booking providers
 
+For setup, credential ownership and a first read-only test, see [Connect an MCP tool server](tool-integration-setup.md#connect-an-mcp-tool-server).
+
 Ava does not require a hosted scheduling vendor. Appointment booking can use a
 self-hosted calendar through Ava's existing Streamable HTTP MCP client. Hosted
 provider adapters are optional and should be enabled only by operators who have

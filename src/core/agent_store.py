@@ -8,6 +8,7 @@ import json, logging, os, re, sqlite3
 from contextlib import closing
 from typing import Optional
 from src.core.transport_orchestrator import ContextConfig
+from src.core.agent_text_markers import owns_text
 from src.tools.telephony.hangup_policy import (
     HangupPolicyConfigError,
     normalize_agent_hangup_policy,
@@ -52,6 +53,13 @@ class EngineAgentStore:
         c = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=5.0)
         c.row_factory = sqlite3.Row
         return c
+
+    def has_active_slug(self, slug: str) -> bool:
+        """Check the exact stored identity for a local diagnostic route."""
+        if not self.available():
+            return False
+        with closing(self._conn()) as conn:
+            return conn.execute("SELECT 1 FROM agents WHERE slug=? AND is_active=1", (slug,)).fetchone() is not None
 
     def resolve(self, name: str, prefer: str = "slug") -> Optional[ContextConfig]:
         """Resolve a dialplan context/agent name to a ContextConfig.
@@ -146,6 +154,11 @@ class EngineAgentStore:
             )
             raise AgentStoreReadError(str(exc)) from exc
         return ContextConfig(
+            agent_slug=r["slug"],
+            greeting_owned_at=r["greeting_owned_at"] if owns_text(r, "greeting") else None,
+            prompt_owned_at=r["prompt_owned_at"] if owns_text(r, "prompt") else None,
+            legacy_context_name=(r["display_name"] if "source_file" in cols and
+                                 r["source_file"] == "legacy YAML Context" else None),
             prompt=r["prompt"], greeting=r["greeting"], profile=r["audio_profile"],
             provider=r["provider"],
             voice=r["voice"] if "voice" in cols else None,

@@ -1,0 +1,72 @@
+{
+  "name": "no-audio-full-audiosocket",
+  "record": {
+    "call_id": "synthetic",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {
+          "session_registered": {
+            "at_ms": 0,
+            "source": "engine",
+            "detail": null
+          },
+          "greeting_audio_first_sent": {
+            "at_ms": 150,
+            "source": "engine",
+            "detail": null
+          }
+        },
+        "tools": [],
+        "transfer": null,
+        "hangup": {
+          "at_ms": 1600,
+          "side": "caller",
+          "cause": "16",
+          "source": "asterisk"
+        }
+      }
+    },
+    "provider_name": "full",
+    "audio_transport": "audiosocket"
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "ok"
+    },
+    {
+      "name": "greeting",
+      "status": "ok"
+    },
+    {
+      "name": "caller_audio",
+      "status": "unknown"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "unknown"
+    },
+    {
+      "name": "reply_generated",
+      "status": "unknown"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "unknown"
+    },
+    {
+      "name": "tools",
+      "status": "unknown"
+    },
+    {
+      "name": "transfer",
+      "status": "unknown"
+    },
+    {
+      "name": "hangup",
+      "status": "ok"
+    }
+  ],
+  "expected_failing_stage": null
+}

@@ -85,3 +85,13 @@ describe('SetupGuard', () => {
     expect(screen.queryByText(/running and reachable/)).toBeNull();
   });
 });
+
+it('opens the first-call wizard from a bookmarked settings page on a fresh install', async () => {
+  vi.mocked(axios.get).mockResolvedValue({ data: { configured: false } });
+  render(<MemoryRouter initialEntries={['/pipelines']}><SetupGuard><Routes>
+    <Route path="/pipelines" element={<span>Pipeline settings</span>} />
+    <Route path="/wizard" element={<span>First call setup</span>} />
+  </Routes></SetupGuard></MemoryRouter>);
+  expect(await screen.findByText('First call setup')).toBeTruthy();
+  expect(screen.queryByText('Pipeline settings')).toBeNull();
+});

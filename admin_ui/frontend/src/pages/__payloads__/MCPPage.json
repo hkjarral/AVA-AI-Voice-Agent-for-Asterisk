@@ -1,0 +1,6 @@
+{
+  "endpoint": "/api/config/yaml",
+  "body": {
+    "content": "mcp:\n  enabled: true\n"
+  }
+}

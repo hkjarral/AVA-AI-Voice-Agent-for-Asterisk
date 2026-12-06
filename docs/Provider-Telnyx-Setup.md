@@ -294,7 +294,7 @@ SIP trunk configuration is handled natively by Asterisk/FreePBX and is separate 
 
 ## See Also
 
-- **Telnyx AI Inference Docs**: https://developers.telnyx.com/docs/inference/overview
+- [Available Telnyx inference models](https://developers.telnyx.com/docs/inference/models)
 - **Golden Baseline**: `config/ai-agent.golden-telnyx.yaml`
 - **Tool Calling Guide**: `docs/TOOL_CALLING_GUIDE.md`
 - **Configuration Reference**: `docs/Configuration-Reference.md`

@@ -1,0 +1,2 @@
+{"tool": "get_call_stages", "args": {"call_id": "5f2b7c9e1d4a8b3c6e0f9a2d4b7c1e8f"}, "response": {"error": "not_found"}}
+{"tool": "get_call_stages", "args": {"call_id": "1764000045.45"}, "response": {"result": {"found": true, "stages": [{"name": "greeting", "status": "ok"}, {"name": "provider_response", "status": "failed", "evidence": "openai_realtime returned 503"}], "explain": {"failing_stage": "provider_response", "next_step": "Check the provider's status and key."}}, "sensitive": false, "taint_added": false}}

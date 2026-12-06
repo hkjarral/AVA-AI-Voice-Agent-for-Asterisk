@@ -1,4 +1,7 @@
+import { TextArea } from '@/components/ui';
 import { useEffect, useRef, useState, type TextareaHTMLAttributes } from 'react';
+import ReactMarkdown from 'react-markdown';
+import endpointGuide from '../../content/http-endpoint-setup.md?raw';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { FormLabel } from '../ui/FormComponents';
@@ -67,9 +70,9 @@ export function HTTPTemplateEditor({ references = [], ...props }: TextareaHTMLAt
         <div ref={mirror} aria-hidden="true" className={`${box} absolute inset-0 overflow-auto pointer-events-none text-foreground`}>
             {segments}{value.slice(cursor)}{value.endsWith('\n') ? '\u200b' : ''}
         </div>
-        <textarea {...props} spellCheck={false}
+        <TextArea {...props} spellCheck={false}
             style={{ ...props.style, backgroundColor: 'transparent', color: 'transparent' }}
-            className={`${props.className || ''} ${box} relative bg-transparent text-transparent caret-foreground resize-y`}
+            className={`${props.className || ''} ${box} relative caret-foreground resize-y`}
             onScroll={event => { if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop; props.onScroll?.(event); }} />
     </div>;
 }
@@ -82,6 +85,12 @@ export function HTTPTemplateGuidance({ phase, review, error, refresh, onUseExamp
     const notification = kind === 'pushover';
     const [previewOpen, setPreviewOpen] = useState(false);
     return <section className="rounded-lg border border-border p-3 space-y-3" aria-label={notification ? 'Pushover template guidance' : 'HTTP template guidance'}>
+        {!notification && <details className="text-sm">
+            <summary className="cursor-pointer font-medium">Connect an external HTTP endpoint</summary>
+            <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
+                <ReactMarkdown>{endpointGuide}</ReactMarkdown>
+            </div>
+        </details>}
         <FormLabel tooltip="Template review uses the runtime rendering contract. Conditional values depend on the phase, summary settings and trusted enrichment.">Template guidance · {phase.replace('_', '-')}</FormLabel>
         <p className="text-xs text-muted-foreground">
             Validation and preview use synthetic data. They do not send a request or generate an AI summary.

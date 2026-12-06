@@ -27,7 +27,7 @@ def _safe_json(raw):
         return None
 
 
-def export_yaml(store: AgentsStore, *, redact: bool = False) -> str:
+def export_yaml(store: AgentsStore, *, redact: bool = True) -> str:
     contexts = {}
     for a in store.list_all():
         extra = _safe_json(a["extra_json"])
@@ -74,11 +74,20 @@ def export_yaml(store: AgentsStore, *, redact: bool = False) -> str:
         document = omit_private_fields(document)
     return yaml.safe_dump(document, sort_keys=True)
 
-if __name__ == "__main__":
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--redact", action="store_true", help="Omit fields containing stored credentials.")
-    options = parser.parse_args()
-    if not options.redact:
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--include-secrets", action="store_true",
+                      help="Include stored credentials in the recovery YAML.")
+    mode.add_argument("--redact", action="store_true",
+                      help="Omit stored credentials (the default).")
+    options = parser.parse_args(argv)
+    if options.include_secrets:
         print("Warning: this recovery export may contain credentials. Store it securely.", file=sys.stderr)
     with AgentsStore() as store:
-        sys.stdout.write(export_yaml(store, redact=options.redact))
+        sys.stdout.write(export_yaml(store, redact=not options.include_secrets))
+
+
+if __name__ == "__main__":
+    main()

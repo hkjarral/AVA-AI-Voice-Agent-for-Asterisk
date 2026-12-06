@@ -1,3 +1,4 @@
+import { Field, Select, TextArea } from '@/components/ui';
 import { providerDefault } from '../../config/providerCatalog';
 import React, { useState, useEffect } from 'react';
 import { FormInput, FormLabel, FormSwitch, FormSelect } from '../ui/FormComponents';
@@ -19,6 +20,7 @@ interface PipelineFormProps {
     providers: any;
     onChange: (newConfig: any) => void;
     isNew?: boolean;
+    section?: string;
 }
 
 const parseMarkerList = (value: string) =>
@@ -30,7 +32,7 @@ const parseMarkerList = (value: string) =>
 const renderMarkerList = (value: any) =>
     (Array.isArray(value) ? value : []).join('\n');
 
-const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange, isNew }) => {
+const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange, isNew, section = 'all' }) => {
     const [localConfig, setLocalConfig] = useState<any>({ ...config });
     const [localAIStatus, setLocalAIStatus] = useState<LocalAIStatus | null>(null);
     const [statusLoading, setStatusLoading] = useState(false);
@@ -265,7 +267,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
 
     return (
         <div className="space-y-6">
-            <div className="space-y-4 border-b border-border pb-6">
+            <div hidden={!['all','general'].includes(section)} className="space-y-4 border-b border-border pb-6">
                 <h4 className="font-semibold">Pipeline Identity</h4>
                 <FormInput
                     label="Pipeline Name"
@@ -277,23 +279,24 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 />
             </div>
 
-            <div className="space-y-4">
+            <div hidden={!['all','general'].includes(section)} className="space-y-4">
                 <h4 className="font-semibold">Components</h4>
 
                 <div className="space-y-2">
-                    <FormLabel>Speech-to-Text (STT)</FormLabel>
-                    <select
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                        value={localConfig.stt || ''}
-                        onChange={(e) => handleProviderChange('stt', e.target.value)}
-                    >
-                        <option value="">Select STT Provider...</option>
-                        {sttProviders.map(p => (
-                            <option key={p.value} value={p.value} disabled={p.disabled}>
-                                {p.label} {p.disabled ? '(Disabled)' : ''}
-                            </option>
-                        ))}
-                    </select>
+                    <Field label="Speech-to-Text (STT)" help="Provider that transcribes engine audio.">
+                        <Select
+                            className="h-10"
+                            value={localConfig.stt || ''}
+                            onChange={(e) => handleProviderChange('stt', e.target.value)}
+                        >
+                            <option value="">Select STT Provider...</option>
+                            {sttProviders.map(p => (
+                                <option key={p.value} value={p.value} disabled={p.disabled}>
+                                    {p.label} {p.disabled ? '(Disabled)' : ''}
+                                </option>
+                            ))}
+                        </Select>
+                    </Field>
                     {/* AAVA-116: Show active backend for local_stt */}
                     {localConfig.stt?.includes('local') && localAIStatus && (
                         <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/50 px-3 py-2 rounded-md">
@@ -365,7 +368,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                             />
                             {sttStreamingEnabled && (
                                 <div className="space-y-2">
-                                    <FormLabel>Streaming audio format</FormLabel>
+                                    <FormLabel tooltip="Engine-managed PCM16 mono audio at 16 kHz.">Streaming audio format</FormLabel>
                                     <div className="rounded-md border border-input bg-muted/40 px-3 py-2 text-sm font-mono">
                                         pcm16_16k · linear16 · mono
                                     </div>
@@ -379,38 +382,40 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 </div>
 
                 <div className="space-y-2">
-                    <FormLabel>Large Language Model (LLM)</FormLabel>
-                    <select
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                        value={localConfig.llm || ''}
-                        onChange={(e) => handleProviderChange('llm', e.target.value)}
-                    >
-                        <option value="">Select LLM Provider...</option>
-                        {llmProviders.map(p => (
-                            <option key={p.value} value={p.value} disabled={p.disabled}>
-                                {p.label} {p.disabled ? '(Disabled)' : ''}
-                            </option>
-                        ))}
-                    </select>
+                    <Field label="Large Language Model (LLM)" help="Provider that generates pipeline replies.">
+                        <Select
+                            className="h-10"
+                            value={localConfig.llm || ''}
+                            onChange={(e) => handleProviderChange('llm', e.target.value)}
+                        >
+                            <option value="">Select LLM Provider...</option>
+                            {llmProviders.map(p => (
+                                <option key={p.value} value={p.value} disabled={p.disabled}>
+                                    {p.label} {p.disabled ? '(Disabled)' : ''}
+                                </option>
+                            ))}
+                        </Select>
+                    </Field>
                     {llmProviders.length === 0 && (
                         <p className="text-xs text-destructive">No LLM providers available. Create a modular LLM provider first.</p>
                     )}
                 </div>
 
                 <div className="space-y-2">
-                    <FormLabel>Text-to-Speech (TTS)</FormLabel>
-                    <select
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                        value={localConfig.tts || ''}
-                        onChange={(e) => handleProviderChange('tts', e.target.value)}
-                    >
-                        <option value="">Select TTS Provider...</option>
-                        {ttsProviders.map(p => (
-                            <option key={p.value} value={p.value} disabled={p.disabled}>
-                                {p.label} {p.disabled ? '(Disabled)' : ''}
-                            </option>
-                        ))}
-                    </select>
+                    <Field label="Text-to-Speech (TTS)" help="Provider that synthesizes pipeline playback.">
+                        <Select
+                            className="h-10"
+                            value={localConfig.tts || ''}
+                            onChange={(e) => handleProviderChange('tts', e.target.value)}
+                        >
+                            <option value="">Select TTS Provider...</option>
+                            {ttsProviders.map(p => (
+                                <option key={p.value} value={p.value} disabled={p.disabled}>
+                                    {p.label} {p.disabled ? '(Disabled)' : ''}
+                                </option>
+                            ))}
+                        </Select>
+                    </Field>
                     {/* AAVA-116: Show active backend for local_tts */}
                     {localConfig.tts?.includes('local') && localAIStatus && (
                         <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/50 px-3 py-2 rounded-md">
@@ -435,9 +440,9 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
 
             <div className="space-y-4 border-t border-border pt-6">
                 {(isOpenAILlm || isOllamaLlm) && (
-                    <div className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
+                    <div hidden={!['all','language-model'].includes(section)} className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
                         <FormSwitch
-                            label="LLM Expert Settings"
+                            label="LLM Expert Settings" tooltip="Enable editing of advanced language model overrides."
                             description="Expose high-impact LLM adapter overrides."
                             checked={showLlmExpert}
                             onChange={(e) => setShowLlmExpert(e.target.checked)}
@@ -450,7 +455,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                         </p>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <FormSwitch
-                                label="LLM Tools Enabled"
+                                label="LLM Tools Enabled" tooltip="Allow the language model to invoke tools configured on the agent."
                                 description="Allow tool calls at the pipeline adapter level."
                                 checked={localConfig.options?.llm?.tools_enabled ?? true}
                                 onChange={(e) => updateRoleOptions('llm', { tools_enabled: e.target.checked })}
@@ -549,40 +554,39 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                                 />
                             </div>
                             <div className="space-y-2">
-                                <FormLabel tooltip="Per-pipeline override list of caller phrases that indicate they want to end the call. Leave empty to use the global defaults from the Hangup tool policy.">
-                                    End-Call Intent Markers (Override)
-                                </FormLabel>
-                                <textarea
-                                    className="w-full p-2 rounded border border-input bg-background text-sm min-h-[120px] disabled:cursor-not-allowed disabled:opacity-50"
-                                    value={guardrailMarkersDraft}
-                                    onChange={(e) => {
-                                        setGuardrailMarkersDraft(e.target.value);
-                                    }}
-                                    onBlur={() => {
-                                        const items = parseMarkerList(guardrailMarkersDraft);
-                                        if (items.length === 0) {
-                                            const next = { ...(localConfig.options?.llm || {}) };
-                                            if (next.hangup_call_guardrail_markers && typeof next.hangup_call_guardrail_markers === 'object') {
-                                                const nextMarkers = { ...(next.hangup_call_guardrail_markers || {}) };
-                                                delete nextMarkers.end_call;
-                                                if (Object.keys(nextMarkers).length === 0) {
-                                                    delete next.hangup_call_guardrail_markers;
-                                                } else {
-                                                    next.hangup_call_guardrail_markers = nextMarkers;
+                                <Field label="End-Call Intent Markers (Override)" help="Per-pipeline override list of caller phrases that indicate they want to end the call. Leave empty to use the global defaults from the Hangup tool policy.">
+                                    <TextArea
+                                        className="min-h-[120px] disabled:cursor-not-allowed disabled:opacity-50"
+                                        value={guardrailMarkersDraft}
+                                        onChange={(e) => {
+                                            setGuardrailMarkersDraft(e.target.value);
+                                        }}
+                                        onBlur={() => {
+                                            const items = parseMarkerList(guardrailMarkersDraft);
+                                            if (items.length === 0) {
+                                                const next = { ...(localConfig.options?.llm || {}) };
+                                                if (next.hangup_call_guardrail_markers && typeof next.hangup_call_guardrail_markers === 'object') {
+                                                    const nextMarkers = { ...(next.hangup_call_guardrail_markers || {}) };
+                                                    delete nextMarkers.end_call;
+                                                    if (Object.keys(nextMarkers).length === 0) {
+                                                        delete next.hangup_call_guardrail_markers;
+                                                    } else {
+                                                        next.hangup_call_guardrail_markers = nextMarkers;
+                                                    }
                                                 }
+                                                setRoleOptions('llm', next);
+                                                return;
                                             }
-                                            setRoleOptions('llm', next);
-                                            return;
-                                        }
-                                        updateRoleOptions('llm', {
-                                            hangup_call_guardrail_markers: {
-                                                ...(localConfig.options?.llm?.hangup_call_guardrail_markers || {}),
-                                                end_call: items,
-                                            },
-                                        });
-                                    }}
-                                    disabled={!showLlmExpert}
-                                />
+                                            updateRoleOptions('llm', {
+                                                hangup_call_guardrail_markers: {
+                                                    ...(localConfig.options?.llm?.hangup_call_guardrail_markers || {}),
+                                                    end_call: items,
+                                                },
+                                            });
+                                        }}
+                                        disabled={!showLlmExpert}
+                                    />
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     One phrase per line. Keep this list short to reduce false positives.
                                 </p>
@@ -592,9 +596,9 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 )}
 
                 {(isOpenAIStt || isGroqStt || isAzureStt || isLocalStt) && (
-                    <div className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
+                    <div hidden={!['all','speech-playback'].includes(section)} className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
                         <FormSwitch
-                            label="STT Expert Settings"
+                            label="STT Expert Settings" tooltip="Enable editing of advanced transcription overrides."
                             description="Expose advanced STT adapter options."
                             checked={showSttExpert}
                             onChange={(e) => setShowSttExpert(e.target.checked)}
@@ -626,17 +630,17 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                             {isAzureStt && (
                                 <>
                                     <div className="space-y-1">
-                                        <label className="text-sm font-medium">Azure STT Variant Override</label>
-                                        <select
-                                            className="w-full p-2 rounded border border-input bg-background text-sm"
-                                            value={localConfig.options?.stt?.variant || ''}
-                                            onChange={(e) => updateRoleOptions('stt', { variant: e.target.value || undefined })}
-                                            disabled={!showSttExpert}
-                                        >
-                                            <option value="">Use provider default</option>
-                                            <option value="realtime">realtime</option>
-                                            <option value="fast">fast</option>
-                                        </select>
+                                        <Field label="Azure STT Variant Override" help="Override the transcription variant for this pipeline.">
+                                            <Select
+                                                value={localConfig.options?.stt?.variant || ''}
+                                                onChange={(e) => updateRoleOptions('stt', { variant: e.target.value || undefined })}
+                                                disabled={!showSttExpert}
+                                            >
+                                                <option value="">Use provider default</option>
+                                                <option value="realtime">realtime</option>
+                                                <option value="fast">fast</option>
+                                            </Select>
+                                        </Field>
                                         <p className="text-xs text-muted-foreground">Override the variant set on the provider.</p>
                                     </div>
                                     <FormInput
@@ -690,7 +694,7 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 )}
 
                 {localConfig.tts && (
-                    <div className="space-y-3 border border-border rounded-lg p-4">
+                    <div hidden={!['all','speech-playback'].includes(section)} className="space-y-3 border border-border rounded-lg p-4">
                         <h4 className="font-semibold">TTS Playback Policy</h4>
                         <FormSelect
                             label="Streaming Overlap"
@@ -719,9 +723,9 @@ const PipelineForm: React.FC<PipelineFormProps> = ({ config, providers, onChange
                 )}
 
                 {(isOpenAITts || isGroqTts || isAzureTts) && (
-                    <div className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
+                    <div hidden={!['all','speech-playback'].includes(section)} className="space-y-3 border border-amber-300/40 rounded-lg p-4 bg-amber-500/5">
                         <FormSwitch
-                            label="TTS Expert Settings"
+                            label="TTS Expert Settings" tooltip="Enable editing of advanced speech synthesis overrides."
                             description="Expose provider-specific TTS adapter overrides."
                             checked={showTtsExpert}
                             onChange={(e) => setShowTtsExpert(e.target.checked)}

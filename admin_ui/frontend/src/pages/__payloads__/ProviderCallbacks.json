@@ -1,0 +1,283 @@
+{
+  "Azure": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "region": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "region": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "region": "eastus"
+    }
+  },
+  "Deepgram": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": "https://api.deepgram.com"
+    }
+  },
+  "ElevenLabs": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "voice_id": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "voice_id": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "voice_id": "21m00Tcm4TlvDq8ikWAM"
+    }
+  },
+  "Generic": {
+    "edited": {
+      "name": "fixture_llm",
+      "capabilities": [
+        "llm"
+      ],
+      "enabled": true,
+      "extra_option": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "capabilities": [
+        "llm"
+      ],
+      "enabled": true,
+      "extra_option": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "capabilities": [
+        "llm"
+      ],
+      "enabled": true,
+      "extra_option": "original-fixture"
+    }
+  },
+  "Google Live": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "websocket_endpoint": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "websocket_endpoint": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "websocket_endpoint": "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    }
+  },
+  "Grok": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": "wss://api.x.ai/v1/realtime"
+    }
+  },
+  "Local": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "ws_url": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "ws_url": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "ws_url": "${LOCAL_WS_URL:-ws://local_ai_server:8765}"
+    }
+  },
+  "Ollama": {
+    "edited": {
+      "base_url": "updated-fixture"
+    },
+    "empty": {
+      "base_url": ""
+    },
+    "default": {
+      "base_url": "http://localhost:11434"
+    }
+  },
+  "OpenAI": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "organization": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "organization": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "chat_base_url": "https://api.openai.com/v1"
+    }
+  },
+  "OpenAI Realtime": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "base_url": "wss://api.openai.com/v1/realtime"
+    }
+  },
+  "Telnyx": {
+    "edited": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "chat_base_url": "updated-fixture"
+    },
+    "empty": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "chat_base_url": ""
+    },
+    "default": {
+      "name": "fixture_llm",
+      "enabled": true,
+      "capabilities": [
+        "llm"
+      ],
+      "chat_base_url": "https://api.telnyx.com/v2/ai"
+    }
+  },
+  "Modular": {
+    "empty": [
+      "temperature",
+      ""
+    ],
+    "default": [
+      "temperature",
+      0.3
+    ]
+  }
+}

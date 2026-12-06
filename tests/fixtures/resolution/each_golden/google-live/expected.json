@@ -1,0 +1,86 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "golden_desk",
+    "provider": "google_live",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": "Hi! I'm powered by Google Gemini Live API. Try interrupting me!",
+    "prompt_sha256": null,
+    "greeting_source": "provider:google_live",
+    "prompt_source": "builtin"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "golden_desk",
+    "agent": "golden_desk",
+    "provider": "google_live",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hi! I'm powered by Google Gemini Live API. Try interrupting me!",
+    "prompt_sha256": null,
+    "greeting_source": "provider:google_live",
+    "prompt_source": "builtin"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "google_live",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hi! I'm powered by Google Gemini Live API. Try interrupting me!",
+    "prompt_sha256": null,
+    "greeting_source": "provider:google_live",
+    "prompt_source": "builtin"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "GOLDEN-DESK",
+    "agent": "golden_desk",
+    "provider": "google_live",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hi! I'm powered by Google Gemini Live API. Try interrupting me!",
+    "prompt_sha256": null,
+    "greeting_source": "provider:google_live",
+    "prompt_source": "builtin"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "google_live",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": "Hi! I'm powered by Google Gemini Live API. Try interrupting me!",
+    "prompt_sha256": null,
+    "greeting_source": "provider:google_live",
+    "prompt_source": "builtin"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "default",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "demo_google_live",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  }
+]
