@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The structured transfer recovery request now carries the turn's own tools (still forcing `blind_transfer` with `tool_choice`) instead of offering only `blind_transfer`. The prompt prefix then matches the turn that was just answered, so a self-hosted OpenAI-compatible server such as llama.cpp reuses its prompt cache rather than re-reading the whole conversation, which could take several seconds on a CPU-offloaded model and leave the result stale. Acceptance is unchanged: exactly one `blind_transfer` call to the same destination.
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.
