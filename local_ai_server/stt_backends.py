@@ -1225,6 +1225,10 @@ class ToneSTTBackend:
         logging.info("🛑 T-ONE - Pipeline shutdown")
 
 
+# Faster-Whisper keeps at most max_length // 2 - 1 (448 // 2 - 1) tokens of initial_prompt or hotwords.
+FASTER_WHISPER_PROMPT_TOKEN_LIMIT = 223
+
+
 class FasterWhisperSTTBackend:
     """
     Faster-Whisper STT backend using CTranslate2-optimized Whisper.
@@ -1276,6 +1280,15 @@ class FasterWhisperSTTBackend:
             )
             if value.strip()
         }
+        for key, value in self._hints.items():
+            # shortcut: estimates 1.5 tokens per word (names split into several) instead of running Whisper's
+            # tokenizer; faster-whisper keeps only the last 223 prompt tokens and the first 223 hotword tokens.
+            estimated_tokens = len(value.split()) * 3 // 2
+            if estimated_tokens > FASTER_WHISPER_PROMPT_TOKEN_LIMIT:
+                logging.warning(
+                    "FASTER_WHISPER_%s is about %d tokens; Faster-Whisper trims %s beyond %d tokens",
+                    key.upper(), estimated_tokens, key, FASTER_WHISPER_PROMPT_TOKEN_LIMIT,
+                )
 
     def initialize(self) -> bool:
         """Initialize the Faster-Whisper model."""
