@@ -255,6 +255,14 @@ def test_a_one_word_name_split_by_speech_recognition_still_matches():
     assert Engine._named_transfer_destinations("the salesforce login", TRANSFER) == []
     assert Engine._exact_transfer_destinations("sales team", TRANSFER) == ["sales"]
     assert Engine._exact_transfer_destinations("sal es team", TRANSFER) == []
+    # A leading article before a split name ("the jor dan") still matches the one-word name.
+    assert Engine._exact_transfer_destinations("the jor dan", PEOPLE) == ["jordan"]
+    assert Engine._validated_transfer_recovery_call([_blind("the Jor Dan")], "jordan", PEOPLE)["parameters"] == {
+        "destination": "jordan"
+    }
+    # A one-word name that itself starts with "the" keeps matching in its raw split form.
+    theatre = {**TRANSFER, "destinations": {"theatre": {"description": "Theatre"}}}
+    assert Engine._exact_transfer_destinations("the atre", theatre) == ["theatre"]
 
 
 @pytest.mark.parametrize(
@@ -293,6 +301,9 @@ def test_a_complaint_after_the_same_promise_counts_as_the_request(caller):
         ("You haven't put me through. Actually, don't bother.", PREVIOUS),  # withdrawn
         ("You haven't put me through. Is support open?", PREVIOUS),
         ("Why haven't you put me through?", PREVIOUS),
+        ("You haven't put me through?", PREVIOUS),  # a question, not a complaint
+        ("You still haven't transferred me to sales?", PREVIOUS),
+        ("Haven't you put me through yet?", PREVIOUS),
         ("I never asked to be transferred", PREVIOUS),
     ],
 )

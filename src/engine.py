@@ -9615,8 +9615,11 @@ class Engine:
         return sorted(
             key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
             if argument in names or argument.removeprefix("the ") in names
-            # a one-word name split by speech recognition ("jor dan")
-            or (" " in argument and argument.replace(" ", "") in {n for n in names if " " not in n})
+            # a one-word name split by speech recognition ("jor dan", "the jor dan")
+            or any(
+                " " in candidate and candidate.replace(" ", "") in {n for n in names if " " not in n}
+                for candidate in (argument, argument.removeprefix("the "))
+            )
         )
 
     @staticmethod
@@ -9648,7 +9651,11 @@ class Engine:
         """The caller only says the transfer hasn't happened ("You still haven't put me through"), naming no
         destination or ``destination``, with nothing but polite words or a greeting around it."""
         sentences = re.split(r"(?<=[.!?])\s+", caller_text)
-        complaints = [i for i, s in enumerate(sentences) if Engine._CALLER_TRANSFER_COMPLAINT_RE.fullmatch(s)]
+        # A question ("You haven't put me through?") is never a complaint.
+        complaints = [
+            i for i, s in enumerate(sentences)
+            if not s.rstrip().endswith("?") and Engine._CALLER_TRANSFER_COMPLAINT_RE.fullmatch(s)
+        ]
         if not complaints:
             return False
         for index, sentence in enumerate(sentences):

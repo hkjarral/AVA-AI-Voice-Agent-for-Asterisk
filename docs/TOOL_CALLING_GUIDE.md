@@ -1616,8 +1616,8 @@ A turn qualifies only when all of these hold:
 - a sentence of the reply commits to a transfer now ("I'll put you through to
   sales", "Transferring you to sales"), not a question, offer, refusal,
   condition or report of an earlier attempt, and names exactly one configured
-  destination, by key or description, as the complete target of the transfer
-  verb. An incidental mention ("to a supervisor while Sales reviews your
+  destination, by key, description or alias (see below), as the complete target
+  of the transfer verb. An incidental mention ("to a supervisor while Sales reviews your
   account") does not qualify, nor does a conditional promise ("to Sales if a
   representative is free");
 - only simple polite wording may surround the reply's direct commitment;
@@ -1628,7 +1628,8 @@ A turn qualifies only when all of these hold:
   authorizing a transfer. Condition/refusal words inside an exact configured
   destination (for example "After Hours") are destination names, not intent;
 - the caller's own utterance in that turn names the same destination and no
-  other, and asks to be connected to it in the same sentence ("put me through
+  other, and asks to be connected to it in the same sentence (the one exception
+  is a complaint about an unkept promise, described below) ("put me through
   to sales", "can I talk to sales", "transfer me to sales"). "Please", "I need"
   or a bare destination ("Sales please") isn't enough, and a refusal ("don't",
   "not", "avoid", "rather") or a question about the destination ("when is sales
@@ -1636,7 +1637,7 @@ A turn qualifies only when all of these hold:
   promise alone never authorises a transfer. Conditional or delayed requests
   ("if someone is free", "once they are available", "tomorrow") do not qualify.
   Recovery accepts direct requests whose complete destination phrase is an exact
-  configured key or description, with optional greeting/politeness wording.
+  configured key, description or alias, with optional greeting/politeness wording.
   Embedded reports ("Yesterday I asked to speak to Sales") and information
   requests ("Get me the Sales report") remain ineligible;
   "Will I speak to Sales?" and questions asking the agent to speak to Sales
@@ -1666,14 +1667,15 @@ complains that the transfer hasn't happened ("You still haven't put me
 through", "It didn't transfer"), with nothing but polite words or a greeting
 around it and no other destination named, that complaint stands in for the
 request, but only if the assistant's previous reply already committed to the
-same destination under the same rules.
+same destination under the same rules. A complaint phrased as a question ("You
+haven't put me through?") does not qualify.
 
 The engine then sends one non-streaming request that offers only `blind_transfer`
 and requires it (`tool_choice` naming the function). The result runs through the
 normal pipeline tool path, with its allowlist, deferred transfer and announcement
 handling, only if it is exactly one valid `blind_transfer` call whose destination is
-that same key or its description (not merely text containing it), and the argument
-matches no other configured destination. The original reply is not repeated and
+that same key, its description or one of its aliases (not merely text containing
+it), and the argument matches no other configured destination. The original reply is not repeated and
 the caller turn is not recorded twice.
 
 Anything else fails closed: a refused or failed request, a timeout, no call, more
