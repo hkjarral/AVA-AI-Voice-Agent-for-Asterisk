@@ -48,6 +48,8 @@ case "$3" in
     libzstd1) read -r version < installed; printf '%s' "$version"; exit "$QUERY_STATUS" ;;
     libc6|libc-bin) echo '2.41-12+deb13u5' ;;
     zlib1g) echo '1:1.3.dfsg+really1.3.1-1+deb13u1' ;;
+    openssl|libssl3t64|openssl-provider-legacy) echo '3.5.10-1~deb13u1' ;;
+    passwd) echo '1:4.17.4-2+deb13u1' ;;
     *) exit 1 ;;
 esac
 """,

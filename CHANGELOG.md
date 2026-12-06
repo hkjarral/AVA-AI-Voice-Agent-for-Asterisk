@@ -935,6 +935,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Docker security scans now include the optional AVA Bot image under the same fixable-CRITICAL gate as core images. Bot images enforce patched OpenSSL and compression libraries and remove unused vendored build tooling.
+- CPU Local AI images enforce patched security packages and update vendored build tooling within existing backend version constraints.
+- Admin images exclude the unused development backend Dockerfile while retaining runtime helpers and build identity.
 - Setting changes show the operator’s quoted words on the review card. Operators can ask to clear an optional field before applying the change.
 - Core checks the exact native card and current access before applying a change. Waiting actions have a time limit, and an interrupted dispatch reports an uncertain outcome without repeating the operation.
 - Chat proposal reviews require an exact conversation or an administrator’s explicit browser invitation. Core warns before sharing the first diff, limits successful chat applies to five per installation per UTC day, and records refused decisions without message content.
