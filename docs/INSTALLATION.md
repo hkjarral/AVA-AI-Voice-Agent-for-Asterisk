@@ -1,17 +1,13 @@
-# Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.7)
+# Asterisk AI Voice Agent - Installation and Upgrade Guide (v8.0)
 
 For an existing installation moving to 8.0, start with [Upgrade to AVA 8.0](UPGRADE_8.md).
 
-This guide covers fresh installations and the supported upgrade path to v7.7.7.
-Release-pinned commands require the v7.7.7 tag and artifacts to be published.
-Until then, stable operators should use the latest published release's guide.
-For an explicitly authorized pre-release upgrade, maintainers can substitute
-`--ref release/7.7` or `AAVA_RECOVERY_REF=release/7.7` only after that exact
-maintenance-branch revision has passed the required checks. This is development code, not a
-published release; never silently fall back from a missing release tag.
-For release-specific behavior changes, also read the
-[v7.7.7 migration notes](MIGRATION.md#v776-to-v777). Operators upgrading from
-v7.3.x or earlier must also follow the [v7.4 Agent migration](MIGRATION.md#v73x-to-v740).
+This guide covers fresh installations and the supported upgrade to v8.0.0.
+Release-pinned commands require the v8.0.0 tag and artifacts to be published;
+do not substitute a branch when that release is unavailable. Existing installations
+must reach **7.7.7** and complete Prepare for 8.0 first. Read the
+[8.0 migration notes](MIGRATION.md#v777-to-v800). Earlier upgrade sections remain
+historical instructions for reaching the required source version.
 
 ## Select Compose for build/start commands
 
@@ -66,6 +62,23 @@ For a historical upgrade to v7.7.3, use the
 For a historical upgrade to v7.7.4, use the
 [v7.7.4 installation guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.4/docs/INSTALLATION.md#upgrade-to-v774-existing-checkout).
 
+## Upgrade to v8.0.0 (Existing Checkout)
+
+Start on **7.7.7**. Older releases must complete the first hop described below.
+Follow the canonical [8.0 upgrade guide](UPGRADE_8.md) for preparation, capacity,
+coherent backup, account transition and recovery boundaries. Pause new calls and
+drain active calls before runtime changes. After publication, select **v8.0.0**
+on **System → Updates**, or review `agent update --plan --ref v8.0.0` and then
+run `agent update --ref v8.0.0`. Verify the exact running version and images,
+Admin access, doctor and real caller behavior before restoring normal admissions.
+A smoke call without caller speech does not qualify conversation behavior.
+
+For the documented target-versioned recovery procedure, the 8.0 target is
+`AAVA_RECOVERY_REF=v8.0.0`; this does not permit bypassing the 7.7.7 source floor.
+Use the [recovery guidance](UPGRADE_8.md) for the actual job. Do not install 7.x
+code over migrated 8.0 data; restore the matching verified pre-upgrade backup.
+See [release validation](baselines/golden/v8.0.0-validation-matrix.md).
+
 ## Upgrade to v7.7.7 (Existing Checkout)
 
 7.7.7 is the last 7.x release. It fixes the Updates page, which in 7.7.6 crashes
@@ -108,7 +121,7 @@ If your 7.7.6 page does stay up (it does when the storage check reports a warnin
 target wherever `v7.7.6` is named: choose the 7.7.7 target on the Updates page, or
 set `AAVA_RECOVERY_REF=v7.7.7` in the
 [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#first-hop-776). The standalone
-recovery help pins `AAVA_RECOVERY_REF=v7.7.7`. Hosts with the containerd image store
+recovery route for this first hop uses `AAVA_RECOVERY_REF=v7.7.7`. Hosts with the containerd image store
 (Docker 28 and later, including FreePBX 17) now get a warning instead of the 7.7.6
 first-hop refusal; if the preview says the filesystem that holds `/var/lib` is too
 small, [grow it](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib)

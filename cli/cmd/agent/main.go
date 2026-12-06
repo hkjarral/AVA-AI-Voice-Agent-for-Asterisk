@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	version   = "7.1.1-dev" // Overridden at build time via -ldflags
+	version   = "8.0.0-dev" // Overridden at build time via -ldflags
 	buildTime = "unknown"   // Overridden at build time via -ldflags
 	verbose   bool
 	noColor   bool

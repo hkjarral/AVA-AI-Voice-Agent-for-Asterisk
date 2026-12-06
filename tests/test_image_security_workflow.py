@@ -1,5 +1,6 @@
 """Image security coverage includes optional Bot without weakening core gates."""
 from pathlib import Path
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,15 +46,60 @@ def test_all_images_have_inventory_and_strict_fixable_critical_gate():
     assert all('if' not in s for s in bot)
 
 
-def test_bot_sarif_is_uploaded_and_retained_even_on_scan_failure():
+def test_bot_sarif_is_uploaded_and_retained_before_critical_gate_failure():
     steps = workflow('trivy.yml')['jobs']['scan']['steps']
     upload = next(s for s in steps if s.get('with', {}).get('category') == 'trivy-ava-bot')
     assert upload['uses'] == 'github/codeql-action/upload-sarif@v4'
-    assert upload['if'] == 'always()'
+    assert upload['if'] == "always() && steps.bot_inventory.outcome == 'success'"
     assert upload['with']['sarif_file'] == 'trivy-ava-bot.sarif'
-    artifact = next(s for s in steps if s.get('uses', '').startswith('actions/upload-artifact@'))
-    assert artifact['if'] == 'always()'
+    artifact = next(s for s in steps if s.get('uses', '').startswith('actions/upload-artifact@')
+                    and 'trivy-ava-bot.sarif' in s['with']['path'].splitlines())
+    assert artifact['if'] == "always() && steps.bot_inventory.outcome == 'success'"
     assert 'trivy-ava-bot.sarif' in artifact['with']['path'].splitlines()
+
+
+def test_optional_bot_build_cannot_prevent_core_security_results():
+    steps = workflow('trivy.yml')['jobs']['scan']['steps']
+    bot_build = next(i for i, step in enumerate(steps) if step.get('name') == 'Build AVA Bot image')
+    core = []
+    for i, step in enumerate(steps):
+        if step.get('name', '').startswith('Build ') and step['name'] != 'Build AVA Bot image':
+            core.append(i)
+        image = step.get('with', {}).get('image-ref', '')
+        category = step.get('with', {}).get('category', '')
+        if image and not image.startswith('ava-bot:'):
+            core.append(i)
+        if category and category != 'trivy-ava-bot':
+            core.append(i)
+        if step.get('uses', '').startswith('actions/upload-artifact@'):
+            paths = step['with']['path'].splitlines()
+            if any(path != 'trivy-ava-bot.sarif' for path in paths):
+                core.append(i)
+    assert core and max(core) < bot_build
+    artifacts = [step['with']['name'] for step in steps
+                 if step.get('uses', '').startswith('actions/upload-artifact@')]
+    assert len(artifacts) == len(set(artifacts))
+
+
+@pytest.mark.parametrize('bot_outcome,uploads', [('skipped', False), ('success', True), ('failure', False)])
+def test_bot_receipts_require_its_own_completed_inventory(bot_outcome, uploads):
+    steps = workflow('trivy.yml')['jobs']['scan']['steps']
+    inventory = next(step for step in steps if step.get('name') == 'Scan AVA Bot image')
+    assert inventory.get('id') == 'bot_inventory'
+    assert 'if' not in inventory and 'continue-on-error' not in inventory
+    bot_uploads = [step for step in steps if step.get('name') in (
+        'Upload AVA Bot results to GitHub Security tab', 'Upload AVA Bot SARIF artifact')]
+    assert len(bot_uploads) == 2
+    for step in bot_uploads:
+        condition = step['if'].replace('always()', 'true').replace('steps.bot_inventory.outcome', repr(bot_outcome))
+        assert condition == f"true && {bot_outcome!r} == 'success'"
+        assert (bot_outcome == 'success') is uploads
+    gate = next(step for step in steps if step.get('name') == 'Gate AVA Bot image on fixable CRITICAL vulnerabilities')
+    assert 'if' not in gate and 'continue-on-error' not in gate
+    assert gate['with']['exit-code'] == '1'
+    for step in steps:
+        if step.get('with', {}).get('category', '').startswith('trivy-') and step not in bot_uploads:
+            assert 'bot_inventory' not in step['if']
 
 
 def test_stale_backend_dockerfile_is_explicitly_excluded_after_generic_reinclusion():

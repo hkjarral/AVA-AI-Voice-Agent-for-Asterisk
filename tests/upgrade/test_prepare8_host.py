@@ -12,6 +12,21 @@ def test_real_cli_version_is_required():
     assert not host.cli_meets_floor('7.7.5','7.7.7')
 
 
+def test_cli_projects_included_account_state_without_changing_manifest_notes(monkeypatch, tmp_path):
+    monkeypatch.setattr(host, 'git', lambda root, *args, **kw: b'v8.0.0\n' if args[0]=='tag' else b'a'*40)
+    monkeypatch.setattr(host, 'tree_version', lambda root, commit: '7.7.7' if commit=='a'*40 else '8.0.0')
+    monkeypatch.setattr(host, 'Sources', lambda root: (_ for _ in ()).throw(OSError('synthetic unavailable census')))
+    monkeypatch.setattr(host, 'read_tree', lambda *args: b'{}')
+    monkeypatch.setattr(host, 'command', lambda *args, **kw: b'2.0.0')
+    readiness = dict(state='pass', reason='target_readiness_available', evidence_sha256='c'*64,
+                     account_migration='included', note_ids=[])
+    monkeypatch.setattr(host.readiness, 'parse_readiness', lambda *args, **kw: readiness)
+    result = host.collect(tmp_path, target_ref='v8.0.0', target_commit='b'*40, cli_version='7.7.7', selection={})
+    target = next(item for item in result['report']['items'] if item['id']=='target')
+    assert 'account_migration_included' in target['actions']
+    assert readiness['note_ids']==[]
+
+
 def test_skip_only_waives_target_readiness():
     observed={name:{'state':'pass'} for name in ('server','ownership','accounts','config_agents','active_calls')}
     assert host.can_admit(observed,'unknown',skip_prepare=True)

@@ -10,7 +10,9 @@ root = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / 'scripts'))
 import build_prepare8_identity
-assert build_prepare8_identity.source_release(root) == '7.7.7'
+declared_versions = re.findall(r'''^__version__\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']\s*$''',
+                               (root / 'src/__init__.py').read_text(), re.MULTILINE)
+assert [build_prepare8_identity.source_release(root)] == declared_versions
 import ast
 original_parse = ast.parse
 try:

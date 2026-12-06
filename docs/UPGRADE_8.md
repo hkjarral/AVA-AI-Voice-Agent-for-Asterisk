@@ -253,6 +253,40 @@ The steps below cover restoring the saved 7.x installation after the upgrade. Fu
 4. For a job **started by 8.0**, use **Rollback** only on the newest eligible failed, cancelled or validation-failed run when offered. This does not include the first 7.x-started job. Older backups may be refused after re-upgrade. Keep them; do not move branches, edit job records or select an earlier job to bypass a refusal. If no action is offered, [get upgrade help](../README.md#community-and-support) and use the same verified-copy procedure.
 5. Check the restored source and running image IDs, accounts, Agents and History. The restore must restore the saved image names as well as image IDs so a later service restart by 7.7.5 Admin cannot silently select the newer images. Follow the procedure's image comparison and agreed test call before reopening normal routing.
 
+## Sign in and create a named administrator
+
+After the upgrade, sign in with your existing recovery administrator account,
+change its password when prompted, then create and sign in with a named
+administrator account. **No account changes are needed before the upgrade.**
+
+1. Open Admin after the completed update and sign in with the existing recovery
+   administrator. If **Password Change Required** appears, enter the current
+   password and choose the new password. A recovery password change ends that
+   session; sign in again with the new password.
+2. Open **Users & Roles → Add user**. Choose the person's username and password,
+   select **Administrator**, and save. Keep the host-managed recovery account;
+   it is not the named account used for chat linking or placed calls.
+3. Sign out, then sign in with the new named administrator. Verify access to
+   Agents, settings and call history. Complete any required password prompt.
+   Link chat only from that named person's account if you choose to enable it.
+4. Verify that the named account still works after the planned Admin restart.
+   Follow the documented host recovery route if access fails; do not edit or
+   delete account databases to bypass the transition.
+
+This sign-in transition does not prove call readiness. The release's account,
+restart, reset and rootless observations are recorded separately in the
+[8.0 validation matrix](baselines/golden/v8.0.0-validation-matrix.md).
+
+### Preparation notice on 7.7.7
+
+The released 7.7.7 **Prepare for 8.0** screen cannot display the new
+account-migration-included note. It may therefore omit this explanatory message
+even when the update offer and readiness checks have been verified separately.
+That display limitation does not perform or skip the account transition: follow
+the steps above **after** the hop. The 8.0 preparation screen can display the
+included notice for future checks. Do not treat a missing note, an update offer
+or a rendered notice as proof that post-upgrade sign-in was tested.
+
 ## What changes in 8.0
 
 - **Home can show an upgrade checklist.** It appears for 30 days after a positively identified 7.x Agent-database upgrade. Fresh installations and unknown/older origins do not show it. “I have reviewed the agent settings” records the installation review; “Hide for all administrators” hides the card for everyone. Linking your own chat hides your personal step. Asterisk completion needs current connection, dialplan and self-test evidence; a checklist is not a call guarantee.

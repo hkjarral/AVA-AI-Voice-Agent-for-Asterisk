@@ -416,6 +416,23 @@ def _prepare(ready, *, own=False, request_id='1'*32):
     return body,response.json()
 
 
+def test_included_account_notice_is_projected_from_compatible_manifest(ready_installation, monkeypatch):
+    from services import upgrade_prep_gate as gate
+    evidence = json.dumps(dict(schema_version=1,target_version='8.0.0',min_source_version='7.7.7',
+        account_migration=dict(state='included',note_id='account_migration_included'),
+        cli_min_version='7.7.6',docker_min='23.0.0',compose_min='2.0.0',notes=[])).encode()
+    monkeypatch.setattr(gate,'read_tree_file',lambda root,commit,path,maximum:
+        b'app=FastAPI(version="8.0.0")' if path=='admin_ui/backend/main.py' else evidence)
+    ready=ready_installation
+    response=ready['client'].get('/api/upgrade-prep/8',headers=ready['headers'])
+    assert response.status_code==200,response.text
+    result=response.json()
+    target=next(item for item in result['items'] if item['id']=='target')
+    assert target['state']=='pass' and result['can_record']
+    assert 'account_migration_included' in target['actions']
+    assert 'account_migration_not_included' not in target['actions']
+
+
 @pytest.mark.parametrize('mode,ref', [('main','main'),('advanced','main'),('stable','v8.0.0'),('advanced','feature/next')])
 def test_real_collection_record_and_exact_sha_launch_without_verified_backup(ready_installation,mode,ref):
     ready=ready_installation

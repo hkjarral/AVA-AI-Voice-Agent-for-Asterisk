@@ -620,7 +620,7 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
     can_record = bool(current_binding and can_admit(observations, target_readiness['state']))
     public = report.build_report_v2(observations, checked_at=checked, generation=generation, target=target,
         backup=public_backup, record=public_record, can_record=can_record,
-        target_note_ids=target_readiness.get('note_ids',[]))
+        target_note_ids=report.migration_note_ids(target_readiness))
     return dict(report=public, binding=current_binding, observations=observations, backup=backup,
                 readiness=target_readiness, readiness_raw=raw, source_version=source_version)
 

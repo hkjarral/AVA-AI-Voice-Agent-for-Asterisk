@@ -510,6 +510,9 @@ func init() {
 				unavailable = true
 			}
 			for _, action := range item.Actions {
+				if action == "account_migration_included" {
+					fmt.Fprintln(cmd.OutOrStdout(), "After the upgrade, sign in with your existing recovery admin account, change its password when prompted, then create and sign in with a named administrator account. No account changes are needed before the upgrade.")
+				}
 				if action == "account_migration_not_included" {
 					fmt.Fprintln(cmd.OutOrStdout(), "8.0 keeps your current admin account; create a named user for each person after the upgrade.")
 				}

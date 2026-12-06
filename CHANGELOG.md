@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.0] - 2026-12-06
+
 ### Fixed
+- Prepare for 8.0 reads the release readiness manifest from the selected target and shows the included account transition in the CLI and Admin UI: after upgrading, change the recovery administrator password when prompted, then create and sign in with a named administrator account.
 - Support email redaction and Agent environment-reference checks handle malformed text with bounded scans to prevent CPU stalls.
 - Updater transport and log-read failures retain the job stage, error class and remote host without exposing URL credentials, queries or paths.
 - Kroko connection logs retain the endpoint scheme and host without exposing credentials, query values or path tokens.
@@ -935,7 +938,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Docker security scans now include the optional AVA Bot image under the same fixable-CRITICAL gate as core images. Bot images enforce patched OpenSSL and compression libraries and remove unused vendored build tooling.
+- Docker security scans now include the optional AVA Bot image under the same fixable-CRITICAL gate as core images. Core security scans, results and gates run before the Bot build, so a Bot build failure cannot prevent their collection. Bot images enforce patched OpenSSL and compression libraries and remove unused vendored build tooling.
 - CPU Local AI images enforce patched security packages and update vendored build tooling within existing backend version constraints.
 - Admin images exclude the unused development backend Dockerfile while retaining runtime helpers and build identity.
 - Setting changes show the operator’s quoted words on the review card. Operators can ask to clear an optional field before applying the change.
@@ -4429,7 +4432,8 @@ Version 4.1 introduces **unified tool calling architecture** enabling AI agents 
 - **v4.0.0** (2025-10-29) - Modular pipeline architecture, production monitoring, golden baselines
 - **v3.0.0** (2025-09-16) - Modular pipeline architecture, file based playback
 
-[Unreleased]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.6.1...HEAD
+[Unreleased]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.0...HEAD
+[8.0.0]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.7.7...v8.0.0
 [7.6.1]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.6.0...v7.6.1
 [7.6.0]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.5.6...v7.6.0
 [7.5.6]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.5.5...v7.5.6

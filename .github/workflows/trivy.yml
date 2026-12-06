@@ -110,9 +110,6 @@ jobs:
           --build-arg AAVA_BUILD_VERSION="$build_version" \
           --build-arg AAVA_BUILD_COMMIT="$source_commit" .
 
-    - name: Build AVA Bot image
-      run: docker build -t ava-bot:${{ github.sha }} ./ava_bot
-
     - name: Scan ai-engine image
       uses: aquasecurity/trivy-action@v0.36.0
       with:
@@ -180,32 +177,12 @@ jobs:
         ignore-unfixed: true
         timeout: '15m'
 
-    - name: Scan AVA Bot image
-      uses: aquasecurity/trivy-action@v0.36.0
-      with:
-        image-ref: 'ava-bot:${{ github.sha }}'
-        format: 'sarif'
-        output: 'trivy-ava-bot.sarif'
-        severity: 'CRITICAL,HIGH,MEDIUM'
-        vuln-type: 'os,library'
-        scanners: 'vuln,secret,config'
-        exit-code: '0'
-        ignore-unfixed: true
-        timeout: '15m'
-
     - name: Upload Admin results to GitHub Security tab
       uses: github/codeql-action/upload-sarif@v4
       if: always()
       with:
         sarif_file: 'trivy-admin-ui.sarif'
         category: 'trivy-admin-ui'
-
-    - name: Upload AVA Bot results to GitHub Security tab
-      uses: github/codeql-action/upload-sarif@v4
-      if: always()
-      with:
-        sarif_file: 'trivy-ava-bot.sarif'
-        category: 'trivy-ava-bot'
 
     - name: Upload updater results to GitHub Security tab
       uses: github/codeql-action/upload-sarif@v4
@@ -244,7 +221,6 @@ jobs:
           trivy-ai-engine.sarif
           trivy-updater.sarif
           trivy-admin-ui.sarif
-          trivy-ava-bot.sarif
           trivy-local-ai-server.sarif
           trivy-local-ai-server-full.sarif
         retention-days: 30
@@ -314,6 +290,38 @@ jobs:
         exit-code: '1'
         ignore-unfixed: true
         timeout: '15m'
+
+    - name: Build AVA Bot image
+      run: docker build -t ava-bot:${{ github.sha }} ./ava_bot
+
+    - name: Scan AVA Bot image
+      id: bot_inventory
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: 'ava-bot:${{ github.sha }}'
+        format: 'sarif'
+        output: 'trivy-ava-bot.sarif'
+        severity: 'CRITICAL,HIGH,MEDIUM'
+        vuln-type: 'os,library'
+        scanners: 'vuln,secret,config'
+        exit-code: '0'
+        ignore-unfixed: true
+        timeout: '15m'
+
+    - name: Upload AVA Bot results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v4
+      if: always() && steps.bot_inventory.outcome == 'success'
+      with:
+        sarif_file: 'trivy-ava-bot.sarif'
+        category: 'trivy-ava-bot'
+
+    - name: Upload AVA Bot SARIF artifact
+      uses: actions/upload-artifact@v7
+      if: always() && steps.bot_inventory.outcome == 'success'
+      with:
+        name: trivy-ava-bot-results-${{ github.sha }}
+        path: trivy-ava-bot.sarif
+        retention-days: 30
 
     - name: Gate AVA Bot image on fixable CRITICAL vulnerabilities
       uses: aquasecurity/trivy-action@v0.36.0

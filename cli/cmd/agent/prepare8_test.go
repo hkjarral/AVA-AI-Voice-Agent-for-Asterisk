@@ -44,6 +44,42 @@ func TestPrepare8NormalCommandUsesCanonicalReport(t *testing.T) {
 	}
 }
 
+func TestPrepare8IncludedAccountNoticeHumanAndJSONParity(t *testing.T) {
+	initRecoveryUpdateRepo(t)
+	command, _, err := rootCmd.Find([]string{"prepare-8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := preparationCommand
+	preparationCommand = func(options preparationOptions) (json.RawMessage, error) {
+		return json.RawMessage(`{"items":[{"id":"target","state":"pass","reason":"target_readiness_available","actions":["account_migration_included"]}],"backup":{"state":"verified"},"can_record":true}`), nil
+	}
+	output := &bytes.Buffer{}
+	command.SetOut(output)
+	t.Cleanup(func() {
+		preparationCommand = old
+		command.SetOut(nil)
+		_ = command.Flags().Set("ref", "v8.0.0")
+		_ = command.Flags().Set("json", "false")
+	})
+	_ = command.Flags().Set("ref", "main")
+	_ = command.Flags().Set("json", "true")
+	if err := command.RunE(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `"account_migration_included"`) {
+		t.Fatalf("missing canonical action: %s", output)
+	}
+	output.Reset()
+	_ = command.Flags().Set("json", "false")
+	if err := command.RunE(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "After the upgrade, sign in with your existing recovery admin account") || !strings.Contains(output.String(), "No account changes are needed before the upgrade.") {
+		t.Fatalf("missing account transition notice: %s", output)
+	}
+}
+
 func TestUpdateDefaultMainUsesPreparationGateBeforeCheckout(t *testing.T) {
 	for _, skip := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ordinary", true: "unsupported_skip"}[skip], func(t *testing.T) {

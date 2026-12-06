@@ -1,5 +1,7 @@
 # Documentation Index
 
+Current release: [8.0.0 release notes](releases/v8.0.0.md), [validation matrix](baselines/golden/v8.0.0-validation-matrix.md) and [upgrade guide](UPGRADE_8.md). Commands require the published tag and artifacts.
+
 ## User Documentation
 
 - **[Upgrade to 8.0](UPGRADE_8.md)** — Existing installations, local edits and recovery limits
@@ -21,7 +23,7 @@
 - **[ARI Discovery](ARI-Endpoint-Discovery.md)** - Review/stage transfer destinations without changing calls
 
 - **[Quick Start Guide](../README.md#quick-start)** - Prerequisites and the primary setup path
-- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v7.7.7 upgrade steps, and older-installation updater recovery
+- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v8.0.0 upgrade steps, the required v7.7.7 first hop, and older-installation updater recovery
 - **[Admin UI Guide](ADMIN_UI_GUIDE.md)** - Web interface for configuration and monitoring
 - **[FreePBX Integration Guide](FreePBX-Integration-Guide.md)** - Dialplan and queue configuration
 - **[Outbound Calling (Alpha)](OUTBOUND_CALLING.md)** - Scheduled outbound campaigns, voicemail drop, consent gate

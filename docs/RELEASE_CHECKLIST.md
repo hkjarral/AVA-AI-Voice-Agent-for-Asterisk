@@ -17,6 +17,23 @@ checks and tag it only after the applicable release gates pass.
 
 ## Manual Golden Baselines (Must Pass Before Tagging)
 
+### v8.0.0 release gates
+
+Use the [8.0.0 matrix](baselines/golden/v8.0.0-validation-matrix.md) and
+[release security disposition](releases/v8.0.0.md#security-disposition).
+Record exact reviewed source, all required public CI/checks and contributor
+regressions, release artifacts and tag-time image scans before completing the
+publication facts. Known dependency alerts remain disclosed for 8.0.1.
+
+For this release, originated-call qualification is **NOT RUN** until actual
+results are entered in the matrix. After execution, label those calls **SMOKE**
+only: ARI, transport, greeting TTS and history creation, with no caller speech.
+The live caller ladder is **NOT RUN** until actually exercised. Do not relabel
+older-version calls as 8.0 PASS. Live-call qualification is pending and will be
+recorded in the matrix.
+Record actual backup coverage explicitly; file-level backup is not a VM snapshot.
+Final public matrix facts and published digests must be filled from actual runs.
+
 ### v7.7.7 release gates
 
 Use the [7.7.7 validation matrix](baselines/golden/v7.7.7-validation-matrix.md).

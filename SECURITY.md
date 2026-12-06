@@ -6,6 +6,7 @@
 
 | Version | Supported          | End of Support                      |
 | ------- | ------------------ | ----------------------------------- |
+| 8.0.x   | :white_check_mark: | Current major release train         |
 | 7.7.x   | :white_check_mark: | Current minor release train         |
 | 7.6.x   | :white_check_mark: | When v7.8.0 ships                   |
 | 7.5.x   | :x:                | Ended at v7.7.0 publication         |

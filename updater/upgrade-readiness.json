@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "target_version": "8.0.0",
+  "min_source_version": "7.7.7",
+  "account_migration": {
+    "state": "included",
+    "note_id": "account_migration_included"
+  },
+  "cli_min_version": "7.7.6",
+  "docker_min": "23.0.0",
+  "compose_min": "2.0.0",
+  "notes": []
+}

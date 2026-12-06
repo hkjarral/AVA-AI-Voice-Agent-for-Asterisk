@@ -271,9 +271,10 @@ jobs:
 
       - name: Build packaged Admin for preparation qualification
         run: |
+          source_release="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
           docker build -t admin-ui:prepare-test -f admin_ui/Dockerfile \
             --build-arg AAVA_BUILD_COMMIT="${{ github.sha }}" \
-            --build-arg AAVA_BUILD_VERSION=7.7.7 .
+            --build-arg AAVA_BUILD_VERSION="$source_release" .
 
       - name: Qualify installed preparation observations on native Docker
         run: |
@@ -289,8 +290,9 @@ jobs:
 
       - name: Build packaged updater for its job-result boundary
         run: |
+          source_release="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
           docker build -t updater:prepare-test -f updater/Dockerfile \
-            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION=7.7.7 .
+            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION="$source_release" .
           docker image inspect updater:prepare-test --format '{{.Id}}'
 
       - name: Qualify root-private result using the actual updater runtime

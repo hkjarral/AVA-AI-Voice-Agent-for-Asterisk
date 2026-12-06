@@ -1,5 +1,7 @@
 # Scripts Overview
 
+Current release recovery targets `--ref v8.0.0`; complete the 7.7.7 source hop and [8.0 preparation](../docs/UPGRADE_8.md) before a major upgrade.
+
 This document summarizes the utilities under `scripts/` and when to use them.
 
 ## Health, Monitoring, and Validation

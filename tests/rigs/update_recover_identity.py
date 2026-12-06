@@ -68,6 +68,13 @@ def build_baseline_admin(run, install, image):
         '--build-arg','AAVA_BUILD_COMMIT=','--build-arg','AAVA_BUILD_VERSION=',str(install),timeout=1800)
 
 
+def build_target_identity(run, install, target, output):
+    # The checked-out target owns its source version; never label it as the baseline.
+    run('python3', str(install/'scripts/build_prepare8_identity.py'), '--root', str(install),
+        '--source-commit', target, '--output', str(output))
+    return json.loads(output.read_text())
+
+
 def bounded_docker_evidence(*args, limit=16384, seconds=5):
     process = subprocess.Popen(['docker',*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     output=bytearray();deadline=time.monotonic()+seconds
@@ -332,9 +339,8 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
         assert agent.read_bytes()[:4]==b'\x7fELF','Target CLI was not actually bootstrapped'
         assert git(install,'rev-parse','HEAD')==target
         expected_path=area/'expected.json'
-        run('python3',str(install/'scripts/build_prepare8_identity.py'),'--root',str(install),
-            '--source-commit',target,'--release','7.7.7','--output',str(expected_path))
-        expected=json.loads(expected_path.read_text());actual=identity('admin_ui',running=True)
+        expected=build_target_identity(run, install, target, expected_path)
+        actual=identity('admin_ui',running=True)
         assert actual and actual==expected,'Running Admin lacks the exact qualified target descriptor'
         tool_files={
             'scripts/ava-upgrade-backup.sh','scripts/ava-restore-7x.sh',

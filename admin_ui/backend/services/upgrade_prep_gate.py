@@ -473,7 +473,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
                          age_seconds=receipt.get('age_seconds'), provenance=receipt.get('provenance', 'none'))
     if existing is not None and public_record['state'] == 'valid' and existing['backup']['state'] == 'own' and backup['state'] != 'verified':
         public_backup.update(state='own_backup', reason='own_backup_acknowledged')
-    notes = ('account_migration_not_included',) if readiness.get('account_migration') == 'not_included' else ()
+    notes = upgrade_prep._canonical().migration_note_ids(readiness)
     report = upgrade_prep._canonical().build_report_v2(observations, checked_at=stamp, generation=generation, target=target, backup=public_backup, record=public_record, can_record=valid, target_note_ids=notes)
     report['resource_preflight'] = resource_preflight
     return dict(report=report, binding=binding, observations=observations, backup=backup, existing=existing, selection=initial, target=target, source_helper=helper)

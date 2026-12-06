@@ -4,6 +4,27 @@ This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
 For a 7.x installation moving to 8.0, first update to v7.7.7, run Prepare for 8.0 and verify the existing phone route, then follow [Upgrading from 7.x to 8.0](#upgrading-from-7x-to-80). The credential and response changes in [Admin API changes](#upcoming-admin-api-changes) apply from v7.7.5.
 
+## v7.7.7 to v8.0.0
+
+Follow [Upgrade to AVA 8.0](UPGRADE_8.md) and the
+[installation procedure](INSTALLATION.md#upgrade-to-v800-existing-checkout).
+The minimum supported source is 7.7.7; older installations must take that hop
+first. The migration introduces named administrator/account transitions and
+explicit Agent text ownership. Preserve configured data paths, credentials,
+coherent database backups and Compose overrides before updating. Empty Agent
+text is intentional and must not be replaced with legacy defaults.
+
+Use **System → Updates → Prepare for 8.0** on 7.7.7, then select published
+`v8.0.0` or run `agent update --ref v8.0.0` after reviewing the plan. Data
+migrations are forward-only; a Git downgrade is not rollback. The canonical guide
+retains the full snapshot/backup and historical recovery limits.
+
+AVA Bot is optional and separately licensed under Elastic License 2.0. Updating
+Core neither installs/enables chat channels nor grants Bot change approval.
+Read the [release notes](releases/v8.0.0.md) and
+[qualification matrix](baselines/golden/v8.0.0-validation-matrix.md): engine-originated
+smoke calls do not prove caller speech or the live ladder.
+
 ## v7.7.6 to v7.7.7
 
 Use the [7.7.7 upgrade procedure](INSTALLATION.md#upgrade-to-v777-existing-checkout).
