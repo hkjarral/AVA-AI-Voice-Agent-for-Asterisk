@@ -576,6 +576,9 @@ class Engine:
         self._outbound_attempt_meta_by_attempt_id: Dict[str, Dict[str, Any]] = {}
         self._outbound_attempt_meta_by_channel_id: Dict[str, Dict[str, Any]] = {}
         self._outbound_awaiting_amd_channel_ids: Set[str] = set()
+        # Attempts whose answered-call handoff is still running (variable
+        # writes, read-backs, retries). The stale-originate sweep skips them.
+        self._outbound_post_answer_attempt_ids: Set[str] = set()
         self._outbound_attempt_amd: Dict[str, Dict[str, Optional[str]]] = {}
         # Throttle per-campaign scheduler error logs (avoid flooding when DB perms are wrong).
         self._outbound_last_campaign_error_log_ts: Dict[str, float] = {}
@@ -4203,6 +4206,10 @@ class Engine:
                     continue
                 if channel_id and channel_id in self._outbound_awaiting_amd_channel_ids:
                     continue
+                if attempt_id in self._outbound_post_answer_attempts():
+                    # Answered: the post-answer handler owns this attempt
+                    # until the AMD guard takes over or it fails closed.
+                    continue
 
                 # If a call session exists, normal cleanup will finish the attempt.
                 if channel_id:
@@ -4268,8 +4275,32 @@ class Engine:
             return
         await self.ari_client.hangup_channel(channel_id)
 
+    def _outbound_post_answer_attempts(self) -> Set[str]:
+        attempts = getattr(self, "_outbound_post_answer_attempt_ids", None)
+        if attempts is None:
+            attempts = set()
+            self._outbound_post_answer_attempt_ids = attempts
+        return attempts
+
     async def _handle_outbound_answered(self, channel_id: str, channel: Dict[str, Any], args: List[Any]) -> None:
         """On answer, immediately run dialplan-assisted AMD by continuing into the AMD context."""
+        attempt_id = str(args[1] or "").strip() if len(args) > 1 else ""
+        if not attempt_id:
+            await self._run_outbound_answered(channel_id, channel, args)
+            return
+        # Mark the attempt answered before the first post-answer await so the
+        # stale-originate sweep cannot record no_answer for a live channel
+        # while safety-net writes and read-backs run before the AMD guard.
+        attempts = self._outbound_post_answer_attempts()
+        already_marked = attempt_id in attempts
+        attempts.add(attempt_id)
+        try:
+            await self._run_outbound_answered(channel_id, channel, args)
+        finally:
+            if not already_marked:
+                attempts.discard(attempt_id)
+
+    async def _run_outbound_answered(self, channel_id: str, channel: Dict[str, Any], args: List[Any]) -> None:
         attempt_id = str(args[1] or "").strip() if len(args) > 1 else ""
         meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id) if attempt_id else None
         logger.info("Outbound answered", channel_id=channel_id, attempt_id=attempt_id)

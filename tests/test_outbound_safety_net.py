@@ -725,6 +725,35 @@ async def test_consent_enabled_readback_mismatch_fails_closed_even_after_204_wri
 
 
 @pytest.mark.asyncio
+async def test_stale_sweep_skips_answered_attempt_during_consent_readback():
+    meta = _make_meta(originated_at_ts=1.0)
+    engine = _make_engine(campaign=_make_campaign(consent_enabled=1), meta=meta)
+    channel_vars = engine._test_channel_vars
+    sweep_ran = []
+
+    async def send_cmd(method, resource, data=None, params=None, **kwargs):
+        if method == "GET" and params and params.get("variable") == "AAVA_CONSENT_ENABLED":
+            # The attempt is past the stale threshold while the read-back awaits.
+            await engine._outbound_cleanup_stale_attempts()
+            sweep_ran.append(True)
+            return {"value": channel_vars.get("AAVA_CONSENT_ENABLED", "")}
+        return {"status": 204}
+
+    engine.ari_client.send_command.side_effect = send_cmd
+
+    await engine._handle_outbound_answered(
+        "channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]
+    )
+
+    assert sweep_ran
+    engine.outbound_store.finish_attempt.assert_not_awaited()
+    engine.ari_client.hangup_channel.assert_not_awaited()
+    engine.ari_client.continue_in_dialplan.assert_awaited_once()
+    assert "channel-1" in engine._outbound_awaiting_amd_channel_ids
+    assert "attempt-1" not in engine._outbound_post_answer_attempts()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("consent_result", ["skipped", ""])
 async def test_human_amd_return_blocks_skipped_or_empty_consent_when_enabled(consent_result):
     engine = _make_engine(campaign=_make_campaign(consent_enabled=1))
