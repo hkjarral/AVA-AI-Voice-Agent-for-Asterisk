@@ -9908,8 +9908,11 @@ class Engine:
         for index in range(len(caller_turns) - 1, -1, -1):
             text = str(caller_turns[index] or "").replace("\u2019", "'")
             for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
-                if Engine._CALLER_MESSAGE_REQUEST_RE.search(sentence) and not Engine._CALLER_MESSAGE_REPORTED_RE.search(
-                    sentence
+                # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
+                clauses = re.split(r"[,;]\s*|\s+so\s+", sentence)
+                if any(
+                    Engine._CALLER_MESSAGE_REQUEST_RE.search(c) and not Engine._CALLER_MESSAGE_REPORTED_RE.search(c)
+                    for c in clauses
                 ):
                     return None if Engine._CALLER_MESSAGE_REFUSAL_RE.search(sentence) else index
                 if Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(sentence):

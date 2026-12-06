@@ -289,6 +289,10 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
         # Reported speech is not a request to this agent.
         (["Sam asked me to leave a message on his office voicemail."], None),
         (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),
+        (["Sam asked me to leave a message, so I'm calling."], None),
+        # A direct request in the same sentence as reported speech still counts.
+        (["Sam asked me to call, so please take a message for him."], 0),
+        (["Sam asked me to call so please take a message for him."], 0),
     ],
 )
 def test_caller_message_request(turns, index):

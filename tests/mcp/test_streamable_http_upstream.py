@@ -695,6 +695,9 @@ def test_speak_field_reads_json_text_and_ignores_errors():
     deep = {"structuredContent": {"reply": {"text": "Booked."}},
             "content": [{"type": "text", "text": "[" * 100000 + "]" * 100000}]}
     assert tool._speak_text(deep) == "Booked."
+    # A JSON document split across text blocks is still read once they are joined.
+    split = {"content": [{"type": "text", "text": '{"reply": {"text":'}, {"type": "text", "text": '"See you then."}}'}]}
+    assert tool._speak_text(split) == "See you then."
 
 
 def test_speak_text_is_capped_and_stripped_of_control_characters():

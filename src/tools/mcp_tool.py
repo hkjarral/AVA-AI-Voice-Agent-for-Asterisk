@@ -205,6 +205,11 @@ class MCPTool(Tool):
                     sources.append(json.loads(item["text"]))
                 except (ValueError, RecursionError):
                     pass
+        # A JSON document split across several text blocks still parses once they are joined.
+        try:
+            sources.append(json.loads(_content_text(result)))
+        except (ValueError, RecursionError):
+            pass
         for source in sources:
             picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None
             if isinstance(picked, str):

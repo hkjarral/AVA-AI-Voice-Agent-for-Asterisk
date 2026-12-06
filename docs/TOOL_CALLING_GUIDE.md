@@ -1816,8 +1816,11 @@ hangs up right after "it's saved" can still have the message saved. This is
 best effort: the forced request uses the pipeline's LLM client, which closes
 when the call ends, and an HTTP tool refuses to start delivery once the call is
 being cleaned up, so a hangup before delivery starts can still lose the
-message. If the call has moved to another conversation (for example back from
-an IVR under another Agent), recovery saves nothing and says nothing.
+message. If recovery sees that the call has moved to another conversation (for
+example back from an IVR under another Agent) before it runs the tool, it saves
+nothing and says nothing. It cannot cancel a tool call already sent: a save
+already in progress when the conversation changes can still complete, and the
+"not saved" note is then not queued.
 
 Logs: `Reply claimed a saved message without a tool call; requesting it`, then
 `Recovered message tool ran`, `Message recovery skipped: the message was saved
