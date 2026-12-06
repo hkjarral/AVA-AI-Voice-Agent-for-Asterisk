@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Local AI Server: optional `FASTER_WHISPER_INITIAL_PROMPT` and `FASTER_WHISPER_HOTWORDS` pass vocabulary hints (staff names, product terms) to every Faster-Whisper transcription, so names that callers ask for are recognized more reliably. Unset by default; behavior is unchanged without them.
 - Admin UI **Audio Profiles → Edit Profile** offers A-law for the provider input and output encodings and for the transport output encoding, for trunks that use G.711 A-law (common outside North America and Japan). The engine already accepted `alaw` in profiles; like μ-law it is fixed at 8 kHz, and config validation still rejects a profile that pairs it with another rate.
 ### Changed
 
