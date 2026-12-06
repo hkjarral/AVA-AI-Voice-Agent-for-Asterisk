@@ -1,7 +1,7 @@
 """Opt-in structured transfer recovery (Discussion #931).
 
 A pipeline reply can state a transfer ("I'll put you through to Sales") without the model calling blind_transfer.
-When enabled, the engine makes one non-streaming request that offers only blind_transfer and requires it, and
+When enabled, the engine makes one non-streaming request with the turn's tools that requires blind_transfer, and
 executes the result through the normal tool path only if it is exactly one call to the destination both the caller
 and the reply named. Anything else fails closed with a short clarification.
 """
@@ -223,6 +223,126 @@ def test_polite_followups_do_not_retract_a_direct_request_or_promise():
     ) == "sales"
 
 
+# ── Aliases, split names, retrying an unkept promise ──
+
+PEOPLE = {
+    **TRANSFER,
+    "destinations": {
+        **TRANSFER["destinations"],
+        "jordan": {"type": "extension", "target": "6002", "description": "Jordan", "aliases": ["Jordy", "the boss"]},
+    },
+}
+
+
+def test_aliases_name_a_destination():
+    assert Engine._named_transfer_destinations("is the boss in", PEOPLE) == ["jordan"]
+    assert Engine._transfer_recovery_destination(
+        "Can I talk to Jordy please", "I'll put you through to Jordan now.", PEOPLE, TOOLS
+    ) == "jordan"
+    assert Engine._validated_transfer_recovery_call([_blind("the boss")], "jordan", PEOPLE)["parameters"] == {
+        "destination": "jordan"
+    }
+    single = {**TRANSFER, "destinations": {"jordan": {"description": "Jordan", "aliases": "Jordy"}}}
+    assert Engine._named_transfer_destinations("jordy", single) == ["jordan"]
+
+
+def test_a_one_word_name_split_by_speech_recognition_still_matches():
+    assert Engine._named_transfer_destinations("put me through to jor dan", PEOPLE) == ["jordan"]
+    assert Engine._transfer_recovery_destination(
+        "Can I talk to Jor Dan please", "I'll put you through to Jordan now.", PEOPLE, TOOLS
+    ) == "jordan"
+    # Joining never invents a multi-word name or crosses into a longer word.
+    assert Engine._named_transfer_destinations("the salesforce login", TRANSFER) == []
+    assert Engine._exact_transfer_destinations("sales team", TRANSFER) == ["sales"]
+    assert Engine._exact_transfer_destinations("sal es team", TRANSFER) == []
+    # A leading article before a split name ("the jor dan") still matches the one-word name.
+    assert Engine._exact_transfer_destinations("the jor dan", PEOPLE) == ["jordan"]
+    assert Engine._validated_transfer_recovery_call([_blind("the Jor Dan")], "jordan", PEOPLE)["parameters"] == {
+        "destination": "jordan"
+    }
+    # A one-word name that itself starts with "the" keeps matching in its raw split form.
+    theatre = {**TRANSFER, "destinations": {"theatre": {"description": "Theatre"}}}
+    assert Engine._exact_transfer_destinations("the atre", theatre) == ["theatre"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Let me try again to connect you to sales.", "I'll try to put you through to sales now."],
+)
+def test_a_renewed_attempt_is_a_promise(reply):
+    assert Engine._transfer_recovery_destination(ASK, reply, TRANSFER, TOOLS) == "sales"
+
+
+PREVIOUS = "Sure. I'll put you through to sales now."
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "You still haven't put me through.",
+        "It didn't transfer.",
+        "Hello. You haven't connected me yet.",
+        "Sorry, you didn't put me through to sales.",
+        "You haven't transferred me. Please.",
+    ],
+)
+def test_a_complaint_after_the_same_promise_counts_as_the_request(caller):
+    reply = "Okay. I'll put you through to sales now."
+    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, PREVIOUS, [ASK]) == "sales"
+
+
+@pytest.mark.parametrize(
+    "caller, previous",
+    [
+        ("You still haven't put me through.", ""),  # no earlier promise
+        ("You still haven't put me through.", "I'll put you through to support now."),  # a different one
+        ("You still haven't put me through.", "Would you like me to put you through to sales?"),  # an offer
+        ("You didn't put me through to support.", PREVIOUS),  # names another destination
+        ("You haven't put me through. Actually, don't bother.", PREVIOUS),  # withdrawn
+        ("You haven't put me through. Is support open?", PREVIOUS),
+        ("Why haven't you put me through?", PREVIOUS),
+        ("You haven't put me through?", PREVIOUS),  # a question, not a complaint
+        ("You still haven't transferred me to sales?", PREVIOUS),
+        ("Haven't you put me through yet?", PREVIOUS),
+        ("I never asked to be transferred", PREVIOUS),
+    ],
+)
+def test_a_complaint_needs_the_same_earlier_promise_and_nothing_else(caller, previous):
+    reply = "I'll put you through to sales now."
+    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, previous, [ASK]) is None
+
+
+BILLING = {
+    **TRANSFER,
+    "destinations": {**TRANSFER["destinations"], "billing": {"type": "extension", "target": "6003", "description": "Billing"}},
+}
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        [],  # the caller never named a destination
+        ["Can I talk to billing please"],  # asked for billing, the model promised sales
+        ["Sales please", "Actually, billing"],  # the latest destination the caller named is billing
+        ["Is that sales or billing?"],  # named two
+    ],
+)
+def test_a_complaint_needs_an_earlier_caller_turn_naming_only_that_destination(earlier):
+    complaint = "You still haven't put me through."
+    reply = "I'll put you through to sales now."
+    assert Engine._transfer_recovery_destination(complaint, reply, BILLING, TOOLS, PREVIOUS, earlier) is None
+    # Asking for sales and then complaining still works.
+    asked = ["Can I talk to billing please", "No, sales please"]
+    assert Engine._transfer_recovery_destination(complaint, reply, BILLING, TOOLS, PREVIOUS, asked) == "sales"
+
+
+def test_split_name_join_is_capped_at_three_words():
+    long_name = {**TRANSFER, "destinations": {"reception": {"description": "Reception"}}}
+    assert Engine._exact_transfer_destinations("re cep tion", long_name) == ["reception"]
+    assert Engine._exact_transfer_destinations("r e cep tion", long_name) == []
+    assert Engine._named_transfer_destinations("r e cep tion", long_name) == []
+
+
 # ── Validation of the recovery result ──
 
 
@@ -332,6 +452,44 @@ async def test_recovered_call_goes_to_the_normal_tool_path():
     result = await _recover(_engine(session), session, llm)
     assert result["tool_call"]["parameters"] == {"destination": "sales"}
     assert llm.requests == [(ASK, "blind_transfer")]
+
+
+@pytest.mark.asyncio
+async def test_a_complaint_uses_the_last_assistant_reply_from_the_turn_context():
+    session = _session()
+    llm = _Recovering([_blind("sales")])
+    complaint = "You still haven't put me through."
+    prior = [
+        {"role": "user", "content": ASK},
+        {"role": "assistant", "content": PREVIOUS},
+        {"role": "user", "content": complaint},
+    ]
+    result = await _engine(session)._pipeline_transfer_recovery(
+        call_id="c1",
+        session=session,
+        pipeline=SimpleNamespace(llm_adapter=llm),
+        transcript_text=complaint,
+        context_for_llm={"prior_messages": prior},
+        llm_options={"tools": TOOLS},
+        response_text=REPLY,
+        finish_reason="stop",
+        newer_input=lambda: False,
+    )
+    assert result["tool_call"]["parameters"] == {"destination": "sales"}
+    # Without that earlier promise the complaint authorises nothing.
+    llm.requests.clear()
+    result = await _engine(session)._pipeline_transfer_recovery(
+        call_id="c1",
+        session=session,
+        pipeline=SimpleNamespace(llm_adapter=llm),
+        transcript_text=complaint,
+        context_for_llm={"prior_messages": prior[:1]},
+        llm_options={"tools": TOOLS},
+        response_text=REPLY,
+        finish_reason="stop",
+        newer_input=lambda: False,
+    )
+    assert result is None and llm.requests == []
 
 
 @pytest.mark.asyncio
@@ -453,18 +611,35 @@ async def test_generate_stream_records_finish_reason():
 
 
 @pytest.mark.asyncio
-async def test_recovery_request_offers_only_blind_transfer_and_requires_it():
+async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer():
     body = {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": _blind("sales")}]}}]}
     session = _FakeSession(json.dumps(body).encode())
     adapter = _adapter(session)
     adapter.bind_tool_registry(_blind_transfer_registry())
     await adapter.start()
-    calls = await adapter.recover_tool_call("c1", "sales please", {"system_prompt": "x"}, {"tools": TOOLS}, "blind_transfer")
+    turn_tools = ["hangup_call", "blind_transfer"]
+    calls = await adapter.recover_tool_call(
+        "c1", "sales please", {"system_prompt": "x"}, {"tools": turn_tools}, "blind_transfer"
+    )
     assert calls == [_blind("sales")]
     payload = session.requests[0]["json"]
-    assert [t["function"]["name"] for t in payload["tools"]] == ["blind_transfer"]
+    # The same tools, order and schemas as a normal turn, so a self-hosted server can reuse its prompt cache.
+    assert payload["tools"] == adapter._in_call_tool_schemas(adapter._compose_options({"tools": turn_tools}))
+    assert [t["function"]["name"] for t in payload["tools"]] == turn_tools
     assert payload["tool_choice"] == {"type": "function", "function": {"name": "blind_transfer"}}
     assert "stream" not in payload
+
+
+@pytest.mark.asyncio
+async def test_recovery_request_needs_the_target_among_the_turns_tools():
+    session = _FakeSession(b"{}")
+    adapter = _adapter(session)
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    assert await adapter.recover_tool_call(
+        "c1", "x", {"system_prompt": "x"}, {"tools": ["hangup_call"]}, "blind_transfer"
+    ) is None
+    assert session.requests == []
 
 
 @pytest.mark.asyncio

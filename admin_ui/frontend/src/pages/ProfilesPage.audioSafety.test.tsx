@@ -163,6 +163,37 @@ describe('ProfilesPage audio contract safety', () => {
         );
     });
 
+    it('offers A-law for provider encodings and transport output and saves it', async () => {
+        mockProfilePageGets([]);
+        vi.mocked(axios.post).mockResolvedValue({
+            data: { recommended_apply_method: 'hot_reload' },
+        });
+
+        render(<ProfilesPage />);
+
+        fireEvent.click(await screen.findByText('telephony_enhanced_8k'));
+        const dialog = await screen.findByRole('dialog', {
+            name: 'Edit Profile: telephony_enhanced_8k',
+        });
+        for (const name of [/Input Encoding/i, /Output Encoding/i, /^Encoding/i]) {
+            const select = within(dialog).getByRole('combobox', { name });
+            expect(within(select).getByRole('option', { name: 'A-law' })).toBeInTheDocument();
+            fireEvent.change(select, { target: { value: 'alaw' } });
+        }
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
+
+        await waitFor(() => expect(axios.post).toHaveBeenCalled());
+        const request = vi.mocked(axios.post).mock.calls[0][1] as { content: string };
+        const saved = yaml.load(request.content) as {
+            profiles: Record<string, Record<string, Record<string, unknown>>>;
+        };
+        expect(saved.profiles.telephony_enhanced_8k.provider_pref).toMatchObject({
+            input_encoding: 'alaw',
+            output_encoding: 'alaw',
+        });
+        expect(saved.profiles.telephony_enhanced_8k.transport_out.encoding).toBe('alaw');
+    });
+
     it('restores an in-use built-in profile through the dedicated backend action', async () => {
         mockProfilePageGets([
             { slug: 'default-agent', display_name: 'Default Agent', audio_profile: null },

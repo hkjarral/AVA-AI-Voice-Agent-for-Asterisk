@@ -92,6 +92,26 @@ def test_audio_profile_rejects_impossible_telephony_encoding_rate_pair():
         AppConfig(**data)
 
 
+
+def test_audio_profile_accepts_alaw_at_8khz_and_rejects_other_rates():
+    """The Admin UI profile editor offers A-law; the engine keeps it at 8 kHz like mu-law."""
+    data = _app_config().model_dump()
+    alaw_8k = {
+        "provider_pref": {
+            "input_encoding": "alaw",
+            "input_sample_rate_hz": 8000,
+            "output_encoding": "alaw",
+            "output_sample_rate_hz": 8000,
+        },
+        "transport_out": {"encoding": "alaw", "sample_rate_hz": 8000},
+    }
+    data["profiles"] = {"default": "telephony_alaw_8k", "telephony_alaw_8k": alaw_8k}
+    AppConfig(**data)
+
+    alaw_8k["provider_pref"]["output_sample_rate_hz"] = 16000
+    with pytest.raises(ValidationError, match="alaw requires 8000 Hz"):
+        AppConfig(**data)
+
 @pytest.mark.parametrize("invalid_threshold", [0, 32769, "1000", None, True])
 def test_audio_profile_rejects_invalid_talk_detect_threshold(invalid_threshold):
     config = _app_config()
