@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Opt-in `tools.message_recovery` for modular pipelines using the OpenAI-compatible LLM adapter (default off; `tool` names the Agent's message tool). When the caller asked to leave a message and a completed reply says it was saved or will be passed on but the LLM never called that tool, the engine makes one forced request for it in the background and, if the answer is exactly one well-formed call, runs the tool with no follow-up reply. It runs at most once per call, never delays the turn, skips a message saved meanwhile, still saves after the caller hangs up, and has the agent tell the caller when the message could not be saved. A `success` result whose text is `{"ok": false, ...}` does not count as an earlier success.
+### Changed
+
+- Local AI Server: Kokoro synthesizes one short phrase right after it loads, so the first caller's greeting no longer pays the one-off CUDA kernel and voice-loading cost (about 2 s on a small GPU). A failed warm-up is logged and does not affect startup.
+- The structured transfer recovery request now carries the turn's own tools (still forcing `blind_transfer` with `tool_choice`) instead of offering only `blind_transfer`. The prompt prefix then matches the turn that was just answered, so a self-hosted OpenAI-compatible server such as llama.cpp reuses its prompt cache rather than re-reading the whole conversation, which could take several seconds on a CPU-offloaded model and leave the result stale. Acceptance is unchanged: exactly one `blind_transfer` call to the same destination.
 
 ## [7.7.7] - 2026-12-05
 
