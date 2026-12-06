@@ -178,6 +178,10 @@ def test_consent_gate_enabled_rejects_corrupt_values(raw):
         ({"value": "1"}, ("present", "1")),
         ({"status": 200, "value": "sales"}, ("present", "sales")),
         ({"value": ""}, ("present", "")),
+        ({"value": 1}, ("indeterminate", "")),
+        ({"value": None}, ("indeterminate", "")),
+        ({"status": 200, "value": 1}, ("indeterminate", "")),
+        ({"status": 200, "value": None}, ("indeterminate", "")),
         (
             {"status": 404, "reason": '{"message":"Provided variable was not found"}'},
             ("missing_var", ""),

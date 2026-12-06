@@ -2529,11 +2529,12 @@ class Engine:
         """Read one ARI channel variable and classify channel vs variable absence.
 
         Returns one of:
-        - ``("present", value)`` on 2xx with a value payload;
+        - ``("present", value)`` on 2xx with a string value payload;
         - ``("missing_var", "")`` on 404 reporting the variable was not found;
         - ``("channel_missing", "")`` on any other 404 (e.g. channel disappeared);
         - ``("indeterminate", "")`` on 5xx, 3xx, other non-2xx, malformed payload,
-          or raised transport exception.
+          malformed or non-string value (numeric, null), or raised transport
+          exception.
         """
         try:
             resp = await self.ari_client.send_command(
@@ -2568,15 +2569,15 @@ class Engine:
                     return ("missing_var", "")
                 return ("channel_missing", "")
             if 200 <= status_code < 300:
-                if "value" in resp:
-                    raw_val = resp.get("value")
-                    return ("present", "" if raw_val is None else str(raw_val))
+                raw_val = resp.get("value")
+                if isinstance(raw_val, str):
+                    return ("present", raw_val)
                 return ("indeterminate", "")
             return ("indeterminate", "")
 
-        if "value" in resp:
-            raw_val = resp.get("value")
-            return ("present", "" if raw_val is None else str(raw_val))
+        raw_val = resp.get("value")
+        if isinstance(raw_val, str):
+            return ("present", raw_val)
         return ("indeterminate", "")
 
     async def _write_outbound_channel_var(
