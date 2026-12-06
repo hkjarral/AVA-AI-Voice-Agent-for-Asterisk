@@ -672,8 +672,12 @@ several seconds to the first reply. Setting
 `openai_llm` adapter send a 1-token request with the call's system prompt and
 tools when the call opens, while the greeting plays, so the server caches that
 prefix. The first real request waits for it (at most 12 s), then goes ahead
-either way; a failed prefill is logged and changes nothing else. Leave it off for
-hosted APIs, where it costs an extra request and their own caching applies.
+either way; a failed prefill is logged and changes nothing else. The value must be
+a boolean (`true`/`false`, or `yes`/`no`, `on`/`off`, `1`/`0`); anything else is
+ignored with a warning. Leave it off for hosted APIs, where it costs an extra
+request and their own caching applies; the adapter logs a warning once when it is
+enabled against `api.openai.com`, `api.groq.com`, `openrouter.ai` or
+`api.together.xyz`.
 
 ```yaml
 pipelines:

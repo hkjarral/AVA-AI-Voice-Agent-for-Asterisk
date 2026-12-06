@@ -34,11 +34,14 @@ from ..logging_config import get_logger
 from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse
 from .openai_realtime_tts import RealtimeTTSPool
 from ..tools.registry import tool_registry
+from ..core.no_input_watchdog import _coerce_bool
 
 logger = get_logger(__name__)
 
 # Longest wait for an opt-in prompt prefill (prefill_prompt) before the first real request goes ahead anyway.
 PREFILL_WAIT_SEC = 12.0
+# Hosted APIs that manage their own prompt caching; prefill there only adds a billed request.
+HOSTED_LLM_HOSTS = ("api.openai.com", "api.groq.com", "openrouter.ai", "api.together.xyz")
 
 
 # Shared helpers -----------------------------------------------------------------
@@ -447,6 +450,7 @@ class OpenAILLMAdapter(LLMComponent):
         self._finish_reason_by_call: dict = {}
         # call_id -> background request that loads the system prompt into a self-hosted server's cache
         self._prefill_by_call: dict = {}
+        self._prefill_warned: set = set()
 
     async def start(self) -> None:
         logger.debug(
@@ -465,8 +469,22 @@ class OpenAILLMAdapter(LLMComponent):
         # and tool schemas on the first turn, which can take seconds on CPU-offloaded models. Send a 1-token
         # request with the same prompt and tools now, while the greeting plays, so the first reply is quick.
         merged = self._compose_options(options)
-        if not merged.get("prefill_prompt") or merged.get("use_realtime") or not merged.get("system_prompt"):
+        raw = merged.get("prefill_prompt")
+        enabled = False if raw is None else _coerce_bool(raw, None)
+        if enabled is None:
+            if "invalid" not in self._prefill_warned:
+                self._prefill_warned.add("invalid")
+                logger.warning("Ignoring invalid prefill_prompt value; expected true or false", value=str(raw)[:40])
             return
+        if not enabled or merged.get("use_realtime") or not merged.get("system_prompt"):
+            return
+        host = (urlparse(str(merged.get("chat_base_url") or "")).hostname or "").lower()
+        if "hosted" not in self._prefill_warned and any(host == h or host.endswith("." + h) for h in HOSTED_LLM_HOSTS):
+            self._prefill_warned.add("hosted")
+            logger.warning(
+                "prefill_prompt is meant for self-hosted servers; against a hosted API it adds a billed request per call",
+                host=host,
+            )
         self._prefill_by_call[call_id] = asyncio.ensure_future(self._prefill_prompt(call_id, merged))
 
     async def close_call(self, call_id: str) -> None:
@@ -981,7 +999,7 @@ class OpenAILLMAdapter(LLMComponent):
             "reasoning_effort": runtime_options.get("reasoning_effort", self._pipeline_defaults.get("reasoning_effort", getattr(self._provider_defaults, "reasoning_effort", None))),
             "timeout_sec": float(runtime_options.get("timeout_sec", self._pipeline_defaults.get("timeout_sec", self._default_timeout))),
             "use_realtime": runtime_options.get("use_realtime", self._pipeline_defaults.get("use_realtime", False)),
-            "prefill_prompt": bool(runtime_options.get("prefill_prompt", self._pipeline_defaults.get("prefill_prompt", False))),
+            "prefill_prompt": runtime_options.get("prefill_prompt", self._pipeline_defaults.get("prefill_prompt", False)),
             "tools": runtime_options.get("tools", self._pipeline_defaults.get("tools", [])),
             "api_version": runtime_options.get(
                 "api_version",
