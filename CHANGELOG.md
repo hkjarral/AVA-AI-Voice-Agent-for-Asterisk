@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Opt-in `tools.keypad_input` for modular pipelines: when the caller finishes typing on the keypad (`#`, or a pause of `pause_sec`, default 3 s), the engine queues a caller turn saying so, so the agent can continue after asking for keypad entry instead of waiting for speech. The note never contains the digits. Off by default; full-agent providers are unchanged. See [Tool Calling Guide](docs/TOOL_CALLING_GUIDE.md#optional-keypad-turn-for-modular-pipelines).
+### Changed
+
+- Local AI Server: Kokoro synthesizes one short phrase right after it loads, so the first caller's greeting no longer pays the one-off CUDA kernel and voice-loading cost (about 2 s on a small GPU). A failed warm-up is logged and does not affect startup.
+- The structured transfer recovery request now carries the turn's own tools (still forcing `blind_transfer` with `tool_choice`) instead of offering only `blind_transfer`. The prompt prefix then matches the turn that was just answered, so a self-hosted OpenAI-compatible server such as llama.cpp reuses its prompt cache rather than re-reading the whole conversation, which could take several seconds on a CPU-offloaded model and leave the result stale. Acceptance is unchanged: exactly one `blind_transfer` call to the same destination.
 
 ## [7.7.7] - 2026-12-05
 
