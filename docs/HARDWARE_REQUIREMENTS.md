@@ -202,6 +202,12 @@ Use `LOCAL_LLM_GPU_LAYERS=-1` for AVA's conservative VRAM-based auto-selection,
 or configure an explicit positive layer count after measuring model-specific
 VRAM usage. See [LOCAL_ONLY_SETUP.md](LOCAL_ONLY_SETUP.md) for topology-specific configuration.
 
+**Larger models on a small GPU**: a Mixture-of-Experts model (for example a 30B
+model with about 3B active parameters) can run on an 8 GB GPU when its expert
+weights stay in system RAM (32 GB+ recommended). The optional
+`docker-compose.llama-moe.yml` overlay runs the llama.cpp server this way; see
+[Large MoE models on a small GPU](LOCAL_ONLY_SETUP.md#optional-large-moe-models-on-a-small-gpu).
+
 ---
 
 ## Storage Requirements

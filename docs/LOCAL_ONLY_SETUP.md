@@ -7,6 +7,7 @@ This is the **canonical guide** for all local deployment topologies:
 - [CPU-Only](#topology-1-cpu-only-single-machine) — everything on one machine, no GPU
 - [GPU (same machine)](#topology-2-gpu-same-machine) — Asterisk + AI engine + GPU inference on one box
 - [Split-Server (remote GPU)](#topology-3-split-server-remote-gpu) — PBX on one machine, GPU inference on another
+- [Large MoE LLM on a small GPU](#optional-large-moe-models-on-a-small-gpu) — optional llama.cpp server for a bigger model, with any GPU topology
 
 ### CPU image security updates
 
@@ -756,6 +757,142 @@ This outputs hardware, model, latency, and tool-call data for [COMMUNITY_TEST_MA
 
 ---
 
+## Optional: Large MoE Models on a Small GPU
+
+A Mixture-of-Experts model such as Qwen3-30B-A3B activates only about 3B of its
+30B parameters per token. With llama.cpp's `--n-cpu-moe`, attention and the KV
+cache stay on the GPU while the expert weights live in system RAM, so a model far
+larger than the card's VRAM still answers at conversational speed. The built-in
+`local_ai_server` LLM does not do this split, so this setup runs the official
+llama.cpp server next to it and uses it as an OpenAI-compatible LLM in a modular
+pipeline. STT and TTS keep using `local_ai_server`.
+
+Measured example (one host, your numbers will differ): Qwen3-30B-A3B-Instruct-2507
+Q4_K_M on an 8 GB NVIDIA GPU, expert weights in DDR4 system RAM, about 240
+tokens/s prompt processing and 17 tokens/s generation.
+
+**Requirements**
+
+- NVIDIA driver and nvidia-container-toolkit, as for [Topology 2](#topology-2-gpu-same-machine)
+- GPU with 8 GB VRAM or more (attention layers, KV cache)
+- Free system RAM of roughly the model file size plus a few GB (about 22 GB for a 30B Q4_K_M model)
+- A GGUF build of an instruct MoE model with a tool-calling chat template
+
+**1. Download the model**
+
+This example uses the Q4_K_M quantisation (about 18.6 GB) from the public
+[unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF](https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF)
+repository, which downloads without a Hugging Face account. From the repository root:
+
+```bash
+mkdir -p models/llm
+curl -L -C - -o models/llm/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF/resolve/main/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf
+```
+
+`-C -` resumes an interrupted download. Any other instruct MoE GGUF works the same
+way: put it in `./models/llm/` (or set `LLAMA_MOE_MODELS_DIR`) and use its file name below.
+
+**2. Start the llama.cpp server**
+
+```bash
+LLAMA_MOE_MODEL_FILE=Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf \
+  docker compose -f docker-compose.yml -f docker-compose.llama-moe.yml up -d llama_moe
+
+# Wait for "server is listening" (docker logs -f llama_moe), then check
+curl -s http://127.0.0.1:8081/health
+curl -s http://127.0.0.1:8081/v1/models
+```
+
+Put `LLAMA_MOE_MODEL_FILE` in `.env` so later `docker compose` commands find it.
+The health check answers `{"status":"ok"}` once the model is loaded, and
+`/v1/models` lists the `local-moe` alias used below.
+
+The overlay ([docker-compose.llama-moe.yml](../docker-compose.llama-moe.yml)) reads
+these optional variables from `.env` or the shell:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `LLAMA_MOE_MODEL_FILE` | (required) | GGUF file name inside the models directory |
+| `LLAMA_MOE_MODELS_DIR` | `./models/llm` | Host directory mounted read-only at `/models` |
+| `LLAMA_MOE_PORT` | `8081` | Listen port (the healthcheck follows it) |
+| `LLAMA_MOE_HOST` | `127.0.0.1` | Listen address; keep it on loopback unless a firewall protects it |
+| `LLAMA_MOE_ALIAS` | `local-moe` | Model name the API reports; use it as `chat_model` |
+| `LLAMA_MOE_CPU_MOE_LAYERS` | `99` | Layers whose experts stay in RAM; lower it to move some experts to spare VRAM |
+| `LLAMA_MOE_CTX` | `16384` | Total context, shared by the parallel slots |
+| `LLAMA_MOE_PARALLEL` | `2` | Parallel request slots |
+| `LLAMA_MOE_THREADS` | `8` | CPU threads for the expert layers, about the physical core count |
+| `LLAMA_MOE_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda-v1.1.1` | llama.cpp server image; set a newer `server-cuda-v<version>` tag to upgrade |
+
+If you add your own arguments, keep each one a separate quoted string in the
+`command:` list, and keep the healthcheck URL on the same port as `--port`. On a
+multi-socket server, `--numa distribute` can help generation speed.
+
+**3. Point a pipeline at it**
+
+Add the provider and pipeline to `config/ai-agent.local.yaml` (or paste them in the
+Admin UI **Raw YAML** editor). `chat_base_url` uses the overlay's port and
+`chat_model` its alias; change both if you changed `LLAMA_MOE_PORT` or `LLAMA_MOE_ALIAS`.
+
+```yaml
+providers:
+  moe_llm:
+    type: openai
+    enabled: true
+    capabilities: [llm]
+    chat_base_url: http://127.0.0.1:8081/v1
+    chat_model: local-moe
+    api_key: not-needed   # the overlay runs the server without an API key
+
+pipelines:
+  local_moe:
+    stt: local_stt
+    llm: moe_llm
+    tts: local_tts
+    options:
+      llm:
+        temperature: 0.7
+        max_tokens: 200
+      stt:
+        streaming: true
+        chunk_ms: 160
+        stream_format: pcm16_16k
+        mode: stt
+      tts:
+        format:
+          encoding: mulaw
+          sample_rate: 8000
+
+active_pipeline: local_moe
+```
+
+Tool calls work through the server's `--jinja` chat template. The first turn of
+a call reads the whole system prompt and tool schemas, so keep prompts focused;
+later turns reuse the server's prompt cache.
+
+**4. Apply the configuration**
+
+Restart the AI Engine so it loads the new provider and pipeline: follow the
+Admin UI's apply/restart prompt after saving, or run:
+
+```bash
+docker compose restart ai_engine
+```
+
+Agents own their provider or pipeline, so in **Agents** set the Agent you will call
+to **[Pipeline] local_moe** (`active_pipeline` above only changes the engine default).
+
+**5. Place a test call**
+
+Call the Agent as in [First successful call](FIRST_CALL.md#4-install-the-generated-dialplan-and-route-a-test-call):
+listen for the greeting, ask a simple question and hear a relevant reply. While
+the call runs, `docker logs -f llama_moe` should show a request for each caller
+turn. If the Agent does not answer, check that `curl -s http://127.0.0.1:8081/health`
+still reports ok and look for the pipeline error in **Call History** or
+`docker logs ai_engine`.
+
+---
+
 ## Troubleshooting
 
 ### Validation Errors
@@ -819,6 +956,7 @@ See [Transport Compatibility](Transport-Mode-Compatibility.md) for the full matr
 | GPU (same box) | 4+ cores | 8-16GB | RTX 3060+ (12GB VRAM) | 10GB |
 | Split-Server (PBX) | 2+ cores | 4GB | None | 2GB |
 | Split-Server (GPU) | 4+ cores | 8-16GB | RTX 3060+ (12GB VRAM) | 10GB |
+| Large MoE LLM (llama.cpp, [above](#optional-large-moe-models-on-a-small-gpu)) | 8+ cores | 32GB+ | 8GB+ VRAM | 25GB |
 
 For detailed capacity planning, see [Hardware Requirements](HARDWARE_REQUIREMENTS.md).
 
