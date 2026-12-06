@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional `docker-compose.llama-moe.yml` overlay and setup guide for running a large Mixture-of-Experts LLM (for example Qwen3-30B-A3B) on a small GPU with the official llama.cpp server: attention on the GPU, expert weights in system RAM (`--n-cpu-moe`), used as an OpenAI-compatible LLM in a modular pipeline. See [Large MoE models on a small GPU](docs/LOCAL_ONLY_SETUP.md#optional-large-moe-models-on-a-small-gpu). Nothing changes unless the overlay is used.
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.

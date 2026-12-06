@@ -1,0 +1,74 @@
+# docker-compose.llama-moe.yml - large Mixture-of-Experts LLM on a small GPU (optional)
+#
+# Runs the official llama.cpp server (OpenAI-compatible API) with attention and
+# the KV cache on the GPU and the MoE expert weights in system RAM
+# (--n-cpu-moe). A model such as Qwen3-30B-A3B (Q4_K_M, about 18 GB) then runs on
+# an 8 GB GPU. Point a modular pipeline's `type: openai` LLM provider at
+# http://127.0.0.1:${LLAMA_MOE_PORT:-8081}/v1. See docs/LOCAL_ONLY_SETUP.md,
+# "Large MoE models on a small GPU".
+#
+# Usage:
+#   LLAMA_MOE_MODEL_FILE=your-model-Q4_K_M.gguf \
+#     docker compose -f docker-compose.yml -f docker-compose.llama-moe.yml up -d llama_moe
+#
+# Prerequisites: NVIDIA driver + nvidia-container-toolkit (as for
+# docker-compose.gpu.yml), the GGUF file in ${LLAMA_MOE_MODELS_DIR:-./models/llm},
+# and enough free system RAM for the expert weights (model size + a few GB).
+#
+# Compose notes: each command argument must be its own quoted string, and the
+# healthcheck must use the same port as --port.
+
+services:
+  llama_moe:
+    # Pin a specific build in production, e.g. ghcr.io/ggml-org/llama.cpp:server-cuda-b<build>.
+    image: ${LLAMA_MOE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
+    container_name: llama_moe
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ${LLAMA_MOE_MODELS_DIR:-./models/llm}:/models:ro
+    command:
+      - "-m"
+      - "/models/${LLAMA_MOE_MODEL_FILE:?set LLAMA_MOE_MODEL_FILE to the GGUF file name}"
+      - "--host"
+      - "${LLAMA_MOE_HOST:-127.0.0.1}"
+      - "--port"
+      - "${LLAMA_MOE_PORT:-8081}"
+      - "--alias"
+      - "${LLAMA_MOE_ALIAS:-local-moe}"
+      # All layers on the GPU, then keep the expert tensors of every layer in system RAM.
+      - "-ngl"
+      - "99"
+      - "--n-cpu-moe"
+      - "${LLAMA_MOE_CPU_MOE_LAYERS:-99}"
+      - "-c"
+      - "${LLAMA_MOE_CTX:-16384}"
+      # Parallel slots; the context is split between them. Two covers one call plus a summary or recovery request.
+      - "-np"
+      - "${LLAMA_MOE_PARALLEL:-2}"
+      # CPU threads for the expert layers: about the number of physical cores.
+      - "-t"
+      - "${LLAMA_MOE_THREADS:-8}"
+      # Use the model's own chat template (needed for tool calls).
+      - "--jinja"
+      - "-fa"
+      - "on"
+      # 8-bit KV cache halves its VRAM use with little quality loss.
+      - "-ctk"
+      - "q8_0"
+      - "-ctv"
+      - "q8_0"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${LLAMA_MOE_PORT:-8081}/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Loading an 18 GB model from disk can take a few minutes.
+      start_period: 300s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
