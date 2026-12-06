@@ -21,7 +21,7 @@ from weakref import WeakValueDictionary
 from collections import deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable, NamedTuple
+from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable, Awaitable, NamedTuple, Sequence
 
 # Simple audio capture system removed - not used in production
 
@@ -9615,9 +9615,11 @@ class Engine:
         return sorted(
             key for key, names in Engine._transfer_destination_names(transfer_cfg).items()
             if argument in names or argument.removeprefix("the ") in names
-            # a one-word name split by speech recognition ("jor dan", "the jor dan")
+            # a one-word name split by speech recognition into two or three words ("jor dan", "the jor dan"),
+            # the same cap as _named_transfer_destinations
             or any(
-                " " in candidate and candidate.replace(" ", "") in {n for n in names if " " not in n}
+                1 < len(candidate.split()) <= 3
+                and candidate.replace(" ", "") in {n for n in names if " " not in n}
                 for candidate in (argument, argument.removeprefix("the "))
             )
         )
@@ -9677,6 +9679,7 @@ class Engine:
         transfer_cfg: Any,
         allowed_tools: Any,
         previous_reply: str = "",
+        earlier_caller_turns: Sequence[str] = (),
     ) -> Optional[str]:
         """The destination key that opt-in structured transfer recovery may ask the model to call, or None.
 
@@ -9687,7 +9690,9 @@ class Engine:
         nor only asks about it. The assistant's promise alone never authorises a transfer.
 
         A caller complaint that the transfer hasn't happened ("You still haven't put me through") also stands in
-        for the request when ``previous_reply`` (the assistant's last reply) already promised the same destination.
+        for the request when ``previous_reply`` (the assistant's last reply) already promised the same destination
+        and the latest of ``earlier_caller_turns`` that names any destination named that one and no other, so a
+        promise the caller never asked for cannot be retried on a complaint.
         """
         if not isinstance(transfer_cfg, dict) or not transfer_cfg.get("enabled"):
             return None
@@ -9709,6 +9714,12 @@ class Engine:
             previous_reply
             and Engine._promised_transfer_destination(previous_reply, transfer_cfg) == destination
             and Engine._caller_complains_of_unkept_transfer(caller_text, destination, transfer_cfg)
+            and next(
+                (named for named in (
+                    Engine._named_transfer_destinations(turn, transfer_cfg) for turn in reversed(earlier_caller_turns)
+                ) if named),
+                [],
+            ) == promised
         ):
             return destination
         asked = False
@@ -9784,16 +9795,15 @@ class Engine:
         if recover is None or finish_reason != "stop":
             return None
         transfer_cfg = (self._tool_config_for_session(session).get("tools") or {}).get("transfer")
+        prior = [m for m in (context_for_llm or {}).get("prior_messages") or [] if isinstance(m, dict)]
         previous_reply = next(
-            (
-                str(m.get("content") or "")
-                for m in reversed((context_for_llm or {}).get("prior_messages") or [])
-                if isinstance(m, dict) and m.get("role") == "assistant" and m.get("content")
-            ),
+            (str(m.get("content") or "") for m in reversed(prior) if m.get("role") == "assistant" and m.get("content")),
             "",
         )
+        earlier_caller_turns = [str(m.get("content") or "") for m in prior if m.get("role") == "user"]
         destination = self._transfer_recovery_destination(
-            transcript_text, response_text, transfer_cfg, (llm_options or {}).get("tools"), previous_reply
+            transcript_text, response_text, transfer_cfg, (llm_options or {}).get("tools"), previous_reply,
+            earlier_caller_turns,
         )
         if not destination:
             return None

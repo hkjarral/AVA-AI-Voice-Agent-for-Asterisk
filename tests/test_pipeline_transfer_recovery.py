@@ -288,7 +288,7 @@ PREVIOUS = "Sure. I'll put you through to sales now."
 )
 def test_a_complaint_after_the_same_promise_counts_as_the_request(caller):
     reply = "Okay. I'll put you through to sales now."
-    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, PREVIOUS) == "sales"
+    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, PREVIOUS, [ASK]) == "sales"
 
 
 @pytest.mark.parametrize(
@@ -309,7 +309,38 @@ def test_a_complaint_after_the_same_promise_counts_as_the_request(caller):
 )
 def test_a_complaint_needs_the_same_earlier_promise_and_nothing_else(caller, previous):
     reply = "I'll put you through to sales now."
-    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, previous) is None
+    assert Engine._transfer_recovery_destination(caller, reply, TRANSFER, TOOLS, previous, [ASK]) is None
+
+
+BILLING = {
+    **TRANSFER,
+    "destinations": {**TRANSFER["destinations"], "billing": {"type": "extension", "target": "6003", "description": "Billing"}},
+}
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        [],  # the caller never named a destination
+        ["Can I talk to billing please"],  # asked for billing, the model promised sales
+        ["Sales please", "Actually, billing"],  # the latest destination the caller named is billing
+        ["Is that sales or billing?"],  # named two
+    ],
+)
+def test_a_complaint_needs_an_earlier_caller_turn_naming_only_that_destination(earlier):
+    complaint = "You still haven't put me through."
+    reply = "I'll put you through to sales now."
+    assert Engine._transfer_recovery_destination(complaint, reply, BILLING, TOOLS, PREVIOUS, earlier) is None
+    # Asking for sales and then complaining still works.
+    asked = ["Can I talk to billing please", "No, sales please"]
+    assert Engine._transfer_recovery_destination(complaint, reply, BILLING, TOOLS, PREVIOUS, asked) == "sales"
+
+
+def test_split_name_join_is_capped_at_three_words():
+    long_name = {**TRANSFER, "destinations": {"reception": {"description": "Reception"}}}
+    assert Engine._exact_transfer_destinations("re cep tion", long_name) == ["reception"]
+    assert Engine._exact_transfer_destinations("r e cep tion", long_name) == []
+    assert Engine._named_transfer_destinations("r e cep tion", long_name) == []
 
 
 # ── Validation of the recovery result ──

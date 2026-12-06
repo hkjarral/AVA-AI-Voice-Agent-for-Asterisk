@@ -1667,8 +1667,11 @@ complains that the transfer hasn't happened ("You still haven't put me
 through", "It didn't transfer"), with nothing but polite words or a greeting
 around it and no other destination named, that complaint stands in for the
 request, but only if the assistant's previous reply already committed to the
-same destination under the same rules. A complaint phrased as a question ("You
-haven't put me through?") does not qualify.
+same destination under the same rules, and the caller's latest earlier turn
+that names any destination named that one and no other. A promise the caller
+never asked for (they asked for billing, the agent promised sales) is therefore
+never retried on a complaint. A complaint phrased as a question ("You haven't
+put me through?") does not qualify.
 
 The engine then sends one non-streaming request that offers only `blind_transfer`
 and requires it (`tool_choice` naming the function). The result runs through the
