@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Local AI Server: Kokoro synthesizes one short phrase right after it loads, so the first caller's greeting no longer pays the one-off CUDA kernel and voice-loading cost (about 2 s on a small GPU). A failed warm-up is logged and does not affect startup.
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.
