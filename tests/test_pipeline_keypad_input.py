@@ -24,6 +24,7 @@ async def _engine(monkeypatch, keypad):
         audio_transport="audiosocket",
     ))
     monkeypatch.setattr(engine, "_tool_config_for_session", lambda session: {"tools": {"keypad_input": keypad}})
+    monkeypatch.setattr(Engine, "_KEYPAD_PAUSE_RANGE_SEC", (0.01, 30.0))  # short pauses keep the tests fast
     await engine.session_store.upsert_call(CallSession(call_id=CALL_ID, caller_channel_id=CALL_ID))
     queue = asyncio.Queue(maxsize=8)
     engine._pipeline_transcript_queues[CALL_ID] = queue
@@ -84,7 +85,7 @@ async def test_unknown_call_is_ignored(monkeypatch):
     await _press(engine, "5#", channel_id="other-channel")
     await asyncio.sleep(0.05)
     assert queue.empty()
-    assert not getattr(engine, "_keypad_timers", {})
+    assert not engine._keypad_timers
 
 
 @pytest.mark.asyncio
@@ -94,3 +95,32 @@ async def test_ended_call_gets_no_note(monkeypatch):
     engine._pipeline_transcript_queues.pop(CALL_ID)
     await asyncio.sleep(0.1)
     assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_hangup_cleanup_cancels_a_pending_entry(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 0.05})
+    await _press(engine, "8")
+    assert CALL_ID in engine._keypad_timers
+    await engine._cleanup_call(CALL_ID)
+    assert CALL_ID not in engine._keypad_timers
+    await asyncio.sleep(0.1)
+    assert queue.empty()
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, 3.0), (2, 2.0), (0, 0.5), (-1, 0.5), (999, 30.0), ("3", 3.0), ("soon", 3.0), (True, 3.0),
+     (float("nan"), 3.0)],
+)
+def test_pause_sec_is_validated_and_clamped(value, expected):
+    assert Engine._keypad_pause_sec(value, warn=False) == expected
+
+
+@pytest.mark.asyncio
+async def test_invalid_pause_sec_never_fires_at_once(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": -5})
+    monkeypatch.setattr(Engine, "_KEYPAD_PAUSE_RANGE_SEC", (0.5, 30.0))
+    await _press(engine, "4")
+    await asyncio.sleep(0.05)
+    assert queue.empty()  # clamped to 0.5 s, not fired immediately

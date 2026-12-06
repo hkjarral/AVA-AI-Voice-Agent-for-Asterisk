@@ -1714,15 +1714,21 @@ or stops pressing keys for `pause_sec` seconds, it queues one caller turn with t
 
 > (The caller has finished typing on the keypad. If you asked them to type something, get the result now.)
 
-The digits are never put in the note, the transcript or the logs, since they may be a PIN. A tool that asked for
-them should read them from its own source (for example a dialplan `Read()` result or an MCP server that collects
-them). Full-agent providers are unchanged.
+The digits are never put in the note, the transcript or the logs, since they may be a PIN. Full-agent providers
+are unchanged.
+
+AVA does not collect the digits; the tool that asked for them does. Dialplan `Read()` cannot run while the call is
+in Stasis, so an MCP or HTTP tool server that asks the caller to type something reads the keys itself over ARI:
+it connects as its own ARI application, subscribes it to the caller channel (`applications/<app>/subscription`
+with `eventSource=channel:<channel id>`, where the channel id is the caller channel, which is AVA's call id) and collects the digits from the
+`ChannelDtmfReceived` events. The keypad turn only tells the model the caller has finished, so it calls the tool
+step that returns the result.
 
 ```yaml
 tools:
   keypad_input:
     enabled: true
-    pause_sec: 3      # quiet time after the last key before the turn starts; '#' starts it at once
+    pause_sec: 3      # quiet time after the last key (0.5-30 s); '#' starts the turn at once
 ```
 
 ### Enable Tools per Context / Pipeline (Allowlisting)

@@ -903,6 +903,8 @@ class Engine:
         self._pipeline_queues: Dict[str, asyncio.Queue] = {}
         self._pipeline_tasks: Dict[str, asyncio.Task] = {}
         self._pipeline_transcript_queues: Dict[str, asyncio.Queue] = {}
+        # tools.keypad_input: per-call timer that ends keypad entry; cancelled in _cleanup_call
+        self._keypad_timers: Dict[str, asyncio.TimerHandle] = {}
         # Per-call background tasks (fire-and-forget) that should be cancelled on cleanup
         self._call_bg_tasks: Dict[str, Set[asyncio.Task]] = {}
         # First-audio handoff watchdogs are tracked separately so a confirmed
@@ -11284,11 +11286,34 @@ class Engine:
         except Exception as exc:
             logger.error("Error handling ChannelDestroyed", error=str(exc), exc_info=True)
 
+    _KEYPAD_PAUSE_DEFAULT_SEC = 3.0
+    _KEYPAD_PAUSE_RANGE_SEC = (0.5, 30.0)
+
+    @staticmethod
+    def _keypad_pause_sec(value: Any, *, warn: bool = True) -> float:
+        """``tools.keypad_input.pause_sec`` as seconds: unset is 3, a number is clamped to 0.5-30, anything else
+        (text, a bool, NaN) falls back to 3 with a warning."""
+        if value is None:
+            return Engine._KEYPAD_PAUSE_DEFAULT_SEC
+        low, high = Engine._KEYPAD_PAUSE_RANGE_SEC
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            clamped = min(max(float(value), low), high)
+            if clamped != value and warn:
+                logger.warning("tools.keypad_input.pause_sec out of range; clamped", value=value, used=clamped)
+            return clamped
+        if warn:
+            logger.warning(
+                "tools.keypad_input.pause_sec is not a number; using the default",
+                value=str(value)[:40],
+                used=Engine._KEYPAD_PAUSE_DEFAULT_SEC,
+            )
+        return Engine._KEYPAD_PAUSE_DEFAULT_SEC
+
     def _note_caller_keypad(self, session: CallSession, digit: str, pause_sec: float) -> None:
         """Keypad presses make no speech, so nothing would start the caller's next pipeline turn. Once they are
         done ('#' or a pause after the last digit) queue a turn saying so, without the digits."""
         call_id = session.call_id
-        timers = self.__dict__.setdefault("_keypad_timers", {})
+        timers = self._keypad_timers
         old = timers.pop(call_id, None)
         if old is not None:
             old.cancel()
@@ -11323,7 +11348,8 @@ class Engine:
                 session = await self.session_store.get_by_call_id(channel_id)
                 keypad = (self._tool_config_for_session(session).get("tools") or {}).get("keypad_input") if session else None
                 if isinstance(keypad, dict) and keypad.get("enabled"):
-                    self._note_caller_keypad(session, str(digit), float(keypad.get("pause_sec") or 3.0))
+                    pause_sec = self._keypad_pause_sec(keypad.get("pause_sec"), warn=channel_id not in self._keypad_timers)
+                    self._note_caller_keypad(session, str(digit), pause_sec)
 
             call_id = self._attended_transfer_agent_channel_to_call_id.get(channel_id)
             if not call_id:
@@ -11998,6 +12024,9 @@ class Engine:
                     except Exception:
                         pass
                 self._pipeline_transcript_queues.pop(call_id, None)
+                keypad_timer = self._keypad_timers.pop(call_id, None)
+                if keypad_timer is not None:
+                    keypad_timer.cancel()
                 try:
                     await self._disable_pipeline_talk_detect(session)
                 except Exception:
