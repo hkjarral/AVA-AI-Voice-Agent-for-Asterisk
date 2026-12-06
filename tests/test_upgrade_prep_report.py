@@ -238,11 +238,15 @@ def test_unavailable_families_have_no_source_text_or_fallback_creation(tmp_path,
             target=tmp_path/'original.db';path.rename(target);path.symlink_to(target)
         elif kind=='symlink_wal':Path(str(path)+'-wal').symlink_to(path)
         else:os.mkfifo(str(path)+'-shm')
-    inventory={p.name:p.lstat() for p in tmp_path.iterdir()}
+    def snapshot():
+        # st_atime is left out: reading the file may advance it (relatime) when a second boundary passes.
+        return {p.name:(lambda s:(s.st_mode,s.st_ino,s.st_dev,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns))(p.lstat())
+                for p in tmp_path.iterdir()}
+    inventory=snapshot()
     result=census(path)
     assert result['state']=='not_observed' and result['reason']=='config_unavailable'
     assert 'synthetic-private' not in json.dumps(result)
-    assert {p.name:p.lstat() for p in tmp_path.iterdir()}==inventory
+    assert snapshot()==inventory
 
 
 @pytest.mark.parametrize('kind',['main','wal','columns','rows'])
