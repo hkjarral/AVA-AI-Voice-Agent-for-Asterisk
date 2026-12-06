@@ -1,0 +1,126 @@
+"""Opt-in tools.keypad_input: finishing keypad entry starts the caller's next pipeline turn, without the digits."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from src.config import AppConfig
+from src.core.models import CallSession
+from src.engine import KEYPAD_DONE_NOTE, Engine
+
+CALL_ID = "keypad-call"
+
+
+async def _engine(monkeypatch, keypad):
+    engine = Engine(AppConfig(
+        default_provider="local",
+        providers={"local": {"enabled": True}},
+        asterisk={"host": "127.0.0.1", "username": "u", "password": "p"},
+        llm={"initial_greeting": "", "prompt": "You are helpful"},
+        pipelines={"p": {}},
+        active_pipeline="p",
+        audio_transport="audiosocket",
+    ))
+    monkeypatch.setattr(engine, "_tool_config_for_session", lambda session: {"tools": {"keypad_input": keypad}})
+    monkeypatch.setattr(Engine, "_KEYPAD_PAUSE_RANGE_SEC", (0.01, 30.0))  # short pauses keep the tests fast
+    await engine.session_store.upsert_call(CallSession(call_id=CALL_ID, caller_channel_id=CALL_ID))
+    queue = asyncio.Queue(maxsize=8)
+    engine._pipeline_transcript_queues[CALL_ID] = queue
+    return engine, queue
+
+
+async def _press(engine, digits, channel_id=CALL_ID):
+    for digit in digits:
+        await engine._handle_dtmf_received({"channel": {"id": channel_id}, "digit": digit})
+
+
+def _texts(queue):
+    items = []
+    while not queue.empty():
+        items.append(queue.get_nowait()[0])
+    return items
+
+
+@pytest.mark.asyncio
+async def test_hash_ends_entry_once_without_digits(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 5})
+    await _press(engine, "4821")
+    await asyncio.sleep(0.05)
+    assert queue.empty()  # digits alone, before the pause, don't start a turn
+    await _press(engine, "#")
+    await asyncio.sleep(0.05)
+    texts = _texts(queue)
+    assert texts == [KEYPAD_DONE_NOTE]
+    assert not any(ch.isdigit() for ch in texts[0])
+    await asyncio.sleep(0.05)
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_pause_after_last_digit_ends_entry(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 0.1})
+    await _press(engine, "73")
+    await asyncio.sleep(0.05)
+    await _press(engine, "9")  # restarts the pause
+    await asyncio.sleep(0.07)
+    assert queue.empty()
+    await asyncio.sleep(0.1)
+    assert _texts(queue) == [KEYPAD_DONE_NOTE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keypad", [None, {"enabled": False}])
+async def test_off_by_default(monkeypatch, keypad):
+    engine, queue = await _engine(monkeypatch, keypad)
+    await _press(engine, "12#")
+    await asyncio.sleep(0.05)
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_unknown_call_is_ignored(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 0.01})
+    await _press(engine, "5#", channel_id="other-channel")
+    await asyncio.sleep(0.05)
+    assert queue.empty()
+    assert not engine._keypad_timers
+
+
+@pytest.mark.asyncio
+async def test_ended_call_gets_no_note(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 0.05})
+    await _press(engine, "8")
+    engine._pipeline_transcript_queues.pop(CALL_ID)
+    await asyncio.sleep(0.1)
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_hangup_cleanup_cancels_a_pending_entry(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 0.05})
+    await _press(engine, "8")
+    assert CALL_ID in engine._keypad_timers
+    await engine._cleanup_call(CALL_ID)
+    assert CALL_ID not in engine._keypad_timers
+    await asyncio.sleep(0.1)
+    assert queue.empty()
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, 3.0), (2, 2.0), (0, 0.5), (-1, 0.5), (999, 30.0), ("3", 3.0), ("soon", 3.0), (True, 3.0),
+     (float("nan"), 3.0)],
+)
+def test_pause_sec_is_validated_and_clamped(value, expected):
+    assert Engine._keypad_pause_sec(value, warn=False) == expected
+
+
+@pytest.mark.asyncio
+async def test_invalid_pause_sec_never_fires_at_once(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": -5})
+    monkeypatch.setattr(Engine, "_KEYPAD_PAUSE_RANGE_SEC", (0.5, 30.0))
+    await _press(engine, "4")
+    await asyncio.sleep(0.05)
+    assert queue.empty()  # clamped to 0.5 s, not fired immediately
