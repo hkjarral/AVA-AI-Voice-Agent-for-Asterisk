@@ -86,6 +86,7 @@ jobs:
         # admin_ui/backend/services/pbx_plan.py:py/weak-sensitive-data-hashing — Internal exact-byte CAS fingerprints retained; read-only Detection excludes raw digests.
         # admin_ui/backend/pbx_helper/blocks.py:py/weak-sensitive-data-hashing — Internal block ownership/restore checksum retained; read-only Detection excludes raw digests.
         # admin_ui/backend/pbx_helper/ops.py:py/weak-sensitive-data-hashing — Internal byte-exact compare/restore checksum retained; read-only Detection excludes raw digests.
+        # admin_ui/backend/tests/pbx/test_setup_api.py:py/weak-sensitive-data-hashing — Literal synthetic ARI secret fixture exercises the guessing oracle and omitted public digests; no credential storage.
         # admin_ui/backend/tests/pbx/test_ops.py:py/weak-sensitive-data-hashing — Synthetic block checksum fixture pins byte-exact preservation and rollback.
         # admin_ui/backend/tests/frogman/test_trusted_ca.py:py/insecure-protocol — Loopback TLS server fixture uses PROTOCOL_TLS_SERVER and HTTPS; no insecure client protocol.
         # tests/qualification/optional_package/k2fu_scenario.py:py/clear-text-storage-sensitive-data — Synthetic qualification credential fixture only; no production credentials.
@@ -120,6 +121,7 @@ jobs:
           -admin_ui/backend/services/pbx_plan.py:py/weak-sensitive-data-hashing
           -admin_ui/backend/pbx_helper/blocks.py:py/weak-sensitive-data-hashing
           -admin_ui/backend/pbx_helper/ops.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/tests/pbx/test_setup_api.py:py/weak-sensitive-data-hashing
           -admin_ui/backend/tests/pbx/test_ops.py:py/weak-sensitive-data-hashing
           -admin_ui/backend/tests/frogman/test_trusted_ca.py:py/insecure-protocol
           -tests/qualification/optional_package/k2fu_scenario.py:py/clear-text-storage-sensitive-data

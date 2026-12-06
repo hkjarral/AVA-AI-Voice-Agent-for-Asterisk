@@ -208,7 +208,7 @@ class KrokoSTTBackend:
         url = self.build_connection_url()
         from urllib.parse import urlsplit
         try:
-            remote = urlsplit(url)
+            remote = urlsplit(self.base_url)
             authority = f"{remote.scheme}://{remote.hostname}" if remote.hostname else "configured endpoint"
         except ValueError:
             authority = "configured endpoint"

@@ -33,6 +33,7 @@ AUDITED = {
     ('admin_ui/backend/pbx_helper/blocks.py', 'py/weak-sensitive-data-hashing'),
     ('admin_ui/backend/pbx_helper/ops.py', 'py/weak-sensitive-data-hashing'),
     ('admin_ui/backend/tests/pbx/test_ops.py', 'py/weak-sensitive-data-hashing'),
+    ('admin_ui/backend/tests/pbx/test_setup_api.py', 'py/weak-sensitive-data-hashing'),
     ('admin_ui/backend/tests/frogman/test_trusted_ca.py', 'py/insecure-protocol'),
     ('tests/qualification/optional_package/k2fu_scenario.py', 'py/clear-text-storage-sensitive-data'),
     ('admin_ui/backend/services/telegram_admin.py', 'py/partial-ssrf'),
