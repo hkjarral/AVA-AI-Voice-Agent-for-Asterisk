@@ -17,7 +17,7 @@ AVA Core is an open-source AI voice agent for Asterisk and FreePBX. Build phone
 agents using realtime voice providers or modular speech-to-text, language-model,
 and text-to-speech pipelines, managed through a self-hosted Admin UI.
 
-AVA 8.0.0 release preparation is in progress. For an existing installation,
+AVA 8.0.0 adds the operator workflows described below. For an existing installation,
 start from **v7.7.7** and follow the [8.0 upgrade guide](docs/UPGRADE_8.md).
 Use the published `v8.0.0` tag only after its artifacts are available. See the
 [release notes](docs/releases/v8.0.0.md) and [validation matrix](docs/baselines/golden/v8.0.0-validation-matrix.md) for actual qualification and known limits.

@@ -161,6 +161,8 @@ Follow [verified restore procedure](MIGRATION.md#rollback-after-an-upgrade-or-re
 
 A rollback rebuild is not proof of exact former image digest or database restoration. Preserve post-upgrade business records and obtain a deliberate data-restore decision before rewinding them. Configuration ZIP import is not a full-machine restore: installed Agents and Knowledge have specific preservation/adoption behavior. [Agent migration](MIGRATION.md#agent-greeting-and-prompt), [Knowledge restoration](knowledge-restore.md), [integration backups](INTEGRATION_BACKUPS.md).
 
+The CI recovery rig checks Admin identity and lifecycle within 8.0 and refusal of a 7.7.7 → 8.0 update without Prepare; a successful 7.7.7 → 8.0 hop requires separate qualification on the actual FreePBX installation and is currently **NOT RUN**.
+
 Report the evidence and remaining limits separately. Source tests and one synthetic rehearsal do not qualify every topology. Never claim a successful call from service health alone, a historical updater guarded, or the release published without verifying those facts. Do not expose private receipts in public documentation or make third-party/provider requests merely to complete an upgrade checklist.
 
 ## Stop and hand back

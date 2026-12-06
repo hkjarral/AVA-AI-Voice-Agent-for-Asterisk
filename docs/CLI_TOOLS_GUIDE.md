@@ -2,7 +2,7 @@
 
 For the published 8.0 release, use `agent update --ref v8.0.0` after reviewing the plan on 7.7.7 and completing [Prepare for 8.0](UPGRADE_8.md). Older source releases must reach 7.7.7 first.
 
-Operator reference for the `agent` command for Asterisk AI Voice Agent v7.7.7.
+Operator reference for the `agent` command for Asterisk AI Voice Agent v8.0.0.
 
 Run commands from the repository root on the Docker Compose host. Global flags are `--verbose` and `--no-color`.
 

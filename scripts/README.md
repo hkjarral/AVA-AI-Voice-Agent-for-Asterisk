@@ -87,15 +87,15 @@ This document summarizes the utilities under `scripts/` and when to use them.
 - `scripts/update-recover.sh`
   - Host-side recovery for Admin UI update planner failures, stale updater images, mixed `.git`/`.agent` ownership, and local tracked source edits that need an explicit retain/overwrite/abort decision.
   - Captures diagnostics under `/var/tmp/aava-update-recovery-*`, tracked-change patches, conflicted-file copies when a previous merge is unresolved, and a best-effort config/data backup before update. The script may repair `.git` and Git-tracked path ownership before inspection; later ownership repair is bounded to `.agent`, and it does not recursively chown the whole checkout.
-  - Usage: `sudo bash scripts/update-recover.sh --repo /path/to/AVA-AI-Voice-Agent-for-Asterisk --ref v7.7.7 --include-ui`
-  - That example requires the published v7.7.7 tag/artifacts. Before publication,
+  - Usage: `sudo bash scripts/update-recover.sh --repo /path/to/AVA-AI-Voice-Agent-for-Asterisk --ref v8.0.0 --include-ui`
+  - That example requires the published v8.0.0 tag/artifacts. Before publication,
     stable installations should use the latest published guide. An explicitly
-    authorized candidate evaluation may use `--ref release/7.7` after the chosen
-    exact maintenance-branch revision passes CI; never silently fall back to main.
+    authorized candidate evaluation may use the exact reviewed published RC tag
+    after its checks pass; never silently fall back to main or bypass the 7.7.7 source floor.
 
 ## Complete upgrade recovery tools
 
-Release builds provide `ava-recovery-tools-v7.7.7.tar.gz` and its `.sha256` file
+Release builds provide `ava-recovery-tools-v8.0.0.tar.gz` and its `.sha256` file
 once the release is published. Keep both launchers, the seven modules under
 `scripts/upgrade_recovery/` and the root `tool-identity.json` together; a single
 script is not a complete toolset. The host backup tool writes a bounded completion

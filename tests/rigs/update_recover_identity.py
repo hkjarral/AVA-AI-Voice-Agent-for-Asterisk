@@ -1,9 +1,10 @@
-"""Disposable release-floor build-identity boundary using the target recovery script.
+"""Disposable native recovery boundaries: refused 7.7.7 crossing and 8-to-8 identity.
 
-Actual v7.7.7 source, actual target CLI bootstrap, normal Compose build/recreate.
-Only Admin runs; engine/LocalAI and provider calls are absent. --skip-check is
-fixture-only: this qualifies build identity, not the separately gated 8.0
-crossing, calls or owner box acceptance.
+Real released 7.7.7 without Prepare must refuse before source/application/container
+mutation. A truthful 8.0 source/image baseline then exercises target CLI bootstrap,
+full supported rebuild, Admin identity and writer handoff. Only Admin runs; no
+engine, calls or providers. --skip-check skips post-update engine health only.
+Successful 7-to-8 preparation and migration require separate operator qualification.
 """
 import argparse
 import hashlib
@@ -13,6 +14,7 @@ import selectors
 from pathlib import Path
 import shutil
 import socket
+import stat
 import sqlite3
 import subprocess
 import tempfile
@@ -25,6 +27,8 @@ from urllib.parse import urlencode
 BASELINE_REF = 'v7.7.7'
 BASELINE_COMMIT = 'f9fe1ff72e965af9d472dc8c9d1091a41bbb599a'
 INCOMING_MAIN_COMMIT = 'b5713907f578fb89f59111822e213022d487b23a'
+EIGHT_BASELINE_COMMIT = 'b0257d126cec7c049ed1e1c16c046ee0162a2993'
+TARGET_REF = 'fixture/identity-target'
 PUBLIC_SOURCE = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git'
 
 
@@ -63,9 +67,111 @@ def verify_external_target_script(script, install, expected):
         'baseline_content_identical':observed==(install/'scripts/update-recover.sh').read_bytes()}
 
 
-def build_baseline_admin(run, install, image):
+def select_eight_baseline(git, origin, target):
+    observed = git(origin, 'rev-parse', '--verify', EIGHT_BASELINE_COMMIT+'^{commit}')
+    if observed != EIGHT_BASELINE_COMMIT:
+        raise RuntimeError('8.0 baseline does not match the pinned public ancestor')
+    # No network fallback: checkout must include the actual public ancestor.
+    git(origin, 'merge-base', '--is-ancestor', observed, target)
+    return observed
+
+
+def verify_major_refusal(returncode, output, before, after):
+    assert returncode != 0, 'Unprepared major update unexpectedly succeeded'
+    reasons = ('AVA 8.0 is not available yet.',
+               'Preparation needs action. Run agent prepare-8')
+    assert any(reason in output for reason in reasons), 'Not a named Prepare readiness refusal'
+    assert before == after, 'Refused major update changed source, application or containers'
+    return True
+
+
+def full_rebuild_command(agent, ref):
+    return [str(agent), 'update', '--self-update=false', '--remote=origin',
+            '--ref='+ref, '--checkout=true', '--rebuild=all', '--include-ui=true',
+            '--local-changes=abort', '--skip-check']
+
+
+def verified_sqlite_shm(path):
+    if not path.name.endswith('-shm'):
+        return False
+    database = path.with_name(path.name[:-4])
+    try:
+        if not stat.S_ISREG(database.lstat().st_mode):
+            return False
+        with database.open('rb') as stream:
+            if stream.read(16) != b'SQLite format 3\x00':
+                return False
+        # Immutable read-only validation cannot create sidecars or take WAL
+        # reader slots. A merely named ordinary file is not an exemption.
+        connection=sqlite3.connect(database.resolve().as_uri()+'?mode=ro&immutable=1',uri=True)
+        try:
+            connection.execute('PRAGMA schema_version').fetchone()
+        finally:
+            connection.close()
+        return True
+    except (FileNotFoundError,sqlite3.DatabaseError):
+        return False
+
+
+def application_snapshot(root):
+    """Inventory identities without following symlinks; only proven SQLite SHM bytes vary."""
+    result = {}
+    def visit(path):
+        relative=str(path.relative_to(root))
+        try:
+            info=path.lstat()
+        except FileNotFoundError:
+            result[relative]={'absent':True}
+            return
+        entry=dict(uid=info.st_uid,gid=info.st_gid,mode=info.st_mode,
+                   device=info.st_dev,inode=info.st_ino)
+        result[relative]=entry
+        if stat.S_ISLNK(info.st_mode):
+            entry['link_sha256']=hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+        elif stat.S_ISREG(info.st_mode):
+            if verified_sqlite_shm(path):
+                # Read-only SQLite clients change reader slots. Retain sidecar
+                # identity/permissions, while always hashing the database/WAL.
+                entry['volatile_sqlite_shared_memory']=True
+            else:
+                entry['sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+        elif stat.S_ISDIR(info.st_mode):
+            for child in sorted(path.iterdir()):
+                visit(child)
+    for name in ('config','data','.env'):
+        visit(root/name)
+    return result
+
+
+def refusal_snapshot(root, git, index_identity, run, project):
+    return dict(head=git(root,'rev-parse','HEAD'),index=index_identity(),
+        application=application_snapshot(root),admin_state=admin_state_metadata(run),
+        project_containers=sorted(run('docker','ps','-aq','--no-trunc',
+            '--filter','label=com.docker.compose.project='+project).splitlines()),
+        container=run('docker','inspect','--format',
+            '{{.Id}} {{.Image}} {{.State.Running}}','admin_ui'))
+
+
+def run_unprepared_admission(run, wrapper, agent, install, snapshot, log=None):
+    # Install the exact target CLI and prepare only its normal control artifacts
+    # before measuring the actual admission. The stale command is never invoked.
+    run(*wrapper,'--plan-only',timeout=2400)
+    assert agent.read_bytes()[:4]==b'\x7fELF', 'Refusal must exercise the actual target CLI'
+    before=snapshot()
+    result=subprocess.run(full_rebuild_command(agent,TARGET_REF),cwd=install,
+        capture_output=True,text=True,timeout=2400)
+    after=snapshot()
+    if log is not None:
+        with log.open('a') as stream:
+            stream.write(result.stdout);stream.write(result.stderr)
+            stream.write('\nNegative admission pre/post evidence:\n'+json.dumps(dict(before=before,after=after))+'\n')
+    verify_major_refusal(result.returncode,result.stdout+result.stderr,before,after)
+    return result,before,after
+
+
+def build_baseline_admin(run, install, image, commit='', release=''):
     run('docker','build','-t',image,'-f',str(install/'admin_ui/Dockerfile'),
-        '--build-arg','AAVA_BUILD_COMMIT=','--build-arg','AAVA_BUILD_VERSION=',str(install),timeout=1800)
+        '--build-arg','AAVA_BUILD_COMMIT='+commit,'--build-arg','AAVA_BUILD_VERSION='+release,str(install),timeout=1800)
 
 
 def build_target_identity(run, install, target, output):
@@ -111,7 +217,7 @@ def admin_failure_diagnostics(project, created=False, read=bounded_docker_eviden
 
 
 def admin_state_metadata(run):
-    code="import json,os,stat; p='/var/lib/ava-admin'; s=os.stat(p); print(json.dumps(dict(uid=s.st_uid,mode=oct(stat.S_IMODE(s.st_mode)),empty=not os.listdir(p))))"
+    code="import json,os,stat; p='/var/lib/ava-admin'; s=os.stat(p); print(json.dumps(dict(uid=s.st_uid,gid=s.st_gid,mode=oct(stat.S_IMODE(s.st_mode)),empty=not os.listdir(p))))"
     return json.loads(run('docker','exec','admin_ui','python3','-c',code))
 
 
@@ -143,14 +249,14 @@ def checkout_contents_clean(root):
     return staged.returncode==0 and worktree.returncode==0 and not worktree.stdout
 
 
-def qualify(args):
+def qualify_case(args, negative=False):
     if os.geteuid()!=0 or not os.sys.platform.startswith('linux'):
         raise RuntimeError('Requires a disposable native Linux Docker runner as root')
     source=Path(args.source_repo).resolve()
     output=Path(args.output).resolve();output.parent.mkdir(parents=True,exist_ok=True)
     log=output.with_suffix('.log')
     facts={'schema_version':1,'passed':False,'phase':'setup',
-           'scope':'recovery bootstrap and Admin build identity; no engine, calls or providers'}
+           'scope':('7.7.7 without Prepare refusal' if negative else '8-to-8 bootstrap, full rebuild and Admin identity; no engine, calls or providers')}
     area=Path(tempfile.mkdtemp(prefix='ava-recover-identity-',dir='/tmp'))
     install=area/'installation';origin=area/'origin.git';script=area/'target-recovery.sh'
     project='identity-'+area.name.rsplit('-',1)[-1]
@@ -160,8 +266,8 @@ def qualify(args):
     image='ava-admin-identity:'+project
     compose=install/'docker-compose.identity-rig.yml'
     compose_args=['docker','compose','--project-directory',str(install),'-p',project,'-f',str(compose)]
-    def run(*command,timeout=180):
-        result=subprocess.run(command,capture_output=True,text=True,timeout=timeout)
+    def run(*command,timeout=180,cwd=None):
+        result=subprocess.run(command,capture_output=True,text=True,timeout=timeout,cwd=cwd)
         with log.open('a') as stream:
             stream.write(result.stdout);stream.write(result.stderr)
         if result.returncode:
@@ -181,15 +287,15 @@ def qualify(args):
             raise RuntimeError('Refusing a daemon with an existing admin_ui container')
         target=git(source,'rev-parse','HEAD');facts['target_commit']=target
         run('git','-c','safe.directory='+str(source),'clone','--bare','--no-local',str(source),str(origin))
-        git(origin,'update-ref','refs/heads/release/7.7',target)
+        git(origin,'update-ref','refs/heads/'+TARGET_REF,target)
         # Fetch only fixed public objects when the private shallow mirror lacks them.
-        old=select_baseline(git,origin)
-        facts['baseline_ref']=BASELINE_REF
+        old=select_baseline(git,origin) if negative else select_eight_baseline(git,origin,target)
+        facts['baseline_ref']=BASELINE_REF if negative else EIGHT_BASELINE_COMMIT
         facts['major_upgrade_acceptance']=False
         facts['incoming_main_commit']=INCOMING_MAIN_COMMIT
         facts['source_commit']=old
         run('git','clone','--no-local',str(origin),str(install))
-        git(install,'checkout','-B','source-7.7.7',old)
+        git(install,'checkout','-B','fixture-source',old)
         # The fetched target copy is used externally; the old on-disk copy is
         # deliberately retained until the normal updater checks out its target.
         target_script_source=target_recovery_script_bytes(origin,target)
@@ -211,12 +317,13 @@ def qualify(args):
             'env_file':['.env'],'environment':{'PROJECT_ROOT':'/app/project','HOST_PROJECT_ROOT':str(install)},
             'volumes':[str(install)+':/app/project',str(install)+'/data:/app/data','/var/run/docker.sock:/var/run/docker.sock',state_volume+':/var/lib/ava-admin']}},
             'volumes':{state_volume:{'external':True,'name':state_volume}}}))
-        facts['phase']='unqualified_baseline'
-        # This reproduces the old builder's empty metadata; it is fixture setup,
-        # not an extra recovery rebuild. The post-hop build must be the CLI's.
-        build_baseline_admin(run,install,image)
-        assert identity(image)=={},'Fixture must start with an unavailable immutable descriptor'
-        facts['baseline_descriptor']={}
+        facts['phase']='baseline_build'
+        build_baseline_admin(run,install,image, '' if negative else old,
+                             '' if negative else '8.0.0')
+        baseline_expected = {} if negative else build_target_identity(
+            run, install, old, area/'baseline-expected.json')
+        assert identity(image)==baseline_expected, 'Baseline image/source descriptor mismatch'
+        facts['baseline_descriptor']=baseline_expected
         seed=source/'admin_ui/backend/tests/rigs/prepare8_packaged.py'
         create_admin_state_volume(run,state_volume,project)
         state_created=True
@@ -258,7 +365,7 @@ def qualify(args):
         original_index=index_identity()
         assert original_index['uid']==0
         facts['index_before_startup']=original_index
-        facts['phase']='unqualified_baseline_start'
+        facts['phase']='baseline_start'
         run(*compose_args,'up','-d','--no-build','--pull','never','admin_ui')
         fixture_container_created=True
         for attempt in range(120):
@@ -271,9 +378,12 @@ def qualify(args):
         facts['index_after_startup']=index_identity()
         assert facts['index_after_startup']==original_index,('Admin startup changed index fields',
             {key:[original_index[key],facts['index_after_startup'][key]] for key in original_index if original_index[key]!=facts['index_after_startup'][key]})
-        assert identity('admin_ui',running=True)=={}
+        assert identity('admin_ui',running=True)==baseline_expected
         facts['baseline_admin_state']=admin_state_metadata(run)
-        assert facts['baseline_admin_state']['empty'], 'Released baseline must not populate future Admin state'
+        if negative:
+            assert facts['baseline_admin_state']['empty'], 'Released baseline must not populate future Admin state'
+        else:
+            assert facts['baseline_admin_state']['uid']==1000 and facts['baseline_admin_state']['mode']=='0o700'
         url='http://127.0.0.1:'+str(port)
         def api(path, *, method='GET', token=None, payload=None, form=None):
             headers={}
@@ -290,7 +400,7 @@ def qualify(args):
                 return error.code,json.load(error)
         status,login=api('/api/auth/login',method='POST',form={'username':'fixture','password':'fixture-password'})
         assert status==200,('Fixture login failed',status)
-        selection={'schema_version':1,'mode':'advanced','ref':'release/7.7'}
+        selection={'schema_version':1,'mode':'advanced','ref':TARGET_REF}
         for path in (install/'.agent',install/'.agent/updates',install/'.agent/updates/jobs',install/'.agent/update-backups'):
             path.mkdir(exist_ok=True);os.chown(path,0,1000);path.chmod(0o750)
         private=install/'.agent/update-backups/fixture-private-backup-sentinel.txt'
@@ -334,8 +444,33 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
         agent.write_text('#!/bin/sh\necho stale-agent-must-not-run >&2\nexit 99\n');agent.chmod(0o755)
         facts['phase']='target_script_bootstrap_and_update'
         verify_external_target_script(script,install,target_script_source)
-        run('bash',str(script),'--repo',str(install),'--ref','release/7.7','--agent-bin',str(agent),
-            '--include-ui','--local-changes','abort','--no-repair','--yes','--skip-check',timeout=2400)
+        wrapper=['bash',str(script),'--repo',str(install),'--ref',TARGET_REF,
+                 '--agent-bin',str(agent),'--include-ui','--local-changes','abort',
+                 '--no-repair','--yes','--skip-check']
+        if negative:
+            def snapshot():
+                return refusal_snapshot(install,git,index_identity,run,project)
+            result,before,after=run_unprepared_admission(run,wrapper,agent,install,snapshot,log)
+            assert checkout_contents_clean(install), 'Refused update changed tracked source contents'
+            assert agent.read_bytes()[:4]==b'\x7fELF', 'Refusal must exercise the actual target CLI'
+            assert identity('admin_ui',running=True)=={}, 'Refusal replaced the legacy descriptor'
+            assert private_identity()==private_before
+            assert not (install/'data/upgrade-prep').exists()
+            facts.update(passed=True,phase='major_update_refused',
+                refusal_returncode=result.returncode,
+                admission_scope='after exact target CLI bootstrap and normal control-directory preparation',
+                refusal_reason=('AVA 8.0 is not available yet.' if 'AVA 8.0 is not available yet.' in result.stdout+result.stderr
+                    else 'Preparation needs action. Run agent prepare-8'),
+                source_application_containers_unchanged=True,
+                refusal_before=before,refusal_after=after,legacy_descriptor_unavailable=True)
+            return
+        # Bootstrap using the exact external helper, then use the actual CLI's
+        # supported full rebuild flag. The wrapper does not expose --rebuild.
+        run(*wrapper,'--plan-only',timeout=2400)
+        run(*full_rebuild_command(agent,TARGET_REF),timeout=2400,cwd=install)
+        # Reobserve the recreated writer through the helper's normal handoff.
+        run(*wrapper,'--plan-only',timeout=2400)
+        facts['full_rebuild_requested']=True
         assert agent.read_bytes()[:4]==b'\x7fELF','Target CLI was not actually bootstrapped'
         assert git(install,'rev-parse','HEAD')==target
         expected_path=area/'expected.json'
@@ -357,6 +492,8 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
                 raise AssertionError(('Target fixture login failed',status))
             except (URLError,TimeoutError):time.sleep(.5)
         else:raise RuntimeError('Target Admin did not become ready')
+        facts['target_writer_container_id']=run('docker','inspect','admin_ui','--format','{{.Id}}')
+        assert facts['target_writer_container_id']!=row['Id'], 'Full rebuild did not recreate the actual Admin writer'
         facts['target_admin_state']=admin_state_metadata(run)
         assert facts['target_admin_state']['uid']==1000 and facts['target_admin_state']['mode']=='0o700', 'Target image must retain its private Admin state metadata'
         facts['handoff_state_permissions']={}
@@ -495,8 +632,20 @@ for name in ('fixture-stopped-runner-metadata.json','fixture-root-runner-metadat
             shutil.rmtree(area)
 
 
+def qualify(args):
+    qualify_case(args, negative=True)
+    output=Path(args.output).resolve()
+    negative=json.loads(output.read_text())
+    try:
+        qualify_case(args)
+    finally:
+        positive=json.loads(output.read_text())
+        positive['unprepared_777_refusal']=negative
+        output.write_text(json.dumps(positive,indent=2)+'\n')
+
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser()
+    parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-repo',default=str(Path(__file__).resolve().parents[2]))
     parser.add_argument('--output',required=True)
     qualify(parser.parse_args())

@@ -238,6 +238,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Native identity qualification uses its pinned public 8.0 ancestor.
+          fetch-depth: 0
 
       - name: Provision image-job build space
         run: |
@@ -302,7 +304,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/fixture:ro" --entrypoint python3 updater:prepare-test \
             /fixture/admin_ui/backend/tests/rigs/update_interruption_result.py
 
-      - name: Qualify target recovery bootstrap and Admin build identity
+      - name: Qualify unprepared 7.7.7 refusal and full 8-to-8 Admin identity
         run: |
           sudo python3 tests/rigs/update_recover_identity.py \
             --source-repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/update-recover-identity.json"

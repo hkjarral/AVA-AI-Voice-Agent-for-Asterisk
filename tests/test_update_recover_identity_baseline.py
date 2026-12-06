@@ -102,3 +102,132 @@ def test_stale_external_or_checkout_helper_cannot_qualify(tmp_path):
         rig.verify_external_target_script(external,install,baseline.read_bytes())
     with pytest.raises(RuntimeError,match='outside'):
         rig.verify_external_target_script(baseline,install,baseline.read_bytes())
+
+
+def test_positive_baseline_is_public_truthful_eight_ancestor(tmp_path):
+    calls=[]
+    def git(root,*args):
+        calls.append(args)
+        return rig.EIGHT_BASELINE_COMMIT if args[0]=='rev-parse' else ''
+    assert rig.select_eight_baseline(git,tmp_path,'c'*40)==rig.EIGHT_BASELINE_COMMIT
+    assert rig.EIGHT_BASELINE_COMMIT=='b0257d126cec7c049ed1e1c16c046ee0162a2993'
+    assert ('merge-base','--is-ancestor',rig.EIGHT_BASELINE_COMMIT,'c'*40) in calls
+    assert not any(args[0]=='fetch' for args in calls)
+
+
+def test_positive_build_labels_only_actual_baseline_source(tmp_path):
+    calls=[]
+    rig.build_baseline_admin(lambda *a,**kw:calls.append(a),tmp_path,'synthetic-admin',rig.EIGHT_BASELINE_COMMIT,'8.0.0')
+    assert 'AAVA_BUILD_COMMIT='+rig.EIGHT_BASELINE_COMMIT in calls[0]
+    assert 'AAVA_BUILD_VERSION=8.0.0' in calls[0]
+    assert calls[0][-1]==str(tmp_path)
+
+
+@pytest.mark.parametrize('message',['AVA 8.0 is not available yet.','Preparation needs action. Run agent prepare-8 and resolve the listed items.'])
+def test_negative_requires_actual_prepare_refusal_and_identical_state(message):
+    before={'head':'a'*40,'container':'synthetic-id','config':'digest'}
+    assert rig.verify_major_refusal(1,message,before,dict(before))
+    with pytest.raises(AssertionError,match='changed'):
+        rig.verify_major_refusal(1,message,before,{**before,'head':'b'*40})
+    with pytest.raises(AssertionError,match='refusal'):
+        rig.verify_major_refusal(1,'unrelated Docker failure',before,before)
+    with pytest.raises(AssertionError,match='succeeded'):
+        rig.verify_major_refusal(0,message,before,before)
+
+
+def test_full_rebuild_is_supported_cli_command_not_wrapper_flag(tmp_path):
+    command=rig.full_rebuild_command(tmp_path/'agent','fixture/identity-target')
+    assert command[1]=='update'
+    assert '--rebuild=all' in command and '--include-ui=true' in command
+    assert not any('skip-prepare' in item for item in command)
+
+
+@pytest.mark.parametrize('positive_fails',[False,True])
+def test_both_native_legs_are_mandatory_and_negative_evidence_survives(tmp_path,monkeypatch,positive_fails):
+    import json
+    from types import SimpleNamespace
+    output=tmp_path/'result.json';calls=[]
+    def case(args,negative=False):
+        calls.append(negative)
+        output.write_text(json.dumps({'passed':negative or not positive_fails,'negative':negative}))
+        if not negative and positive_fails:raise RuntimeError('Synthetic positive failure')
+    monkeypatch.setattr(rig,'qualify_case',case)
+    if positive_fails:
+        with pytest.raises(RuntimeError,match='Synthetic positive failure'):rig.qualify(SimpleNamespace(output=str(output)))
+    else:rig.qualify(SimpleNamespace(output=str(output)))
+    assert calls==[True,False]
+    facts=json.loads(output.read_text())
+    assert facts['unprepared_777_refusal']=={'passed':True,'negative':True}
+    assert facts['passed'] is (not positive_fails)
+
+
+def test_application_snapshot_detects_config_database_and_environment_changes(tmp_path):
+    (tmp_path/'config').mkdir();(tmp_path/'data').mkdir()
+    paths=[tmp_path/'config/users.json',tmp_path/'data/agents.db',tmp_path/'.env']
+    for path in paths:path.write_bytes(b'synthetic original')
+    before=rig.application_snapshot(tmp_path)
+    for path in paths:
+        path.write_bytes(b'synthetic changed')
+        assert rig.application_snapshot(tmp_path)!=before
+        path.write_bytes(b'synthetic original')
+    assert rig.application_snapshot(tmp_path)==before
+
+
+@pytest.mark.parametrize('mutation',['non_sqlite_shm','env_mode','symlink','directory_mode'])
+def test_refusal_inventory_detects_non_sqlite_and_metadata_mutations(tmp_path,mutation):
+    (tmp_path/'config').mkdir();(tmp_path/'data').mkdir()
+    (tmp_path/'.env').write_text('synthetic fixture');(tmp_path/'.env').chmod(0o600)
+    ordinary=tmp_path/'config/users-shm';ordinary.write_text('synthetic original')
+    link=tmp_path/'config/link';link.symlink_to('users-shm')
+    before=rig.application_snapshot(tmp_path)
+    if mutation=='non_sqlite_shm':ordinary.write_text('synthetic changed')
+    elif mutation=='env_mode':(tmp_path/'.env').chmod(0o644)
+    elif mutation=='symlink':link.unlink();link.symlink_to('../data/missing')
+    else:(tmp_path/'data').chmod(0o700)
+    assert rig.application_snapshot(tmp_path)!=before
+
+
+def test_only_verified_sqlite_shared_memory_content_is_volatile(tmp_path):
+    import sqlite3
+    (tmp_path/'config').mkdir();(tmp_path/'data').mkdir();(tmp_path/'.env').write_text('synthetic')
+    database=tmp_path/'data/agents.db'
+    with sqlite3.connect(database) as connection:connection.execute('CREATE TABLE synthetic(value TEXT)')
+    sidecar=tmp_path/'data/agents.db-shm';sidecar.write_bytes(b'fixture shared-memory bytes')
+    before=rig.application_snapshot(tmp_path)
+    sidecar.write_bytes(b'changed shared-memory bytes')
+    assert rig.application_snapshot(tmp_path)==before
+    database.write_bytes(b'not a SQLite database')
+    before=rig.application_snapshot(tmp_path)
+    sidecar.write_bytes(b'ordinary user bytes must be hashed')
+    assert rig.application_snapshot(tmp_path)!=before
+
+
+def test_private_admin_volume_mutation_is_in_refusal_comparison(tmp_path):
+    import json
+    (tmp_path/'config').mkdir();(tmp_path/'data').mkdir();(tmp_path/'.env').write_text('synthetic')
+    private={'uid':1000,'gid':1000,'mode':'0o700','empty':True}
+    def run(*args,**kwargs):
+        if args[:3]==('docker','exec','admin_ui'):return json.dumps(private)
+        return 'synthetic-container'
+    git=lambda *args:'a'*40
+    before=rig.refusal_snapshot(tmp_path,git,lambda:{'digest':'synthetic'},run,'fixture')
+    private['empty']=False
+    after=rig.refusal_snapshot(tmp_path,git,lambda:{'digest':'synthetic'},run,'fixture')
+    with pytest.raises(AssertionError,match='changed'):
+        rig.verify_major_refusal(1,'Preparation needs action. Run agent prepare-8',before,after)
+
+
+def test_negative_bootstrap_precedes_inventory_and_real_admission(tmp_path,monkeypatch):
+    import subprocess
+    calls=[];agent=tmp_path/'agent'
+    def run(*args,**kwargs):
+        calls.append('bootstrap');assert args[-1]=='--plan-only';agent.write_bytes(b'\x7fELFsynthetic-unit-fixture')
+    def snapshot():calls.append('snapshot');return {'unchanged':True}
+    def admit(command,**kwargs):
+        calls.append('admission');assert command==rig.full_rebuild_command(agent,rig.TARGET_REF)
+        assert kwargs['cwd']==tmp_path
+        return subprocess.CompletedProcess(command,1,'Preparation needs action. Run agent prepare-8','')
+    monkeypatch.setattr(rig.subprocess,'run',admit)
+    result,before,after=rig.run_unprepared_admission(run,['synthetic-wrapper'],agent,tmp_path,snapshot)
+    assert calls==['bootstrap','snapshot','admission','snapshot']
+    assert result.returncode==1 and before==after

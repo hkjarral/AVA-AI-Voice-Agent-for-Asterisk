@@ -17,7 +17,8 @@ Try: “Read AVA.mdc. I want to [understand / build / fix / investigate] ___. He
 through the relevant steps and explain unfamiliar terms.”
 
 > Reviewed for v7.7.6 preparation against `release/7.7` candidate `a49a0fd4` on 2026-12-04.
-> Re-stamped for v7.7.7 (last 7.x release: first-hop, update-lock and Prepare for 8.0 fixes, Deepgram Think model default, contributed `agent setup` and transcript search fixes) against `release/7.7` `7309752c` on 2026-12-05.
+> Current documentation targets v8.0.0, with v7.7.7 as the required source for a major upgrade; release qualification is recorded in the [8.0 validation matrix](docs/baselines/golden/v8.0.0-validation-matrix.md).
+> Historical review: re-stamped for v7.7.7 (last 7.x release: first-hop, update-lock and Prepare for 8.0 fixes, Deepgram Think model default, contributed `agent setup` and transcript search fixes) against `release/7.7` `7309752c` on 2026-12-05.
 > Check the actual checkout and deployed revision before relying on any behavior.
 
 ## Assistant: Establish Context First

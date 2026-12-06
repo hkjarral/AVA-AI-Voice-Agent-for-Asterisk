@@ -274,7 +274,7 @@ administrator account. **No account changes are needed before the upgrade.**
    delete account databases to bypass the transition.
 
 This sign-in transition does not prove call readiness. The release's account,
-restart, reset and rootless observations are recorded separately in the
+restart, reset and rootless observations will be recorded separately in the
 [8.0 validation matrix](baselines/golden/v8.0.0-validation-matrix.md).
 
 ### Preparation notice on 7.7.7
