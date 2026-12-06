@@ -30,7 +30,7 @@ def test_cli_projects_included_account_state_without_changing_manifest_notes(mon
 def test_skip_only_waives_target_readiness():
     observed={name:{'state':'pass'} for name in ('server','ownership','accounts','config_agents','active_calls')}
     assert host.can_admit(observed,'unknown',skip_prepare=True)
-    for name in observed:
+    for name in ('server','ownership','accounts','active_calls'):
         changed={**observed,name:{'state':'not_observed'}}
         assert not host.can_admit(changed,'unknown',skip_prepare=True)
     assert not host.can_admit(observed,'unknown',skip_prepare=False)
@@ -415,7 +415,7 @@ def test_normal_host_main_report_and_admit_observe_production_database(monkeypat
         assert 'private-prompt' not in output.getvalue().decode()
         if operation=='report':
             assert response['value']['can_record'] is True and response['value']['schema_version']==2
-            assert not (tmp_path/'data/upgrade-prep').exists()
+            assert (tmp_path/'data/upgrade-prep').is_dir()
         else:
             ident=response['value']['job_id']
             assert json.loads((tmp_path/'.agent/updates/jobs'/(ident+'.json')).read_text())['status']=='starting'
@@ -492,3 +492,118 @@ def test_future_major_cannot_use_skip_prepare_before_reservation(monkeypatch,tmp
 def test_observed_cli_prerelease_floor(actual,expected):
     assert host.cli_meets_floor(actual,'7.7.6') is expected
     assert not host.cli_meets_floor(actual,'7.7.6-rc1')
+
+
+@pytest.mark.parametrize('state', ['not_observed', 'attention', 'fail'])
+def test_configuration_is_observed_but_advisory_for_admission(state):
+    observations = {name: {'state': 'pass'} for name in host.SAFE_ITEMS}
+    observations['config_agents']['state'] = state
+    assert host.can_admit(observations, 'pass')
+    assert not host.can_admit(observations, 'unknown')
+    assert host.can_admit(observations, 'unknown', skip_prepare=True)
+    for name in ('server', 'ownership', 'accounts', 'active_calls'):
+        blocked = dict(observations, **{name: {'state': state}})
+        assert not host.can_admit(blocked, 'pass')
+        assert not host.can_admit(blocked, 'unknown', skip_prepare=True)
+
+
+def report_command(monkeypatch, root):
+    import io
+    from types import SimpleNamespace
+    output = io.BytesIO()
+    monkeypatch.setattr(host.sys, 'argv', ['host.py', '--project', str(root), '--operation', 'report', '--cli-version', '8.0.0'])
+    monkeypatch.setattr(host.sys, 'stdout', SimpleNamespace(buffer=output))
+    return output
+
+
+def test_report_initializes_receipt_directory_before_collection_once(monkeypatch, tmp_path):
+    (tmp_path/'data').mkdir()
+    calls = []
+    def collect(root, **kwargs):
+        directory = root/'data/upgrade-prep'
+        assert directory.is_dir()
+        assert directory.stat().st_mode & 0o777 == 0o700
+        data = (root/'data').stat()
+        assert (directory.stat().st_uid, directory.stat().st_gid) == (data.st_uid, data.st_gid)
+        calls.append(directory.stat().st_ino)
+        return {'report': {'synthetic': True}}
+    monkeypatch.setattr(host, 'collect', collect)
+    for _ in range(2):
+        output = report_command(monkeypatch, tmp_path)
+        assert host.main() == 0
+        assert json.loads(output.getvalue())['ok']
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
+@pytest.mark.parametrize('unsafe', ['symlink', 'foreign_owner', 'foreign_group', 'world_writable'])
+def test_report_refuses_unsafe_receipt_directory_before_collection(monkeypatch, tmp_path, unsafe):
+    import stat
+    from types import SimpleNamespace
+    (tmp_path/'data').mkdir()
+    directory = tmp_path/'data/upgrade-prep'
+    outside = tmp_path/'outside'; outside.mkdir()
+    if unsafe == 'symlink':
+        directory.symlink_to(outside, target_is_directory=True)
+    else:
+        directory.mkdir()
+        original = Path.lstat
+        def lstat(path, *args, **kwargs):
+            info = original(path, *args, **kwargs)
+            if path == directory:
+                return SimpleNamespace(st_mode=stat.S_IFDIR|(0o777 if unsafe=='world_writable' else 0o755),
+                    st_uid=os.geteuid()+10001 if unsafe=='foreign_owner' else info.st_uid,
+                    st_gid=info.st_gid+10001 if unsafe=='foreign_group' else info.st_gid)
+            return info
+        monkeypatch.setattr(Path, 'lstat', lstat)
+    monkeypatch.setattr(host, 'collect', lambda *a, **k: pytest.fail('unsafe path reached collection'))
+    output = report_command(monkeypatch, tmp_path)
+    assert host.main() == 1
+    assert not json.loads(output.getvalue())['ok']
+    assert list(outside.iterdir()) == []
+
+
+def test_report_preserves_existing_receipt_directory_mode(monkeypatch, tmp_path):
+    (tmp_path/'data').mkdir()
+    directory = tmp_path/'data/upgrade-prep'; directory.mkdir(mode=0o755)
+    before = directory.stat()
+    monkeypatch.setattr(host.os, 'chown', lambda *a, **k: pytest.fail('existing directory chown'))
+    monkeypatch.setattr(host.os, 'chmod', lambda *a, **k: pytest.fail('existing directory chmod'))
+    monkeypatch.setattr(host, 'collect', lambda *a, **k: {'report': {}})
+    report_command(monkeypatch, tmp_path)
+    assert host.main() == 0
+    after = directory.stat()
+    assert (after.st_ino, after.st_uid, after.st_mode) == (before.st_ino, before.st_uid, before.st_mode)
+
+
+def test_root_report_chowns_only_new_prep_leaf_to_data_uid_and_gid(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import stat
+    (tmp_path/'data').mkdir()
+    data = tmp_path/'data'
+    directory = data/'upgrade-prep'
+    original = Path.lstat
+    changed = []
+    def lstat(path, *args, **kwargs):
+        info = original(path, *args, **kwargs)
+        if path == data:
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=1000, st_gid=2000)
+        if path == directory:
+            uid, gid = (1000,2000) if changed else (0,0)
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=uid, st_gid=gid)
+        return info
+    def chown(path, uid, gid, **kwargs):
+        changed.append((path, uid, gid, kwargs))
+    monkeypatch.setattr(Path, 'lstat', lstat)
+    monkeypatch.setattr(host.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(host.os, 'chown', chown)
+    monkeypatch.setattr(host.os, 'chmod', lambda *a, **k: pytest.fail('no chmod'))
+    def collect(root, **kwargs):
+        info = directory.lstat()
+        assert stat.S_IMODE(info.st_mode) == 0o700
+        assert (info.st_uid, info.st_gid) == (1000,2000)
+        return {'report': {}}
+    monkeypatch.setattr(host, 'collect', collect)
+    output = report_command(monkeypatch, tmp_path)
+    assert host.main() == 0
+    assert json.loads(output.getvalue())['ok']
+    assert changed == [(directory,1000,2000,{'follow_symlinks':False})]

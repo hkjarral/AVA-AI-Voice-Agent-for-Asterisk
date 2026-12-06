@@ -21,6 +21,13 @@ _INDEX = {
     "application/vnd.docker.distribution.manifest.list.v2+json",
 }
 
+_ATTESTATION = "application/vnd.docker.attestation.manifest.v1+json"
+_EMPTY_CONFIG = {
+    "mediaType": "application/vnd.oci.empty.v1+json",
+    "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "size": 2,
+}
+
 
 def _bad():
     raise ImageArchiveError(
@@ -182,12 +189,17 @@ def validate_image_archive(path, expected_ids):
             } != expected:
                 _bad()
             seen = set()
+            contexts = {}
+            attestation_documents = {}
+            attested_subjects = {}
             oci_configs = set()
             layer_digests = set()
             sequences = {}
 
-            def descriptor(value, depth=0):
+            def checked_descriptor(value, depth, attestation_config=False):
                 if not isinstance(value, dict) or depth > 8 or len(seen) > 10000:
+                    _bad()
+                if "data" in value and not attestation_config:
                     _bad()
                 digest = value.get("digest")
                 size = value.get("size")
@@ -214,10 +226,75 @@ def validate_image_archive(path, expected_ids):
                     "size": size,
                 }:
                     _bad()
-                kind = value.get("mediaType")
+                return digest, name, value.get("mediaType")
+
+            def remember(digest, kind, role):
+                context = (kind, role)
                 if digest in seen:
-                    return
+                    if contexts[digest] != context:
+                        _bad()
+                    return False
                 seen.add(digest)
+                contexts[digest] = context
+                return True
+
+            def attestation_marker(value):
+                annotations = value.get("annotations") if isinstance(value, dict) else None
+                return isinstance(annotations, dict) and any(key in annotations for key in
+                    ("vnd.docker.reference.type", "vnd.docker.reference.digest"))
+
+            def descriptor(value, depth=0, attestation_subject=None):
+                digest, name, kind = checked_descriptor(value, depth)
+                if attestation_subject is not None:
+                    # Validate each incoming index context BEFORE any digest reuse.
+                    # The same blob cannot borrow approval from a different sibling set.
+                    annotations = value.get("annotations")
+                    if (kind not in _MANIFEST or "urls" in value
+                            or value.get("platform") != {"architecture":"unknown", "os":"unknown"}
+                            or not isinstance(annotations, dict)
+                            or annotations.get("vnd.docker.reference.type") != "attestation-manifest"
+                            or annotations.get("vnd.docker.reference.digest") != attestation_subject["digest"]):
+                        _bad()
+                    document = attestation_documents.get(digest)
+                    if document is None:
+                        document = read_json(name)
+                        attestation_documents[digest] = document
+                    if (not isinstance(document, dict) or document.get("schemaVersion") != 2
+                            or document.get("artifactType") != _ATTESTATION or "urls" in document):
+                        _bad()
+                    subject = document.get("subject")
+                    if (not isinstance(subject, dict) or "urls" in subject
+                            or subject.get("digest") != attestation_subject["digest"]
+                            or subject.get("size") != attestation_subject["size"]
+                            or subject.get("mediaType") != attestation_subject["mediaType"]):
+                        _bad()
+                    checked_descriptor(subject, depth + 1)
+                    config = document.get("config")
+                    layers = document.get("layers")
+                    # Inline data is permitted only for this exact empty artifact config.
+                    if (config not in (_EMPTY_CONFIG, dict(_EMPTY_CONFIG, data="e30="))
+                            or not isinstance(layers, list) or not 1 <= len(layers) <= 8):
+                        _bad()
+                    config_digest, config_name, config_kind = checked_descriptor(config, depth + 1, attestation_config=True)
+                    if archive.extractfile(members[config_name]).read(3) != b"{}":
+                        _bad()
+                    previous = attested_subjects.get(subject["digest"])
+                    if previous is not None and previous != digest:
+                        _bad()
+                    attested_subjects[subject["digest"]] = digest
+                    remember(digest, kind, "attestation")
+                    remember(config_digest, config_kind, "attestation-config")
+                    for layer in layers:
+                        layer_digest, _, layer_kind = checked_descriptor(layer, depth + 1)
+                        if (layer_kind != "application/vnd.in-toto+json" or "urls" in layer
+                                or layer["size"] > 1024 * 1024):
+                            _bad()
+                        remember(layer_digest, layer_kind, "attestation-layer")
+                    return  # Artifacts never contribute image configs or layer sequences.
+                if attestation_marker(value):
+                    _bad()  # Artifacts are admitted only as verified index children.
+                if not remember(digest, kind, "image"):
+                    return
                 if kind in _INDEX:
                     document = read_json(name)
                     if (
@@ -226,13 +303,33 @@ def validate_image_archive(path, expected_ids):
                         or not isinstance(document.get("manifests"), list)
                     ):
                         _bad()
-                    for child in document["manifests"]:
-                        descriptor(child, depth + 1)
+                    children = document["manifests"]
+                    siblings = {}
+                    for child in children:
+                        child_digest, _, child_kind = checked_descriptor(child, depth + 1)
+                        if child_kind in _MANIFEST and not attestation_marker(child):
+                            siblings.setdefault(child_digest, []).append(child)
+                    subjects = set()
+                    for child in children:
+                        if attestation_marker(child):
+                            reference = child["annotations"].get("vnd.docker.reference.digest")
+                            if not isinstance(reference, str) or reference in subjects:
+                                _bad()
+                            matches = siblings.get(reference, [])
+                            if len(matches) != 1:
+                                _bad()
+                            subject = matches[0]
+                            descriptor(subject, depth + 1)  # Must be a real, non-artifact image manifest.
+                            subjects.add(reference)
+                            descriptor(child, depth + 1, attestation_subject=subject)
+                        else:
+                            descriptor(child, depth + 1)
                 elif kind in _MANIFEST:
                     document = read_json(name)
                     if (
                         not isinstance(document, dict)
                         or document.get("schemaVersion") != 2
+                        or "artifactType" in document or "subject" in document
                     ):
                         _bad()
                     config = document.get("config")

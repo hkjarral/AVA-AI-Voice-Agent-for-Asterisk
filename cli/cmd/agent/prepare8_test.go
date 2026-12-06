@@ -16,6 +16,9 @@ import (
 
 func TestPrepare8NormalCommandUsesCanonicalReport(t *testing.T) {
 	root, _, _ := initRecoveryUpdateRepo(t)
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	command, _, err := rootCmd.Find([]string{"prepare-8"})
 	if err != nil || command == rootCmd {
 		t.Fatal("prepare-8 command is missing")
@@ -36,8 +39,8 @@ func TestPrepare8NormalCommandUsesCanonicalReport(t *testing.T) {
 	if json.Unmarshal(output.Bytes(), &report) != nil || report["schema_version"] != float64(2) || report["can_upgrade"] != false {
 		t.Fatalf("invalid canonical report: %s", output)
 	}
-	if _, err := os.Stat(filepath.Join(root, "data", "upgrade-prep")); !os.IsNotExist(err) {
-		t.Fatal("report command must not create preparation state")
+	if info, err := os.Stat(filepath.Join(root, "data", "upgrade-prep")); err != nil || !info.IsDir() {
+		t.Fatal("report command must initialize the receipt directory")
 	}
 	if len(report) != 9 {
 		t.Fatalf("public report keys changed: %v", report)
@@ -466,5 +469,48 @@ func TestFutureMajorCannotSkipPreparation(t *testing.T) {
 	updateSkipPrepare = true
 	if _, err := prepareMajorUpdate(t.TempDir(), "main", strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "future major") {
 		t.Fatalf("future major bypassed admission: %v", err)
+	}
+}
+
+func TestPrepare8ConfigurationAdvisoryHumanOnly(t *testing.T) {
+	initRecoveryUpdateRepo(t)
+	command, _, err := rootCmd.Find([]string{"prepare-8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := preparationCommand
+	output := &bytes.Buffer{}
+	command.SetOut(output)
+	t.Cleanup(func() {
+		preparationCommand = old
+		command.SetOut(nil)
+		_ = command.Flags().Set("ref", "v8.0.0")
+		_ = command.Flags().Set("json", "false")
+	})
+	_ = command.Flags().Set("ref", "main")
+	notice := "Agents and settings is advisory in AVA 8.0.0 and does not block this upgrade. AVA 8.0 validates your settings when it starts; if it cannot, restore with your recovery backup."
+	for _, state := range []string{"pass", "not_observed", "attention", "fail"} {
+		raw := json.RawMessage(`{"items":[{"id":"config_agents","state":"` + state + `","reason":"config_inputs_unavailable"}],"backup":{"state":"verified"},"can_record":true}`)
+		preparationCommand = func(options preparationOptions) (json.RawMessage, error) { return raw, nil }
+		output.Reset()
+		_ = command.Flags().Set("json", "true")
+		if err := command.RunE(command, nil); err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(output.String()) != string(raw) {
+			t.Fatalf("JSON changed: %s", output)
+		}
+		output.Reset()
+		_ = command.Flags().Set("json", "false")
+		if err := command.RunE(command, nil); err != nil {
+			t.Fatal(err)
+		}
+		expected := 1
+		if state == "pass" {
+			expected = 0
+		}
+		if strings.Count(output.String(), notice) != expected {
+			t.Fatalf("state %s advisory mismatch: %s", state, output)
+		}
 	}
 }

@@ -1,9 +1,13 @@
 # Prepare for AVA 8.0
 
+**For the 7.7.7 → 8.0.0 upgrade, follow the [current operator guide and CLI route](UPGRADE_8.md#route-2-host-cli).** “Agents and settings” is advisory in 8.0.0 and can show **Not checked** on standard inline `${VAR}` credential keys and local `${LOCAL_WS_URL}` endpoints; this check will be corrected in 8.0.1. The shipped 7.7.7 Admin cannot pass this item, so its browser Finish flow is not the supported route for this hop. **Before the first preparation run, [install and verify the selected 8.0 CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation)**, even if your older CLI has `prepare-8`. Use the pinned `AGENT_VERSION` installer and explicit release `SHA256SUMS` check there; for an RC select that exact published tag, not `latest`. Preparation does not self-update, and the stock 7.7.6/7.7.7 command retains the older settings gate and does not create the receipt directory. Then run `agent prepare-8 --ref v8.0.0`, followed by the reviewed CLI update described in that guide.
+
+On 7.7.7, select **Check updates** once before opening Prepare: it builds the source helper image, which a CLI-only upgrade to 7.7.7 does not already provide. Without it the page can say **“AVA 8.0 is not available yet.”** Building the helper does not fix the frozen 7.7.7 settings gate.
+
 Every supported 7.x upgrade reaches AVA 8.0 in three steps:
 
 1. Update to **7.7.7**.
-2. Run **Prepare for 8.0**, fix the items it flags, and choose how you will back up.
+2. Run **Prepare for 8.0**, resolve required items, and choose how you will back up.
 3. Update to AVA 8.0 when it is published and ready for this server.
 
 This guide covers step 2. Until the target release is available, the page says
@@ -28,7 +32,7 @@ The check observes server/storage capacity and access, existing accounts, Agents
 and settings, the engine’s active-call count, a backup completion record and the
 selected release’s requirements. It can use short measurement containers and
 write/remove temporary access-test files. It may open SQLite read transactions;
-SQLite can leave empty WAL/SHM sidecars, as it does during normal operation.
+SQLite can leave empty WAL/SHM sidecars, as it does during normal operation. CLI preparation also creates the private `data/upgrade-prep` proof directory and can fetch target release metadata.
 
 Configuration and credential source bytes stay inside bounded local observers.
 The report does not display passwords, credential values, prompts, raw account
@@ -40,6 +44,8 @@ backup command deliberately stops and resumes services after its confirmations.
 
 ## Run the check
 
+The browser controls below describe the Prepare screen and remain available in 8.x. On shipped 7.7.7, inspect its observations if useful, but use the CLI route above for the 8.0.0 hop; **Finish preparation** cannot clear its settings-check limitation.
+
 1. Open **System → Updates → Prepare for 8.0**.
 2. Choose the update target you intend to use. Click **Check this server**, or
    **Check again** after an earlier result. The first check also loads update
@@ -47,7 +53,7 @@ backup command deliberately stops and resumes services after its confirmations.
 3. Read all seven numbered items below. Each gives its result, reason, checked
    time and next step. Previous results are marked as previous checks while a
    new check is running or unavailable.
-4. Fix items needing attention and check again. A check does not repeat a backup.
+4. Resolve required items needing attention and check again; Agents and settings is advisory in 8.0.0. A check does not repeat a backup.
 5. Review your backup choice. Backup is recommended, never enforced on its own.
 6. When the release and local checks qualify, **Finish preparation** saves a
    short-lived result without updating anything. Starting an 8.0 update also
@@ -58,8 +64,8 @@ backup command deliberately stops and resumes services after its confirmations.
 | Result | Meaning and next step |
 | --- | --- |
 | **Pass** | This item passed the stated observation at the shown time. Read its scope; a backup does not certify every upgrade condition. |
-| **Attention** | Review the reason and correct the installation where needed. Local account/settings/call issues can prevent preparation. |
-| **Needs action** | A failing condition needs correction before a supported major update. |
+| **Attention** | Review the reason and correct the installation where needed. Required server/access/account/call issues can prevent preparation; Agents and settings is advisory in 8.0.0. |
+| **Needs action** | A failing required condition needs correction before a supported major update. |
 | **Not observed** | AVA could not obtain a qualified result. Check again and follow the item’s guidance. |
 | **Not checked** | No current observation is available. Click **Check this server** or **Check again**. |
 
@@ -116,6 +122,8 @@ helper metadata leaves release readiness unknown.
 
 ## 4. Agents and settings
 
+This item is advisory in 8.0.0: standard inline `${VAR}` keys and local `${LOCAL_WS_URL}` endpoints can show **Not checked**. Do not change working settings merely to clear this result. The observations and review suggestions below do not block recording or the 8.0.0 CLI upgrade. AVA validates settings at startup; retain a verified recovery copy in case it cannot start. The check will be corrected in 8.0.1.
+
 AVA checks bounded Agent/configuration metadata, override behavior, selected
 providers/pipelines and credential presence. It does not make a provider call.
 
@@ -124,7 +132,7 @@ providers/pipelines and credential presence. It does not make a provider call.
 3. Correct an Agent route referring to a missing provider or pipeline.
 4. Add missing credentials in the provider’s settings. If credentials cannot be
    observed, review their configuration and access rather than posting their values.
-5. Correct invalid or conflicting settings, then check again.
+5. Review genuinely invalid or conflicting settings; checking again need not clear the advisory result in 8.0.0.
 
 A readable Agent list alone does not prove every provider is configured correctly.
 
@@ -150,6 +158,8 @@ keep the copy private and know how you will restore it.
 > AVA checks the backup tool's own verification record. It does not read the backup contents.
 
 ### Choice A: AVA’s host backup tool
+
+For the 8.0.0 hop, use the [canonical recovery-copy sequence](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading): download `ava-recovery-tools-v8.0.0.tar.gz` and its `.sha256` release asset, verify before extraction, and run `agent prepare-8 --ref v8.0.0` once **before** the backup to create its private receipt directory. Do not use `git archive`, whose source identity file is empty. The 7.7.7 Admin cannot show **Recovery backup: Verified** for the 8.0 tools’ different identity; this is expected and advisory. Keep the actual backup verification and restore dry-run results. The 7.7.7 asset and Web templates below describe that older release’s matching receipt flow.
 
 The host full-backup and restore launchers support **Python 3.6 or newer** with a working standard-library `sqlite3` module, available as `python3` on the command path. They copy the installation with services stopped and do not require SQLite’s online backup API. The Web page does not inspect the host Python version; without a qualifying verification record, backup remains **Not observed**. Online integration snapshots during an update have a separate Python/SQLite prerequisite; see [integration backups](INTEGRATION_BACKUPS.md).
 
@@ -256,7 +266,7 @@ Checking does not repeat the backup. A separate verified backup keeps its own
 
 ## Use the command line
 
-From the AVA installation directory on the Docker host:
+First [install and verify the selected 8.0 CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation), even if a previous CLI already provides this command. Then, from the AVA installation directory on the Docker host:
 
 ```bash
 agent prepare-8
@@ -272,8 +282,7 @@ No required `agent prepare-8 --record` command is introduced.
 `agent update` saves preparation immediately before a major update. Use its
 `--own-backup` option only to acknowledge your own backup, explicitly unverified.
 `--skip-prepare` skips only the check that AVA 8.0 is published and ready for this
-server. All other checks still apply: account/configuration readiness, admission,
-source, active calls, ownership and storage cannot be skipped. The unsupported
+server. Required server/storage, ownership, accounts and active-call checks still apply, as do source and admission protections. Target readiness is required unless this unsupported option is used. Agents and settings remains observed and recorded but is advisory in 8.0.0. The unsupported
 skip is recorded; it does not turn an unknown release into a verified one.
 
 ## Get help
@@ -287,7 +296,7 @@ original update job and recovery copy while investigating an uncertain operation
 
 Review the actual Docker and containerd filesystems, not just the Dashboard's disk figure. Moving Docker's data-root does not relocate a separate containerd image store, and the store must stay on the filesystem that holds `/var/lib`. If that filesystem is too small (on FreePBX 17 it is the 19 GiB `/var` volume), follow [grow the filesystem that holds /var/lib](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib); see [storage capacity](BUILD_TROUBLESHOOTING.md#update-storage-capacity) for how the preview measures it.
 
-A healthy ordinary installation should observe **Pass** for server/storage, installation access, people/sign-in, Agents/settings and active calls. An absent backup and unavailable 8.0 release remain **Not observed**; **Finish preparation** remains disabled until an eligible 8.0 release exists. A missing engine observation must not erase readable accounts or configuration results. Checks are observations, not a live-call acceptance test.
+A healthy ordinary installation should observe **Pass** for required server/storage, installation access, people/sign-in and active calls. Agents/settings can remain **Not checked** and advisory in 8.0.0. An absent backup and unavailable 8.0 release remain **Not observed**; **Finish preparation** remains disabled until an eligible 8.0 release exists. A missing engine observation must not erase readable accounts or configuration results. Checks are observations, not a live-call acceptance test.
 
 Prepare displays the selected build allowance and each observed filesystem’s mount point, available space and required space before an update. Unavailable measurements are not proof of sufficient capacity.
 

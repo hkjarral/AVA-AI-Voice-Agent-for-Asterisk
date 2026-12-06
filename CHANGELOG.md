@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recovery backup and restore accept Docker's content-only OCI archives that carry BuildKit provenance attestations; each attestation is bound to its subject manifest in the same index and every blob is still hashed.
+- Prepare for 8.0: the Agents and settings check is advisory in 8.0.0 and no longer blocks recording or the upgrade; `agent prepare-8` creates `data/upgrade-prep` so CLI-first recovery backups publish their receipt.
 - Recovery backup and restore recognize Docker socket activation only when the exact local listener is held by a verified dockerd process; unproven peers remain refused.
 
 - Admin declares the application version as a literal so the shipped 7.7.7 Prepare screen and older CLI version readers can verify the selected 8.0 target.

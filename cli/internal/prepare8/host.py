@@ -2,7 +2,8 @@
 
 This file runs from the CLI's private embedded bundle. Native Go adapters own
 YAML/dotenv decoding through a bounded private pipe. No installed Python code is
-imported, no archive is opened, and prepare-8 never changes installation state.
+imported and no archive is opened. prepare-8 never changes application settings
+or call data; its report may create the private preparation directory.
 """
 import argparse
 import ast
@@ -41,6 +42,7 @@ PREFIX = 'com.docker.compose.'
 SHA = re.compile('[0-9a-f]{40}')
 CONTROL_FD = None
 SAFE_ITEMS = ('server', 'ownership', 'accounts', 'config_agents', 'active_calls')
+REQUIRED_ITEMS = ('server', 'ownership', 'accounts', 'active_calls')
 
 
 class Refused(ValueError):
@@ -151,7 +153,7 @@ def require_source(version):
 
 def can_admit(observations, target_state, *, skip_prepare=False):
     return ((target_state == 'pass' or skip_prepare)
-            and all(observations.get(name, {}).get('state') == 'pass' for name in SAFE_ITEMS))
+            and all(observations.get(name, {}).get('state') == 'pass' for name in REQUIRED_ITEMS))
 
 
 def adapter(kind, **values):
@@ -625,24 +627,28 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
                 readiness=target_readiness, readiness_raw=raw, source_version=source_version)
 
 
-def state_directory(root, relative, owner_uid, *, create=False):
+def state_directory(root, relative, owner_uid, *, create=False, leaf_mode=0o755, leaf_gid=None):
     """Open/validate existing spool paths; only newly created dirs get ownership."""
     current = Path(root)
-    for part in Path(relative).parts:
+    parts = Path(relative).parts
+    for index, part in enumerate(parts):
         current = current/part
         created = False
         if create:
             try:
-                current.mkdir(mode=0o755)
+                current.mkdir(mode=leaf_mode if index == len(parts)-1 else 0o755)
                 created = True
             except FileExistsError:
                 pass
         info = current.lstat()
         require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o002)
-        if created and os.geteuid() == 0 and info.st_uid != owner_uid:
-            os.chown(current, owner_uid, -1, follow_symlinks=False)
+        private_leaf = index == len(parts)-1 and leaf_gid is not None
+        if created and os.geteuid() == 0 and (private_leaf or info.st_uid != owner_uid):
+            os.chown(current, owner_uid, leaf_gid if private_leaf else -1, follow_symlinks=False)
             info = current.lstat()
         require(info.st_uid in (owner_uid, 0))
+        if private_leaf:
+            require(info.st_uid == owner_uid and info.st_gid == leaf_gid)
     return current
 
 
@@ -960,6 +966,9 @@ def main():
             result=admit(root,target_ref=args.target_ref,target_commit=args.target_sha,cli_version=args.cli_version,
                 selection=selection,tool_identity=tool,own_backup=args.own_backup,skip_prepare=args.skip_prepare)
         else:
+            data = (root/'data').lstat()
+            state_directory(root, 'data/upgrade-prep', data.st_uid, create=True,
+                            leaf_mode=0o700, leaf_gid=data.st_gid)
             result=collect(root,target_ref=args.target_ref,target_commit=args.target_sha or None,
                            cli_version=args.cli_version,selection=selection,tool_identity=tool)['report']
         output=dict(schema_version=1,kind='result',ok=True,value=result)

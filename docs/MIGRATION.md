@@ -271,12 +271,54 @@ cautions below describe historical jobs and do not authorize skipping this step.
 
 Start with [Upgrade to AVA 8.0](UPGRADE_8.md) for the numbered operator procedure. The sections below retain version-specific migration and recovery details.
 
+**Agents and settings is advisory in 8.0.0.** It can show **Not checked** on standard configurations with inline `${VAR}` credential keys or local `${LOCAL_WS_URL}` endpoints; this check will be corrected in 8.0.1. AVA validates settings when it starts; if it cannot start, restore with the verified recovery copy. The shipped 7.7.7 Admin **Prepare for 8.0** page cannot pass this item. Use the supported CLI route from 7.7.7: `agent prepare-8 --ref v8.0.0`, then, after backup and preview, `agent update --ref v8.0.0`. Replace the tag throughout when selecting a different published 8.0 release or RC.
+
+On 7.7.7, select **Check updates** once before opening **Prepare for 8.0**. This builds the source updater helper image; without it Prepare can say **“AVA 8.0 is not available yet.”** A host upgraded to 7.7.7 only through the CLI does not already have this helper. This makes target information available; it does not remove the 7.7.7 settings-check limitation or make the browser major-upgrade route supported.
+
 ### If an older Web updater reports a stash conflict during an image build
 
 1. Open the failed job in **Updates** and read the end of its log. Older versions can report a stash conflict after they have already restored the operator configuration. If the log shows recovery succeeded and then a Docker build failed, preserve the stash and use the build error to guide recovery.
 2. On the Docker host, run `docker system df` and `free -h` before retrying. A selected local provider can trigger a Local AI image build even when that service has never run. In one ARM64 rehearsal the compiler was killed with 4 GiB of RAM and no swap. The same workload completed with 4 GiB of RAM plus 6 GiB of swap. Disk and memory requirements vary with the selected images, architecture and build cache. Keep enough free space for the running images and the rollback backup.
 3. If the Web request fails before a job appears, check whether the Admin process and the updater's checkout owner can both create and rename a file in `.agent/updates/jobs`. A rootless installation can map these to different host users. Repair only the affected job directory for those two identities, then retry after confirming that no job is running.
 4. After a failed build, check `git rev-parse HEAD`, `docker compose ps` and the image IDs of the running Admin and engine. The checkout can already be at the target while the old containers still serve traffic. Do not use Rollback on the first historical 7.x job. Follow the supervisor recovery steps below with the independently verified off-checkout snapshot, then recheck source, images and saved state.
+
+### Prepare external storage before the first hop
+
+On Docker hosts with a separate containerd image store (Docker 28 and later, including FreePBX 17), the first hop can stop with "External containerd capacity is not verified" and ask you to run the storage probe. Fetch the probe from the exact target release ref before the 8.0 hop:
+
+1. Set `AAVA_RECOVERY_REF` to the same verified published 8.0 release or RC tag used for preparation and the update. Do not use `main`.
+2. Download the probe from that ref and run it as root from the AVA installation directory:
+
+   ```bash
+   AAVA_RECOVERY_REF='v8.0.0'
+   AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
+   (
+     set -e
+     if ! [[ "$AAVA_RECOVERY_REF" =~ ^v8\.0\.[0-9]+(-rc[.-]?[0-9]+)?$ ]]; then
+       printf '%s\n' 'Replace AAVA_RECOVERY_REF with the verified published 8.0 release or RC tag selected for this upgrade. Do not use main.' >&2
+       exit 2
+     fi
+     case "$AAVA_REPO" in
+       /REPLACE_*|'')
+         printf '%s\n' 'Replace AAVA_REPO with the confirmed absolute installation path.' >&2
+         exit 2 ;;
+       /*) ;;
+       *)
+         printf '%s\n' 'Replace AAVA_REPO with the confirmed absolute installation path.' >&2
+         exit 2 ;;
+     esac
+     AAVA_PROBE="$(mktemp)"
+     trap 'rm -f -- "$AAVA_PROBE"' EXIT
+     curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/$AAVA_RECOVERY_REF/cli/internal/updatepreflight/probe.py" -o "$AAVA_PROBE"
+     cd "$AAVA_REPO"
+     sudo python3 "$AAVA_PROBE" --prepare-external-storage
+   )
+   ```
+
+3. Read the output. `"ok": true` means the store was verified; retry the first hop. If it prints the same "not verified" refusal, the store is not on the same filesystem as `/var/lib` or this is not a native rootful Docker host; do not move the store, and [get upgrade help](../README.md#community-and-support). If the retried hop then refuses because the filesystem has too little space, follow [grow the filesystem that holds /var/lib](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib).
+4. Repeat this preparation after Docker or containerd restarts or storage mount changes, before retrying the 8.0 hop.
+
+`agent update --plan` and the Admin update preview refuse until this preparation is complete. A Docker or containerd restart invalidates the storage observation; repeat the probe before previewing again.
 
 ### Make and test a recovery copy before upgrading
 
@@ -301,14 +343,32 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
 
    Keep the extracted tools with the backup. New recovery copies use format 2, which records optional service images even when a service has never started. Use this version of the tools to restore them. For an older format 1 copy, the tool checks that every image named by its saved configuration was recorded. If it cannot prove that, keep the copy and contact support before changing the installation.
 
-   Compare the printed commit with that release. These commands do not switch the installed source. Extract the complete tool bundle into its own private directory, outside both the installation and backup:
+   Compare the printed commit with that release. These commands do not switch the installed source. Download the release asset `ava-recovery-tools-v8.0.0.tar.gz` and verify its `.sha256` before extracting the complete tool bundle into its own private directory, outside both the installation and backup:
 
    ```bash
    umask 077
-   TOOLS=$(mktemp -d /var/tmp/ava-recovery-tools.XXXXXXXX) && git archive --output="${TOOLS:?}/tools.tar" refs/tags/v8.0.0 scripts/ava-upgrade-backup.sh scripts/ava-restore-7x.sh scripts/upgrade_recovery && tar -xf "${TOOLS:?}/tools.tar" -C "${TOOLS:?}" && printf 'Recovery tools: %s\n' "$TOOLS"
+   TOOLS=$(mktemp -d /var/tmp/ava-recovery-tools.XXXXXXXX) &&
+   (
+     set -e
+     cd "${TOOLS:?}"
+     curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.0/ava-recovery-tools-v8.0.0.tar.gz
+     curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.0/ava-recovery-tools-v8.0.0.tar.gz.sha256
+     sha256sum -c ava-recovery-tools-v8.0.0.tar.gz.sha256
+     tar -xzf ava-recovery-tools-v8.0.0.tar.gz
+   ) && printf 'Recovery tools: %s\n' "$TOOLS"
    ```
 
+   Use the published release asset, not `git archive`: the source tree has an empty `tool-identity.json`, while the release bundle contains the generated tool identity.
+
    Save `TOOLS`, `INSTALL` and the checked release commit privately. `/var/tmp` can be cleaned by the server, commonly after about 30 days; do not rely on it as permanent storage. If the tools disappear, repeat this extraction from the **same verified tag** into a new directory, then set `TOOLS` to that directory. Do not substitute programs from the failed installed checkout.
+
+   **First [install and verify the selected 8.0 CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation)** using the pinned `AGENT_VERSION` installer and explicit release `SHA256SUMS` check. This is required even if the older 7.7.6/7.7.7 CLI already has `prepare-8`: it retains the older settings gate and does not create the receipt directory; preparation does not self-update. For an RC, select that exact published tag, not `latest`. Then, before the backup, run preparation once from the confirmed installation so the private `data/upgrade-prep` receipt directory exists:
+
+   ```bash
+   cd "$INSTALL" && agent prepare-8 --ref v8.0.0
+   ```
+
+   Review the report; resolve required items and keep calls paused. The settings check remains advisory as described above. The 7.7.7 Admin cannot show **Recovery backup: Verified** for a backup made with the 8.0 tools because their tool identities differ; this is expected and advisory. Retain the actual backup verification and restore dry-run results.
 
 2. **Choose a new backup path and check space.** The parent directory must exist; the final backup directory must not exist. This example uses a private parent on the server's main disk. Replace it with the actual recovery disk's existing mount path when using a separate disk. Do not create the final `$BACKUP` directory yourself.
 

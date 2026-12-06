@@ -459,7 +459,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
         binding = None
     stable = initial == load_selection(root)
     projected = upgrade_prep._canonical().build_report(observations)
-    required = {'server', 'ownership', 'accounts', 'config_agents', 'active_calls', 'target'}
+    required = {'server', 'ownership', 'accounts', 'active_calls', 'target'}
     valid = bool(binding and helper and stable and readiness['state'] == 'pass' and all(item['state'] == 'pass' for item in projected['items'] if item['id'] in required))
     existing, public_record = current_record(root, binding, stamp)
     if existing is not None:

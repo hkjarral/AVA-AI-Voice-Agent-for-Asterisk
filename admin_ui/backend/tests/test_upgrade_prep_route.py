@@ -772,3 +772,27 @@ def test_distinct_maintenance_update_after_major_preparation_keeps_reservation_a
     else:
         assert reply.status_code == 200, reply.text
         assert reply.json()['job_id'] != initial.json()['job_id']
+
+
+@pytest.mark.parametrize('state', ['not_observed', 'attention', 'fail'])
+def test_configuration_advisory_can_record_and_preserves_observation(ready_installation, monkeypatch, state):
+    from services import upgrade_prep, upgrade_prep_gate as gate
+    ready = ready_installation
+    original = upgrade_prep.read_installed_preparation_observations
+    async def collect(*args, **kwargs):
+        value = await original(*args, **kwargs)
+        reason = {'not_observed':'config_metadata_ambiguous', 'attention':'config_route_unresolved', 'fail':'config_invalid'}[state]
+        value['observations']['config_agents'] = dict(state=state, reason=reason, checked_at=gate.now())
+        return value
+    monkeypatch.setattr(upgrade_prep, 'read_installed_preparation_observations', collect)
+    response = ready['client'].get('/api/upgrade-prep/8', headers=ready['headers'])
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report['can_record'], report
+    item = next(item for item in report['items'] if item['id']=='config_agents')
+    assert item['state'] == state
+    body = dict(schema_version=1, generation=report['generation'], own_backup_acknowledged=False, request_id='9'*32)
+    recorded = ready['client'].post('/api/upgrade-prep/8/record', headers=ready['headers'], json=body)
+    assert recorded.status_code == 200, recorded.text
+    value = json.loads((ready['root']/'data/upgrade-prep/8.0.json').read_text())
+    assert value['readiness']['config_agents']['state'] == state

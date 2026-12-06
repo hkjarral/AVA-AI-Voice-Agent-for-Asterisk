@@ -496,6 +496,7 @@ func init() {
 		titles := map[string]string{"server": "Server", "ownership": "File ownership", "accounts": "Admin accounts", "config_agents": "Agents and settings", "active_calls": "Calls", "backup": "Recovery backup", "target": "AVA 8.0 release"}
 		states := map[string]string{"pass": "Ready", "attention": "Needs action", "fail": "Needs action", "not_observed": "Not checked", "not_checked": "Not checked"}
 		unavailable := false
+		configurationAdvisory := false
 		for _, item := range result.Items {
 			title, known := titles[item.ID]
 			if !known {
@@ -509,6 +510,9 @@ func init() {
 			if item.ID == "target" && item.Reason == "target_readiness_unavailable" {
 				unavailable = true
 			}
+			if item.ID == "config_agents" && item.State != "pass" {
+				configurationAdvisory = true
+			}
 			for _, action := range item.Actions {
 				if action == "account_migration_included" {
 					fmt.Fprintln(cmd.OutOrStdout(), "After the upgrade, sign in with your existing recovery admin account, change its password when prompted, then create and sign in with a named administrator account. No account changes are needed before the upgrade.")
@@ -517,6 +521,9 @@ func init() {
 					fmt.Fprintln(cmd.OutOrStdout(), "8.0 keeps your current admin account; create a named user for each person after the upgrade.")
 				}
 			}
+		}
+		if configurationAdvisory {
+			fmt.Fprintln(cmd.OutOrStdout(), "Agents and settings is advisory in AVA 8.0.0 and does not block this upgrade. AVA 8.0 validates your settings when it starts; if it cannot, restore with your recovery backup.")
 		}
 		if result.Backup.State != "verified" {
 			fmt.Fprintln(cmd.OutOrStdout(), "AVA full backup requires Python 3.6 or newer with a working SQLite module on the AVA host. AVA cannot verify the host Python prerequisite from this check.")
