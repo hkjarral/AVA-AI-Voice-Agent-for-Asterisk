@@ -176,6 +176,7 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 - First hop from 7.7.5 on servers with the containerd image store (Docker 28+, FreePBX 17): the 7.7.x target is accepted with a warning instead of a refusal, the refusal text and storage guides are followable, and a completed command-line update no longer leaves `update.lock` behind.
 - Prepare for 8.0 gives its server observation a realistic budget, so Agents and settings, active calls and backup are observed on slower hosts.
 - Deepgram Voice Agent: new configurations default to the `gpt-4o-mini` Think model, which works with function tools; existing settings are unchanged.
+- `agent setup` leaves quoted `.env` values it did not change intact and applies the audio transport and port you choose; Call History transcript search finds non-English text (contributed by Abhishek Sharma).
 
 ### v7.7.6 highlights
 
@@ -260,6 +261,7 @@ context. All contributions still require appropriate testing and review.
 </tr>
 <tr>
 <td align="center"><a href="https://github.com/stickytick"><img src="https://github.com/stickytick.png" width="60" alt="stickytick"><br><sub><b>stickytick</b></sub></a><br>Google Live MCP Schema Report</td>
+<td align="center"><a href="https://github.com/abhisheksharma001"><img src="https://github.com/abhisheksharma001.png" width="60" alt="abhisheksharma001"><br><sub><b>Abhishek Sharma</b></sub></a><br>Transcript Search, Setup Transport, .env Quoting</td>
 </tr>
 </table>
 

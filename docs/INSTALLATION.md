@@ -71,7 +71,9 @@ after **Check updates** on servers whose storage check reports no warnings; the
 first hop from 7.7.5 on servers with the containerd image store; the leftover
 `update.lock` after a command-line update; and Prepare for 8.0 on slower hosts. New
 Deepgram Voice Agent configurations default to the `gpt-4o-mini` Think model
-(existing settings are unchanged). It replaces 7.7.6 as the stepping stone to AVA
+(existing settings are unchanged). `agent setup` no longer strips the quotes from
+`.env` values it did not change and applies the audio transport you choose, and
+transcript search finds non-English text. It replaces 7.7.6 as the stepping stone to AVA
 8.0 and keeps the 7.x Compose layout, services, account format and data. Review the
 [migration notes](MIGRATION.md#v776-to-v777) and the
 [release validation](baselines/golden/v7.7.7-validation-matrix.md).

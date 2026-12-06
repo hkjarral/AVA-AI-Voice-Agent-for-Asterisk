@@ -21,14 +21,17 @@ checks and tag it only after the applicable release gates pass.
 
 Use the [7.7.7 validation matrix](baselines/golden/v7.7.7-validation-matrix.md).
 7.7.7 is the last 7.x release: the Updates page crash (#942), the five 7.7.6
-first-hop findings (#943–#947), the Deepgram Think model default and one
-development-only dependency bump. Publication requires:
+first-hop findings (#943–#947), the Deepgram Think model default, one
+development-only dependency bump and three contributed fixes to `agent setup` and
+transcript search (#957, #956, #958). Publication requires:
 
 - Exact candidate CI on `release/7.7` (CI, Regression Hardening, Trivy) and PR CI
   on every merged fix, plus `python3 scripts/check_release_docs.py` in default and
   `--release` modes on the release-preparation commit.
 - The 7.7.5 first hop re-run on the designated FreePBX 17 test box against the
-  exact head, through the documented CLI fallback with the `release/7.7` ref: the
+  head that carries every update-path change (the three contributed fixes merged
+  after it touch the wizard and the Call History query only, and are covered by
+  their tests and PR CI), through the documented CLI fallback with the `release/7.7` ref: the
   unprepared external store must warn and proceed instead of refusing, the update
   lock must be gone after completion, and the service health, data and Admin UI
   must survive. Recorded in the matrix before the tag.

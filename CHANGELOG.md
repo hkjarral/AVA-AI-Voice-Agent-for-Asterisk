@@ -13,9 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 It fixes the defects found while taking a FreePBX 17 server through the 7.7.5 →
 7.7.6 first hop (#942, #943, #944, #945, #946, #947, merged on `release/7.7` as
 #941, #950, #951, #952), changes the Deepgram Voice Agent default Think model so
-function tools work out of the box (#953), and bumps one development-only
-dependency (#954). There is no data migration and no new service; the Compose
-layout is unchanged. See the
+function tools work out of the box (#953), bumps one development-only
+dependency (#954), and carries three fixes from Abhishek Sharma: `agent setup`
+keeps untouched `.env` values intact (#957, reported privately), applies the
+chosen audio transport and AudioSocket port (#956), and Call History transcript
+search finds non-English text (#955, merged as #958). There is no data migration
+and no new service; the Compose layout is unchanged. See the
 [upgrade and migration notes](docs/MIGRATION.md#v776-to-v777) and the
 [validation matrix](docs/baselines/golden/v7.7.7-validation-matrix.md).
 

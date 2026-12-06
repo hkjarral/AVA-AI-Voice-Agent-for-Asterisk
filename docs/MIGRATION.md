@@ -17,7 +17,12 @@ now proceeds with a warning instead of stopping on "External containerd capacity
 is not verified"; a completed command-line update no longer leaves
 `.agent/updates/update.lock` behind; and Prepare for 8.0 gives its server
 observation eight seconds instead of two, so items 3 to 5 no longer report
-"Not observed" on slower hosts.
+"Not observed" on slower hosts. Three contributed fixes ride along: `agent setup`
+no longer strips the quotes from `.env` values it did not change (lines an earlier
+setup run already rewrote are not repaired; check them once by hand), it applies
+the audio transport and AudioSocket port you choose by writing them to
+`config/ai-agent.local.yaml`, and Call History transcript search finds non-English
+text and phrases with quotes.
 
 One default changes: new Deepgram Voice Agent configurations use `gpt-4o-mini` as
 the Think model instead of `gpt-5.6-luna`, which failed on calls that use function
