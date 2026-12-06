@@ -1571,8 +1571,12 @@ class LocalAIServer:
             try:
                 started = monotonic()
                 async with self._tts_lock:
-                    await asyncio.to_thread(self.kokoro_backend.synthesize, "Hello.")
-                logging.info("🔥 KOKORO warm-up done in %.0f ms", (monotonic() - started) * 1000)
+                    audio = await asyncio.to_thread(self.kokoro_backend.synthesize, "Hello.")
+                if audio:
+                    logging.info("🔥 KOKORO warm-up done in %.0f ms", (monotonic() - started) * 1000)
+                else:
+                    # synthesize() logs its own error and returns b"" instead of raising.
+                    logging.warning("⚠️ KOKORO warm-up produced no audio (not fatal)")
             except Exception as warm_exc:
                 logging.warning("⚠️ KOKORO warm-up failed (not fatal): %s", warm_exc)
 

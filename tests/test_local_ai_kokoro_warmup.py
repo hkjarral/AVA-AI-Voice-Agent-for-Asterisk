@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import logging
 import sys
 from pathlib import Path
 
@@ -32,8 +33,9 @@ def _instance(server_mod, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("warmup_fails", [False, True])
-async def test_kokoro_is_warmed_up_at_load(monkeypatch, tmp_path, warmup_fails):
+@pytest.mark.parametrize("warmup_fails", [False, True, "empty"])
+async def test_kokoro_is_warmed_up_at_load(monkeypatch, tmp_path, caplog, warmup_fails):
+    caplog.set_level(logging.INFO)
     server_mod = _server_module()
     spoken = []
 
@@ -46,6 +48,8 @@ async def test_kokoro_is_warmed_up_at_load(monkeypatch, tmp_path, warmup_fails):
 
         def synthesize(self, text):
             spoken.append(text)
+            if warmup_fails == "empty":
+                return b""  # the real backend logs and returns b"" when synthesis fails
             if warmup_fails:
                 raise RuntimeError("no GPU memory")
             return b"\x00\x00"
@@ -59,3 +63,5 @@ async def test_kokoro_is_warmed_up_at_load(monkeypatch, tmp_path, warmup_fails):
     # A failed warm-up is not a failed load.
     assert isinstance(instance.kokoro_backend, _FakeKokoro)
     assert instance.startup_errors == {}
+    done = any("warm-up done" in r.getMessage() for r in caplog.records)
+    assert done is (warmup_fails is False)
