@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Admin UI **Audio Profiles → Edit Profile** offers A-law for the provider input and output encodings and for the transport output encoding, for trunks that use G.711 A-law (common outside North America and Japan). The engine already accepted `alaw` in profiles; like μ-law it is fixed at 8 kHz, and config validation still rejects a profile that pairs it with another rate.
 ### Changed
 
 - Local AI Server: Kokoro synthesizes one short phrase right after it loads, so the first caller's greeting no longer pays the one-off CUDA kernel and voice-loading cost (about 2 s on a small GPU). A failed warm-up is logged and does not affect startup.
