@@ -37,7 +37,13 @@ def _engine(*, readback, custom_vars=None):
     engine.outbound_store = SimpleNamespace(
         set_attempt_channel=AsyncMock(),
         set_lead_state=AsyncMock(),
-        get_campaign=AsyncMock(return_value={}),
+        get_campaign=AsyncMock(
+            return_value={
+                "id": "campaign-1",
+                "voicemail_drop_enabled": 1,
+                "consent_enabled": 0,
+            }
+        ),
         get_active_attempt_runtime_context=AsyncMock(return_value=None),
         finish_attempt=AsyncMock(),
     )
@@ -128,9 +134,17 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
     custom_vars = {"task": "confirm appointment"}
     expected = Engine._serialize_outbound_custom_vars(custom_vars)
     engine = _engine(readback={"value": expected}, custom_vars=custom_vars)
-    engine.ari_client.set_channel_var.side_effect = [
-        True,
-        RuntimeError("correlation write unavailable"),
+    engine._outbound_attempt_meta_by_attempt_id["attempt-1"]["lead_name"] = "Alice"
+
+    async def write_side_effect(channel_id, variable, value):
+        if variable == "AAVA_LEAD_NAME":
+            raise RuntimeError("optional write unavailable")
+        return True
+
+    engine.ari_client.set_channel_var.side_effect = write_side_effect
+    engine.ari_client.send_command.side_effect = [
+        {"value": expected},  # AAVA_CUSTOM_VARS_JSON confirmation
+        {"status": 500},  # AAVA_LEAD_NAME indeterminate reconciliation read-back
     ]
 
     await engine._handle_outbound_answered(
@@ -139,13 +153,41 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
         ["outbound", "attempt-1"],
     )
 
-    engine.ari_client.send_command.assert_awaited_once()
     assert engine.ari_client.set_channel_var.await_args_list[0].args == (
         "channel-1",
         "AAVA_CUSTOM_VARS_JSON",
         expected,
     )
     engine.ari_client.continue_in_dialplan.assert_awaited_once()
+
+    # Required correlation write failures still run after custom_vars confirmation
+    # and now fail closed when reconciliation cannot confirm channel state.
+    engine2 = _engine(readback={"value": expected}, custom_vars=custom_vars)
+
+    async def required_write_fail(channel_id, variable, value):
+        if variable == "AAVA_OUTBOUND":
+            raise RuntimeError("correlation write unavailable")
+        return True
+
+    engine2.ari_client.set_channel_var.side_effect = required_write_fail
+    engine2.ari_client.send_command.side_effect = [
+        {"value": expected},  # AAVA_CUSTOM_VARS_JSON confirmation
+        {"status": 500},  # AAVA_OUTBOUND reconciliation read-back remains indeterminate
+    ]
+
+    await engine2._handle_outbound_answered(
+        "channel-1",
+        {"id": "channel-1"},
+        ["outbound", "attempt-1"],
+    )
+
+    assert engine2.ari_client.set_channel_var.await_args_list[0].args == (
+        "channel-1",
+        "AAVA_CUSTOM_VARS_JSON",
+        expected,
+    )
+    engine2.ari_client.continue_in_dialplan.assert_not_awaited()
+    engine2.ari_client.hangup_channel.assert_awaited_once_with("channel-1")
 
 
 @pytest.mark.asyncio

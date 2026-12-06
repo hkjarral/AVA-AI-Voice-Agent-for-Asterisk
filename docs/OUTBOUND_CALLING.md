@@ -99,6 +99,42 @@ See `docs/Configuration-Reference.md` for the full list and semantics. The most 
 - Oversized or non-serializable context also fails before ARI origination. AAVA
   records an actionable error without logging the context value.
 
+### Post-answer safety-net verification
+
+After an outbound call answers and `AAVA_CUSTOM_VARS_JSON` (when nonempty) is
+confirmed, AAVA refreshes channel variables before handing the channel to the
+`aava-outbound-amd` dialplan context. Every write uses tri-state ARI status
+handling (confirmed 2xx, explicit 4xx rejection, or indeterminate 5xx/transport
+loss reconciled by read-back and at most one bounded retry) without logging
+variable values:
+
+- **Required** (must confirm or reconcile; fails closed with `outcome="error"`,
+  `lead_state="failed"`, and idempotent hangup without calling
+  `continueInDialplan` or starting an AI session):
+  - `AAVA_OUTBOUND` (`"1"`) and `AAVA_ATTEMPT_ID`
+  - Agent routing variables (`AI_AGENT` + `AI_CONTEXT` for `ai_agent`; `AI_CONTEXT`
+    for legacy `ai_context`)
+  - `AAVA_VM_ENABLED` (plus strict campaign lookup and decoding of
+    `voicemail_drop_enabled` and `consent_enabled`)
+  - When `consent_enabled` is enabled: `AAVA_CONSENT_ENABLED="1"` (with explicit
+    read-back confirmation), `AAVA_CONSENT_TIMEOUT`, and `AAVA_CONSENT_PLAYBACK`
+- **Recoverable** (warns with variable name and HTTP status only on non-404
+  failure; aborts fail-closed on `404` channel disappearance):
+  - `AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, and `AAVA_OUTBOUND_PHONE`. Missing
+    values are hydrated from in-memory attempt metadata or SQLite on HUMAN attach.
+- **Optional** (warns without raw values on non-404 failure; aborts fail-closed
+  on `404` channel disappearance):
+  - `AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`, and `AAVA_CONSENT_ENABLED="0"` /
+    `AAVA_CONSENT_TIMEOUT` when consent is disabled.
+
+When the channel returns from AMD (`outbound_amd`), AAVA also recovers attempt
+and campaign routing metadata from SQLite if an engine restart occurred during
+AMD, enforces enabled consent fail-closed (blocking `"skipped"` or empty
+`consent_result` from attaching to AI), verifies `AAVA_OUTBOUND` and Agent
+routing writes before HUMAN attach, and routes `continueInDialplan` rejections,
+`consent_denied`, and `consent_timeout` through idempotent terminal completion
+with forced-hangup retries.
+
 ## Testing Checklist (New User)
 
 Use a local extension (e.g., `2765`) and an external number (E.164) to validate:
