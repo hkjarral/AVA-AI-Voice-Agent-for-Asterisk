@@ -352,3 +352,59 @@ def test_persistent_transient_error_stops_after_max_retries() -> None:
 def test_redirects_must_remain_safe_public_https(url: str) -> None:
     with pytest.raises(urllib.error.URLError):
         _validate_redirect(url)
+
+
+@pytest.mark.parametrize('ref', ['main', 'release/7.7', 'feature/synthetic-branch'])
+def test_repo_self_document_checks_working_tree_and_anchor_offline(tmp_path, monkeypatch, ref):
+    from scripts import check_admin_ui_urls as checker
+    (tmp_path/'docs').mkdir()
+    (tmp_path/'docs/new-guide.md').write_text('# New Guide\n\n## Working section\n\n<a id="manual-anchor"></a>\n')
+    monkeypatch.setattr(checker, 'REPO_ROOT', tmp_path)
+    monkeypatch.setattr(checker.urllib.request, 'build_opener', lambda *args: pytest.fail('Self docs must be checked locally'))
+    for fragment in ('working-section', 'manual-anchor'):
+        url=f'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/{ref}/docs/new-guide.md#{fragment}'
+        assert checker.check_target(UrlTarget(url,url,'ui',('fixture',))).ok
+
+
+@pytest.mark.parametrize('path,fragment', [('missing.md',''),('guide.md','missing-anchor'),('../private.md','')])
+def test_repo_self_document_missing_path_anchor_or_escape_fails(tmp_path, monkeypatch, path, fragment):
+    from scripts import check_admin_ui_urls as checker
+    (tmp_path/'docs').mkdir();(tmp_path/'docs/guide.md').write_text('# Guide\n')
+    (tmp_path/'private.md').write_text('# Private\n')
+    monkeypatch.setattr(checker, 'REPO_ROOT', tmp_path)
+    monkeypatch.setattr(checker.urllib.request, 'build_opener', lambda *args: pytest.fail('Missing self docs must fail locally'))
+    url=f'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/{path}#{fragment}'
+    assert not checker.check_target(UrlTarget(url,url,'ui',('fixture',))).ok
+
+
+def test_other_repository_document_is_not_implicitly_accepted(monkeypatch):
+    from scripts import check_admin_ui_urls as checker
+    url='https://github.com/another/project/blob/main/docs/guide.md'
+    monkeypatch.setattr(checker.urllib.request, 'build_opener', lambda *args: object())
+    monkeypatch.setattr(checker, '_check_target_once', lambda *args: UrlResult(args[0],False,404,'Not Found'))
+    assert not checker.check_target(UrlTarget(url,url,'ui',('fixture',))).ok
+
+
+@pytest.mark.parametrize('authority', ['wss://github.com', 'https://github.com:8443', 'https://user:password@github.com'])
+def test_noncanonical_repository_origin_uses_normal_transport_checks(tmp_path, monkeypatch, authority):
+    from scripts import check_admin_ui_urls as checker
+    (tmp_path/'docs').mkdir()
+    (tmp_path/'docs/guide.md').write_text('# Guide\n')
+    monkeypatch.setattr(checker, 'REPO_ROOT', tmp_path)
+    monkeypatch.setattr(checker.urllib.request, 'build_opener', lambda *args: object())
+    checked = []
+    def check_once(target, *args):
+        checked.append(target.url)
+        return UrlResult(target, False, 404, 'Transport rejected')
+    monkeypatch.setattr(checker, '_check_target_once', check_once)
+    url = authority + '/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/guide.md'
+    assert not checker.check_target(UrlTarget(url,url,'ui',('fixture',))).ok
+    assert checked == [url]
+
+
+def test_regional_speech_api_is_probed_as_an_api_route_without_host_skips():
+    for region in ('eu','us'):
+        url=f'https://{region}-speech.googleapis.com/v1'
+        assert skip_reason(url) is None
+        assert classify_url(url)=='api'
+        assert probe_url_for(url)==url+'/speech:recognize'

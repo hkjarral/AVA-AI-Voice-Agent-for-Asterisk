@@ -6546,6 +6546,20 @@ def _release_tag_command(value):
     return _checkout_owner_command(body)
 
 
+def _updater_transport_failure(error: Exception) -> str:
+    """Retain only a remote authority from transport diagnostics, never credentials."""
+    from urllib.parse import urlsplit
+    hosts = []
+    for token in str(error).split():
+        try:
+            parsed = urlsplit(token.strip("'\"(),"))
+            if parsed.scheme in {"http", "https", "ws", "wss", "tcp", "unix"} and parsed.hostname:
+                hosts.append(f"{parsed.scheme}://{parsed.hostname}")
+        except ValueError:
+            continue
+    return type(error).__name__ + (" " + ", ".join(dict.fromkeys(hosts)) if hosts else "")
+
+
 def _run_updater_ephemeral(
     host_project_root: str,
     *,
@@ -6694,10 +6708,10 @@ def _run_updater_ephemeral(
         except Exception as log_err:
             if remote_git and status == 0:
                 status = 125
-            logs = f"[updater] Failed to read logs: {_sanitize_for_log(str(log_err))}"
+            logs = f"[updater] Failed to read logs: {_updater_transport_failure(log_err)}"
 
         if wait_error is not None:
-            extra = f"[updater] Wait failed: {_sanitize_for_log(str(wait_error))}"
+            extra = f"[updater] Wait failed: {_updater_transport_failure(wait_error)}"
             logs = f"{logs.rstrip()}\n{extra}" if logs else extra
 
         return status, logs

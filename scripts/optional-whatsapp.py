@@ -68,8 +68,34 @@ def require_private(path, directory=False, allowed=None):
 
 
 def write_private(path, text):
-    with path.open("x", encoding="ascii") as stream:
-        stream.write(text)
+    require_private(path.parent, directory=True)
+    parent_before = path.parent.stat()
+    raw = text.encode("ascii")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    created = os.fstat(fd)
+    try:
+        remaining = memoryview(raw)
+        while remaining:
+            written = os.write(fd, remaining)
+            if written <= 0:
+                raise OSError("Credential write did not complete.")
+            remaining = remaining[written:]
+        os.fsync(fd)
+        require_private(path.parent, directory=True)
+        parent_after = path.parent.stat()
+        if (parent_before.st_dev, parent_before.st_ino) != (parent_after.st_dev, parent_after.st_ino):
+            raise ValueError("Credential directory changed during creation.")
+    except BaseException:
+        # Remove only our incomplete new file; never unlink a replacement.
+        try:
+            current = path.lstat()
+            if (current.st_dev, current.st_ino) == (created.st_dev, created.st_ino):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    finally:
+        os.close(fd)
 
 
 def init(directory):

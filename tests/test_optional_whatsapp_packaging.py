@@ -299,3 +299,87 @@ def test_the_project_whatsapp_state_directory_is_never_committed():
             ["git", "check-ignore", "--no-index", "-q", "data/whatsapp/" + name], cwd=ROOT
         )
         assert result.returncode == 0, name
+
+
+def test_write_private_is_0600_even_with_permissive_umask(tmp_path):
+    module = runpy.run_path(str(ROOT / 'scripts/optional-whatsapp.py'))
+    path = tmp_path / 'credentials.env'
+    previous = os.umask(0o022)
+    try:
+        module['write_private'](path, 'SYNTHETIC=fixture-only\n')
+    finally:
+        os.umask(previous)
+    assert path.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        module['write_private'](path, 'replacement')
+    assert path.read_text() == 'SYNTHETIC=fixture-only\n'
+
+
+def test_write_private_cleans_up_failed_new_write_without_touching_existing(tmp_path):
+    module = runpy.run_path(str(ROOT / 'scripts/optional-whatsapp.py'))
+    path = tmp_path / 'credentials.env'
+    with pytest.raises(UnicodeEncodeError):
+        module['write_private'](path, 'not-ascii-\N{SNOWMAN}')
+    assert not path.exists()
+    assert not list(tmp_path.iterdir())
+
+
+def test_write_private_removes_partial_file_after_io_failure(tmp_path, monkeypatch):
+    module = runpy.run_path(str(ROOT / 'scripts/optional-whatsapp.py'))
+    path = tmp_path / 'credentials.env'
+    monkeypatch.setattr(os, 'write', lambda *args: (_ for _ in ()).throw(OSError('synthetic write failure')))
+    with pytest.raises(OSError, match='synthetic write failure'):
+        module['write_private'](path, 'SYNTHETIC=fixture-only\n')
+    assert not path.exists()
+    assert not list(tmp_path.iterdir())
+
+
+def test_private_parent_requires_operator_owner_mode_and_no_symlink(tmp_path):
+    tool = runpy.run_path(str(ROOT / 'scripts' / 'optional-whatsapp.py'))
+    parent = tmp_path / 'credentials'
+    parent.mkdir(mode=0o700)
+    tool['require_private'](parent, directory=True)
+    assert parent.stat().st_uid == os.getuid()
+    assert parent.stat().st_mode & 0o777 == 0o700
+    parent.chmod(0o755)
+    with pytest.raises(ValueError):
+        tool['require_private'](parent, directory=True)
+    parent.chmod(0o700)
+    with pytest.raises(ValueError):
+        tool['require_private'](parent, directory=True, allowed={os.getuid() + 12345})
+    link = tmp_path / 'linked'
+    link.symlink_to(parent, target_is_directory=True)
+    with pytest.raises(ValueError):
+        tool['require_private'](link, directory=True)
+
+
+def test_write_private_rechecks_parent_after_write_and_cleans_partial(tmp_path, monkeypatch):
+    tool = runpy.run_path(str(ROOT / 'scripts' / 'optional-whatsapp.py'))
+    path = tmp_path / 'credentials.env'
+    original = os.fsync
+    def loosen_parent(fd):
+        original(fd)
+        tmp_path.chmod(0o755)
+    monkeypatch.setattr(os, 'fsync', loosen_parent)
+    try:
+        with pytest.raises(ValueError):
+            tool['write_private'](path, 'SYNTHETIC=fixture-only\n')
+        assert not path.exists()
+    finally:
+        tmp_path.chmod(0o700)
+
+
+def test_write_private_refuses_symlink_and_insecure_parent_before_creation(tmp_path):
+    tool = runpy.run_path(str(ROOT / 'scripts' / 'optional-whatsapp.py'))
+    target = tmp_path / 'existing'
+    target.write_text('keep')
+    link = tmp_path / 'credentials.env'
+    link.symlink_to(target)
+    with pytest.raises(FileExistsError):
+        tool['write_private'](link, 'replacement')
+    assert target.read_text() == 'keep'
+    parent = tmp_path / 'public'
+    parent.mkdir(mode=0o755)
+    with pytest.raises(ValueError):
+        tool['write_private'](parent / 'credentials.env', 'replacement')
+    assert not list(parent.iterdir())

@@ -2021,10 +2021,10 @@ def _installed_model_ids(model_type: str, rows: List[Dict[str, Any]], models_dir
 def _source_page_url(download_url: Optional[str]) -> Optional[str]:
     if not download_url:
         return None
-    hf = re.match(r"^(https://huggingface\.co/[^/]+/[^/]+)/(?:resolve|blob)/", download_url)
+    hf = re.match(r"^(" + re.escape("https://huggingface.co/") + r"[^/]+/[^/]+)/(?:resolve|blob)/", download_url)
     if hf:
         return hf.group(1)
-    gh = re.match(r"^(https://github\.com/[^/]+/[^/]+)/releases/download/([^/]+)/", download_url)
+    gh = re.match(r"^(" + re.escape("https://github.com/") + r"[^/]+/[^/]+)/releases/download/([^/]+)/", download_url)
     if gh:
         return f"{gh.group(1)}/releases/tag/{gh.group(2)}"
     return None

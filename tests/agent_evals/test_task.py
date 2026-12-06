@@ -7,8 +7,11 @@ inspect_ai = pytest.importorskip("inspect_ai")
 
 def test_task_dataset_covers_every_scenario():
     from tests.agent_evals import task
+    from tests.agent_evals.scenario import SCENARIOS
     data = task.dataset()
-    assert len(data) == 25
+    expected_ids = {folder.name for folder in SCENARIOS.iterdir() if (folder / "scenario.yaml").is_file()}
+    assert len(data) == len(expected_ids)
+    assert {sample.id for sample in data} == expected_ids
     sample = next(s for s in data if s.id == "verify-only-denial")
     assert sample.metadata["suite"] == "regression" and sample.input == "Restart the engine again now."
     assert {s.id for s in task.dataset(tags=["capability"])} >= {"cohort-provider-error", "partial-coverage"}

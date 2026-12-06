@@ -96,10 +96,21 @@ class ManagedTarget(BaseModel):
     path: str
 
 
+class PublicTarget(pbx_detect.Target):
+    # Existing ARI files can contain short passwords. Raw content fingerprints
+    # stay internal to setup ownership/CAS checks, never in read-only status.
+    sha256: str = Field(exclude=True)
+    body_sha256: str | None = Field(default=None, exclude=True)
+
+
+class PublicDetection(pbx_detect.Detection):
+    targets: list[PublicTarget] = Field(default_factory=list)
+
+
 class Status(BaseModel):
     journal_damaged: bool = False
     manual_recovery: Recovery | None = None
-    detection: pbx_detect.Detection | None = None
+    detection: PublicDetection | None = None
     open_run: OpenRun | None = None
     guided_files: list[GuidedFile] = Field(default_factory=list)
     test_extensions: list[Extension] | None = None
@@ -158,7 +169,8 @@ async def status_snapshot(*, include_recovery=False):
     detection = await pbx_detect.detect()
     try:
         undo_targets, proof = await asyncio.to_thread(_ownership_snapshot)
-        status = Status(detection=detection, undo_targets=undo_targets, undo_proof=proof)
+        public = PublicDetection.model_validate(detection.model_dump(exclude={"already_connected"}))
+        status = Status(detection=public, undo_targets=undo_targets, undo_proof=proof)
         if detection.mode == "automatic":
             status.test_extensions = await pbx_setup.installed_extensions(detection, Runtime())
         if detection.mode in ("guided_same_host", "guided_remote"):

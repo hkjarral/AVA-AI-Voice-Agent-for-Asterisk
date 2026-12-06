@@ -163,7 +163,7 @@ export default function StepModel({onDone}: {onDone: (skipped: boolean) => void}
                 <div className="min-w-[14rem] flex-1"><SecretInput name="assistant_api_key" label="API key" value={apiKey} onChange={setApiKey}
                     tooltip="Saved privately under Providers and never shown again."/></div>
                 {vendor === 'other' && <Field label="Base URL" help="The OpenAI-compatible address, such as https://llm.example.com/v1.">
-                    <TextInput value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="https://…"/></Field>}
+                    <TextInput value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1"/></Field>}
                 <Button variant="secondary" loading={keyBusy} disabled={!apiKey || (vendor === 'other' && !/^https?:\/\/\S+$/.test(baseUrl.trim()))}
                     onClick={() => void submitKey()}>Check key</Button>
             </div>

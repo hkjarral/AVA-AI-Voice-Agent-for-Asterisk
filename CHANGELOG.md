@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Support email redaction and Agent environment-reference checks handle malformed text with bounded scans to prevent CPU stalls.
+- Updater transport and log-read failures retain the job stage, error class and remote host without exposing URL credentials, queries or paths.
+- Kroko connection logs retain the endpoint scheme and host without exposing credentials, query values or path tokens.
+- WhatsApp setup creates new service credential files with private permissions, refuses existing or symlinked files, and removes incomplete writes.
+- Read-only Asterisk setup status omits secret-bearing configuration fingerprints while preserving internal ownership and rollback checks.
+- Admin help validates repository documentation against the current checkout and preserves complete provider, model-source and release-note URLs.
 - Release and recovery build helpers safely read the shared source version without executing application code, preserving identity generation for installations using imported version metadata.
 - Clearing a nullable Agent greeting preserves its explicit null and operator ownership through legacy reconciliation. Call History searches retain operator note and metadata matches while decoding only spoken transcript text.
 - Preserve transfer attempt identity and 8.0 lifecycle events while integrating 7.7.7 call recovery; operator transcript match indicators decode spoken text consistently with Call History search.

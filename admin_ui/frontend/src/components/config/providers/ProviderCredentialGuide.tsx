@@ -16,23 +16,23 @@ const names = new Map(Object.entries({
     FISH_AUDIO_API_KEY: 'Fish Audio', kroko_api_key: 'Kroko Cloud', KROKO_API_KEY: 'Kroko Cloud',
     kokoro_api_key: 'Kokoro API', KOKORO_API_KEY: 'Kokoro API',
 }));
-const issuerByOrigin = new Map(Object.entries({
-    'https://api.openai.com': 'OpenAI',
-    'wss://api.openai.com': 'OpenAI',
-    'https://api.deepseek.com': 'DeepSeek',
-    'https://api.groq.com': 'Groq',
-    'https://api.telnyx.com': 'Telnyx',
-    'https://api.minimax.io': 'MiniMax',
-    'https://generativelanguage.googleapis.com': 'Google Gemini',
-    'https://us-speech.googleapis.com': 'Google Cloud Speech-to-Text',
-    'https://eu-speech.googleapis.com': 'Google Cloud Speech-to-Text',
-    'https://speech.googleapis.com': 'Google Cloud Speech-to-Text',
+const issuerByHost = new Map(Object.entries({
+    'api.openai.com': 'OpenAI',
+    'api.deepseek.com': 'DeepSeek',
+    'api.groq.com': 'Groq',
+    'api.telnyx.com': 'Telnyx',
+    'api.minimax.io': 'MiniMax',
+    'generativelanguage.googleapis.com': 'Google Gemini',
+    'us-speech.googleapis.com': 'Google Cloud Speech-to-Text',
+    'eu-speech.googleapis.com': 'Google Cloud Speech-to-Text',
+    'speech.googleapis.com': 'Google Cloud Speech-to-Text',
 }));
 
 export function endpointCredentialProcedure(address: unknown) {
     try {
         const url = new URL(String(address));
-        return issuerByOrigin.get(url.origin) ?? 'your inference endpoint';
+        if (!['https:', 'wss:'].includes(url.protocol)) return 'your inference endpoint';
+        return issuerByHost.get(url.host) ?? 'your inference endpoint';
     } catch {
         return 'your inference endpoint';
     }

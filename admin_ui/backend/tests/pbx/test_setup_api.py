@@ -1,4 +1,5 @@
 from unittest.mock import AsyncMock, Mock
+import hashlib
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -33,6 +34,41 @@ def test_interruption_is_disclosed_without_contacting_the_pbx(access, monkeypatc
     assert result.status_code == 200 and result.json()["open_run"]["state"] == "interrupted"
     assert result.json()["detection"] is None and "private fixture" not in result.text
     probe.assert_not_awaited()
+
+
+@pytest.mark.parametrize("administrator", [False, True])
+def test_read_only_detection_does_not_publish_ari_password_fingerprints(access, monkeypatch, administrator):
+    from pbx_helper.blocks import apply_block, find_block
+    signin, admin, viewer = access
+    password = "123456"
+    template = "[legacy]\ntype=user\nread_only=no\npassword_format=plain\npassword={}\n"
+    body = template.format(password).encode()
+    raw = apply_block(b"; synthetic custom file\n", body)
+    whole = hashlib.sha256(raw).hexdigest()
+    block = find_block(raw).body_sha256
+    target = pbx_detect.Target(target="ari", path="ari_additional_custom.conf",
+        include_chain=["ari.conf", "ari_additional_custom.conf"], block_state="present",
+        sha256=whole, body_sha256=block, expected_writable=True, uid=0, gid=0, mode=0o600)
+    detection = pbx_detect.Detection(socket=pbx_detect.DEFAULT_SOCKET, targets=[target])
+    monkeypatch.setattr(pbx_journal, "open_run", lambda: None)
+    monkeypatch.setattr(pbx, "_ownership_snapshot", lambda: ([], None))
+    monkeypatch.setattr(pbx_detect, "detect", AsyncMock(return_value=detection))
+
+    response = signin(admin if administrator else viewer).get("/api/pbx/detect")
+    assert response.status_code == 200
+    public = response.json()["detection"]["targets"][0]
+    assert public["target"] == "ari" and public["block_state"] == "present"
+    assert "sha256" not in public and "body_sha256" not in public
+    assert password not in response.text
+    assert whole not in response.text and block not in response.text
+    # Neither checksum of a known template can verify a short-password guess.
+    candidates = [template.format(guess).encode() for guess in ("password", "123456", "admin")]
+    guesses = {hashlib.sha256(candidate).hexdigest() for candidate in candidates}
+    guesses |= {hashlib.sha256(apply_block(b"; synthetic custom file\n", candidate)).hexdigest()
+                for candidate in candidates}
+    assert not any(guess in response.text for guess in guesses)
+    # Projection must not mutate the checksums used by setup, CAS and rollback.
+    assert target.sha256 == whole and target.body_sha256 == block
 
 
 @pytest.mark.parametrize(("route","body"), [

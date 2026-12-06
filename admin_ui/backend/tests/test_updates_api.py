@@ -1141,3 +1141,31 @@ async def test_release_comparison_only_degrades_expected_http_failures(monkeypat
         assert response.remote == {'latest_tag': 'v7.7.6', 'latest_tag_sha': 'b'*40}
         assert response.error.startswith('Comparison needs the release tag fetched')
         assert calls == ['compare', 'changelog']
+
+@pytest.mark.parametrize('failure_stage', ['wait', 'logs'])
+def test_ephemeral_transport_failures_do_not_expose_exception_credentials(monkeypatch, tmp_path, failure_stage):
+    secret = 'https://user:password-canary@host/path-canary?token=query-canary'
+    class Container:
+        def wait(self, **kwargs):
+            if failure_stage == 'wait':
+                raise RuntimeError(secret)
+            return {'StatusCode': 0}
+        def logs(self, **kwargs):
+            if failure_stage == 'logs':
+                raise RuntimeError(secret)
+            return b'normal action output'
+        def remove(self, **kwargs):
+            pass
+    from types import SimpleNamespace
+    container = Container()
+    monkeypatch.setattr(system, '_current_project_head_sha', lambda: 'abcdef123456')
+    monkeypatch.setattr(system, '_ensure_updater_image_for_ref', lambda *a, **k: 'updater:test')
+    monkeypatch.setattr(system, '_docker_sock_host_path_from_admin_ui_container', lambda: '/var/run/docker.sock')
+    monkeypatch.setattr(system.docker, 'from_env', lambda: SimpleNamespace(containers=SimpleNamespace(get=lambda *a:container, run=lambda *a,**k:container)))
+    code, output = system._run_updater_ephemeral(str(tmp_path), env={})
+    assert code == (124 if failure_stage == 'wait' else 0)
+    assert 'RuntimeError' in output
+    for canary in ['user:', 'password-canary', 'path-canary', 'query-canary']:
+        assert canary not in output
+    if failure_stage == 'wait':
+        assert 'normal action output' in output

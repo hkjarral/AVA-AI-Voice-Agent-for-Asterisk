@@ -166,7 +166,7 @@ interface UpdateImpact {
   optional_services?: string;
 }
 const UPDATE_TABS = [{ id: 'check', label: 'Check & target' }, { id: 'jobs', label: 'Jobs' }] as const;
-const RELEASES_URL = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/tag/';
+const releaseNotesUrl = (tag: string) => `https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/tag/${encodeURIComponent(tag)}`;
 const canRollbackToPoint = (job: any) => String(job?.status || '').toLowerCase() === 'success' &&
   Boolean(job?.pre_update_branch) && Boolean(job?.backup_dir_rel) && job?.rollback_source?.available === true;
 const downtimeText = (seconds: number | null | undefined) => seconds ? `About ${formatDuration(seconds)} (estimate)` : 'About 2 min (estimate)';
@@ -1110,7 +1110,7 @@ const UpdatesPage = () => {
           {branchSha && <div className="mt-3 flex flex-wrap gap-1.5"><StatusBadge>{branchSha}</StatusBadge></div>}
         </SummaryCard>
         <SummaryCard title="Available" meta="Latest release"
-          footnote={latestTag ? <a href={RELEASES_URL + encodeURIComponent(latestTag)} target="_blank" rel="noopener noreferrer" className="text-brand-text hover:underline">Release notes</a>
+          footnote={latestTag ? <a href={releaseNotesUrl(latestTag)} target="_blank" rel="noopener noreferrer" className="text-brand-text hover:underline">Release notes</a>
             : 'Check updates loads the latest release and its release notes.'}>
           <Figure className="mt-3" value={status ? latestTag || 'None' : '—'} caption={!status ? 'Not checked' : status.update_available ? 'Update available' : 'Latest release'}/>
         </SummaryCard>

@@ -61,7 +61,7 @@ describe('EnvPage provider credential audit', () => {
         });
     });
 
-    it('omits all saved and unset secrets on save and sends only an explicit replacement', async () => {
+    it('omits all saved and unset secrets on save and sends only an explicit replacement', { timeout: 15000 }, async () => {
         vi.mocked(axios.post).mockResolvedValue({ data: {} });
         render(<MemoryRouter><EnvPage /></MemoryRouter>);
         const save = await screen.findByRole('button', { name: 'Save Changes' });

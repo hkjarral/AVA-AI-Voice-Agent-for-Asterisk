@@ -110,7 +110,7 @@ _IDENTITY_KEY_PARTS = {
     "caller_number", "caller_name", "called_number", "phone", "telephone",
     "contact_number", "customer_name",
 }
-_EMAIL_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,63}(?![A-Z0-9-])", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+")
 _URL_SECRET_RE = re.compile(r"(?i)([?&](?:api[_-]?key|token|secret|password|signature)=)[^&\s]+")
 _KV_SECRET_RE = re.compile(

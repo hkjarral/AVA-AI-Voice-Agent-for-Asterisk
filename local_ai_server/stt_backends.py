@@ -206,7 +206,13 @@ class KrokoSTTBackend:
 
     async def connect(self) -> Any:
         url = self.build_connection_url()
-        logging.info("🎤 KROKO - Connecting to %s", url.split("?")[0])
+        from urllib.parse import urlsplit
+        try:
+            remote = urlsplit(url)
+            authority = f"{remote.scheme}://{remote.hostname}" if remote.hostname else "configured endpoint"
+        except ValueError:
+            authority = "configured endpoint"
+        logging.info("🎤 KROKO - Connecting to %s", authority)
 
         ws = await ws_client.connect(url)
 

@@ -201,6 +201,19 @@ _PROSE_PATHS = {("agent", key) for key in _ESSENTIAL_PROSE} | {
 _OPAQUE_URL_TOKEN = re.compile(r"(?:^|/)[0-9a-fA-F]{32,}(?=/|$)")
 
 
+def _has_environment_reference(value):
+    """Find a nonempty ${...} reference with one forward scan, including nesting."""
+    start = 0
+    while True:
+        close = value.find("}", start)
+        if close < 0:
+            return False
+        opening = value.find("${", start, close)
+        if opening >= 0 and opening + 2 < close:
+            return True
+        start = close + 1
+
+
 def _unsafe_string(value, hidden, *, portable=False, prose=False):
     from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -238,7 +251,7 @@ def _unsafe_string(value, hidden, *, portable=False, prose=False):
                         return True
         except ValueError:
             return True
-    return not prose and bool(re.search(r"\$\{[^}]+\}", value))
+    return not prose and _has_environment_reference(value)
 
 
 def _clean(value, hidden, path=(), depth=0):
