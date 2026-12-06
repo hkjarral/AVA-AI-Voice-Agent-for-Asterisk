@@ -838,7 +838,7 @@ const ProfilesPage = () => {
                                     { value: 'pcm16', label: 'PCM16' },
                                     { value: 'linear16', label: 'Linear16' }
                                 ]}
-                                tooltip="Audio encoding the provider returns (TTS output). Match the format the provider natively produces to avoid a transcoding step."
+                                tooltip="Audio encoding the provider returns (TTS output). Match the format the provider natively produces to avoid a transcoding step: mulaw or alaw (8 kHz) for PSTN-grade telephony, matching the trunk's G.711 variant, pcm16/linear16 for wideband output."
                             />
                             <FormInput
                                 label="Output Sample Rate (Hz)"
