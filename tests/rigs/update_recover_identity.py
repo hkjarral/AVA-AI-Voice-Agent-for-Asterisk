@@ -28,6 +28,7 @@ BASELINE_REF = 'v7.7.7'
 BASELINE_COMMIT = 'f9fe1ff72e965af9d472dc8c9d1091a41bbb599a'
 INCOMING_MAIN_COMMIT = 'b5713907f578fb89f59111822e213022d487b23a'
 EIGHT_BASELINE_COMMIT = 'b0257d126cec7c049ed1e1c16c046ee0162a2993'
+FIXTURE_AVAILABILITY_TAG = 'v8.0.0-rc0'
 TARGET_REF = 'fixture/identity-target'
 PUBLIC_SOURCE = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git'
 
@@ -76,12 +77,38 @@ def select_eight_baseline(git, origin, target):
     return observed
 
 
+def create_fixture_availability_tag(git, source, origin, target):
+    if source.resolve()==origin.resolve():
+        raise RuntimeError('Refusing to create a fixture tag in the source repository')
+    before=git(source,'for-each-ref','--format=%(refname) %(objectname)','refs/tags')
+    # LOCAL disposable fixture annotation only. NEVER PUSH this tag, and never
+    # create it in the source repository. It exercises the real availability
+    # reader before requiring the separate missing-Prepare refusal.
+    git(origin,'-c','user.name=Recovery Fixture','-c','user.email=fixture@example.invalid',
+        'tag','-a',FIXTURE_AVAILABILITY_TAG,target,'-m','Disposable recovery qualification fixture; never publish')
+    kind=git(origin,'cat-file','-t','refs/tags/'+FIXTURE_AVAILABILITY_TAG)
+    observed=git(origin,'rev-parse','refs/tags/'+FIXTURE_AVAILABILITY_TAG+'^{commit}')
+    after=git(source,'for-each-ref','--format=%(refname) %(objectname)','refs/tags')
+    assert kind=='tag' and observed==target and before==after
+    return dict(fixture_local_tag=FIXTURE_AVAILABILITY_TAG,annotated_tag_type=kind,
+        tag_target=observed,source_tags_before=before,source_tags_after=after)
+
+
+def protected_refusal_state(snapshot):
+    value=dict(snapshot)
+    if 'git_status_porcelain_ignored' in value:
+        # Host admission may create only this control lease after bootstrap.
+        # Keep the full raw status in artifacts; no application path is omitted.
+        value['git_status_porcelain_ignored']='\n'.join(line for line in
+            value['git_status_porcelain_ignored'].splitlines()
+            if line!='!! .agent/updates/control.lock')
+    return value
+
+
 def verify_major_refusal(returncode, output, before, after):
     assert returncode != 0, 'Unprepared major update unexpectedly succeeded'
-    reasons = ('AVA 8.0 is not available yet.',
-               'Preparation needs action. Run agent prepare-8')
-    assert any(reason in output for reason in reasons), 'Not a named Prepare readiness refusal'
-    assert before == after, 'Refused major update changed source, application or containers'
+    assert 'Preparation needs action. Run agent prepare-8' in output, 'Not a named Prepare readiness refusal'
+    assert protected_refusal_state(before) == protected_refusal_state(after), 'Refused major update changed source, application or containers'
     return True
 
 
@@ -146,6 +173,9 @@ def application_snapshot(root):
 def refusal_snapshot(root, git, index_identity, run, project):
     return dict(head=git(root,'rev-parse','HEAD'),index=index_identity(),
         application=application_snapshot(root),admin_state=admin_state_metadata(run),
+        git_status_porcelain_ignored=git(root,'status','--porcelain=v1','--ignored','--untracked-files=all'),
+        docker_image_tag_bindings=sorted(run('docker','image','ls','--no-trunc','--digests',
+            '--format','{{.ID}} {{.Repository}}:{{.Tag}} {{.Digest}}').splitlines()),
         project_containers=sorted(run('docker','ps','-aq','--no-trunc',
             '--filter','label=com.docker.compose.project='+project).splitlines()),
         container=run('docker','inspect','--format',
@@ -294,8 +324,14 @@ def qualify_case(args, negative=False):
         facts['major_upgrade_acceptance']=False
         facts['incoming_main_commit']=INCOMING_MAIN_COMMIT
         facts['source_commit']=old
+        if negative:
+            facts['availability_tag_proof']=create_fixture_availability_tag(git,source,origin,target)
         run('git','clone','--no-local',str(origin),str(install))
         git(install,'checkout','-B','fixture-source',old)
+        if negative:
+            assert git(install,'cat-file','-t','refs/tags/'+FIXTURE_AVAILABILITY_TAG)=='tag'
+            assert git(install,'rev-parse',FIXTURE_AVAILABILITY_TAG+'^{commit}')==target
+            facts['availability_tag_proof']['install_tag_verified']=True
         # The fetched target copy is used externally; the old on-disk copy is
         # deliberately retained until the normal updater checks out its target.
         target_script_source=target_recovery_script_bytes(origin,target)
@@ -459,8 +495,8 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
             facts.update(passed=True,phase='major_update_refused',
                 refusal_returncode=result.returncode,
                 admission_scope='after exact target CLI bootstrap and normal control-directory preparation',
-                refusal_reason=('AVA 8.0 is not available yet.' if 'AVA 8.0 is not available yet.' in result.stdout+result.stderr
-                    else 'Preparation needs action. Run agent prepare-8'),
+                refusal_reason='Preparation needs action. Run agent prepare-8',
+                inventory_control_exception='Only ignored .agent/updates/control.lock presence; full raw status retained',
                 source_application_containers_unchanged=True,
                 refusal_before=before,refusal_after=after,legacy_descriptor_unavailable=True)
             return

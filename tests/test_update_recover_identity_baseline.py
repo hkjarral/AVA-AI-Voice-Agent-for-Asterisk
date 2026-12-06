@@ -123,7 +123,7 @@ def test_positive_build_labels_only_actual_baseline_source(tmp_path):
     assert calls[0][-1]==str(tmp_path)
 
 
-@pytest.mark.parametrize('message',['AVA 8.0 is not available yet.','Preparation needs action. Run agent prepare-8 and resolve the listed items.'])
+@pytest.mark.parametrize('message',['Preparation needs action. Run agent prepare-8 and resolve the listed items.'])
 def test_negative_requires_actual_prepare_refusal_and_identical_state(message):
     before={'head':'a'*40,'container':'synthetic-id','config':'digest'}
     assert rig.verify_major_refusal(1,message,before,dict(before))
@@ -231,3 +231,55 @@ def test_negative_bootstrap_precedes_inventory_and_real_admission(tmp_path,monke
     result,before,after=rig.run_unprepared_admission(run,['synthetic-wrapper'],agent,tmp_path,snapshot)
     assert calls==['bootstrap','snapshot','admission','snapshot']
     assert result.returncode==1 and before==after
+
+
+def test_unpublished_target_refusal_is_not_prepare_qualification():
+    with pytest.raises(AssertionError,match='refusal'):
+        rig.verify_major_refusal(1,'AVA 8.0 is not available yet.',{}, {})
+
+
+def test_fixture_annotated_tag_never_changes_source_tags(tmp_path):
+    import subprocess
+    source=tmp_path/'source';origin=tmp_path/'origin.git'
+    subprocess.run(['git','init','-q',str(source)],check=True)
+    (source/'fixture').write_text('synthetic')
+    subprocess.run(['git','-C',str(source),'add','.'],check=True)
+    subprocess.run(['git','-C',str(source),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Fixture'],check=True)
+    subprocess.run(['git','clone','--bare','--quiet',str(source),str(origin)],check=True)
+    def git(root,*args):return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
+    target=git(source,'rev-parse','HEAD')
+    proof=rig.create_fixture_availability_tag(git,source,origin,target)
+    assert proof['annotated_tag_type']=='tag' and proof['tag_target']==target
+    assert proof['source_tags_before']==proof['source_tags_after']==''
+    assert git(source,'tag','--list')==''
+    with pytest.raises(RuntimeError,match='source'):
+        rig.create_fixture_availability_tag(git,source,source,target)
+
+
+@pytest.mark.parametrize('mutation',['untracked','image'])
+def test_negative_inventory_detects_untracked_files_and_image_retags(tmp_path,mutation):
+    import json
+    (tmp_path/'config').mkdir();(tmp_path/'data').mkdir();(tmp_path/'.env').write_text('synthetic')
+    state={'status':'!! .env','images':'sha256:original fixture:tag <none>'}
+    def run(*args,**kwargs):
+        if args[:3]==('docker','exec','admin_ui'):return json.dumps(dict(uid=1000,mode='0o700',empty=True))
+        if args[:3]==('docker','image','ls'):return state['images']
+        return 'synthetic-container'
+    def git(root,*args):return state['status'] if args[0]=='status' else 'a'*40
+    before=rig.refusal_snapshot(tmp_path,git,lambda:{},run,'fixture')
+    if mutation=='untracked':state['status']+='\n?? stray-application-file'
+    else:state['images']='sha256:changed fixture:tag <none>'
+    after=rig.refusal_snapshot(tmp_path,git,lambda:{},run,'fixture')
+    with pytest.raises(AssertionError,match='changed'):
+        rig.verify_major_refusal(1,'Preparation needs action. Run agent prepare-8',before,after)
+
+
+def test_only_exact_control_lease_presence_is_excepted_and_raw_evidence_remains():
+    before={'git_status_porcelain_ignored':'!! .env'}
+    after={'git_status_porcelain_ignored':'!! .env\n!! .agent/updates/control.lock'}
+    assert rig.verify_major_refusal(1,'Preparation needs action. Run agent prepare-8',before,after)
+    assert 'control.lock' in after['git_status_porcelain_ignored']
+    for path in ('!! .agent/updates/control.lock-userdata','?? unexpected.txt','!! config/new-user-file'):
+        changed={'git_status_porcelain_ignored':after['git_status_porcelain_ignored']+'\n'+path}
+        with pytest.raises(AssertionError,match='changed'):
+            rig.verify_major_refusal(1,'Preparation needs action. Run agent prepare-8',before,changed)

@@ -306,6 +306,7 @@ jobs:
 
       - name: Qualify unprepared 7.7.7 refusal and full 8-to-8 Admin identity
         run: |
+          echo 'Successful 7.7.7-to-8 upgrade qualification is box-only; this rig checks refusal and 8-to-8 identity.'
           sudo python3 tests/rigs/update_recover_identity.py \
             --source-repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/update-recover-identity.json"
 
