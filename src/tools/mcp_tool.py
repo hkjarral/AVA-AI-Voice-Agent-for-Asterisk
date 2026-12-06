@@ -48,6 +48,7 @@ class MCPToolBehavior:
     slow_response_threshold_ms: Optional[int] = None
     slow_response_message: Optional[str] = None
     share_error_text: bool = False
+    send_call_context: bool = False
 
 
 GENERIC_ERROR_MESSAGE = "The tool reported an error."
@@ -65,6 +66,39 @@ def _content_text(result: Dict[str, Any]) -> str:
     except Exception:
         pass
     return ""
+
+
+CALL_CONTEXT_META_KEY = "ava/call"
+_HEARD_LIMIT = 30  # caller utterances sent with each call, newest last
+
+
+async def call_context_meta(context: ToolExecutionContext) -> Dict[str, Any]:
+    """The engine's own view of the call, for MCP servers that make decisions per call (``_meta``).
+
+    Everything here comes from the engine (Asterisk channel data and the STT transcript), never from the
+    LLM's tool arguments, so a server can key per-call state on ``call_id`` and check what the caller said.
+    """
+    heard = []
+    try:
+        session = await context.session_store.get_by_call_id(context.call_id) if context.session_store else None
+        for message in getattr(session, "conversation_history", None) or []:
+            if isinstance(message, dict) and message.get("role") == "user" and str(message.get("content") or "").strip():
+                heard.append(str(message["content"]).strip())
+    except Exception:
+        logger.debug("MCP call context: transcript unavailable", call_id=context.call_id, exc_info=True)
+    current = str(context.user_input or "").strip()
+    if current and (not heard or heard[-1] != current):
+        heard.append(current)
+    return {
+        CALL_CONTEXT_META_KEY: {
+            "call_id": context.call_id,
+            "caller_number": context.caller_number or "",
+            "caller_name": context.caller_name or "",
+            "called_number": context.called_number or "",
+            "agent": context.context_name or "",
+            "heard": heard[-_HEARD_LIMIT:],
+        }
+    }
 
 
 class MCPTool(Tool):
@@ -121,11 +155,15 @@ class MCPTool(Tool):
         )
 
         timeout_ms = self._behavior.timeout_ms
+        call_kwargs: Dict[str, Any] = {}
+        if self._behavior.send_call_context:
+            call_kwargs["meta"] = await call_context_meta(context)
         result = await self._manager.call_tool(
             server_id=self._server_id,
             tool_name=self._mcp_tool_name,
             arguments=parameters or {},
             timeout_ms=timeout_ms,
+            **call_kwargs,
         )
 
         failed = bool(result.get("isError") or result.get("is_error"))
