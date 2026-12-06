@@ -1644,8 +1644,10 @@ A turn qualifies only when all of these hold:
   and qualifiers are preserved during exact matching;
 - `blind_transfer` is allowed for the call.
 
-The engine then sends one non-streaming request that offers only `blind_transfer`
-and requires it (`tool_choice` naming the function). The result runs through the
+The engine then sends one non-streaming request with the turn's own messages and
+tools that requires `blind_transfer` (`tool_choice` naming the function). Keeping
+the tools unchanged lets a self-hosted server such as llama.cpp reuse its prompt
+cache instead of reading the whole conversation again. The result runs through the
 normal pipeline tool path, with its allowlist, deferred transfer and announcement
 handling, only if it is exactly one valid `blind_transfer` call whose destination is
 that same key or its description (not merely text containing it), and the argument
