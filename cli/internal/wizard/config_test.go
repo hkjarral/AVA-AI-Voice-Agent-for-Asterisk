@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func withTempProject(t *testing.T, base, local string, fn func()) {
@@ -397,6 +399,123 @@ func TestSaveEnvRefusesValueItCannotQuote(t *testing.T) {
 		}
 		if got, err := os.ReadFile(".env"); err != nil || string(got) != before {
 			t.Errorf(".env = %q (%v), want it unchanged", got, err)
+		}
+	})
+}
+
+func readLocalTransport(t *testing.T) (string, map[string]interface{}) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("config", "ai-agent.local.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		AudioTransport string                 `yaml:"audio_transport"`
+		AudioSocket    map[string]interface{} `yaml:"audiosocket"`
+	}
+	if err := yaml.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	return saved.AudioTransport, saved.AudioSocket
+}
+
+// The engine reads audio_transport and audiosocket.port from YAML before .env,
+// so setup has to show those values and save a new choice there.
+func TestTransportChoiceOverridesYAML(t *testing.T) {
+	base := "default_provider: local_hybrid\naudio_transport: audiosocket\naudiosocket: {host: 127.0.0.1, port: 8090}\n"
+	local := "audiosocket: {advertise_host: 192.0.2.10}\n"
+	withTempProject(t, base, local, func() {
+		if err := os.WriteFile(".env", []byte("AUDIO_TRANSPORT=externalmedia\nAUDIOSOCKET_PORT=7000\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.AudioTransport != "audiosocket" || cfg.AudioSocketPort != "8090" {
+			t.Errorf("current = %q port %q, want the YAML values", cfg.AudioTransport, cfg.AudioSocketPort)
+		}
+
+		// Keeping the current values must not add an override.
+		if err := cfg.SaveYAML(""); err != nil {
+			t.Fatal(err)
+		}
+		if transport, socket := readLocalTransport(t); transport != "" || socket["port"] != nil {
+			t.Errorf("unchanged settings were written: %q %v", transport, socket)
+		}
+
+		cfg.AudioTransport, cfg.AudioSocketPort = "externalmedia", "9999"
+		if err := cfg.SaveYAML(""); err != nil {
+			t.Fatal(err)
+		}
+		transport, socket := readLocalTransport(t)
+		if transport != "externalmedia" || socket["port"] != 9999 || socket["advertise_host"] != "192.0.2.10" {
+			t.Fatalf("saved = %q %v", transport, socket)
+		}
+
+		// A value the engine could not load stays out of YAML.
+		for _, invalid := range []string{"abc", "0", "65536"} {
+			cfg, err = LoadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.AudioSocketPort = invalid
+			if err := cfg.SaveYAML(""); err != nil {
+				t.Fatal(err)
+			}
+			if _, socket := readLocalTransport(t); socket["port"] != 9999 {
+				t.Errorf("port %q saved as %v", invalid, socket["port"])
+			}
+		}
+	})
+}
+
+// Where YAML leaves a setting to .env, setup keeps using .env and adds no override.
+func TestTransportLeftToEnvIsNotPinnedInYAML(t *testing.T) {
+	cases := map[string]struct{ base, local string }{
+		"unset":         {base: "default_provider: local_hybrid\n"},
+		"env reference": {base: "default_provider: local_hybrid\naudio_transport: ${AUDIO_TRANSPORT:-audiosocket}\naudiosocket: {port: \"${AUDIOSOCKET_PORT:-8090}\"}\n"},
+		"local null":    {base: "default_provider: local_hybrid\naudio_transport: audiosocket\naudiosocket: {port: 8090}\n", local: "audio_transport: null\naudiosocket: null\n"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			withTempProject(t, tc.base, tc.local, func() {
+				if err := os.WriteFile(".env", []byte("AUDIO_TRANSPORT=externalmedia\nAUDIOSOCKET_PORT=7000\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := LoadConfig()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cfg.AudioTransport != "externalmedia" || cfg.AudioSocketPort != "7000" {
+					t.Errorf("current = %q port %q, want the .env values", cfg.AudioTransport, cfg.AudioSocketPort)
+				}
+				cfg.AudioTransport, cfg.AudioSocketPort = "websocket", "9999"
+				if err := cfg.SaveYAML(""); err != nil {
+					t.Fatal(err)
+				}
+				if transport, socket := readLocalTransport(t); transport != "" || socket["port"] != nil {
+					t.Errorf("override added: %q %v", transport, socket)
+				}
+			})
+		})
+	}
+}
+
+// An unreadable local file leaves the settings unknown, so nothing is overridden.
+func TestTransportNotOverriddenWhenLocalYAMLIsInvalid(t *testing.T) {
+	base := "default_provider: local_hybrid\naudio_transport: externalmedia\n"
+	withTempProject(t, base, "audio_transport: [unclosed\n", func() {
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.AudioTransport = "audiosocket"
+		if err := cfg.SaveYAML(""); err != nil {
+			t.Fatal(err)
+		}
+		if transport, _ := readLocalTransport(t); transport != "" {
+			t.Errorf("override added: %q", transport)
 		}
 	})
 }

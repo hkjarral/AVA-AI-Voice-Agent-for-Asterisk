@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `agent setup` now applies the audio transport and AudioSocket port you pick. It wrote them only to `.env`, while the engine reads YAML first. Setup now shows the values from YAML and saves a changed choice to `config/ai-agent.local.yaml`.
 ### Changed
 
 - Deepgram Voice Agent: the default `think_model` is now `gpt-4o-mini` instead of `gpt-5.6-luna`, which failed on calls that use function tools (the upstream chat-completions endpoint rejects `reasoning_effort` together with `tools`). Existing configs that set `think_model` explicitly are unchanged; `gpt-5.6-luna` stays selectable.
