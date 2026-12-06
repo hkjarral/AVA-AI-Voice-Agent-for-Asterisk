@@ -1673,8 +1673,10 @@ never asked for (they asked for billing, the agent promised sales) is therefore
 never retried on a complaint. A complaint phrased as a question ("You haven't
 put me through?") does not qualify.
 
-The engine then sends one non-streaming request that offers only `blind_transfer`
-and requires it (`tool_choice` naming the function). The result runs through the
+The engine then sends one non-streaming request with the turn's own messages and
+tools that requires `blind_transfer` (`tool_choice` naming the function). Keeping
+the tools unchanged lets a self-hosted server such as llama.cpp reuse its prompt
+cache instead of reading the whole conversation again. The result runs through the
 normal pipeline tool path, with its allowlist, deferred transfer and announcement
 handling, only if it is exactly one valid `blind_transfer` call whose destination is
 that same key, its description or one of its aliases (not merely text containing

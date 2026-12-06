@@ -1,7 +1,7 @@
 """Opt-in structured transfer recovery (Discussion #931).
 
 A pipeline reply can state a transfer ("I'll put you through to Sales") without the model calling blind_transfer.
-When enabled, the engine makes one non-streaming request that offers only blind_transfer and requires it, and
+When enabled, the engine makes one non-streaming request with the turn's tools that requires blind_transfer, and
 executes the result through the normal tool path only if it is exactly one call to the destination both the caller
 and the reply named. Anything else fails closed with a short clarification.
 """
@@ -611,18 +611,35 @@ async def test_generate_stream_records_finish_reason():
 
 
 @pytest.mark.asyncio
-async def test_recovery_request_offers_only_blind_transfer_and_requires_it():
+async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer():
     body = {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": _blind("sales")}]}}]}
     session = _FakeSession(json.dumps(body).encode())
     adapter = _adapter(session)
     adapter.bind_tool_registry(_blind_transfer_registry())
     await adapter.start()
-    calls = await adapter.recover_tool_call("c1", "sales please", {"system_prompt": "x"}, {"tools": TOOLS}, "blind_transfer")
+    turn_tools = ["hangup_call", "blind_transfer"]
+    calls = await adapter.recover_tool_call(
+        "c1", "sales please", {"system_prompt": "x"}, {"tools": turn_tools}, "blind_transfer"
+    )
     assert calls == [_blind("sales")]
     payload = session.requests[0]["json"]
-    assert [t["function"]["name"] for t in payload["tools"]] == ["blind_transfer"]
+    # The same tools, order and schemas as a normal turn, so a self-hosted server can reuse its prompt cache.
+    assert payload["tools"] == adapter._in_call_tool_schemas(adapter._compose_options({"tools": turn_tools}))
+    assert [t["function"]["name"] for t in payload["tools"]] == turn_tools
     assert payload["tool_choice"] == {"type": "function", "function": {"name": "blind_transfer"}}
     assert "stream" not in payload
+
+
+@pytest.mark.asyncio
+async def test_recovery_request_needs_the_target_among_the_turns_tools():
+    session = _FakeSession(b"{}")
+    adapter = _adapter(session)
+    adapter.bind_tool_registry(_blind_transfer_registry())
+    await adapter.start()
+    assert await adapter.recover_tool_call(
+        "c1", "x", {"system_prompt": "x"}, {"tools": ["hangup_call"]}, "blind_transfer"
+    ) is None
+    assert session.requests == []
 
 
 @pytest.mark.asyncio
