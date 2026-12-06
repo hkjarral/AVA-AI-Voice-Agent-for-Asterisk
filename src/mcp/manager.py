@@ -75,13 +75,24 @@ class MCPClientManager:
     def is_enabled(self) -> bool:
         return bool(self.config and self.config.enabled)
 
-    async def call_tool(self, *, server_id: str, tool_name: str, arguments: Dict[str, Any], timeout_ms: Optional[int]) -> Dict[str, Any]:
+    async def call_tool(
+        self,
+        *,
+        server_id: str,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        timeout_ms: Optional[int],
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         client = self._clients.get(server_id)
         if not client:
             raise RuntimeError(f"Unknown MCP server: {server_id}")
         start = time.perf_counter()
         try:
-            result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms)
+            if meta:
+                result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms, meta=meta)
+            else:
+                result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms)
             outcome = "error" if result.get("isError") or result.get("is_error") else "success"
             _MCP_TOOL_CALLS_TOTAL.labels(server_id, tool_name, outcome).inc()
             return result
@@ -280,6 +291,7 @@ class MCPClientManager:
             slow_response_threshold_ms=server_cfg.defaults.slow_response_threshold_ms,
             slow_response_message=server_cfg.defaults.slow_response_message,
             share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
+            send_call_context=bool(getattr(server_cfg, "send_call_context", False)),
         )
 
         if tool_cfg:
@@ -294,6 +306,7 @@ class MCPClientManager:
                 slow_response_threshold_ms=tool_cfg.slow_response_threshold_ms if tool_cfg.slow_response_threshold_ms is not None else server_cfg.defaults.slow_response_threshold_ms,
                 slow_response_message=tool_cfg.slow_response_message or server_cfg.defaults.slow_response_message,
                 share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
+                send_call_context=bool(getattr(server_cfg, "send_call_context", False)),
             )
 
         if not exposed:

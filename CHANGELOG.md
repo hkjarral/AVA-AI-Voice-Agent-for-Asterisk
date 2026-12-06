@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MCP servers can opt in to the engine's own view of the call with `send_call_context: true`: call id, caller ID, called number, Agent and the caller's transcript so far travel with each `tools/call` as request metadata (`_meta["ava/call"]`), never as LLM-written arguments, so a server can keep per-call state and check what the caller actually said. Off by default; stdio and Streamable HTTP. See [MCP integration](docs/MCP_INTEGRATION.md#call-context-for-mcp-servers-opt-in).
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.
