@@ -74,14 +74,13 @@ def select_eight_baseline(git, origin, target):
     if observed != EIGHT_BASELINE_COMMIT:
         raise RuntimeError('8.0 baseline does not match the pinned public ancestor')
     # No network fallback: checkout must include the actual public ancestor.
-    result = subprocess.run(['git', '-c', 'safe.directory='+str(origin), '-C', str(origin),
-                             'merge-base', '--is-ancestor', observed, target],
-                            capture_output=True, text=True)
-    if result.returncode == 1:
-        raise RuntimeError('8.0 baseline ' + observed + ' is not an ancestor of the target ' + target
-                           + '; re-pin EIGHT_BASELINE_COMMIT to a public commit of main')
-    if result.returncode:
-        raise RuntimeError('fixture command failed '+str(result.returncode)+': '+result.stderr[-4096:])
+    try:
+        git(origin, 'merge-base', '--is-ancestor', observed, target)
+    except RuntimeError as error:
+        if str(error).startswith('fixture command failed 1:'):
+            raise RuntimeError('8.0 baseline ' + observed + ' is not an ancestor of the target ' + target
+                               + '; re-pin EIGHT_BASELINE_COMMIT to a public commit of main') from error
+        raise
     return observed
 
 
