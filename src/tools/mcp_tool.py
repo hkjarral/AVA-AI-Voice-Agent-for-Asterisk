@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -49,10 +51,12 @@ class MCPToolBehavior:
     slow_response_message: Optional[str] = None
     share_error_text: bool = False
     send_call_context: bool = False
+    speak_field: Optional[str] = None
 
 
 GENERIC_ERROR_MESSAGE = "The tool reported an error."
 _ERROR_TEXT_LIMIT = 300
+_SPEAK_TEXT_LIMIT = 300
 
 
 def _content_text(result: Dict[str, Any]) -> str:
@@ -175,13 +179,37 @@ class MCPTool(Tool):
                     message = f"{GENERIC_ERROR_MESSAGE} {detail}"
         else:
             message = self._build_speech_message(result)
-        return {
+        out = {
             "status": "error" if failed else "success",
             "message": message,
             # Keep structured data for follow-up reasoning/tool chaining, but avoid adding
             # extra metadata fields into provider tool responses (log routing metadata instead).
             "result": result,
         }
+        speak = "" if failed else self._speak_text(result)
+        if speak:
+            out["speak"] = speak
+        return out
+
+    def _speak_text(self, result: Dict[str, Any]) -> str:
+        """The server's own words for the caller, from the configured ``speak_field``, or ''."""
+        if not self._behavior.speak_field or not isinstance(result, dict):
+            return ""
+        sources = [result.get("structuredContent")]
+        # Servers that return JSON as a text block (common for dict-returning tools) carry the field there.
+        try:
+            sources.append(json.loads(_content_text(result)))
+        except ValueError:
+            pass
+        for source in sources:
+            picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None
+            if isinstance(picked, str):
+                # Whitespace collapses to single spaces; other control and format characters never reach TTS.
+                text = "".join(c for c in " ".join(picked.split()) if unicodedata.category(c)[0] != "C")
+                text = text[:_SPEAK_TEXT_LIMIT].strip()
+                if text:
+                    return text
+        return ""
 
     def _build_speech_message(self, result: Dict[str, Any]) -> str:
         # If MCP server returns content blocks with text, prefer that as a fallback.

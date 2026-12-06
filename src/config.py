@@ -1055,6 +1055,9 @@ class MCPServerConfig(BaseModel):
     # Send the call's engine-known context (call id, caller ID, Agent, caller transcript) with each tools/call
     # as MCP request metadata (params._meta["ava/call"]). Off by default: only for servers you trust with it.
     send_call_context: bool = Field(default=False)
+    # Field of a successful tool result (dotted path, e.g. "speak") whose text a modular pipeline says to the caller
+    # word for word, skipping the LLM's follow-up turn. Off (None) by default; results without the field are unchanged.
+    speak_field: Optional[str] = None
 
 
 class MCPConfig(BaseModel):

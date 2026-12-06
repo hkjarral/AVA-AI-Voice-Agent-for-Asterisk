@@ -313,6 +313,7 @@ class MCPClientManager:
             slow_response_message=server_cfg.defaults.slow_response_message,
             share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
             send_call_context=bool(getattr(server_cfg, "send_call_context", False)),
+            speak_field=getattr(server_cfg, "speak_field", None),
         )
 
         if tool_cfg:
@@ -328,6 +329,7 @@ class MCPClientManager:
                 slow_response_message=tool_cfg.slow_response_message or server_cfg.defaults.slow_response_message,
                 share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
                 send_call_context=bool(getattr(server_cfg, "send_call_context", False)),
+                speak_field=getattr(server_cfg, "speak_field", None),
             )
 
         if not exposed:
