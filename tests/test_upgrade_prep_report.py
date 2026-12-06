@@ -13,6 +13,13 @@ spec.loader.exec_module(report)
 
 STAMP = '2026-11-27T12:00:00Z'
 IDS = ['server', 'ownership', 'accounts', 'config_agents', 'active_calls', 'backup', 'target']
+# Every file identity field except st_atime: a logical read, including a fixture's own, may advance it
+# (relatime) when a second boundary passes.
+IDENTITY_FIELDS = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+
+
+def identity(st):
+    return tuple(getattr(st, field) for field in IDENTITY_FIELDS)
 
 
 def item(result, name):
@@ -239,9 +246,7 @@ def test_unavailable_families_have_no_source_text_or_fallback_creation(tmp_path,
         elif kind=='symlink_wal':Path(str(path)+'-wal').symlink_to(path)
         else:os.mkfifo(str(path)+'-shm')
     def snapshot():
-        # st_atime is left out: reading the file may advance it (relatime) when a second boundary passes.
-        return {p.name:(lambda s:(s.st_mode,s.st_ino,s.st_dev,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns))(p.lstat())
-                for p in tmp_path.iterdir()}
+        return {p.name:identity(p.lstat()) for p in tmp_path.iterdir()}
     inventory=snapshot()
     result=census(path)
     assert result['state']=='not_observed' and result['reason']=='config_unavailable'
@@ -318,10 +323,10 @@ def test_expired_query_budget_is_unobserved_and_closes_connection(tmp_path,monke
 
 def test_readonly_wal_open_may_create_sqlite_bookkeeping_but_never_business_data(tmp_path):
     path,writer=agent_database(tmp_path,[('first',1,1)],wal=True);writer.close()
-    before=path.read_bytes();identity=path.stat()
+    before=path.read_bytes();file_identity=identity(path.stat())
     result=census(path)
     assert result['reason']=='agents_readable' and result['counts']['agents']==1
-    assert path.read_bytes()==before and path.stat()==identity
+    assert path.read_bytes()==before and identity(path.stat())==file_identity
     assert set(p.name for p in tmp_path.iterdir())<={'agents.db','agents.db-wal','agents.db-shm'}
 
 
@@ -534,11 +539,8 @@ def test_account_reader_isolated_bounded_and_has_no_bootstrap_side_effects(tmp_p
         saved=tmp_path/'saved.json';path.rename(saved);path.symlink_to(saved)
     if kind=='oversized':path.write_bytes(b'x'*(256*1024+1))
     def inventory():
-        # Logical reads may update access time, including this fixture's own
-        # read_bytes. Bind every business/file identity field and exact bytes.
-        fields=('st_dev','st_ino','st_mode','st_uid','st_gid','st_nlink','st_size','st_mtime_ns','st_ctime_ns')
-        return {p.name:(tuple(getattr(p.lstat(),field) for field in fields),p.read_bytes() if p.is_file() else None)
-                for p in tmp_path.iterdir()}
+        # Bind every file identity field and the exact bytes.
+        return {p.name:(identity(p.lstat()),p.read_bytes() if p.is_file() else None) for p in tmp_path.iterdir()}
     before=inventory()
     result=report.observe_accounts(path,checked_at=STAMP)
     projected=item(report.build_report({'accounts':result}),'accounts')
