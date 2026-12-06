@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in `prefill_prompt` for the modular `openai_llm` adapter (`pipelines.<name>.options.llm.prefill_prompt: true`): when a call opens, a 1-token request with the call's system prompt and tools loads them into a self-hosted server's prompt cache while the greeting plays, and the first real request waits for it (at most 12 s). On a CPU-offloaded local model this took the first reply from about 7 s to under 0.5 s. Off by default. See [Configuration Reference](docs/Configuration-Reference.md#optional-prompt-prefill-for-self-hosted-servers).
+
 ## [7.7.7] - 2026-12-05
 
 7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.
