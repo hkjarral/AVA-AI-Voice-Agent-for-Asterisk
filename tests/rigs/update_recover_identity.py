@@ -222,7 +222,7 @@ print(json.dumps({'identity':{name:rows.get(name) for name in ('Uid','Gid','Grou
         assert git(install,'rev-parse','HEAD')==target
         expected_path=area/'expected.json'
         run('python3',str(install/'scripts/build_prepare8_identity.py'),'--root',str(install),
-            '--source-commit',target,'--release','7.7.6','--output',str(expected_path))
+            '--source-commit',target,'--release','7.7.7','--output',str(expected_path))
         expected=json.loads(expected_path.read_text());actual=identity('admin_ui',running=True)
         assert actual and actual==expected,'Running Admin lacks the exact qualified target descriptor'
         tool_files={

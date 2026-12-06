@@ -7,9 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [7.7.7] - 2026-12-05
 
-- `agent setup` now applies the audio transport and AudioSocket port you pick. It wrote them only to `.env`, while the engine reads YAML first. Setup now shows the values from YAML and saves a changed choice to `config/ai-agent.local.yaml`.
+7.7.7 is the last 7.x release and replaces 7.7.6 as the stepping stone to AVA 8.0.
+It fixes the defects found while taking a FreePBX 17 server through the 7.7.5 →
+7.7.6 first hop (#942, #943, #944, #945, #946, #947, merged on `release/7.7` as
+#941, #950, #951, #952), changes the Deepgram Voice Agent default Think model so
+function tools work out of the box (#953), bumps one development-only
+dependency (#954), and carries three fixes from Abhishek Sharma: `agent setup`
+keeps untouched `.env` values intact (#957, reported privately), applies the
+chosen audio transport and AudioSocket port (#956), and Call History transcript
+search finds non-English text (#955, merged as #958). There is no data migration
+and no new service; the Compose layout is unchanged. See the
+[upgrade and migration notes](docs/MIGRATION.md#v776-to-v777) and the
+[validation matrix](docs/baselines/golden/v7.7.7-validation-matrix.md).
+
 ### Changed
 
 - Deepgram Voice Agent: the default `think_model` is now `gpt-4o-mini` instead of `gpt-5.6-luna`, which failed on calls that use function tools (the upstream chat-completions endpoint rejects `reasoning_effort` together with `tools`). Existing configs that set `think_model` explicitly are unchanged; `gpt-5.6-luna` stays selectable.
@@ -17,18 +29,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan` also emits `"warnings": []` instead of omitting the key, so the preview shape is explicit on clean hosts.
+- Updates page no longer crashes after a storage check that reports no warnings; the update preview now renders the capacity table and Prepare for 8.0 stays reachable. `agent update --plan --plan-json` also emits `resource_preflight.warnings` as `[]` instead of omitting the key, so the preview shape is explicit on clean hosts (#941).
 - `agent update --ref vX.Y.Z` now resolves annotated release tags to the commit they point at before the storage preflight and the final summary, so the 7.x-to-7.7.6 first-hop exemption applies on containerd-image-store hosts and "Updated: a -> b" names the checked-out commit instead of the tag object. (#943)
 - `agent update` removes `.agent/updates/update.lock` when the run completes or fails, instead of leaving a file that names the finished process; a crashed run still leaves the lock for stale-lock reconciliation. (#946)
 - Prepare for 8.0 no longer leaves Agents and settings, active calls and backup at "Not observed" on slower or busy hosts, or at "Not checked (input changed)" when a run does finish. The observation child now has an 8 s budget instead of 2 s, the engine listener check parses each configuration file once with the C loader instead of three times, a read-only SQLite open as root that only re-owns `agents.db-wal` is no longer treated as a changed input, and an incomplete child logs a bounded tail of its stderr at WARNING so the cause is visible. `agent prepare-8` shares the SQLite fix. (#947)
 - The update-preflight probe accepts any 7.7.x target from 7.7.6 on as the stepping-stone hop from 7.x, so the first hop to 7.7.7 on hosts with the containerd image store gets the same unverified-capacity warning as 7.7.6 instead of a refusal (#943).
 - The "External containerd capacity is not verified" refusal now says to fetch `probe.py` from the target release ref before running it, since a 7.7.5 checkout does not contain it, and the upgrade guide has a numbered fetch-and-run block for the first hop (#944).
+- The Admin UI's update-ownership recovery template and the matching first-hop block in the 7.7.6 upgrade guide accept any 7.7.6-or-later 7.7.x release or RC tag (and pin a selected `v7.7.7`), instead of refusing every tag but `v7.7.6`.
+- `agent setup` now applies the audio transport and AudioSocket port you pick. It wrote them only to `.env`, while the engine reads YAML first. Setup now shows the values from YAML and saves a changed choice to `config/ai-agent.local.yaml`. (#956)
+- Call History transcript search finds non-English text and phrases containing quotes, and no longer matches stored field names such as `role` or `content`. Existing records need no migration. (#955, merged as #958)
 
 ### Security
 
 - Admin UI frontend: bumped the development-only `cross-spawn` dependency from 7.0.6 to 7.1.2 in `package-lock.json` to resolve three Dependabot alerts. Development-time only; the shipped Admin UI image contains no copy of it.
 - `agent setup` no longer rewrites `.env` values it did not change, so quoted passwords such as `"correct horse #7"` or `'pa$word-x'` keep their quotes and read back unchanged in Docker Compose and the engine. A changed value now goes to the last active `KEY=` line (a commented `#KEY=` template line is used only when there is no active one), values with spaces, `#`, quotes, `$`, backticks or backslashes are quoted so both parsers read them back, and the few forms that cannot be quoted safely are refused with a message instead of being saved. Reported privately with a patch and tests by Abhishek Sharma (GitHub abhisheksharma001). Lines an earlier setup run already rewrote are not repaired; check them by hand.
-- Call History transcript search finds non-English text and phrases containing quotes, and no longer matches stored field names such as `role` or `content`. Existing records need no migration.
 
 ## [7.7.6] - 2026-12-05
 

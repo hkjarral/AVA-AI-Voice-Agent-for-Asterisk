@@ -1,14 +1,14 @@
 # Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.7)
 
-This guide covers fresh installations and the supported upgrade path to v7.7.6.
-Release-pinned commands require the v7.7.6 tag and artifacts to be published.
+This guide covers fresh installations and the supported upgrade path to v7.7.7.
+Release-pinned commands require the v7.7.7 tag and artifacts to be published.
 Until then, stable operators should use the latest published release's guide.
 For an explicitly authorized pre-release upgrade, maintainers can substitute
 `--ref release/7.7` or `AAVA_RECOVERY_REF=release/7.7` only after that exact
 maintenance-branch revision has passed the required checks. This is development code, not a
 published release; never silently fall back from a missing release tag.
 For release-specific behavior changes, also read the
-[v7.7.6 migration notes](MIGRATION.md#v775-to-v776). Operators upgrading from
+[v7.7.7 migration notes](MIGRATION.md#v776-to-v777). Operators upgrading from
 v7.3.x or earlier must also follow the [v7.4 Agent migration](MIGRATION.md#v73x-to-v740).
 
 ## Select Compose for build/start commands
@@ -63,6 +63,54 @@ For a historical upgrade to v7.7.3, use the
 
 For a historical upgrade to v7.7.4, use the
 [v7.7.4 installation guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.4/docs/INSTALLATION.md#upgrade-to-v774-existing-checkout).
+
+## Upgrade to v7.7.7 (Existing Checkout)
+
+7.7.7 is the last 7.x release. It fixes the Updates page, which in 7.7.6 crashes
+after **Check updates** on servers whose storage check reports no warnings; the
+first hop from 7.7.5 on servers with the containerd image store; the leftover
+`update.lock` after a command-line update; and Prepare for 8.0 on slower hosts. New
+Deepgram Voice Agent configurations default to the `gpt-4o-mini` Think model
+(existing settings are unchanged). `agent setup` no longer strips the quotes from
+`.env` values it did not change and applies the audio transport you choose, and
+transcript search finds non-English text. It replaces 7.7.6 as the stepping stone to AVA
+8.0 and keeps the 7.x Compose layout, services, account format and data. Review the
+[migration notes](MIGRATION.md#v776-to-v777) and the
+[release validation](baselines/golden/v7.7.7-validation-matrix.md).
+
+**From 7.7.6.** On most servers the 7.7.6 Updates page crashes before you can start
+an update, so use the command line:
+
+1. Keep a private, coherent backup of settings, credentials, databases, model
+   volumes and local changes. Review the existing [backup procedure](#0-record-local-changes-and-take-a-backup).
+2. Block new calls in the PBX and wait for current calls to finish. Keep new calls
+   blocked throughout update and verification.
+3. Open a shell on the AVA host, change to the installation directory and run:
+
+   ```bash
+   agent update --ref v7.7.7
+   ```
+
+   Review the preview and confirm. The update backs up, checks out `v7.7.7`,
+   rebuilds the three images and recreates the services; on the test server this
+   took about eleven minutes.
+4. Run `agent check` and `agent version`; the version must report 7.7.7.
+5. Hard-refresh the browser, open **System → Updates** and click **Check updates**.
+   The page must stay up and show the preview. Make a test call before resuming
+   normal admissions, then open **Prepare for 8.0**.
+
+If your 7.7.6 page does stay up (it does when the storage check reports a warning),
+**System → Updates → Check updates → choose the 7.7.7 target** is equivalent.
+
+**From 7.7.5 or older.** Follow the 7.7.6 procedure below with `v7.7.7` as the
+target wherever `v7.7.6` is named: choose the 7.7.7 target on the Updates page, or
+set `AAVA_RECOVERY_REF=v7.7.7` in the
+[target-versioned recovery bootstrap](UPGRADE_7_7_6.md#first-hop-776). The standalone
+recovery help pins `AAVA_RECOVERY_REF=v7.7.7`. Hosts with the containerd image store
+(Docker 28 and later, including FreePBX 17) now get a warning instead of the 7.7.6
+first-hop refusal; if the preview says the filesystem that holds `/var/lib` is too
+small, [grow it](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib)
+first.
 
 ## Upgrade to v7.7.6 (Existing Checkout)
 

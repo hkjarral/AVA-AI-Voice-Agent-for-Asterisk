@@ -273,7 +273,7 @@ jobs:
         run: |
           docker build -t admin-ui:prepare-test -f admin_ui/Dockerfile \
             --build-arg AAVA_BUILD_COMMIT="${{ github.sha }}" \
-            --build-arg AAVA_BUILD_VERSION=7.7.6 .
+            --build-arg AAVA_BUILD_VERSION=7.7.7 .
 
       - name: Qualify installed preparation observations on native Docker
         run: |
@@ -290,7 +290,7 @@ jobs:
       - name: Build packaged updater for its job-result boundary
         run: |
           docker build -t updater:prepare-test -f updater/Dockerfile \
-            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION=7.7.6 .
+            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION=7.7.7 .
           docker image inspect updater:prepare-test --format '{{.Id}}'
 
       - name: Qualify root-private result using the actual updater runtime

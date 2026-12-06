@@ -9,13 +9,16 @@ export type RecoveryStage = '7.7.6' | '8';
 export const ownershipRecoveryStage = (ref: unknown): RecoveryStage | null => {
     if (typeof ref !== 'string') return null;
     if (ref === 'release/7.7') return '7.7.6';
-    if (/^v7\.7\.6(?:-rc[.-]?[0-9]+)?$/.test(ref)) return '7.7.6';
+    if (/^v7\.7\.(?:[6-9]|[1-9][0-9]+)(?:-rc[.-]?[0-9]+)?$/.test(ref)) return '7.7.6';
     return /^v8\.[0-9]+\.[0-9]+(?:-rc[.-]?[0-9]+)?$/.test(ref) ? '8' : null;
 };
 
 export function ownershipRecoveryTemplate(stage: RecoveryStage, selectedRef?: string): string {
     if (stage !== '7.7.6' && stage !== '8') throw new Error('Choose the recovery release stage');
-    const label = stage === '8' ? '8.x' : '7.7.6';
+    const label =
+        stage === '8'
+            ? 'corrected 8.x release or RC tag'
+            : '7.7.6 or later release or RC tag or release/7.7';
     const placeholder = ownershipRecoveryStage(selectedRef) === stage ? selectedRef! :
         stage === '8'
             ? 'REPLACE_WITH_VERIFIED_8_X_RELEASE_OR_RC_TAG'
@@ -23,7 +26,7 @@ export function ownershipRecoveryTemplate(stage: RecoveryStage, selectedRef?: st
     const pattern =
         stage === '8'
             ? String.raw`^v8\.[0-9]+\.[0-9]+(-rc[.-]?[0-9]+)?$`
-            : String.raw`^(release/7\.7|v7\.7\.6(-rc[.-]?[0-9]+)?)$`;
+            : String.raw`^(release/7\.7|v7\.7\.([6-9]|[1-9][0-9]+)(-rc[.-]?[0-9]+)?)$`;
     // A selected ref is included only after the fixed release-stage allowlist accepts it.
     // The operator verifies the maintenance head/tag and installation path.
     return String.raw`AAVA_RECOVERY_REF='${placeholder}'
@@ -31,7 +34,7 @@ AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
 (
   set -e
   if ! [[ "$AAVA_RECOVERY_REF" =~ ${pattern} ]]; then
-    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified corrected ${label} release or RC tag${stage === '7.7.6' ? ' or release/7.7' : ''}. Do not use v7.7.5 or main.' >&2
+    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified ${label}. Do not use v7.7.5 or main.' >&2
     exit 2
   fi
   case "$AAVA_REPO" in
