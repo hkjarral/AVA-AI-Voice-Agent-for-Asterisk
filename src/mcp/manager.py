@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import structlog
 from prometheus_client import Counter, Histogram, Gauge
@@ -31,6 +33,19 @@ _MCP_SERVER_UP = Gauge(
     "Whether an MCP server is up (1) or down (0)",
     labelnames=("server",),
 )
+
+
+def _is_remote_plain_http(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "http":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True  # a DNS name may resolve anywhere
 
 
 @dataclass(frozen=True)
@@ -75,13 +90,24 @@ class MCPClientManager:
     def is_enabled(self) -> bool:
         return bool(self.config and self.config.enabled)
 
-    async def call_tool(self, *, server_id: str, tool_name: str, arguments: Dict[str, Any], timeout_ms: Optional[int]) -> Dict[str, Any]:
+    async def call_tool(
+        self,
+        *,
+        server_id: str,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        timeout_ms: Optional[int],
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         client = self._clients.get(server_id)
         if not client:
             raise RuntimeError(f"Unknown MCP server: {server_id}")
         start = time.perf_counter()
         try:
-            result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms)
+            if meta:
+                result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms, meta=meta)
+            else:
+                result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms)
             outcome = "error" if result.get("isError") or result.get("is_error") else "success"
             _MCP_TOOL_CALLS_TOTAL.labels(server_id, tool_name, outcome).inc()
             return result
@@ -223,6 +249,12 @@ class MCPClientManager:
                         default_timeout_ms=server_cfg.defaults.timeout_ms,
                     )
                 elif transport == "streamable_http":
+                    if getattr(server_cfg, "send_call_context", False) and _is_remote_plain_http(server_cfg.url or ""):
+                        logger.warning(
+                            "send_call_context sends caller ID and transcripts over unencrypted HTTP to a "
+                            "non-loopback MCP server; use https or a loopback address",
+                            server=server_id,
+                        )
                     client = MCPStreamableHTTPClient(
                         server_id=server_id,
                         url=server_cfg.url or "",
@@ -280,6 +312,7 @@ class MCPClientManager:
             slow_response_threshold_ms=server_cfg.defaults.slow_response_threshold_ms,
             slow_response_message=server_cfg.defaults.slow_response_message,
             share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
+            send_call_context=bool(getattr(server_cfg, "send_call_context", False)),
             speak_field=getattr(server_cfg, "speak_field", None),
         )
 
@@ -295,6 +328,7 @@ class MCPClientManager:
                 slow_response_threshold_ms=tool_cfg.slow_response_threshold_ms if tool_cfg.slow_response_threshold_ms is not None else server_cfg.defaults.slow_response_threshold_ms,
                 slow_response_message=tool_cfg.slow_response_message or server_cfg.defaults.slow_response_message,
                 share_error_text=bool(getattr(server_cfg, "share_error_text", False)),
+                send_call_context=bool(getattr(server_cfg, "send_call_context", False)),
                 speak_field=getattr(server_cfg, "speak_field", None),
             )
 
