@@ -1616,8 +1616,8 @@ A turn qualifies only when all of these hold:
 - a sentence of the reply commits to a transfer now ("I'll put you through to
   sales", "Transferring you to sales"), not a question, offer, refusal,
   condition or report of an earlier attempt, and names exactly one configured
-  destination, by key or description, as the complete target of the transfer
-  verb. An incidental mention ("to a supervisor while Sales reviews your
+  destination, by key, description or alias (see below), as the complete target
+  of the transfer verb. An incidental mention ("to a supervisor while Sales reviews your
   account") does not qualify, nor does a conditional promise ("to Sales if a
   representative is free");
 - only simple polite wording may surround the reply's direct commitment;
@@ -1628,7 +1628,8 @@ A turn qualifies only when all of these hold:
   authorizing a transfer. Condition/refusal words inside an exact configured
   destination (for example "After Hours") are destination names, not intent;
 - the caller's own utterance in that turn names the same destination and no
-  other, and asks to be connected to it in the same sentence ("put me through
+  other, and asks to be connected to it in the same sentence (the one exception
+  is a complaint about an unkept promise, described below) ("put me through
   to sales", "can I talk to sales", "transfer me to sales"). "Please", "I need"
   or a bare destination ("Sales please") isn't enough, and a refusal ("don't",
   "not", "avoid", "rather") or a question about the destination ("when is sales
@@ -1636,7 +1637,7 @@ A turn qualifies only when all of these hold:
   promise alone never authorises a transfer. Conditional or delayed requests
   ("if someone is free", "once they are available", "tomorrow") do not qualify.
   Recovery accepts direct requests whose complete destination phrase is an exact
-  configured key or description, with optional greeting/politeness wording.
+  configured key, description or alias, with optional greeting/politeness wording.
   Embedded reports ("Yesterday I asked to speak to Sales") and information
   requests ("Get me the Sales report") remain ineligible;
   "Will I speak to Sales?" and questions asking the agent to speak to Sales
@@ -1644,14 +1645,42 @@ A turn qualifies only when all of these hold:
   and qualifiers are preserved during exact matching;
 - `blind_transfer` is allowed for the call.
 
+A destination is named by its key, its `description`, or any of its optional
+`aliases` (a string or a list), each also without a leading "the". Speech
+recognition sometimes splits a one-word name ("Jor dan"), so two or three
+adjacent words joined also match a one-word name:
+
+```yaml
+tools:
+  transfer:
+    destinations:
+      jordan:
+        type: extension
+        target: "6002"
+        description: Jordan
+        aliases: ["Jordy", "the boss"]   # optional, used only for recovery matching
+```
+
+A renewed attempt ("Let me try again to connect you to sales", "I'll try to put
+you through to sales") is a commitment like any other. When the caller only
+complains that the transfer hasn't happened ("You still haven't put me
+through", "It didn't transfer"), with nothing but polite words or a greeting
+around it and no other destination named, that complaint stands in for the
+request, but only if the assistant's previous reply already committed to the
+same destination under the same rules, and the caller's latest earlier turn
+that names any destination named that one and no other. A promise the caller
+never asked for (they asked for billing, the agent promised sales) is therefore
+never retried on a complaint. A complaint phrased as a question ("You haven't
+put me through?") does not qualify.
+
 The engine then sends one non-streaming request with the turn's own messages and
 tools that requires `blind_transfer` (`tool_choice` naming the function). Keeping
 the tools unchanged lets a self-hosted server such as llama.cpp reuse its prompt
 cache instead of reading the whole conversation again. The result runs through the
 normal pipeline tool path, with its allowlist, deferred transfer and announcement
 handling, only if it is exactly one valid `blind_transfer` call whose destination is
-that same key or its description (not merely text containing it), and the argument
-matches no other configured destination. The original reply is not repeated and
+that same key, its description or one of its aliases (not merely text containing
+it), and the argument matches no other configured destination. The original reply is not repeated and
 the caller turn is not recorded twice.
 
 Anything else fails closed: a refused or failed request, a timeout, no call, more
@@ -1705,6 +1734,85 @@ Logs: `Reply stated a transfer without a tool call; requesting a structured
 blind_transfer`, then `Transfer recovery produced blind_transfer`, `Transfer
 recovery failed closed; asking the caller to confirm`, or `Transfer recovery
 result discarded: the call moved on`.
+
+### Optional keypad turn for modular pipelines
+
+In a modular pipeline the caller's next turn starts when STT hears speech. Keypad presses make no speech, so
+after a tool or the agent asks the caller to type something (an account number, a PIN), the call waits in
+silence until the caller speaks again. With `tools.keypad_input.enabled: true` (off by default), the engine
+watches ARI `ChannelDtmfReceived` events on the caller channel of a pipeline call. When the caller presses `#`,
+or stops pressing keys for `pause_sec` seconds, it queues one caller turn with this note:
+
+> (The caller has finished typing on the keypad. If you asked them to type something, get the result now.)
+
+The digits are never put in the note, the transcript or the logs, since they may be a PIN. Full-agent providers
+are unchanged.
+
+AVA does not collect the digits; the tool that asked for them does. Dialplan `Read()` cannot run while the call is
+in Stasis, so an MCP or HTTP tool server that asks the caller to type something reads the keys itself over ARI:
+it connects as its own ARI application, subscribes it to the caller channel (`applications/<app>/subscription`
+with `eventSource=channel:<channel id>`, where the channel id is the caller channel, which is AVA's call id) and collects the digits from the
+`ChannelDtmfReceived` events. The keypad turn only tells the model the caller has finished, so it calls the tool
+step that returns the result.
+
+```yaml
+tools:
+  keypad_input:
+    enabled: true
+    pause_sec: 3      # quiet time after the last key (0.5-30 s); '#' starts the turn at once
+```
+
+### Optional message recovery
+
+Some models, local ones especially, answer "I've noted that, I'll let Jordan
+know" without calling the message tool, so nothing is saved. Modular pipelines
+whose LLM uses the OpenAI-compatible Chat Completions adapter can recover once.
+This is off unless enabled:
+
+```yaml
+tools:
+  message_recovery:
+    enabled: true            # default false
+    tool: take_message       # required: the Agent's message tool (built-in, HTTP or MCP)
+    timeout_sec: 8           # bound on the one recovery request
+    max_tokens: 160          # cap for the recovery answer (a tool call is short)
+```
+
+A turn qualifies when the reply completed normally (`finish_reason: stop`) with
+no tool call and was not taken up by structured transfer recovery, a sentence
+of the reply says the message is saved, noted or will be passed on ("Message
+saved", "I've noted that", "I'll pass that on", "I'll let Jordan know") and is
+not a question, offer or refusal, the configured tool is allowed for the call,
+and that tool has not already succeeded on this call. The reply alone is never
+enough: the current or an earlier caller turn must ask to leave a message
+("Can I leave a message?", "take a message for Sam", "tell Sam that...", "let
+Sam know..."; not "let me know" and not a refusal), so a booking turn whose
+reply says "I'll let you know once that is booked" saves nothing. Each call
+gets at most one recovery, even if it fails. A result whose status is
+`success` but whose text is a JSON object with `"ok": false` (a server that
+refused the message in its own content) does not count as a success.
+
+The engine then asks the LLM once more with the same request, forcing the
+configured tool with `tool_choice`, in the background: the turn, its playback
+and the caller's next turn are never held up. If the answer is exactly one
+well-formed call to that tool and the tool still has not succeeded on the call
+meanwhile, the tool is executed with the arguments as given, so its own checks
+decide what is saved, and the result is recorded in the call's tool history.
+The tool's `user_input` is the caller's own words from the request onward, for
+a tool that records what the caller said. Nothing extra is said when the
+message is saved. When it is not (no call, several calls, another tool, bad
+arguments, a timeout, or a tool that fails or refuses), the engine queues a
+caller turn with this note, so the agent tells the caller and can offer to take
+the message again:
+
+> (The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)
+
+The background step is not cancelled when the caller hangs up, so a caller who
+hangs up right after "it's saved" still has the message saved.
+
+Logs: `Reply claimed a saved message without a tool call; requesting it`, then
+`Recovered message tool ran`, `Message recovery skipped: the message was saved
+meanwhile` or `Message recovery failed; telling the caller`.
 
 ### Enable Tools per Context / Pipeline (Allowlisting)
 
