@@ -187,9 +187,23 @@ exit 0
         agent_calls = [json.loads(line) for line in (tmp_path / "agent-commands.log").read_text().splitlines()]
         assert agent_calls[0] == ["update-preflight"]
     assert (result.returncode == 0) == (failure == "none"), result.stdout + result.stderr
+    early_refusal = failure in {"preflight-refused", "selector-invalid"}
     if not image:
-        assert any(call[0:2] == ["update-preflight", "--services"] for call in agent_calls)
-    commands = (tmp_path / "commands.log").read_text().splitlines()
+        if early_refusal:
+            # Both refusals must stop before service-specific admission or Docker.
+            assert not any(call[0:2] == ["update-preflight", "--services"] for call in agent_calls)
+            expected_calls = [["update-preflight"]]
+            if failure == "selector-invalid":
+                expected_calls.append(["update-compose-args", "--project-root", location])
+            assert agent_calls == expected_calls
+            assert not (tmp_path / "docker-raw.log").exists()
+            assert git("rev-parse", "HEAD") == after
+            assert pending.read_bytes() == initial_pending
+            assert not (tmp_path / ".env").exists(), "early refusal must not restore configuration"
+        else:
+            assert any(call[0:2] == ["update-preflight", "--services"] for call in agent_calls)
+    command_log = tmp_path / "commands.log"
+    commands = command_log.read_text().splitlines() if command_log.exists() else []
     changes = [command for command in commands if command.startswith("compose up") or command.startswith("compose restart")]
     if failure != "none":
         assert not changes, "failed build/late active calls must not change containers"
