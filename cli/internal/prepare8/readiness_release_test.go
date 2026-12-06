@@ -34,6 +34,9 @@ for key, bad in [('source_version','7.7.6'), ('cli_version','7.7.5'), ('docker_v
     changed = dict(versions)
     changed[key] = bad
     assert parse_readiness(raw, target_commit='a'*40, **changed)['state'] == 'fail', key
+for cli, state in [('7.7.7','pass'), ('8.0.0-rc1','pass'), ('8.0.0-alpha1','pass'), ('8.0.0-beta1','pass'), ('7.7.6-rc1','fail'), ('8.0.0-dev','unknown')]:
+    changed = dict(versions, cli_version=cli)
+    assert parse_readiness(raw, target_commit='a'*40, **changed)['state'] == state, cli
 print(json.dumps(json.loads(raw)))
 `
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

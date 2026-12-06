@@ -16,6 +16,9 @@ import (
 )
 
 func TestConsumedWebRunnerAdoptsFD201WithoutHostNamespaces(t *testing.T) {
+	previousVersion := version
+	version = "v8.0.0-rc1"
+	defer func() { version = previousVersion }()
 	root, source, _ := initRecoveryUpdateRepo(t)
 	os.MkdirAll(filepath.Join(root, "updater"), 0700)
 	os.WriteFile(filepath.Join(root, "updater", "upgrade-readiness.json"), []byte(`{"schema_version":1,"target_version":"8.0.0","min_source_version":"7.7.7","account_migration":{"state":"included","note_id":"account_migration_included"},"cli_min_version":"7.7.6","docker_min":"23.0.0","compose_min":"2.20.0","notes":[]}`), 0600)

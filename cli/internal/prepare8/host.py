@@ -139,7 +139,7 @@ def tree_version(root, commit):
 
 def cli_meets_floor(actual, minimum):
     try:
-        return readiness._version(actual) >= readiness._version(minimum)
+        return readiness._observed_cli_version(actual) >= readiness._version(minimum) + (1,)
     except ValueError:
         return False
 

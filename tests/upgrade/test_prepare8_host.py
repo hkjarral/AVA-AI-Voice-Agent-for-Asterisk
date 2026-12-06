@@ -486,3 +486,9 @@ def test_future_major_cannot_use_skip_prepare_before_reservation(monkeypatch,tmp
     monkeypatch.setattr(host,'control',lambda *a:pytest.fail('future major must not reserve a job'))
     with pytest.raises(host.Refused,match='future major'):
         call_admit(tmp_path,skip_prepare=True)
+
+
+@pytest.mark.parametrize('actual,expected',[('8.0.0-rc1',True),('8.0.0-beta1',True),('8.0.0-alpha1',True),('7.7.6-rc1',False),('7.7.5',False),('8.0.0-dev',False),('8.0.0-rc01',False),('8.0.0-rc1+build',False)])
+def test_observed_cli_prerelease_floor(actual,expected):
+    assert host.cli_meets_floor(actual,'7.7.6') is expected
+    assert not host.cli_meets_floor(actual,'7.7.6-rc1')

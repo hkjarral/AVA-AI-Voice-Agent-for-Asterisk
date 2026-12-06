@@ -341,8 +341,8 @@ def source_helper(source_commit):
         if isinstance(value, str) and value.startswith('v'):
             value = value[1:]
         identity = getattr(image, 'id', None)
-        if (not isinstance(value, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value)
-                or not isinstance(identity, str) or not re.fullmatch('sha256:[0-9a-f]{64}', identity)):
+        canonical('readiness')._observed_cli_version(value)
+        if (not isinstance(identity, str) or not re.fullmatch('sha256:[0-9a-f]{64}', identity)):
             return None
         return dict(image_id=identity, cli_version=value, source_commit=source_commit)
     except Exception:

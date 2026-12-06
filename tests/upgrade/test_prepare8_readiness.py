@@ -57,3 +57,21 @@ def test_versioned_shared_fixture():
     assert fixture['migration_note_ids']==readiness.MIGRATION_NOTE_IDS
     assert set(fixture['note_ids'])==readiness.NOTE_IDS
     assert parse(json.dumps(fixture['example']).encode())['state']=='pass'
+
+
+@pytest.mark.parametrize('cli,state',[('8.0.0-rc1','pass'),('8.0.0-beta2','pass'),('8.0.0-alpha1','pass'),('7.7.6-rc1','fail'),('7.7.7-rc1','pass'),('8.0.0-dev','unknown'),('8.0.0-rc','unknown'),('8.0.0-rc01','unknown'),('8.0.0-rc1+build','unknown'),('v8.0.0-rc1','unknown')])
+def test_observed_cli_prereleases_use_stable_floor_ordering(cli,state):
+    result=readiness.parse_readiness(json.dumps(evidence()).encode(),target_commit='a'*40,
+        source_version='7.7.7',cli_version=cli,docker_version='24.0.0',compose_version='2.20.0')
+    assert result['state']==state
+
+
+@pytest.mark.parametrize('field',['target_version','min_source_version','cli_min_version','docker_min','compose_min'])
+def test_release_declarations_remain_stable_only(field):
+    value=evidence();value[field]+='-rc1'
+    assert parse(json.dumps(value).encode())['state']=='unknown'
+
+
+def test_observed_source_prerelease_remains_unknown():
+    assert readiness.parse_readiness(json.dumps(evidence()).encode(),target_commit='a'*40,
+        source_version='7.7.7-rc1',cli_version='8.0.0-rc1',docker_version='24.0.0',compose_version='2.20.0')['state']=='unknown'
