@@ -815,10 +815,11 @@ const ProfilesPage = () => {
                                 onChange={(e) => updateNestedField('provider_pref', 'input_encoding', e.target.value)}
                                 options={[
                                     { value: 'mulaw', label: 'μ-law' },
+                                    { value: 'alaw', label: 'A-law' },
                                     { value: 'pcm16', label: 'PCM16' },
                                     { value: 'linear16', label: 'Linear16' }
                                 ]}
-                                tooltip="Audio encoding sent TO the provider (STT/realtime). Match the provider's preferred format to avoid extra resampling: mulaw for PSTN-grade telephony, pcm16/linear16 for wideband cloud APIs."
+                                tooltip="Audio encoding sent TO the provider (STT/realtime). Match the provider's preferred format to avoid extra resampling: mulaw or alaw (8 kHz) for PSTN-grade telephony, matching the trunk's G.711 variant, pcm16/linear16 for wideband cloud APIs."
                             />
                             <FormInput
                                 label="Input Sample Rate (Hz)"
@@ -833,10 +834,11 @@ const ProfilesPage = () => {
                                 onChange={(e) => updateNestedField('provider_pref', 'output_encoding', e.target.value)}
                                 options={[
                                     { value: 'mulaw', label: 'μ-law' },
+                                    { value: 'alaw', label: 'A-law' },
                                     { value: 'pcm16', label: 'PCM16' },
                                     { value: 'linear16', label: 'Linear16' }
                                 ]}
-                                tooltip="Audio encoding the provider returns (TTS output). Match the format the provider natively produces to avoid a transcoding step."
+                                tooltip="Audio encoding the provider returns (TTS output). Match the format the provider natively produces to avoid a transcoding step: mulaw or alaw (8 kHz) for PSTN-grade telephony, matching the trunk's G.711 variant, pcm16/linear16 for wideband output."
                             />
                             <FormInput
                                 label="Output Sample Rate (Hz)"
@@ -859,7 +861,8 @@ const ProfilesPage = () => {
                                 options={[
                                     { value: 'slin', label: 'SLIN (8kHz)' },
                                     { value: 'slin16', label: 'SLIN16 (16kHz)' },
-                                    { value: 'ulaw', label: 'μ-law' }
+                                    { value: 'ulaw', label: 'μ-law' },
+                                    { value: 'alaw', label: 'A-law' }
                                 ]}
                                 tooltip="Encoding written to the selected Asterisk media transport. SLIN16 wideband is supported through AudioSocket; ExternalMedia RTP uses the 8 kHz telephony profiles."
                             />
@@ -868,7 +871,7 @@ const ProfilesPage = () => {
                                 type="number"
                                 value={profileForm.transport_out?.sample_rate_hz || 8000}
                                 onChange={(e) => updateNestedField('transport_out', 'sample_rate_hz', parseInt(e.target.value))}
-                                tooltip="Sample rate of the audio frames sent to Asterisk. Must match the encoding above (slin=8000, slin16=16000, ulaw=8000)."
+                                tooltip="Sample rate of the audio frames sent to Asterisk. Must match the encoding above (slin=8000, slin16=16000, ulaw=8000, alaw=8000)."
                             />
                         </div>
                     </div>

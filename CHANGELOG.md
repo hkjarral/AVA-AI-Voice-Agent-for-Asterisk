@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Opt-in `prefill_prompt` for the modular `openai_llm` adapter (`pipelines.<name>.options.llm.prefill_prompt: true`): when a call opens, a 1-token request with the call's system prompt and tools loads them into a self-hosted server's prompt cache while the greeting plays, and the first real request waits for it (at most 12 s). On a CPU-offloaded local model this took the first reply from about 7 s to under 0.5 s. Off by default. See [Configuration Reference](docs/Configuration-Reference.md#optional-prompt-prefill-for-self-hosted-servers).
+- Local AI Server: optional `FASTER_WHISPER_INITIAL_PROMPT` and `FASTER_WHISPER_HOTWORDS` pass vocabulary hints (staff names, product terms) to every Faster-Whisper transcription, so names that callers ask for are recognized more reliably. Unset by default; behavior is unchanged without them.
+- Admin UI **Audio Profiles → Edit Profile** offers A-law for the provider input and output encodings and for the transport output encoding, for trunks that use G.711 A-law (common outside North America and Japan). The engine already accepted `alaw` in profiles; like μ-law it is fixed at 8 kHz, and config validation still rejects a profile that pairs it with another rate.
+
+### Changed
+
+- Structured transfer recovery (`tools.transfer.structured_recovery`) matches a destination by optional per-destination `aliases` and by a one-word name that speech recognition split in two ("Jor dan"), treats a renewed attempt ("Let me try again to connect you to sales") as a commitment, and lets a caller's complaint that the transfer hasn't happened ("You still haven't put me through") stand in for the request when the previous reply already committed to the same destination. Off unless structured recovery is enabled; eligibility is otherwise unchanged.
+- Local AI Server: Kokoro synthesizes one short phrase right after it loads, so the first caller's greeting no longer pays the one-off CUDA kernel and voice-loading cost (about 2 s on a small GPU). A failed warm-up is logged and does not affect startup.
+- The structured transfer recovery request now carries the turn's own tools (still forcing `blind_transfer` with `tool_choice`) instead of offering only `blind_transfer`. The prompt prefix then matches the turn that was just answered, so a self-hosted OpenAI-compatible server such as llama.cpp reuses its prompt cache rather than re-reading the whole conversation, which could take several seconds on a CPU-offloaded model and leave the result stale. Acceptance is unchanged: exactly one `blind_transfer` call to the same destination.
 
 ## [7.7.7] - 2026-12-05
 
