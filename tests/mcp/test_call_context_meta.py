@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -144,3 +145,37 @@ async def test_streamable_http_server_receives_meta():
         )
         assert json.loads(result["content"][0]["text"]) == {"call_id": "1700000000.42"}
         await client.stop()
+
+
+@pytest.mark.parametrize("url, warns", [
+    ("http://198.51.100.7:8097/mcp", True),
+    ("http://mcp.example.internal/mcp", True),
+    ("http://127.0.0.1:8097/mcp", False),
+    ("http://localhost:8097/mcp", False),
+    ("http://[::1]:8097/mcp", False),
+    ("https://mcp.example.com/mcp", False),
+])
+@pytest.mark.parametrize("send", [True, False])
+def test_startup_warns_when_call_context_goes_over_remote_plain_http(monkeypatch, url, warns, send):
+    import src.mcp.manager as manager_module
+    from src.config import MCPConfig, MCPServerConfig
+    from src.mcp.streamable_http_client import MCPStreamableHTTPClient
+
+    async def noop(self):
+        return None
+
+    async def no_tools(self):
+        return []
+
+    monkeypatch.setattr(MCPStreamableHTTPClient, "start", noop)
+    monkeypatch.setattr(MCPStreamableHTTPClient, "stop", noop)
+    monkeypatch.setattr(MCPStreamableHTTPClient, "list_tools", no_tools)
+    warnings = []
+    monkeypatch.setattr(manager_module.logger, "warning", lambda message, **kw: warnings.append(message))
+    config = MCPConfig(enabled=True, servers={
+        "frontdesk": MCPServerConfig(transport="streamable_http", url=url, send_call_context=send),
+    })
+    manager = manager_module.MCPClientManager(config)
+    asyncio.run(manager.start())
+    assert any("send_call_context" in m for m in warnings) is (warns and send)
+    asyncio.run(manager.stop())

@@ -158,9 +158,9 @@ Servers must keep secrets and other details unsuitable for the model or caller o
 ```yaml
 mcp:
   servers:
-    frontdesk:
+    house:
       transport: streamable_http
-      url: http://127.0.0.1:8097/mcp
+      url: http://192.0.2.10:8097/mcp
       share_error_text: true
 ```
 
@@ -300,7 +300,8 @@ mcp:
 - Off by default; servers without it receive exactly what they did before. Works for stdio and Streamable HTTP.
   Python SDK servers read it from `ctx.request_context.meta`.
 - The metadata is personal data (caller ID and what the caller said). Enable it only for servers you operate
-  or trust with it, over stdio or an authenticated, private Streamable HTTP endpoint.
+  or trust with it, over stdio or an authenticated, private Streamable HTTP endpoint. The engine logs a
+  startup warning when it is on for a plain `http://` URL whose host is not a loopback address.
 
 ## Template Variables for Prompts
 

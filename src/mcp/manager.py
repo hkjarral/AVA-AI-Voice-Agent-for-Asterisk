@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import structlog
 from prometheus_client import Counter, Histogram, Gauge
@@ -31,6 +33,19 @@ _MCP_SERVER_UP = Gauge(
     "Whether an MCP server is up (1) or down (0)",
     labelnames=("server",),
 )
+
+
+def _is_remote_plain_http(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "http":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True  # a DNS name may resolve anywhere
 
 
 @dataclass(frozen=True)
@@ -234,6 +249,12 @@ class MCPClientManager:
                         default_timeout_ms=server_cfg.defaults.timeout_ms,
                     )
                 elif transport == "streamable_http":
+                    if getattr(server_cfg, "send_call_context", False) and _is_remote_plain_http(server_cfg.url or ""):
+                        logger.warning(
+                            "send_call_context sends caller ID and transcripts over unencrypted HTTP to a "
+                            "non-loopback MCP server; use https or a loopback address",
+                            server=server_id,
+                        )
                     client = MCPStreamableHTTPClient(
                         server_id=server_id,
                         url=server_cfg.url or "",
