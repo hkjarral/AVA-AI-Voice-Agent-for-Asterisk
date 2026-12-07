@@ -19266,6 +19266,10 @@ class Engine:
                             or isinstance(getattr(latest, "pending_deferred_transfer", None), dict)):
                         return False
                     async def delete_if_still_owned():
+                        # Yield once so already-queued routing/cleanup callbacks
+                        # run before final ownership admission (Python 3.12's
+                        # asyncio.wait_for no longer wraps coroutines in a Task).
+                        await asyncio.sleep(0)
                         latest = await self.session_store.get_by_call_id(call_id)
                         if (latest is not owner_session or locks.get(call_id) is not lock
                                 or call_id not in started or latest.cleanup_in_progress
