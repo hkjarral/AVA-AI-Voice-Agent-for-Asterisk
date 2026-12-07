@@ -9871,6 +9871,9 @@ class Engine:
     def _caller_message_request_index(caller_turns: List[str]) -> Optional[int]:
         """Index of the latest caller turn that asks to leave a message, or None when there is none or a later
         sentence refuses or withdraws it."""
+        # A request with a negation after it in its clause ("Tell Sam I never got his email") may be the body of an
+        # earlier request: the earlier one wins, and a refusal or withdrawal before it does not cancel it.
+        body_request: Optional[int] = None
         for index in range(len(caller_turns) - 1, -1, -1):
             text = str(caller_turns[index] or "").replace("\u2019", "'")
             for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
@@ -9880,14 +9883,16 @@ class Engine:
                     request = Engine._CALLER_MESSAGE_REQUEST_RE.search(clause)
                     if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(clause):
                         if Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: request.start()]):
-                            return None  # "I don't want to leave a message"
+                            return body_request  # "I don't want to leave a message"
                         if not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[request.end() :]):
                             return index
-                        continue  # "Tell him I can't make it Friday" is not a request on its own; keep scanning
+                        # "Tell him I can't make it Friday": keep scanning for an earlier request it continues.
+                        body_request = index
+                        continue
                     withdrawal = Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(clause)
                     if withdrawal and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: withdrawal.start()]):
-                        return None
-        return None
+                        return body_request
+        return body_request
 
     @staticmethod
     def _message_claim(reply_text: str) -> bool:

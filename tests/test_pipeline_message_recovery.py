@@ -292,6 +292,13 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
         (["Can I leave a message for Sam?", "Tell him not to forget that the meeting moved to Monday."], 0),
         (["Can I leave a message for Sam?", "Tell him never to forget it."], 0),
         (["Never mind, just take a message for Sam."], 0),
+        (["Please tell Sam that I never received his email."], 0),
+        (["Please take a message for Sam: the parcel never arrived."], 0),
+        (["Hi", "Please tell Sam that I never received his email."], 1),
+        (["Never mind.", "Please tell Sam that I never received his email."], 1),
+        (["No, don't take a message."], None),
+        (["I don't want to leave a message."], None),
+        (["Please tell Sam that I never received his email.", "No, don't take a message."], None),
         # Reported speech is not a request to this agent.
         (["Sam asked me to leave a message on his office voicemail."], None),
         (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),

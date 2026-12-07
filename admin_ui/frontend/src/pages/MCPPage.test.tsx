@@ -38,6 +38,15 @@ describe('MCP server form', () => {
         expect(crm).toMatchObject({ command: ['old-crm'], send_call_context: true, speak_field: 'say' });
     });
 
+    it('clears send_call_context when the command changes', async () => {
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Command Executable'), { target: { value: 'new-crm' } });
+        const crm = await saveAndReadServer();
+        expect(crm).toMatchObject({ command: ['new-crm'], speak_field: 'say' });
+        expect(crm).not.toHaveProperty('send_call_context');
+    });
+
     it('does not carry hidden fields into a new server that reuses an ID', async () => {
         render(<MCPPage />);
         fireEvent.click(await screen.findByRole('button', { name: /Add server/ }));
