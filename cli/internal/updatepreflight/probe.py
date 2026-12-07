@@ -67,6 +67,57 @@ class LocalExternalEvidenceUnavailable(ExternalEvidenceUnavailable):
     """Local daemon identity passed, but its private evidence needs a helper."""
 
 
+def declared_version(raw, read_metadata):
+    """Resolve only a literal or the declared src version, without executing code."""
+    tree = ast.parse(raw)
+    values = [key.value for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI'
+              for key in node.keywords if key.arg == 'version']
+    if len(values) != 1:
+        raise ValueError('ambiguous application version')
+    value = values[0]
+    if isinstance(value, ast.Name) and value.id == '__version__':
+        imports = [node for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == 'src'
+                   for alias in node.names if alias.name == '__version__' and alias.asname is None]
+        if len(imports) != 1 or any(isinstance(node, ast.Name) and node.id == '__version__' and isinstance(node.ctx, ast.Store) for node in ast.walk(tree)):
+            raise ValueError('unverified application version binding')
+        metadata = ast.parse(read_metadata())
+        assignments = [node for node in metadata.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == '__version__' for target in node.targets)]
+        if len(assignments) != 1 or len(assignments[0].targets) != 1:
+            raise ValueError('ambiguous source version')
+        value = assignments[0].value
+    text = getattr(value, 's', getattr(value, 'value', None)) if isinstance(value, getattr(ast, 'Str', getattr(ast, 'Constant', ()))) else None
+    if not isinstance(text, str) or re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', text) is None:
+        raise ValueError('unverified application version')
+    return text
+
+
+def committed_version(project, commit):
+    if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
+        raise Refusal("Cannot verify the update source release; refresh the update checks.")
+    def read(path, maximum):
+        result = subprocess.run(["git", "-c", "safe.directory=" + project, "show", commit + ":" + path], cwd=project,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        if result.returncode or len(result.stdout) > maximum:
+            raise Refusal("Cannot verify the update source release; refresh the update checks.")
+        return result.stdout
+    try:
+        return declared_version(read('admin_ui/backend/main.py', 256*1024), lambda: read('src/__init__.py', 4096))
+    except (ValueError, SyntaxError):
+        raise Refusal("Cannot verify the update source release; refresh the update checks.") from None
+
+
+def require_major_source_floor(project, source_commit, target_commit):
+    """Check immutable versions before measurements can authorize a major hop."""
+    if not source_commit or not target_commit:
+        return
+    target = tuple(int(x) for x in committed_version(project, target_commit).split('.'))
+    source = tuple(int(x) for x in committed_version(project, source_commit).split('.'))
+    if target[0] >= 8 and source < (7, 7, 7):
+        raise Refusal("Update to 7.7.7 first, run Prepare for 8.0, then update to 8.0. Use Updates → Advanced → release/7.7 or `agent update --ref v7.7.7`. Nothing was changed.")
+
+
 def stepping_stone_hop(project, source_commit=None, target_commit=None):
     """An exemption requires immutable Git objects and the current source HEAD.
 
@@ -89,17 +140,11 @@ def stepping_stone_hop(project, source_commit=None, target_commit=None):
         for commit in (source_commit, target_commit):
             if git("rev-parse", "--verify", commit + "^{commit}") != commit:
                 return False
-            tree = ast.parse(git("show", commit + ":admin_ui/backend/main.py"))
-            found = [getattr(kw.value, "s", getattr(kw.value, "value", None)) for node in ast.walk(tree)
-                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "FastAPI"
-                     for kw in node.keywords if kw.arg == "version" and isinstance(kw.value, getattr(ast, "Str", getattr(ast, "Constant", ())))]
-            if len(found) != 1 or not isinstance(found[0], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", found[0]):
-                return False
-            versions.append(found[0])
+            versions.append(committed_version(project, commit))
         # Any 7.7.x stepping stone from 7.7.6 on qualifies; 8.x never does.
         target = [int(part) for part in versions[1].split(".")]
         return versions[0].split(".")[0] == "7" and target[0] == 7 and target[1] == 7 and target[2] >= 6
-    except (OSError, ValueError, SyntaxError, RecursionError, subprocess.SubprocessError):
+    except (Refusal, OSError, ValueError, SyntaxError, RecursionError, subprocess.SubprocessError):
         return False
 
 
@@ -239,18 +284,25 @@ def local_ai_build_profile(project, info, target_commit, selection):
         return "unmeasured"
 
 
+M = 1024**2
+OPTIONAL_LIMITS = {"ava_bot": 0, "ava_agent": 512 * M}
+RUNTIME_HEADROOM = 768 * M
+
+
 def requirements(services, local_ai_profile="unmeasured"):
     # Native amd64 cold builds retained their prior images/cache and peaked at
     # 1.614 GiB for engine, 3.013 GiB for Admin, 6.350 GiB for default CPU Local
     # AI. Default CPU gets 8 GiB (26% above its measured peak); unmeasured
     # GPU/optional/custom profiles retain 16 GiB. This
     # is free-space planning headroom, never a universal build-space guarantee.
-    costs = {"ai_engine": 3, "admin_ui": 4, "local_ai_server": 8 if local_ai_profile == "default_cpu" else 16}
+    costs = {"ai_engine": 3, "admin_ui": 4, "local_ai_server": 8 if local_ai_profile == "default_cpu" else 16, "ava_bot": 2, "ava_agent": 2}
     if set(services) - costs.keys():
         raise ValueError("Unknown update image set")
     components = [{"name": "build_headroom", "bytes": 2 * G}]
     components += [{"name": name, "bytes": costs[name] * G} for name in sorted(set(services))]
-    return {"disk": sum(x["bytes"] for x in components),
+    optional = set(services) & OPTIONAL_LIMITS.keys()
+    return {"runtime": sum(OPTIONAL_LIMITS[x] for x in optional) if optional else None,
+            "disk": sum(x["bytes"] for x in components),
             "components": components, "local_ai": "local_ai_server" in services,
             "local_ai_profile": local_ai_profile if "local_ai_server" in services else "not_selected",
             "selected_services": sorted(set(services))}
@@ -335,6 +387,16 @@ def assess(required, measured):
                 "Do not move a live store. See docs/BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib. "
                 "DockerRootDir free space does not establish containerd capacity; "
                 "no build or update started."
+            )
+    if required.get("runtime") is not None:
+        left = measured["mem_available"] - required["runtime"]
+        if left < RUNTIME_HEADROOM:
+            raise Refusal(
+                f"This server has {measured['mem_available'] // M} MiB of memory available. The optional AVA services "
+                f"need {required['runtime'] // M} MiB for their limits and must leave {RUNTIME_HEADROOM // M} MiB free, "
+                f"so {(required['runtime'] + RUNTIME_HEADROOM) // M} MiB in all. "
+                "1. Stop unused programs on the server or add RAM. "
+                "2. Retry the optional installation from the AVA Bot page. AVA keeps answering without them."
             )
     if required["local_ai"]:
         available = measured["mem_available"] + measured["swap_free"]
@@ -1306,6 +1368,8 @@ def check_storage_shape(info):
 
 def run(project, services, source_commit=None, target_commit=None, preliminary=False):
     local_project = os.environ.get("PROJECT_ROOT", project) if os.environ.get("AAVA_PREFLIGHT_WEB") == "1" else project
+    if not preliminary:
+        require_major_source_floor(local_project, source_commit, target_commit)
     profile_token = _profile_target.set(target_commit)
     token = _allow_unverified_external.set(preliminary or stepping_stone_hop(local_project, source_commit, target_commit))
     try:

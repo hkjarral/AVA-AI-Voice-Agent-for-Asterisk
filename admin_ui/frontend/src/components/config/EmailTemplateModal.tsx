@@ -1,3 +1,5 @@
+import HelpTooltip from '../ui/HelpTooltip';
+import { Toggle } from '@/components/ui';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
@@ -192,9 +194,9 @@ const EmailTemplateSession = ({
             <fieldset disabled={saving} className="min-w-0 space-y-4" aria-busy={saving}>
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                     <div className="flex items-center gap-4">
-                        <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
+                        <div  className="flex items-center gap-1"><label className="flex items-center gap-2 text-sm">
+                            <Toggle
+                                role="checkbox"
                                 checked={customize}
                                 onChange={(e) => {
                                     const enabled = e.target.checked;
@@ -205,7 +207,7 @@ const EmailTemplateSession = ({
                                 }}
                             />
                             Customize (override `html_template`)
-                        </label>
+                        </label><HelpTooltip ariaLabel="Help for this setting" content="Use a custom HTML email template instead of the default."/></div>
                         <button
                             type="button"
                             onClick={() => {

@@ -321,6 +321,7 @@ class AttendedTransferTool(Tool):
             # applied by the transfer it supersedes.
             if "pre_transfer_audio_capture_enabled" in previous:
                 attempt["pre_transfer_audio_capture_enabled"] = previous["pre_transfer_audio_capture_enabled"]
+        session.stage_events.transfer("attended_transfer", "requested", evidence="attended transfer started", attempt_id=action.get("id"))
         session.current_action = attempt
         await context.session_store.upsert_call(session)
 

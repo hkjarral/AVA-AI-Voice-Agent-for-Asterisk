@@ -13,6 +13,10 @@ class PrivateInputRoute(APIRoute):
             try:
                 return await handler(request)
             except RequestValidationError as exc:
+                token = getattr(request.state, "v1_read_token", None)
+                if token is not None:
+                    from services.token_reads import refuse_token_route
+                    await refuse_token_route(token, request, code="bad_args")
                 # FastAPI includes the rejected input by default, sometimes the
                 # entire body. Preserve field locations and Pydantic error codes.
                 safe_types = {"extra_forbidden", "missing", "string_type", "bool_type", "int_type", "dict_type", "list_type"}

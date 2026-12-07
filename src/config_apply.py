@@ -13,6 +13,7 @@ from typing import Any, Dict, FrozenSet, Mapping, Optional
 
 HOT_RELOADABLE_ROOT_KEYS: FrozenSet[str] = frozenset(
     {
+        "operator_assistant",
         "contexts",
         "profiles",
         "barge_in",

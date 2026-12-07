@@ -1,0 +1,9 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments: {period: today, group_by: outcome}
+- content: '*5 calls* today: 4 answered and 1 missed.'
+judge:
+  Does the reply give the count first, without a preamble?: 'yes'

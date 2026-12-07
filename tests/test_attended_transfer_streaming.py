@@ -2030,6 +2030,8 @@ async def test_transfer_failure_notifies_provider_once_without_local_tts(monkeyp
     engine = _build_engine({'enabled': True})
     session = CallSession(call_id='recovery', caller_channel_id='caller')
     action = {'type': 'attended_transfer', 'agent_channel_id': 'agent', '_tool_history_origin': {'tool_call_id': 'original'}}
+    action["id"] = "attempt-one"
+    session.stage_events.transfer("attended_transfer", "requested", evidence="attended transfer started", attempt_id=action["id"])
     session.current_action = action
     session.audio_capture_enabled = False
     await engine.session_store.upsert_call(session)
@@ -2040,6 +2042,13 @@ async def test_transfer_failure_notifies_provider_once_without_local_tts(monkeyp
     tts = AsyncMock(side_effect=AssertionError('provider owns the failure announcement'))
     monkeypatch.setattr(engine, '_local_ai_server_tts', tts)
     await asyncio.gather(*[engine._attended_transfer_abort_and_resume(session, 'agent', reason=reason) for _ in range(2)])
+    events = session.stage_events.to_dict()["transfer"]["observations"]
+    if reason in {"no-answer", "dial-timeout"}:
+        assert [(event["state"], event["attempt"]) for event in events] == [("requested", 1), ("failed", 1)]
+        assert events[-1]["outcome"] == "unanswered"
+        assert events[-1]["source"] == ("asterisk" if reason == "no-answer" else "engine")
+    else:
+        assert all("outcome" not in event for event in events)
     notify.assert_awaited_once_with(call_id=session.call_id, attempt=action, caller_prompt="")
     assert session.current_action is None
     assert session.audio_capture_enabled

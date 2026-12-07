@@ -235,7 +235,7 @@ async def test_incomplete_child_logs_phase_codes_and_a_bounded_single_line_stder
     failure='synthetic-child-failure-'+'x'*size
     async def failing(*argv,**kwargs):
         actual=list(argv)
-        actual[4]='import sys;sys.stderr.write("sources\\nTraceback (most recent call last):\\n  '+failure+'\\n");sys.exit(3)'
+        actual[4]='import sys;sys.stderr.write("sources\\nTraceback (most recent call last):\\n  '+failure+'\\n");sys.stderr.flush();sys.exit(3)'
         return await spawn(*actual,**kwargs)
     monkeypatch.setattr(upgrade_prep.asyncio,'create_subprocess_exec',failing)
     with caplog.at_level(logging.INFO,logger=upgrade_prep.__name__):

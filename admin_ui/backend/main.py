@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends
+from services.route_policy import ADMIN, PUBLIC, enforce, policy, router_policy
 from fastapi.middleware.cors import CORSMiddleware
 from services.frontend_static import mount_frontend
 import settings
@@ -6,6 +7,7 @@ from dotenv import load_dotenv
 import os
 import logging
 import secrets
+import sqlite3
 from pathlib import Path
 import shutil
 
@@ -30,6 +32,8 @@ def _ensure_outbound_prompt_assets() -> None:
             pass
 
         mapping = {
+            "aava-phone-enter.ulaw": "aava-phone-enter.ulaw",
+            "aava-phone-refused.ulaw": "aava-phone-refused.ulaw",
             "aava-consent-default.ulaw": "aava-consent-default.ulaw",
             "aava-voicemail-default.ulaw": "aava-voicemail-default.ulaw",
         }
@@ -115,14 +119,67 @@ if _is_remote_bind and _raw_jwt_secret in _placeholder_secrets:
         _uvicorn_host,
     )
 
-from api import config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
+from api import agent_test, changes, config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
 import auth  # noqa: E402
 from agents_store import AgentsStore  # noqa: E402
 
 # Allow disabling API docs in production for security hardening
 _enable_api_docs = os.getenv("ENABLE_API_DOCS", "true").lower() in ("1", "true", "yes")
 
+from contextlib import asynccontextmanager
+import asyncio
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    from src.core.admin_request_auth import AdminRequestVerifier, PHONE_PUBLIC_KEY
+    _app.state.phone_verifier = AdminRequestVerifier(PHONE_PUBLIC_KEY)
+    from services.admin_state import validate_admin_state
+    directory = await asyncio.to_thread(validate_admin_state)
+    if directory is not None:
+        from services.admin_state_migration import migrate_admin_state
+        await asyncio.to_thread(migrate_admin_state, directory)
+        from services.call_ava import initialize as initialize_call_ava
+        await asyncio.to_thread(initialize_call_ava)
+        from services.pbx_journal import mark_interrupted
+        try:
+            await asyncio.to_thread(mark_interrupted)
+        except Exception:
+            logging.getLogger(__name__).warning("Asterisk setup recovery journal is unavailable")
+    from services.engine_pairing import ensure_pairing
+    pairing = await asyncio.to_thread(ensure_pairing)
+    if pairing != "paired":
+        logging.getLogger(__name__).warning("Admin-to-engine request signing is unavailable")
+    await asyncio.to_thread(_upgrade_existing_agent_store)
+    from services.config_writers import refresh_history
+    await asyncio.to_thread(refresh_history, startup=True)
+    from migrations.m4_agent_text import run_pending
+    await asyncio.to_thread(run_pending)
+    await asyncio.to_thread(auth.remember_recovery_versions)
+    from services.service_identities import ensure_service_token
+    try:
+        await asyncio.to_thread(ensure_service_token, "assistant")
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning("Could not provision local assistant credential")
+    from services.alerts import background
+    from services.knowledge_startup import background as knowledge_background
+    from services.token_reads import retention
+    from services.chat_actions import maintenance
+    from services.agent_routing import maintenance as agent_maintenance
+    from services.connection_check import stop_cached_checks
+    from services.pbx_audio import resume_observing_test, stop_observing_tests
+    await resume_observing_test()
+    async with background(), retention(), maintenance(), agent_maintenance(), knowledge_background():
+        try:
+            yield
+        finally:
+            await asyncio.gather(stop_cached_checks(), stop_observing_tests())
+
+
+
 app = FastAPI(
+    lifespan=_lifespan,
+    dependencies=[Depends(enforce)],
     title="Asterisk AI Voice Agent Admin API",
     description="""
 REST API for managing the Asterisk AI Voice Agent system.
@@ -153,10 +210,10 @@ Most endpoints require JWT authentication. Obtain a token via `POST /api/auth/lo
 |---------|-----------|
 | **AI Engine Health Server** (port 15000) | `/health`, `/metrics`, `/live`, `/ready`, `/reload` |
 """,
-    version="7.7.7",
-    docs_url="/docs" if _enable_api_docs else None,
-    redoc_url="/redoc" if _enable_api_docs else None,
-    openapi_url="/openapi.json" if _enable_api_docs else None,
+    version="8.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
     openapi_tags=[
         {"name": "auth", "description": "Authentication and user management"},
         {"name": "config", "description": "Configuration management (YAML, .env, providers)"},
@@ -205,23 +262,24 @@ if getattr(auth, "USING_PLACEHOLDER_SECRET", False):
 # visit. Ordinary API store construction never scans or mutates Agent rows, and
 # Agent CRUD returns 409 while legacy Contexts exist but the store is still empty.
 app.state.agents_migration_result = None
-_existing_agents_db = os.path.abspath(
-    os.getenv("AGENTS_DB_PATH", "/app/data/operator/agents.db")
-)
-if os.path.exists(_existing_agents_db):
+
+
+def _upgrade_existing_agent_store():
+    existing_db = os.path.abspath(os.getenv("AGENTS_DB_PATH", "/app/data/operator/agents.db"))
+    if not os.path.exists(existing_db):
+        return
     try:
-        _schema_store = AgentsStore(db_path=_existing_agents_db)
-        _resource_rows_upgraded = _schema_store.upgrade_legacy_resource_policies()
-        _schema_store.close()
+        store = AgentsStore(db_path=existing_db)
+        try:
+            upgraded = store.upgrade_legacy_resource_policies()
+        finally:
+            store.close()
         logging.getLogger(__name__).info(
-            "Existing Agent store schema is current: %s (resource policies upgraded: %s)",
-            _existing_agents_db,
-            _resource_rows_upgraded,
+            "Existing Agent store schema is current: %s (resource policies upgraded: %s)", existing_db, upgraded,
         )
-    except Exception as _schema_error:
-        logging.getLogger(__name__).error(
-            "Existing Agent store schema upgrade failed: %s", _schema_error
-        )
+    except Exception as exc:
+        logging.getLogger(__name__).error("Existing Agent store schema upgrade failed: %s", exc)
+
 
 # Configure CORS
 def _parse_cors_origins() -> list[str]:
@@ -246,36 +304,122 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+from api import agent_audio_test, mcp_server, phone_boundary, phone_pairing
+from services.agent_boundary import AgentBoundary
+from services.chat_boundary import ChatBoundary
+agent_audio_test.register(app)
+app.add_middleware(mcp_server.MCPBoundary)
+app.add_middleware(phone_boundary.PhoneBoundary)
+app.add_middleware(ChatBoundary)
+app.add_middleware(AgentBoundary)
+
+
+def include_admin_router(router, **kwargs):
+    router_policy(router, ADMIN)
+    app.include_router(router, **kwargs)
+
+
+if _enable_api_docs:
+    from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+
+    @app.get("/openapi.json", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_schema():
+        return app.openapi()
+
+    @app.get("/docs", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_docs():
+        return get_swagger_ui_html(openapi_url="/openapi.json", title="Admin API", oauth2_redirect_url="/docs/oauth2-redirect")
+
+    @app.get("/docs/oauth2-redirect", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_docs_redirect():
+        return get_swagger_ui_oauth2_redirect_html()
+
+    @app.get("/redoc", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_redoc():
+        return get_redoc_html(openapi_url="/openapi.json", title="Admin API")
+
+
 # Include routers
 # Public routes
-app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+from api import (
+    agent_gateway, assistant, assistant_activity, call_ava, chat, chat_actions, chat_alerts, chat_calling,
+    chat_gateway, chat_phone_lines, engine_pairing, frogman, knowledge, pbx, pbx_audio,
+    pbx_catalog, proposals, users, v1, chat_whatsapp, host_network,
+)
+from services.principal import get_principal
+include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
+include_admin_router(pbx_audio.router, prefix="/api/pbx", tags=["Asterisk diagnostics"])
+include_admin_router(pbx_catalog.router, prefix="/api/pbx", tags=["Asterisk diagnostics"])
+include_admin_router(frogman.router, prefix="/api/frogman", tags=["Frogman discovery"])
+include_admin_router(pbx.router, prefix="/api/pbx", tags=["Asterisk setup"])
+include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
+include_admin_router(host_network.router, prefix="/api/system", tags=["system"])
+include_admin_router(chat_gateway.router, tags=["chat"])
+include_admin_router(agent_gateway.router, tags=["agent"])
+include_admin_router(proposals.chat_router,tags=["chat"])
+include_admin_router(chat.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(chat.summary_router, prefix="/api/ava-bot", tags=["chat"])
+include_admin_router(chat_actions.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(chat_calling.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(chat_alerts.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(chat_phone_lines.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(chat_whatsapp.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(assistant_activity.router, prefix="/api/chat", tags=["chat"])
+include_admin_router(users.router, prefix="/api/users", tags=["users"])
+include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])
+include_admin_router(knowledge.router, prefix="/api/knowledge", tags=["knowledge"])
+include_admin_router(assistant.ask_router, tags=["assistant"])
+include_admin_router(proposals.router, prefix="/api", tags=["assistant"])
+include_admin_router(mcp_server.router, tags=["mcp"])
+include_admin_router(phone_boundary.router, tags=["engine-phone"])
+include_admin_router(phone_pairing.router, prefix="/api/system", tags=["system"])
+include_admin_router(call_ava.router, prefix="/api/call-ava", tags=["system"])
+include_admin_router(v1.router, prefix="/api/v1", tags=["v1"])
+include_admin_router(speech.router)
+from api import upgrade_first_start
+include_admin_router(upgrade_first_start.router, prefix="/api/system", tags=["system"])
 from api import upgrade_prep as upgrade_prep_api
-app.include_router(upgrade_prep_api.router, prefix="/api/upgrade-prep", tags=["preparation"])
-app.include_router(speech.router)
+include_admin_router(upgrade_prep_api.router, prefix="/api/upgrade-prep", tags=["preparation"])
 
 # Protected routes
-app.include_router(config.router, prefix="/api/config", tags=["config"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(system.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(live_status.publish_router, prefix="/api/system", tags=["system"])
-app.include_router(live_status.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(wizard.router, prefix="/api/wizard", tags=["wizard"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(logs.router, prefix="/api/logs", tags=["logs"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(local_ai.router, prefix="/api/local-ai", tags=["local-ai"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(mcp.router, dependencies=[Depends(auth.get_current_user)])
-app.include_router(ollama.router, tags=["ollama"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(calls.router, prefix="/api", tags=["calls"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(outbound.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(vicidial.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(pushover.router, prefix="/api/pushover", tags=["pushover"], dependencies=[Depends(auth.get_current_user)])
+include_admin_router(changes.router, prefix="/api/changes", tags=["changes"])
+include_admin_router(config.router, prefix="/api/config", tags=["config"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(system.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(live_status.publish_router, prefix="/api/system", tags=["system"])
+from api import alerts as home_alerts
+include_admin_router(home_alerts.router, prefix="/api", tags=["home"])
+from api import notices, ui_preferences
+include_admin_router(ui_preferences.router, prefix="/api", tags=["home"])
+include_admin_router(notices.router, prefix="/api", tags=["home"])
+from api import setup_summary
+include_admin_router(setup_summary.router, prefix="/api", tags=["wizard"])
+include_admin_router(live_status.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(wizard.router, prefix="/api/wizard", tags=["wizard"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(logs.router, prefix="/api/logs", tags=["logs"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(local_ai.router, prefix="/api/local-ai", tags=["local-ai"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(mcp.router, dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(ollama.router, tags=["ollama"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(calls.router, prefix="/api", tags=["calls"], dependencies=[Depends(auth.config_actor_dependency)])
+from api import live_transcript
+include_admin_router(live_transcript.router, prefix="/api", tags=["calls"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(outbound.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(vicidial.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(pushover.router, prefix="/api/pushover", tags=["pushover"], dependencies=[Depends(auth.config_actor_dependency)])
 from api import calendly
-app.include_router(calendly.router, prefix="/api/calendly", tags=["calendly"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(tools.router, prefix="/api/tools", tags=["tools"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(docs.router, tags=["documentation"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(custom_models.router, prefix="/api/custom-models", tags=["custom-models"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(agents.router, prefix="/api", tags=["agents"], dependencies=[Depends(auth.get_current_user)])
-app.include_router(support.router, prefix="/api", tags=["support"], dependencies=[Depends(auth.get_current_user)])
+include_admin_router(calendly.router, prefix="/api/calendly", tags=["calendly"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(tools.router, prefix="/api/tools", tags=["tools"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(docs.router, tags=["documentation"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(custom_models.router, prefix="/api/custom-models", tags=["custom-models"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(agent_test.router, prefix="/api", tags=["agents"])
+include_admin_router(agents.router, prefix="/api", tags=["agents"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(support.router, prefix="/api", tags=["support"], dependencies=[Depends(auth.config_actor_dependency)])
 
 @app.get("/health")
+@policy(PUBLIC)
 async def health_check():
     return {"status": "healthy"}
 
@@ -284,5 +428,5 @@ mount_frontend(app, Path(__file__).parent / "static")
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True,
-                http="services.proxy_peer:PeerAwareHTTPProtocol",
+                http="services.proxy_peer:PeerAwareHTTPProtocol", ws_max_size=agent_audio_test.START_BYTES,
                 forwarded_allow_ips=os.getenv("AAVA_TRUSTED_PROXIES") or None)

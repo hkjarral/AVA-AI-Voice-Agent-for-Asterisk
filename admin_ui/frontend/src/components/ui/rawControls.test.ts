@@ -1,0 +1,34 @@
+/// <reference types="vite/client" />
+import { expect, it } from 'vitest';
+import ts from 'typescript';
+
+// Every migration removes its entry. Review any new raw HTML control here.
+const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
+};
+
+const sources = import.meta.glob<string>('/src/**/*.tsx', { eager: true, query: '?raw', import: 'default' });
+
+function countControls(source: string): number {
+    const ast = ts.createSourceFile('form.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let total = 0;
+    function visit(node: ts.Node) {
+        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+            ts.isIdentifier(node.tagName) && ['input', 'select', 'textarea'].includes(node.tagName.text)) {
+            total++;
+        }
+        ts.forEachChild(node, visit);
+    }
+    visit(ast);
+    return total;
+}
+
+it('uses the shared controls outside components/ui; remove or shrink entries as forms migrate', () => {
+    const actual: Record<string, number> = {};
+    for (const [path, source] of Object.entries(sources)) {
+        const file = path.slice('/src/'.length);
+        if (file.startsWith('components/ui/')) continue;
+        const count = countControls(source);
+        if (count) actual[file] = count;
+    }
+    expect(actual).toEqual(RAW_CONTROL_ALLOWLIST);
+});

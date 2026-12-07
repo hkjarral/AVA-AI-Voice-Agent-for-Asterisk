@@ -569,7 +569,7 @@ async def test_cleanup_history_and_post_call_share_terminal_outcome(monkeypatch,
     saved = []
     class Store:
         _enabled = True
-        async def save(self, record):
+        async def save(self, record, turns=None):
             saved.append(record)
             return True
     monkeypatch.setattr('src.core.call_history.get_call_history_store', lambda: Store())

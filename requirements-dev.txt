@@ -4,3 +4,7 @@ pytest-asyncio>=1.4.0
 pytest-cov>=7.1.0
 # Repo-root tests import Admin wizard routes that use this runtime client.
 httpx==0.28.1
+# Local phone status tests load the engine retry helper.
+tenacity==8.2.3
+# CI undefined-name gate (no product runtime dependency).
+pyflakes==4.1.0

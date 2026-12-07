@@ -26,7 +26,7 @@ const state = vi.hoisted(() => ({
     refetch: vi.fn(),
 }));
 vi.mock('axios', () => ({ default: { post: state.post } }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../../hooks/useRestartRequired', () => ({
     useRestartRequired: (onVerifiedState?: (snapshot: { restart_required: boolean }) => void) => {
         state.onVerifiedState = onVerifiedState;
@@ -170,7 +170,7 @@ describe('pre-greeting input suppression', () => {
         state.disk.barge_in.pre_greeting_input_suppress_ms = 1200;
         await open();
         expect(preGreeting().closest('details')).not.toHaveAttribute('open');
-        expect(save()).toBeEnabled();
+        expect(save()).toBeDisabled(); // Native settings disable saving an unchanged draft.
     });
 
     it.each([20000, -1, '2500'])('opens the advanced section to show why Save is disabled for saved value %j', async saved => {

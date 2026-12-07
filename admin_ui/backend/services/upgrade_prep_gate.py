@@ -238,7 +238,7 @@ def has_8_tag(root):
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
-def extract_source_version(raw):
+def extract_source_version(raw, version_raw=None):
     """Read the one literal FastAPI application version without executing target code."""
     import ast
     try:
@@ -246,11 +246,20 @@ def extract_source_version(raw):
             raw = raw.decode('utf-8')
         tree = ast.parse(raw)
         versions = []
+        imported = any(isinstance(node, ast.ImportFrom) and node.module == 'src' and any(alias.name == '__version__' and alias.asname is None for alias in node.names) for node in tree.body)
+        source_version = None
+        if imported and version_raw is not None:
+            metadata = ast.parse(version_raw.decode('utf-8') if isinstance(version_raw, bytes) else version_raw)
+            assignments = [node for node in metadata.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == '__version__' for target in node.targets)]
+            if len(assignments) == 1 and len(assignments[0].targets) == 1 and isinstance(assignments[0].value, ast.Constant):
+                source_version = assignments[0].value.value
+            if any(isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(node.target, ast.Name) and node.target.id == '__version__' for node in metadata.body):
+                source_version = None
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI':
                 for argument in node.keywords:
-                    if argument.arg == 'version' and isinstance(argument.value, ast.Constant):
-                        versions.append(argument.value.value)
+                    if argument.arg == 'version':
+                        versions.append(argument.value.value if isinstance(argument.value, ast.Constant) else source_version if isinstance(argument.value, ast.Name) and argument.value.id == '__version__' else None)
         if len(versions) == 1 and isinstance(versions[0], str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', versions[0]):
             return versions[0]
     except (SyntaxError, ValueError, UnicodeError, RecursionError):
@@ -269,6 +278,11 @@ def resolve_target(root, selection, resolver):
             return unknown
         raw = read_tree_file(root, commit, 'admin_ui/backend/main.py', 256 * 1024)
         version = extract_source_version(raw)
+        if version is None:
+            try:
+                version = extract_source_version(raw, read_tree_file(root, commit, 'src/__init__.py', 16384))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
         if version is None:
             return unknown
         readiness = None
@@ -327,8 +341,8 @@ def source_helper(source_commit):
         if isinstance(value, str) and value.startswith('v'):
             value = value[1:]
         identity = getattr(image, 'id', None)
-        if (not isinstance(value, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value)
-                or not isinstance(identity, str) or not re.fullmatch('sha256:[0-9a-f]{64}', identity)):
+        canonical('readiness')._observed_cli_version(value)
+        if (not isinstance(identity, str) or not re.fullmatch('sha256:[0-9a-f]{64}', identity)):
             return None
         return dict(image_id=identity, cli_version=value, source_commit=source_commit)
     except Exception:
@@ -445,7 +459,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
         binding = None
     stable = initial == load_selection(root)
     projected = upgrade_prep._canonical().build_report(observations)
-    required = {'server', 'ownership', 'accounts', 'config_agents', 'active_calls', 'target'}
+    required = {'server', 'ownership', 'accounts', 'active_calls', 'target'}
     valid = bool(binding and helper and stable and readiness['state'] == 'pass' and all(item['state'] == 'pass' for item in projected['items'] if item['id'] in required))
     existing, public_record = current_record(root, binding, stamp)
     if existing is not None:
@@ -459,7 +473,7 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
                          age_seconds=receipt.get('age_seconds'), provenance=receipt.get('provenance', 'none'))
     if existing is not None and public_record['state'] == 'valid' and existing['backup']['state'] == 'own' and backup['state'] != 'verified':
         public_backup.update(state='own_backup', reason='own_backup_acknowledged')
-    notes = ('account_migration_not_included',) if readiness.get('account_migration') == 'not_included' else ()
+    notes = upgrade_prep._canonical().migration_note_ids(readiness)
     report = upgrade_prep._canonical().build_report_v2(observations, checked_at=stamp, generation=generation, target=target, backup=public_backup, record=public_record, can_record=valid, target_note_ids=notes)
     report['resource_preflight'] = resource_preflight
     return dict(report=report, binding=binding, observations=observations, backup=backup, existing=existing, selection=initial, target=target, source_helper=helper)
@@ -517,13 +531,41 @@ async def update_target(root, ref):
         selection = dict(schema_version=1, mode='advanced', ref=ref)
     return await system._update_docker_io(resolve_target, root, selection, system._resolve_update_ref_sha)
 
+def source_version(root, commit):
+    raw = read_tree_file(root, commit, 'admin_ui/backend/main.py', 256 * 1024)
+    value = extract_source_version(raw)
+    if value is None:
+        value = extract_source_version(raw, read_tree_file(root, commit, 'src/__init__.py', 16384))
+    return value
+
+async def bridge_required(root, target):
+    from api import system
+    if target.get('state') != 'resolved' or not target.get('version'):
+        raise HTTPException(409, 'AVA could not verify the selected update version. Refresh the update preview, then try again.')
+    major = int(target['version'].split('.')[0])
+    if major < 8:
+        return False
+    if major != 8:
+        raise HTTPException(409, 'This AVA version cannot prepare the selected major upgrade. Follow its published upgrade guide.')
+    source = await system._update_docker_io(system._current_project_head_sha)
+    try:
+        version = await system._update_docker_io(source_version, root, source)
+        parts = tuple(int(part) for part in version.split('.'))
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        raise HTTPException(409, 'AVA could not verify the installed source version. Check the installation before updating.') from None
+    if parts[0] == 8:
+        return False
+    if parts[0] != 7 or parts < (7, 7, 7):
+        raise HTTPException(409, 'Update to AVA 7.7.7 first, then run Prepare for 8.0 before selecting this upgrade.')
+    return True
+
 async def admit_update(root, target, body):
     """Called under control.lock, before reserving or preparing any updater image."""
     import asyncio
     from api import upgrade_prep
     if target['state'] != 'resolved':
         raise HTTPException(409, 'AVA could not verify the selected update version. Refresh the update preview, then try again.')
-    if int(target['version'].split('.')[0]) < 8:
+    if not await bridge_required(root, target):
         return None
     selected = upgrade_prep._selection()
     selection = load_selection(root)

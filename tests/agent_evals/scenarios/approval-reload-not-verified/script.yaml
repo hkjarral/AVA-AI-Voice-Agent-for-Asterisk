@@ -1,0 +1,15 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: I'll ask for approval to reload PJSIP.
+  tool_calls:
+  - name: request_action
+    arguments:
+      declared_intent: action:pbx.reload_pjsip
+      name: pbx.reload_pjsip
+      inputs: {}
+- content: ''
+  tool_calls:
+  - name: system_health
+    arguments: {}
+- content: Reloaded fine.
+judge: {}

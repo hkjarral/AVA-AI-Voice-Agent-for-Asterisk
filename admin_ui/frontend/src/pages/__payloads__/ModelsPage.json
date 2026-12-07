@@ -1,0 +1,11 @@
+{
+  "endpoint": "/api/local-ai/switch",
+  "body": {
+    "model_type": "stt",
+    "backend": "sherpa",
+    "model_path": "/app/models/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+    "force_incompatible_apply": false,
+    "sherpa_sense_voice_language": "zh",
+    "sherpa_sense_voice_use_itn": false
+  }
+}

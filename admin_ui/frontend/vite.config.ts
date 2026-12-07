@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
@@ -6,7 +7,21 @@ import autoprefixer from 'autoprefixer'
 
 // https://vitejs.dev/config/
 export default defineConfig({
-    plugins: [react()],
+    plugins: [
+        react(),
+        {
+            name: 'ava-bot-operator-guide',
+            resolveId(id) {
+                if (id === 'virtual:ava-bot-guide') return '\0' + id;
+            },
+            load(id) {
+                if (id !== '\0virtual:ava-bot-guide') return;
+                const manual = path.resolve(__dirname, '../../docs/ava-bot.md');
+                this.addWatchFile(manual);
+                return 'export default ' + JSON.stringify(readFileSync(manual, 'utf8'));
+            },
+        },
+    ],
     // Vitest: globals enables @testing-library/react's automatic afterEach
     // cleanup (so portal-rendered dialogs don't leak across component tests).
     test: {
@@ -45,6 +60,11 @@ export default defineConfig({
     },
     server: {
         proxy: {
+            '^/api/agents/(?:[^/]+/)?test/audio$': {
+                target: 'http://localhost:8000',
+                ws: true,
+                changeOrigin: false,
+            },
             '/api': {
                 target: 'http://localhost:8000',
                 changeOrigin: true,

@@ -74,8 +74,11 @@ async def test_executed_call_history_insert_columns(origin, tmp_path, monkeypatc
     monkeypatch.setattr(store, "_get_connection", instrumented_connection)
     now = datetime.now(timezone.utc)
     assert await store.save(history.CallRecord(call_id="synthetic", start_time=now, end_time=now))
-    written, = observed
-    assert set(written) == expected
-    assert len(written) == len(expected)
+    # SQLite traces the parent statement again when a trigger runs. Every
+    # observed INSERT must still use the complete, identical column contract.
+    assert observed
+    assert len(set(observed)) == 1
+    assert set(observed[0]) == expected
+    assert len(observed[0]) == len(expected)
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("SELECT calendly_erasure_required FROM call_records").fetchone() == (0,)
+        assert db.execute("SELECT calendly_erasure_required FROM call_records").fetchall() == [(0,)]

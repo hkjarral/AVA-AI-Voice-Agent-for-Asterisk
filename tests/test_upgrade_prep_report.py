@@ -12,6 +12,14 @@ report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
 
 STAMP = '2026-11-27T12:00:00Z'
+
+
+def test_included_account_notice_uses_only_the_known_report_action():
+    options = dict(checked_at=STAMP, generation='a'*64, target={}, backup={}, record={}, can_record=False)
+    included = report.build_report_v2({}, target_note_ids=('account_migration_included',), **options)
+    assert 'account_migration_included' in item(included, 'target')['actions']
+    unknown = report.build_report_v2({}, target_note_ids=('unknown',), **options)
+    assert 'unknown' not in item(unknown, 'target')['actions']
 IDS = ['server', 'ownership', 'accounts', 'config_agents', 'active_calls', 'backup', 'target']
 # Every file identity field except st_atime: a logical read, including a fixture's own, may advance it
 # (relatime) when a second boundary passes.

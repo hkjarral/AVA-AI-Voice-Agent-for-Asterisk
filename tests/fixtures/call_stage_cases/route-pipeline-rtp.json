@@ -1,0 +1,56 @@
+{
+  "name": "route-pipeline-rtp",
+  "record": {
+    "call_id": "synthetic",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {},
+        "tools": [],
+        "transfer": null,
+        "hangup": null
+      }
+    },
+    "provider_name": "pipeline",
+    "audio_transport": "rtp"
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "unknown"
+    },
+    {
+      "name": "greeting",
+      "status": "unknown"
+    },
+    {
+      "name": "caller_audio",
+      "status": "unknown"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "unknown"
+    },
+    {
+      "name": "reply_generated",
+      "status": "unknown"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "unknown"
+    },
+    {
+      "name": "tools",
+      "status": "unknown"
+    },
+    {
+      "name": "transfer",
+      "status": "unknown"
+    },
+    {
+      "name": "hangup",
+      "status": "unknown"
+    }
+  ],
+  "expected_failing_stage": null
+}

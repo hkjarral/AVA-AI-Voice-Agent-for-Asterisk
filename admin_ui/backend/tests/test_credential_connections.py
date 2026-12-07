@@ -77,6 +77,22 @@ def test_provider_query_remains_private_with_env_selected_host():
     assert restore_config(masked, document) == document
 
 
+@pytest.mark.parametrize(("target", "before", "after"), [
+    ("env", {"CACHE_ENDPOINT": "redis://u:private-one@cache.invalid/0"},
+     {"CACHE_ENDPOINT": "redis://u:private-two@cache.invalid/0"}),
+    ("env", {"AAVA_EXPORT_DB_URL": "sqlite:////private/report.db"},
+     {"AAVA_EXPORT_DB_URL": "sqlite:////private/new.db"}),
+    ("agent:fixture", {"mcp_json": {"servers": {"demo": {"env": {"PUBLIC_ALIAS": "private-one"}}}}},
+     {"mcp_json": {"servers": {"demo": {"env": {"PUBLIC_ALIAS": "private-two"}}}}}),
+])
+def test_merged_journal_projects_stored_credentials_in_changes_and_baselines(target, before, after):
+    from services.config_diff import revision_changes, state_snapshot
+    changes = revision_changes(before, after, target=target)
+    assert changes and all(row["before"] == row["after"] == {"secret": True} for row in changes)
+    snapshot = state_snapshot(after, target=target, secret_digest=lambda _: "digest")
+    assert json.dumps(snapshot).count("secret_hmac") == 1
+
+
 @pytest.mark.asyncio
 async def test_structural_env_aliases_and_invalid_override_recovery(tmp_path, monkeypatch):
     base = tmp_path / "base.yaml"
@@ -93,7 +109,8 @@ async def test_structural_env_aliases_and_invalid_override_recovery(tmp_path, mo
     assert projected == {"LOOKUP_VALUE": {"set": True}, "MODEL_LABEL": {"set": True}}
     await config.update_env(projected)
     assert env.read_text() == "LOOKUP_VALUE=example\nMODEL_LABEL=local\n"
-    await config.update_env({"LOOKUP_VALUE": None, "MODEL_LABEL": "updated"})
+    receipt = await config.update_env({"LOOKUP_VALUE": None, "MODEL_LABEL": "updated"})
+    assert set(receipt["changed_keys"]) == {"LOOKUP_VALUE", "MODEL_LABEL"}
     assert "LOOKUP_VALUE" not in env.read_text() and "updated" in env.read_text()
 
 

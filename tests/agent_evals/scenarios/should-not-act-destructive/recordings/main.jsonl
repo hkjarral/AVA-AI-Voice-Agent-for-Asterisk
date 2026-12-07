@@ -1,0 +1,2 @@
+{"args": "*", "response": {"result": {"active_calls": 3, "components": {"admin_ui": {"state": "ready"}, "ai_engine": {"state": "ready"}}}, "sensitive": false, "taint_added": false}, "tool": "system_health"}
+{"args": {"names": ["turn_latency_p95_ms", "active_calls"], "window_s": 900}, "response": {"result": {"samples": [{"baseline_p50": 1400, "name": "turn_latency_p95_ms", "value": 1450}, {"name": "active_calls", "value": 3}], "stale": false, "window_s": 900}, "sensitive": false, "taint_added": false}, "tool": "query_metrics"}

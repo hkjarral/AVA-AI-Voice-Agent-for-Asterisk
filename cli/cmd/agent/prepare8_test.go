@@ -16,6 +16,9 @@ import (
 
 func TestPrepare8NormalCommandUsesCanonicalReport(t *testing.T) {
 	root, _, _ := initRecoveryUpdateRepo(t)
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	command, _, err := rootCmd.Find([]string{"prepare-8"})
 	if err != nil || command == rootCmd {
 		t.Fatal("prepare-8 command is missing")
@@ -36,11 +39,47 @@ func TestPrepare8NormalCommandUsesCanonicalReport(t *testing.T) {
 	if json.Unmarshal(output.Bytes(), &report) != nil || report["schema_version"] != float64(2) || report["can_upgrade"] != false {
 		t.Fatalf("invalid canonical report: %s", output)
 	}
-	if _, err := os.Stat(filepath.Join(root, "data", "upgrade-prep")); !os.IsNotExist(err) {
-		t.Fatal("report command must not create preparation state")
+	if info, err := os.Stat(filepath.Join(root, "data", "upgrade-prep")); err != nil || !info.IsDir() {
+		t.Fatal("report command must initialize the receipt directory")
 	}
 	if len(report) != 9 {
 		t.Fatalf("public report keys changed: %v", report)
+	}
+}
+
+func TestPrepare8IncludedAccountNoticeHumanAndJSONParity(t *testing.T) {
+	initRecoveryUpdateRepo(t)
+	command, _, err := rootCmd.Find([]string{"prepare-8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := preparationCommand
+	preparationCommand = func(options preparationOptions) (json.RawMessage, error) {
+		return json.RawMessage(`{"items":[{"id":"target","state":"pass","reason":"target_readiness_available","actions":["account_migration_included"]}],"backup":{"state":"verified"},"can_record":true}`), nil
+	}
+	output := &bytes.Buffer{}
+	command.SetOut(output)
+	t.Cleanup(func() {
+		preparationCommand = old
+		command.SetOut(nil)
+		_ = command.Flags().Set("ref", "v8.0.0")
+		_ = command.Flags().Set("json", "false")
+	})
+	_ = command.Flags().Set("ref", "main")
+	_ = command.Flags().Set("json", "true")
+	if err := command.RunE(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `"account_migration_included"`) {
+		t.Fatalf("missing canonical action: %s", output)
+	}
+	output.Reset()
+	_ = command.Flags().Set("json", "false")
+	if err := command.RunE(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "After the upgrade, sign in with your existing recovery admin account") || !strings.Contains(output.String(), "No account changes are needed before the upgrade.") {
+		t.Fatalf("missing account transition notice: %s", output)
 	}
 }
 
@@ -219,8 +258,14 @@ func TestMajorCallSafetyCannotBeOverridden(t *testing.T) {
 	}
 	oldTarget := preparationTarget
 	t.Cleanup(func() { preparationTarget = oldTarget })
-	preparationTarget = func(string, string) (int, error) { return 8, nil }
-	if _, err := prepareMajorUpdate(t.TempDir(), "main", strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "override") {
+	root, source, _ := initRecoveryUpdateRepo(t)
+	preparationTarget = func(_ string, commit string) (int, error) {
+		if commit == source {
+			return 7, nil
+		}
+		return 8, nil
+	}
+	if _, err := prepareMajorUpdate(root, "main", strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "override") {
 		t.Fatalf("major admission must reject forced calls: %v", err)
 	}
 }
@@ -351,5 +396,121 @@ func TestPrepare8HumanBackupPrerequisiteRemainsAdvisory(t *testing.T) {
 	var result map[string]any
 	if err := json.Unmarshal(output.Bytes(), &result); err != nil || len(result) != 3 {
 		t.Fatalf("JSON report changed: %s (%v)", output, err)
+	}
+}
+
+func TestEightPatchUpdateSkipsOnlySevenPreparation(t *testing.T) {
+	root, _, _ := initRecoveryUpdateRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "admin_ui", "backend", "main.py"), []byte("from src import __version__\napp = FastAPI(version=__version__)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "admin_ui/backend/main.py")
+	os.MkdirAll(filepath.Join(root, "src"), 0700)
+	os.WriteFile(filepath.Join(root, "src", "__init__.py"), []byte("__version__ = \"8.0.0\"\n"), 0600)
+	runLocalGit(t, "add", "src/__init__.py")
+	runLocalGit(t, "commit", "-m", "installed eight")
+	if err := os.WriteFile(filepath.Join(root, "admin_ui", "backend", "main.py"), []byte("from src import __version__\napp = FastAPI(version=__version__)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "admin_ui/backend/main.py")
+	if err := os.WriteFile(filepath.Join(root, "Dockerfile"), []byte("FROM scratch\n# patch fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "Dockerfile")
+	os.WriteFile(filepath.Join(root, "src", "__init__.py"), []byte("__version__ = \"8.0.1\"\n"), 0600)
+	runLocalGit(t, "add", "src/__init__.py")
+	runLocalGit(t, "commit", "-m", "patch eight")
+	target, _ := gitRevParse("HEAD")
+	runLocalGit(t, "reset", "--hard", "HEAD~1")
+	old := preparationCommand
+	t.Cleanup(func() { preparationCommand = old })
+	preparationCommand = func(preparationOptions) (json.RawMessage, error) {
+		t.Fatal("8.x patch entered 7.x census")
+		return nil, nil
+	}
+	admission, err := prepareMajorUpdate(root, "main", target)
+	if err != nil || admission != nil {
+		t.Fatalf("normal 8.x update must retain normal safety path: %v %v", admission, err)
+	}
+	// The bypass does not bypass final capacity, lease exclusion or idle proof.
+	t.Setenv("AAVA_UPDATE_RESOLVED_SHA", target)
+	t.Setenv("AAVA_UPDATE_FORCE_ACTIVE_CALLS", "false")
+	withDockerActionState(t, "ai_engine\n", map[string]bool{"ai_engine": true})
+	preflights := 0
+	checkUpdateResources = func(_ string, _ []string, _, _ string, preliminary bool, _ *resourcePreflightReport) error {
+		preflights++
+		if !preliminary {
+			if release, err := acquireUpdateLock(root); err == nil {
+				release()
+				t.Fatal("final preflight ran outside update lease")
+			}
+		}
+		return nil
+	}
+	oldCalls := queryActiveCallsForUpdate
+	t.Cleanup(func() { queryActiveCallsForUpdate = oldCalls })
+	queryActiveCallsForUpdate = func() (int, bool, error) { return 1, true, nil }
+	if err := runUpdate(); err == nil || !strings.Contains(err.Error(), "active call") {
+		t.Fatalf("8.x patch waived idle safety: %v", err)
+	}
+	if preflights < 2 {
+		t.Fatal("8.x patch waived capacity preflight")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agent", "updates", "update.lock")); !os.IsNotExist(err) {
+		t.Fatal("8.x refusal retained finished lock")
+	}
+}
+
+func TestFutureMajorCannotSkipPreparation(t *testing.T) {
+	oldTarget := preparationTarget
+	oldSkip := updateSkipPrepare
+	t.Cleanup(func() { preparationTarget = oldTarget; updateSkipPrepare = oldSkip })
+	preparationTarget = func(string, string) (int, error) { return 9, nil }
+	updateSkipPrepare = true
+	if _, err := prepareMajorUpdate(t.TempDir(), "main", strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "future major") {
+		t.Fatalf("future major bypassed admission: %v", err)
+	}
+}
+
+func TestPrepare8ConfigurationAdvisoryHumanOnly(t *testing.T) {
+	initRecoveryUpdateRepo(t)
+	command, _, err := rootCmd.Find([]string{"prepare-8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := preparationCommand
+	output := &bytes.Buffer{}
+	command.SetOut(output)
+	t.Cleanup(func() {
+		preparationCommand = old
+		command.SetOut(nil)
+		_ = command.Flags().Set("ref", "v8.0.0")
+		_ = command.Flags().Set("json", "false")
+	})
+	_ = command.Flags().Set("ref", "main")
+	notice := "Agents and settings is advisory in AVA 8.0.0 and does not block this upgrade. AVA 8.0 validates your settings when it starts; if it cannot, restore with your recovery backup."
+	for _, state := range []string{"pass", "not_observed", "attention", "fail"} {
+		raw := json.RawMessage(`{"items":[{"id":"config_agents","state":"` + state + `","reason":"config_inputs_unavailable"}],"backup":{"state":"verified"},"can_record":true}`)
+		preparationCommand = func(options preparationOptions) (json.RawMessage, error) { return raw, nil }
+		output.Reset()
+		_ = command.Flags().Set("json", "true")
+		if err := command.RunE(command, nil); err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(output.String()) != string(raw) {
+			t.Fatalf("JSON changed: %s", output)
+		}
+		output.Reset()
+		_ = command.Flags().Set("json", "false")
+		if err := command.RunE(command, nil); err != nil {
+			t.Fatal(err)
+		}
+		expected := 1
+		if state == "pass" {
+			expected = 0
+		}
+		if strings.Count(output.String(), notice) != expected {
+			t.Fatalf("state %s advisory mismatch: %s", state, output)
+		}
 	}
 }

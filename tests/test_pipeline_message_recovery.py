@@ -471,3 +471,38 @@ async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeyp
     replies = [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
     assert replies == [SHORT_REPLY]
     await engine._cleanup_call("call-message")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('raw', [[_call()], None])
+async def test_recovery_never_borrows_a_replacement_conversation(raw):
+    original=_session();replacement=_session()
+    engine=_engine(original)
+    class Replaced(_Recovering):
+        async def recover_tool_call(self,*args):
+            engine.session_store.session=replacement
+            return raw
+    assert await _recover(engine,original,Replaced(raw)) is None
+    assert engine.tool.calls==[] and engine.notes==[]
+
+
+@pytest.mark.asyncio
+async def test_post_hangup_save_keeps_original_context_without_resurrecting_session():
+    original=_session();engine=_engine(original)
+    engine.session_store=_Store(None)
+    engine.session_store.upsert_call=AsyncMock(side_effect=AssertionError('Must not resurrect retired call'))
+    class OriginalOwner(_SavingTool):
+        async def execute(self,parameters,context):
+            assert context.expected_session is original
+            return await super().execute(parameters,context)
+    engine.tool=OriginalOwner()
+    assert (await _recover(engine,original,_Recovering([_call()])))['status']=='success'
+    engine.session_store.upsert_call.assert_not_awaited()
+    assert engine.notes==[]
+
+
+@pytest.mark.asyncio
+async def test_failed_post_hangup_recovery_cannot_queue_a_live_turn():
+    original=_session();engine=_engine(original);engine.session_store=_Store(None)
+    assert await _recover(engine,original,_Recovering(None)) is None
+    assert engine.notes==[] and engine.tool.calls==[]

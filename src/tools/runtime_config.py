@@ -130,6 +130,7 @@ def normalize_agent_tool_configs(value: Any) -> Dict[str, Any]:
         raise ToolConfigPolicyError("tool configuration must be a JSON object")
 
     supported_scopes = {
+        "search_knowledge",
         TRANSFER_SCOPE,
         GOOGLE_CALENDAR_SCOPE,
         MICROSOFT_CALENDAR_SCOPE,
@@ -144,6 +145,12 @@ def normalize_agent_tool_configs(value: Any) -> Dict[str, Any]:
         )
 
     result: Dict[str, Any] = {}
+    if "search_knowledge" in value:
+        from src.knowledge.grants import agent_folders
+        try:
+            result["search_knowledge"] = {"folders": agent_folders(value)}
+        except ValueError as exc:
+            raise ToolConfigPolicyError("Invalid knowledge folder grant") from exc
     if "hangup_call" in value:
         from src.tools.telephony.completion import normalize_completion
         try:
@@ -205,7 +212,8 @@ def dump_agent_tool_configs(value: Any) -> Optional[str]:
     stored = {
         scope: config
         for scope, config in normalized.items()
-        if (scope == "hangup_call" and config) or (scope != "hangup_call" and config.get(inherited_policy_fields[scope]) != "inherit")
+        if ((scope == "hangup_call" and config) or (scope != "hangup_call" and
+            (scope not in inherited_policy_fields or config.get(inherited_policy_fields[scope]) != "inherit")))
     }
     if not stored:
         return None

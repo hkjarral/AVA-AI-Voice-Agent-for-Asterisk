@@ -298,6 +298,10 @@ class DeepgramSTTAdapter(STTComponent):
                     call_id=call_id,
                     request_id=request_id,
                     latency_ms=round(latency_ms, 2),
+                    transcript_length=len(transcript),
+                )
+                logger.debug(
+                    "Caller transcript preview", call_id=call_id,
                     transcript_preview=transcript[:50],
                 )
                 return transcript
@@ -682,10 +686,11 @@ class DeepgramTTSAdapter(TTSComponent):
             "Deepgram TTS synthesis started",
             call_id=call_id,
             request_id=request_id,
-            text_preview=text[:64],
+            text_length=len(text),
             url=url,
             params=params,
         )
+        logger.debug("Deepgram TTS text preview", call_id=call_id, text_preview=text[:64])
 
         payload = {"text": text}
         headers = {

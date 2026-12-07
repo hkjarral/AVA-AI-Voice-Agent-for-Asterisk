@@ -27,7 +27,7 @@ async def test_redirect_and_login_peer(monkeypatch, tmp_path, trusted, peer, sch
     monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
     monkeypatch.setenv("AAVA_TRUSTED_PROXIES", trusted)
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
-    monkeypatch.setattr(auth, "_verify_login", lambda *_: (None, False))
+    monkeypatch.setattr(auth, "_verify_login", lambda *_: (None, False, True))
     inspect_address = Mock(wraps=client_address)
     monkeypatch.setattr(auth, "client_address", inspect_address)
 

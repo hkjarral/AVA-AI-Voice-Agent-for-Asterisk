@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import yaml from 'js-yaml';
+import originalRequest from './__payloads__/ProfilesPage.json';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ProfilesPage from './ProfilesPage';
@@ -43,7 +44,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('axios');
 vi.mock('sonner', () => ({
-    toast: {
+    toast: { custom: vi.fn(),
         error: mocks.toastError,
         success: vi.fn(),
         warning: vi.fn(),
@@ -94,19 +95,42 @@ describe('ProfilesPage audio contract safety', () => {
 
         render(<ProfilesPage />);
 
-        expect(await screen.findByText('Provider Native · 8 kHz Wire')).toBeInTheDocument();
-        expect(screen.getByText('Enhanced Telephony')).toBeInTheDocument();
+        expect(await screen.findByText('Experimental')).toBeInTheDocument();
+        expect(screen.getByText('Enhanced · opt-in')).toBeInTheDocument();
         expect(screen.getByText('Alias-safe')).toBeInTheDocument();
-        expect(screen.getByText('Opt-in Wideband · Asterisk 20.17+')).toBeInTheDocument();
+        expect(screen.getByText('Wideband · opt-in · Asterisk 20.17+')).toBeInTheDocument();
         expect(screen.getByText('1000')).toBeInTheDocument();
-        expect(await screen.findByText('Used By Agents')).toBeInTheDocument();
+        expect(screen.getAllByText('Used by')).toHaveLength(1);
         expect(screen.getByText('Ava Demo')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Delete profile openai_realtime_24k' }));
 
-        await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+        expect(screen.getByRole('button', { name: 'Delete profile openai_realtime_24k' })).toBeDisabled();
         expect(mocks.confirm).not.toHaveBeenCalled();
         expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('shows six config values without help glyphs, default first then by name, with text actions', async () => {
+        mockProfilePageGets([]);
+        await act(async () => { render(<ProfilesPage />); });
+        expect(document.querySelector('[data-readiness]')?.textContent).toBe('4 profiles·Default: telephony_ulaw_8k·0 agents assigned');
+        const names = screen.getAllByRole('article').map(article => article.getAttribute('aria-label'));
+        expect(names[0]).toBe('telephony_ulaw_8k');
+        expect(names.slice(1)).toEqual([...names.slice(1)].sort());
+        const first = screen.getAllByRole('article')[0];
+        expect(within(first).getAllByRole('button').map(button => button.textContent)).toEqual(['Edit', 'Clone', 'Delete', 'Restore']);
+        const row = screen.getByText('wideband_pcm_16k').closest('article')!;
+        expect(row).toBeInTheDocument();
+        for (const value of ['16000 Hz', 'auto', 'mulaw', 'slin16', 'Compatibility', '1000']) {
+            expect(within(row).getByText(value)).toBeInTheDocument();
+        }
+        for (const label of ['Internal rate', 'Chunk', 'Provider in', 'Transport out', 'Downsampling', 'Barge DSP']) {
+            expect(within(row).getByText(label)).toBeInTheDocument();
+            expect(within(row).queryByRole('button', { name: `${label} help` })).toBeNull();
+        }
+        expect(screen.getAllByText('Not used by any agent')).toHaveLength(4);
+        expect(screen.getByRole('button', {name: 'Delete profile telephony_ulaw_8k'})).toBeDisabled();
+        expect(screen.getByRole('button', {name: 'Delete profile wideband_pcm_16k'})).toBeEnabled();
     });
 
     it('fails closed when Agent usage cannot be loaded', async () => {
@@ -133,7 +157,7 @@ describe('ProfilesPage audio contract safety', () => {
         expect(await screen.findByText('Default Agent')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Delete profile telephony_ulaw_8k' }));
 
-        await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+        expect(screen.getByRole('button', { name: 'Delete profile telephony_ulaw_8k' })).toBeDisabled();
         expect(mocks.confirm).not.toHaveBeenCalled();
         expect(axios.post).not.toHaveBeenCalled();
     });
@@ -308,10 +332,25 @@ describe('ProfilesPage audio contract safety', () => {
         const dialog = await screen.findByRole('dialog', {
             name: 'Edit Profile: telephony_enhanced_8k',
         });
+        fireEvent.change(within(dialog).getByRole('spinbutton', {name:/TALK_DETECT.*threshold/i}), {target:{value:'2100'}});
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
 
         expect(screen.getByText('Changes saved. Restart required to make them active.')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Restart AI Engine' })).toBeInTheDocument();
     });
+});
+
+it('saves an existing custom profile with the original endpoint and document', async()=>{
+    const config={profiles:{office:{internal_rate_hz:8000,talk_detect_talking_threshold:1000}}};
+    const cache=await import('../utils/configCache');
+    vi.mocked(cache.loadConfigYaml).mockResolvedValue({config,content:'',yamlError:null});
+    mockProfilePageGets([]);
+    vi.mocked(axios.post).mockResolvedValue({data:{recommended_apply_method:'none'}});
+    render(<ProfilesPage/>);
+    fireEvent.click(await screen.findByText('office'));
+    const dialog=await screen.findByRole('dialog',{name:'Edit Profile: office'});
+    fireEvent.change(within(dialog).getByRole('spinbutton',{name:/TALK_DETECT Talking Threshold/i}),{target:{value:'2000'}});
+    fireEvent.click(within(dialog).getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith(originalRequest.endpoint,originalRequest.body));
 });

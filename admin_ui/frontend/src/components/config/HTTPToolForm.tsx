@@ -1,3 +1,4 @@
+import { Field, Select, StatusBadge, TextArea, TextInput, Toggle } from '@/components/ui';
 import { ToolURLInput, displayToolURL, type ToolURL } from './ToolURLInput';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -15,7 +16,6 @@ import {
     XCircle,
     ChevronDown,
     ChevronRight,
-    Lock,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 import { FormInput, FormSwitch, FormSelect, FormLabel } from '../ui/FormComponents';
@@ -31,6 +31,7 @@ const isBodyCapableHTTPMethod = (method?: string) =>
 
 interface HTTPToolFormProps {
     presentation?: 'modal' | 'page';
+    addRequest?:number;
     onEditingChange?: (editing: boolean) => void;
     query?: string;
     config: any;
@@ -147,7 +148,7 @@ const editorSmallInputClass =
 const editorTextareaClass =
     'w-full rounded-md border border-input bg-background p-3 text-sm text-foreground caret-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
 
-const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal', onEditingChange, query = '' }: HTTPToolFormProps) => {
+const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal', addRequest=0, onEditingChange, query = '' }: HTTPToolFormProps) => {
     const addToolButtonRef = useRef<HTMLButtonElement>(null);
     const { confirm } = useConfirmDialog();
     const { token } = useAuth();
@@ -529,11 +530,11 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
         // P2 Fix: Check if tool is global - affects ALL contexts
         if (toolData?.is_global) {
             const contextCountText = contexts
-                ? `${Object.keys(contexts).length} context(s)`
-                : 'all contexts';
+                ? `${Object.keys(contexts).length} agent(s)`
+                : 'all agents';
             confirmed = await confirm({
                 title: '⚠️ Global Tool Warning',
-                description: `HTTP tool "${key}" is marked as GLOBAL and automatically applies to ${contextCountText}.\n\nDeleting this tool will affect every context.`,
+                description: `HTTP tool "${key}" is marked as GLOBAL and automatically applies to ${contextCountText}.\n\nDeleting this tool will affect every agent.`,
                 confirmText: 'Delete',
                 variant: 'destructive',
             });
@@ -557,7 +558,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
             if (usingContexts.length > 0) {
                 confirmed = await confirm({
                     title: toolData?.kind === 'a2a_agent' ? 'Delete A2A Tool?' : 'Delete HTTP Tool?',
-                    description: `HTTP tool "${key}" is used by ${usingContexts.length} context(s): ${usingContexts.join(', ')}.\n\nDeleting will remove it from those contexts.`,
+                    description: `HTTP tool "${key}" is used by ${usingContexts.length} agent(s): ${usingContexts.join(', ')}.\n\nDeleting will remove it from those agents.`,
                     confirmText: 'Delete',
                     variant: 'destructive',
                 });
@@ -742,32 +743,34 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
             case 'pre_call':
                 return {
                     icon: <Search className="w-4 h-4" />,
-                    title: 'Pre-Call Tools',
+                    title: 'Pre-call tools',
                     desc: 'Run selected HTTP enrichment and Pushover notifications before the AI speaks. Notifications consume completed enrichment.',
-                    addLabel: 'Add Tool',
+                    addLabel: '+ Add tool',
                     emptyLabel: 'pre-call tools',
                 };
             case 'in_call':
                 return {
                     icon: <Search className="w-4 h-4" />,
-                    title: 'In-Call Tools',
+                    title: presentation==='page'?'Custom in-call tools':'In-call tools',
                     desc: 'Configure HTTP, A2A and Pushover tools the AI can invoke during conversation. Agent access is managed in Agents.',
-                    addLabel: 'Add Tool',
+                    addLabel: '+ Add tool',
                     emptyLabel: 'in-call tools',
                 };
             case 'post_call':
             default:
                 return {
                     icon: <Webhook className="w-4 h-4" />,
-                    title: 'Post-Call Tools',
+                    title: 'Post-call tools',
                     desc: 'Run selected HTTP webhooks and Pushover notifications after the call ends, through the existing post-call lifecycle.',
-                    addLabel: 'Add Tool',
+                    addLabel: '+ Add tool',
                     emptyLabel: 'post-call tools',
                 };
         }
     };
 
     const phaseConfig = getPhaseConfig();
+    const lastAddRequest=useRef(0);
+    useEffect(()=>{if(addRequest>lastAddRequest.current){lastAddRequest.current=addRequest;handleAddTool();}},[addRequest]);
     useEffect(() => { onEditingChange?.(!!editingTool); }, [editingTool, onEditingChange]);
     const filteredTools = Object.entries(httpTools).filter(([key, tool]) =>
         `${key} ${tool.description || ''} ${displayToolURL(tool.url || tool.agent_url)}`.toLowerCase().includes(query.trim().toLowerCase())
@@ -786,9 +789,9 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                 <button
                     ref={addToolButtonRef}
                     onClick={handleAddTool}
-                    className="text-xs flex items-center bg-primary text-primary-foreground px-3 py-1.5 rounded hover:bg-primary/90 transition-colors"
+                    className="inline-flex items-center rounded-md border px-3 py-1.5 text-xs hover:bg-accent transition-colors"
                 >
-                    <Plus className="w-3 h-3 mr-1" /> {phaseConfig.addLabel}
+                    {phaseConfig.addLabel}
                 </button>
             </div>
 
@@ -801,43 +804,37 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                     {filteredTools.map(([key, tool]) => (
                         <div
                             key={key}
-                            className="flex items-center justify-between gap-3 py-4 border-b border-border"
+                            className="flex items-center justify-between gap-3 border-b border-border py-3 last:border-b-0"
                         >
-                            <div className="flex items-center gap-3 min-w-0">
-                                <div
-                                    className={`w-2 h-2 rounded-full ${tool.enabled !== false ? 'bg-green-500' : 'bg-gray-400'}`}
-                                />
-                                <div>
-                                    <div className="font-medium text-sm flex flex-wrap items-center gap-2 break-all">
-                                        {key}
-                                        <span className="text-xs font-normal text-muted-foreground">{tool.enabled !== false ? 'Enabled' : 'Disabled'}</span>
-                                        {tool.is_global && (
-                                            <span className="text-xs bg-blue-500/20 text-blue-600 px-1.5 py-0.5 rounded flex items-center gap-1">
-                                                <Lock className="w-3 h-3" /> Global
-                                            </span>
-                                        )}
-                                    </div>
-                                    <div className="text-xs text-muted-foreground">
-                                        {tool.kind === 'a2a_agent' ? `A2A • ${displayToolURL(tool.agent_url)}` : tool.kind === 'pushover' ? `Pushover • ${tool.recipient_label || 'Recipient'}` : <>{tool.method} •{' '}
-                                        {displayToolURL(tool.url)}</>}
+                            <div className="flex min-w-0 items-center gap-3">
+                                <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-secondary/40 font-mono text-xs text-muted-foreground">{'{ }'}</span>
+                                <div className="min-w-0">
+                                    <div className="break-all text-sm font-medium">{key}</div>
+                                    <div className="truncate text-xs text-muted-foreground">
+                                        {tool.kind === 'a2a_agent' ? `A2A · ${displayToolURL(tool.agent_url)}` : tool.kind === 'pushover' ? `Pushover · ${tool.recipient_label || 'Recipient'}` : <><code className="rounded bg-secondary/60 px-1">{tool.method}</code>{' '}{displayToolURL(tool.url)}</>}
+                                        {tool.description ? ` · ${tool.description}` : ''}
                                     </div>
                                 </div>
                             </div>
-                            <div className="flex items-center gap-1">
+                            <div className="flex shrink-0 items-center gap-2">
+                                {tool.is_global && <StatusBadge tone="abandoned">{phase==='post_call'?'Global · every agent':'Global'}</StatusBadge>}
+                                <StatusBadge tone={tool.enabled !== false ? 'completed' : 'neutral'}>{tool.enabled !== false ? 'Enabled' : 'Disabled'}</StatusBadge>
                                 <button
                                     onClick={() => handleEditTool(key, tool)}
                                     aria-label={presentation === 'page' ? `Configure ${key}` : `Edit ${key}`}
-                                    className="p-1.5 hover:bg-background rounded text-muted-foreground hover:text-foreground"
+                                    className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-accent"
                                 >
-                                    {presentation === 'page' ? 'Configure' : <Settings className="w-4 h-4" />}
+                                    {presentation === 'page' ? <>Configure <ChevronRight aria-hidden="true" className="h-3 w-3" /></> : <Settings className="w-4 h-4" />}
                                 </button>
-                                <button
-                                    aria-label={`Delete ${key}`}
-                                    onClick={() => handleDeleteTool(key)}
-                                    className="p-1.5 hover:bg-destructive/10 rounded text-destructive"
-                                >
-                                    <Trash2 className="w-4 h-4" />
-                                </button>
+                                <details className="relative"><summary aria-label={`More actions for ${key}`} className="cursor-pointer list-none rounded-md border px-2 py-1 text-xs hover:bg-accent">⋯</summary><div className="absolute right-0 z-10 flex min-w-32 flex-col rounded-md border bg-card p-1 text-sm shadow-md">
+                                    <button
+                                        aria-label={`Delete ${key}`}
+                                        onClick={() => handleDeleteTool(key)}
+                                        className="rounded px-2 py-1.5 text-left text-destructive hover:bg-destructive/10"
+                                    >
+                                        Delete
+                                    </button>
+                                </div></details>
                             </div>
                         </div>
                     ))}
@@ -926,7 +923,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                             onChange={e => setToolForm({ ...toolForm, enabled: e.target.checked })}
                         />
                         {toolForm.kind !== 'a2a_agent' && <FormSwitch
-                            label="Global (all contexts)"
+                            label="Global (all agents)"
                             checked={toolForm.is_global ?? false}
                             onChange={e =>
                                 setToolForm({ ...toolForm, is_global: e.target.checked })
@@ -988,13 +985,13 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                             ))}
                         </div>
                         <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                            <input
+                            <TextInput
                                 className={editorInputClass}
                                 placeholder="Header name"
                                 value={headerKey}
                                 onChange={e => setHeaderKey(e.target.value)}
                             />
-                            <input
+                            <TextInput
                                 className={editorInputClass}
                                 placeholder="Value (use ${VAR} for secrets)"
                                 value={headerValue}
@@ -1037,13 +1034,13 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     ))}
                                 </div>
                                 <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                                    <input
+                                    <TextInput
                                         className={editorInputClass}
                                         placeholder="Parameter name (e.g., phone)"
                                         value={queryParamKey}
                                         onChange={e => setQueryParamKey(e.target.value)}
                                     />
-                                    <input
+                                    <TextInput
                                         className={editorInputClass}
                                         placeholder="Value (e.g., {caller_number})"
                                         value={queryParamValue}
@@ -1102,9 +1099,8 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                     <span className="text-muted-foreground">←</span>{' '}
                                                     <span>{String(v)}</span>
                                                 </span>
-                                                <label className="ml-auto inline-flex items-center gap-1.5">
-                                                    <input
-                                                        type="checkbox"
+                                                <Field className="ml-auto inline-flex items-center gap-1.5" label={<>Persist in Call History</>} help="Store this output value in Call History, exports, and backups. Leave off to keep it out of persistent call metadata."><Toggle
+                                                        role="checkbox"
                                                         checked={
                                                             toolForm.call_metadata_fields?.[k]?.persist === true
                                                         }
@@ -1115,18 +1111,13 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                                 e.target.checked
                                                             )
                                                         }
-                                                    />
-                                                    Persist in Call History
-                                                </label>
-                                                <label
-                                                    className={`inline-flex items-center gap-1.5 ${
+                                                    /></Field>
+                                                <Field className={`inline-flex items-center gap-1.5 ${
                                                         toolForm.call_metadata_fields?.[k]?.persist === true
                                                             ? ''
                                                             : 'opacity-50'
-                                                    }`}
-                                                >
-                                                    <input
-                                                        type="checkbox"
+                                                    }`} label={<>Allow Agent to correct</>} help="Allow an assigned Update Call Metadata tool to correct this stored value. The agent still needs permission to use that tool."><Toggle
+                                                        role="checkbox"
                                                         disabled={
                                                             toolForm.call_metadata_fields?.[k]?.persist !== true
                                                         }
@@ -1140,9 +1131,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                                 e.target.checked
                                                             )
                                                         }
-                                                    />
-                                                    Allow Agent to correct
-                                                </label>
+                                                    /></Field>
                                                 <button
                                                     onClick={() => removeOutputVariable(k)}
                                                     className="text-destructive hover:text-destructive/80"
@@ -1154,13 +1143,13 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     )}
                                 </div>
                                 <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                                    <input
-                                        className={`${editorInputClass} ${variableTokenClass}`}
+                                    <TextInput
+                                        className={`${editorInputClass} font-mono dark:text-emerald-400`}
                                         placeholder="Variable name (e.g., customer_name)"
                                         value={outputVarKey}
                                         onChange={e => setOutputVarKey(e.target.value)}
                                     />
-                                    <input
+                                    <TextInput
                                         className={editorInputClass}
                                         placeholder="JSON path (e.g., contact.name)"
                                         value={outputVarPath}
@@ -1221,17 +1210,18 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     <div className="mt-3 grid grid-cols-2 gap-3">
                                         {Object.entries(testValues).map(([key, value]) => (
                                             <div key={key} className="flex flex-col gap-1">
-                                                <label className="text-xs text-muted-foreground font-mono">{`{${key}}`}</label>
-                                                <input
-                                                    className={editorSmallInputClass}
-                                                    value={value}
-                                                    onChange={e =>
-                                                        setTestValues({
-                                                            ...testValues,
-                                                            [key]: e.target.value,
-                                                        })
-                                                    }
-                                                />
+                                                <Field label={`{${key}}`} help="Enter a synthetic value for this variable to preview or test the configured request.">
+                                                    <TextInput
+                                                        className={editorSmallInputClass}
+                                                        value={value}
+                                                        onChange={e =>
+                                                            setTestValues({
+                                                                ...testValues,
+                                                                [key]: e.target.value,
+                                                            })
+                                                        }
+                                                    />
+                                                </Field>
                                             </div>
                                         ))}
                                     </div>
@@ -1380,7 +1370,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     Tool Description
                                 </FormLabel>
                                 <p className="text-xs text-muted-foreground">This text is visible in configuration. Keep credentials in dedicated credential fields.</p>
-                                <textarea
+                                <TextArea
                                     className={`${editorTextareaClass} min-h-[80px]`}
                                     value={toolForm.description || ''}
                                     onChange={e =>
@@ -1403,8 +1393,8 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                 className="flex items-start gap-2 p-2 bg-accent/30 rounded border"
                                             >
                                                 <div className="flex-1 grid grid-cols-4 gap-2">
-                                                    <input
-                                                        className={`${editorSmallInputClass} ${variableTokenClass}`}
+                                                    <TextInput
+                                                        className={`${editorSmallInputClass} font-mono dark:text-emerald-400`}
                                                         placeholder="Name"
                                                         value={param.name}
                                                         onChange={e => {
@@ -1421,7 +1411,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                             });
                                                         }}
                                                     />
-                                                    <select
+                                                    <Select
                                                         className={editorSmallInputClass}
                                                         value={param.type}
                                                         onChange={e => {
@@ -1441,8 +1431,8 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                         <option value="string">string</option>
                                                         <option value="number">number</option>
                                                         <option value="boolean">boolean</option>
-                                                    </select>
-                                                    <input
+                                                    </Select>
+                                                    <TextInput
                                                         className={`${editorSmallInputClass} col-span-2`}
                                                         placeholder="Description for AI"
                                                         value={param.description}
@@ -1461,9 +1451,8 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                         }}
                                                     />
                                                 </div>
-                                                <label className="flex items-center gap-1 text-xs">
-                                                    <input
-                                                        type="checkbox"
+                                                <Field className="flex items-center gap-1 text-xs" label={<>Required</>} help="Require the AI to provide this parameter before the tool can run."><Toggle
+                                                        role="checkbox"
                                                         checked={param.required}
                                                         onChange={e => {
                                                             const params = [
@@ -1478,9 +1467,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                                 parameters: params,
                                                             });
                                                         }}
-                                                    />
-                                                    Required
-                                                </label>
+                                                    /></Field>
                                                 <button
                                                     onClick={() => {
                                                         const params = (
@@ -1543,13 +1530,13 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     ))}
                                 </div>
                                 <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                                    <input
+                                    <TextInput
                                         className={editorInputClass}
                                         placeholder="Parameter name"
                                         value={queryParamKey}
                                         onChange={e => setQueryParamKey(e.target.value)}
                                     />
-                                    <input
+                                    <TextInput
                                         className={editorInputClass}
                                         placeholder="Value (e.g., {date})"
                                         value={queryParamValue}
@@ -1634,13 +1621,13 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                         )}
                                     </div>
                                     <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                                        <input
-                                            className={`${editorInputClass} ${variableTokenClass}`}
+                                        <TextInput
+                                            className={`${editorInputClass} font-mono dark:text-emerald-400`}
                                             placeholder="Variable name (e.g., available)"
                                             value={outputVarKey}
                                             onChange={e => setOutputVarKey(e.target.value)}
                                         />
-                                        <input
+                                        <TextInput
                                             className={editorInputClass}
                                             placeholder="JSON path (e.g., data.available)"
                                             value={outputVarPath}
@@ -1714,19 +1701,18 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                     <div className="mt-3 grid grid-cols-2 gap-3">
                                         {Object.entries(testValues).map(([key, value]) => (
                                             <div key={key} className="flex flex-col gap-1">
-                                                <label
-                                                    className={`text-xs ${variableTokenClass}`}
-                                                >{`{${key}}`}</label>
-                                                <input
-                                                    className={editorSmallInputClass}
-                                                    value={value}
-                                                    onChange={e =>
-                                                        setTestValues({
-                                                            ...testValues,
-                                                            [key]: e.target.value,
-                                                        })
-                                                    }
-                                                />
+                                                <Field label={`{${key}}`} help="Enter a synthetic value for this variable to preview or test the configured request.">
+                                                    <TextInput
+                                                        className={editorSmallInputClass}
+                                                        value={value}
+                                                        onChange={e =>
+                                                            setTestValues({
+                                                                ...testValues,
+                                                                [key]: e.target.value,
+                                                            })
+                                                        }
+                                                    />
+                                                </Field>
                                             </div>
                                         ))}
                                         {/* Add AI parameter test values */}
@@ -1735,25 +1721,26 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                 key={`param_${param.name}`}
                                                 className="flex flex-col gap-1"
                                             >
-                                                <label className="text-xs">
-                                                    <span
+                                                <Field
+                                                    label={<><span
                                                         className={variableTokenClass}
                                                     >{`{${param.name}}`}</span>{' '}
                                                     <span className="text-blue-500">
                                                         (AI param)
-                                                    </span>
-                                                </label>
-                                                <input
-                                                    className={editorSmallInputClass}
-                                                    value={testValues[param.name] || ''}
-                                                    onChange={e =>
-                                                        setTestValues({
-                                                            ...testValues,
-                                                            [param.name]: e.target.value,
-                                                        })
-                                                    }
-                                                    placeholder={`Test value for ${param.name}`}
-                                                />
+                                                    </span></>}
+                                                 help="Enter a synthetic value for this variable to preview or test the configured request.">
+                                                    <TextInput
+                                                        className={editorSmallInputClass}
+                                                        value={testValues[param.name] || ''}
+                                                        onChange={e =>
+                                                            setTestValues({
+                                                                ...testValues,
+                                                                [param.name]: e.target.value,
+                                                            })
+                                                        }
+                                                        placeholder={`Test value for ${param.name}`}
+                                                    />
+                                                </Field>
                                             </div>
                                         ))}
                                     </div>
@@ -2055,7 +2042,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                 </button>
                                             </div>
                                             <p className="text-xs text-muted-foreground">This text is visible in configuration. Keep credentials in dedicated credential fields.</p>
-                                            <textarea
+                                            <TextArea
                                                 id="post-call-summary-prompt"
                                                 className={`${editorTextareaClass} min-h-[140px]`}
                                                 value={

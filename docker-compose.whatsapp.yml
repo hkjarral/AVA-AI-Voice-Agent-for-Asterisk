@@ -1,0 +1,68 @@
+# Optional operator-managed linked-device hosting, started with scripts/optional-whatsapp.py.
+services:
+  evolution-api:
+    profiles: ["whatsapp"]
+    image: evoapicloud/evolution-api:v2.3.8@sha256:b2712c06caf333c7a7ade3bbbdd25f70c32abb74537ec75f786c24c99675deb3
+    restart: unless-stopped
+    depends_on:
+      whatsapp-db: {condition: service_healthy}
+      whatsapp-cache: {condition: service_healthy}
+    networks: [whatsapp_client, whatsapp_data, whatsapp_egress]
+    volumes: [whatsapp_instances:/evolution/instances]
+    env_file: ["${AVA_WHATSAPP_STATE_DIR:-/var/lib/ava-whatsapp}/evolution.env"]
+    environment:
+      SERVER_URL: http://evolution-api:8080
+      SERVER_PORT: "8080"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_ENABLED: "true"
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_IS_ON_WHATSAPP: "false"
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://whatsapp-cache:6379/0
+      CACHE_REDIS_PREFIX_KEY: ava_whatsapp
+      WEBSOCKET_ENABLED: "true"
+      WEBSOCKET_GLOBAL_EVENTS: "false"
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      TELEMETRY_ENABLED: "false"
+      LOG_LEVEL: ERROR,WARN
+      LOG_BAILEYS: error
+  whatsapp-db:
+    profiles: ["whatsapp"]
+    image: postgres:15.20-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
+    restart: unless-stopped
+    networks: [whatsapp_data]
+    volumes: [whatsapp_database:/var/lib/postgresql/data]
+    env_file: ["${AVA_WHATSAPP_STATE_DIR:-/var/lib/ava-whatsapp}/postgres.env"]
+    environment:
+      POSTGRES_USER: ava_whatsapp
+      POSTGRES_DB: ava_whatsapp
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ava_whatsapp", "-d", "ava_whatsapp"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  whatsapp-cache:
+    profiles: ["whatsapp"]
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    networks: [whatsapp_data]
+    volumes: [whatsapp_cache:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+networks:
+  whatsapp_data:
+    internal: true
+  whatsapp_egress: {}
+volumes:
+  whatsapp_instances: {}
+  whatsapp_database: {}
+  whatsapp_cache: {}

@@ -1,3 +1,4 @@
+import { Toggle } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Loader2 } from 'lucide-react';
@@ -145,7 +146,7 @@ export default function EndpointDiscoveryModal({ transfer, onClose, onAdd }: Pro
                                 const identity = endpointIdentity(endpoint);
                                 const name = endpoint.technology + '/' + endpoint.resource;
                                 return <tr key={identity} className="border-t border-border">
-                                    <td className="p-3"><input type="checkbox" aria-label={'Select ' + name}
+                                    <td className="p-3"><Toggle role="checkbox" aria-label={'Select ' + name}
                                         checked={selected.has(identity)} disabled={loading || stale || (selected.size >= 100 && !selected.has(identity))}
                                         onChange={event => setSelected(current => {
                                             const next = new Set(current);

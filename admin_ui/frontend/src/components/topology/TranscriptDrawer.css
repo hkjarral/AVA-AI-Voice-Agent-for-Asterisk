@@ -1,0 +1,61 @@
+.transcript-drawer {
+    position: fixed;
+    z-index: 75;
+    top: 16px;
+    right: 16px;
+    bottom: 16px;
+    display: flex;
+    flex-direction: column;
+    width: min(430px, calc(100% - 32px));
+    max-height: calc(100dvh - 32px);
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid hsl(var(--border));
+    border-radius: 12px;
+    background: hsl(var(--card));
+    color: hsl(var(--card-foreground));
+    box-shadow: 0 12px 32px hsl(var(--foreground) / .12);
+    font-family: inherit;
+    font-size: 13px;
+    text-align: left;
+}
+.transcript-drawer-header {position: relative; flex: none; padding: 18px; border-bottom: 1px solid hsl(var(--border));}
+.transcript-drawer-title {display: flex; align-items: center; gap: 8px; padding-right: 32px; font-weight: 600;}
+.transcript-drawer-title > svg {color: hsl(var(--success));}
+.transcript-drawer-close {position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 6px;}
+.transcript-drawer-close:hover,.transcript-drawer-scroll-controls button:hover {background: hsl(var(--accent));}
+.transcript-drawer-context {margin-top: 12px; padding-right: 10px; overflow-wrap: anywhere;}
+.transcript-drawer-call {margin-top: 4px; font-size: 12px; color: hsl(var(--muted-foreground));}
+.transcript-drawer-selector {display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 12px;}
+.transcript-drawer-selector select {flex: 1; min-width: 0; border: 1px solid hsl(var(--input)); border-radius: 6px; padding: 8px; background: hsl(var(--surface-1)); color: hsl(var(--foreground));}
+.transcript-drawer-status,.transcript-drawer-empty {flex: none; padding: 12px 18px; font-size: 12px; color: hsl(var(--muted-foreground)); overflow-wrap: anywhere;}
+.transcript-drawer-status {border-bottom: 1px solid hsl(var(--border)); background: hsl(var(--surface-2));}
+.transcript-drawer-status a {display: inline-block; margin-top: 6px; color: hsl(var(--info)); text-decoration: underline; text-underline-offset: 3px;}
+.transcript-drawer-messages {flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; padding: 18px; margin: 0; list-style: none;}
+.transcript-drawer-message {overflow-wrap: anywhere;}
+.transcript-drawer-message + .transcript-drawer-message {margin-top: 20px;}
+.transcript-drawer-message-meta {display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 11px; color: hsl(var(--muted-foreground));}
+.transcript-drawer-message-meta strong {color: hsl(var(--foreground)); font-size: 12px;}
+.transcript-drawer-message-ava .transcript-drawer-message-meta strong {color: hsl(var(--success));}
+.transcript-drawer-message p {margin-top: 6px; white-space: pre-wrap; line-height: 1.65;}
+.transcript-drawer-tag {padding: 1px 5px; border: 1px solid hsl(var(--border)); border-radius: 4px; font-size: 10px;}
+.transcript-drawer-footer {flex: none; padding: 12px 18px; border-top: 1px solid hsl(var(--border));}
+.transcript-drawer-footer > p {margin-top: 8px; color: hsl(var(--muted-foreground)); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere;}
+.transcript-drawer-scroll-controls {display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; font-size: 12px;}
+.transcript-drawer-scroll-controls label,.transcript-drawer-scroll-controls button {display: flex; align-items: center; gap: 7px;}
+.transcript-drawer-scroll-controls input {accent-color: hsl(var(--success));}
+.transcript-drawer-scroll-controls button {border: 1px solid hsl(var(--border)); border-radius: 6px; padding: 5px 9px;}
+.transcript-drawer :is(button,select,input,a,ol):focus-visible {outline: 2px solid hsl(var(--ring)); outline-offset: 3px;}
+@media (max-width: 480px) {
+    .transcript-drawer {top: 8px; right: 8px; bottom: 8px; width: calc(100% - 16px); max-height: calc(100dvh - 16px);}
+    .transcript-drawer-header,.transcript-drawer-footer {padding: 14px;}
+    .transcript-drawer-messages {padding: 14px;}
+}
+@media (max-height: 480px) {
+    .transcript-drawer-header {padding: 10px 14px;}
+    .transcript-drawer-context,.transcript-drawer-selector {margin-top: 6px;}
+    .transcript-drawer-footer {padding: 8px 14px;}
+}
+@media (prefers-reduced-motion: reduce) {
+    .transcript-drawer * {scroll-behavior: auto; animation: none; transition: none;}
+}

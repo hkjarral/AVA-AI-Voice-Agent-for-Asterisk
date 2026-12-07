@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 import structlog
 
 from src.tools.base import Tool, ToolCategory, ToolDefinition
-from src.tools.context import ToolExecutionContext
+from src.tools.context import StaleToolContextError, ToolExecutionContext
 
 logger = structlog.get_logger(__name__)
 
@@ -84,11 +84,18 @@ async def call_context_meta(context: ToolExecutionContext) -> Dict[str, Any]:
     """
     heard = []
     try:
-        session = await context.session_store.get_by_call_id(context.call_id) if context.session_store else None
+        session = await context.get_session() if context.session_store else None
+        if session is None and context.expected_session is not None:
+            return {}
         for message in getattr(session, "conversation_history", None) or []:
             if isinstance(message, dict) and message.get("role") == "user" and str(message.get("content") or "").strip():
                 heard.append(str(message["content"]).strip())
+    except StaleToolContextError:
+        # A retired invocation must not attach either conversation's private context.
+        return {}
     except Exception:
+        if context.expected_session is not None:
+            return {}
         logger.debug("MCP call context: transcript unavailable", call_id=context.call_id, exc_info=True)
     current = str(context.user_input or "").strip()
     if current and (not heard or heard[-1] != current):

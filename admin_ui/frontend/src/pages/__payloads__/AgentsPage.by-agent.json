@@ -1,0 +1,166 @@
+{
+  "24h": {
+    "period": "24h",
+    "agents": [
+      {
+        "agent": "idle",
+        "calls": 0,
+        "transfers": 0,
+        "abandoned": 0,
+        "median_duration_s": null,
+        "median_latency_ms": null,
+        "measured_calls": 0,
+        "issues": 0
+      },
+      {
+        "agent": "sales",
+        "calls": 1,
+        "transfers": 0,
+        "abandoned": 1,
+        "median_duration_s": 61.0,
+        "median_latency_ms": 150.0,
+        "measured_calls": 1,
+        "issues": 0
+      },
+      {
+        "agent": "support",
+        "calls": 1,
+        "transfers": 1,
+        "abandoned": 0,
+        "median_duration_s": 60.0,
+        "median_latency_ms": null,
+        "measured_calls": 0,
+        "issues": 1
+      }
+    ],
+    "totals": {
+      "calls": 2,
+      "transfers": 1,
+      "median_duration_s": 60.5,
+      "median_latency_ms": 150.0
+    }
+  },
+  "7d": {
+    "period": "7d",
+    "agents": [
+      {
+        "agent": "idle",
+        "calls": 0,
+        "transfers": 0,
+        "abandoned": 0,
+        "median_duration_s": null,
+        "median_latency_ms": null,
+        "measured_calls": 0,
+        "issues": 0
+      },
+      {
+        "agent": "sales",
+        "calls": 3,
+        "transfers": 0,
+        "abandoned": 1,
+        "median_duration_s": 67.0,
+        "median_latency_ms": 150.0,
+        "measured_calls": 3,
+        "issues": 0
+      },
+      {
+        "agent": "support",
+        "calls": 4,
+        "transfers": 1,
+        "abandoned": 0,
+        "median_duration_s": 64.0,
+        "median_latency_ms": 200.0,
+        "measured_calls": 2,
+        "issues": 1
+      }
+    ],
+    "totals": {
+      "calls": 7,
+      "transfers": 1,
+      "median_duration_s": 66.0,
+      "median_latency_ms": 200.0
+    }
+  },
+  "30d": {
+    "period": "30d",
+    "agents": [
+      {
+        "agent": "idle",
+        "calls": 0,
+        "transfers": 0,
+        "abandoned": 0,
+        "median_duration_s": null,
+        "median_latency_ms": null,
+        "measured_calls": 0,
+        "issues": 0
+      },
+      {
+        "agent": "sales",
+        "calls": 20,
+        "transfers": 0,
+        "abandoned": 5,
+        "median_duration_s": 84.0,
+        "median_latency_ms": 200.0,
+        "measured_calls": 20,
+        "issues": 0
+      },
+      {
+        "agent": "support",
+        "calls": 22,
+        "transfers": 5,
+        "abandoned": 0,
+        "median_duration_s": 83.0,
+        "median_latency_ms": 200.0,
+        "measured_calls": 11,
+        "issues": 1
+      }
+    ],
+    "totals": {
+      "calls": 42,
+      "transfers": 5,
+      "median_duration_s": 83.5,
+      "median_latency_ms": 200.0
+    }
+  },
+  "all": {
+    "period": "all",
+    "agents": [
+      {
+        "agent": "idle",
+        "calls": 0,
+        "transfers": 0,
+        "abandoned": 0,
+        "median_duration_s": null,
+        "median_latency_ms": null,
+        "measured_calls": 0,
+        "issues": 0
+      },
+      {
+        "agent": "sales",
+        "calls": 29,
+        "transfers": 0,
+        "abandoned": 7,
+        "median_duration_s": 93.0,
+        "median_latency_ms": 150.0,
+        "measured_calls": 29,
+        "issues": 0
+      },
+      {
+        "agent": "support",
+        "calls": 31,
+        "transfers": 7,
+        "abandoned": 0,
+        "median_duration_s": 90.0,
+        "median_latency_ms": 200.0,
+        "measured_calls": 15,
+        "issues": 1
+      }
+    ],
+    "totals": {
+      "calls": 60,
+      "transfers": 7,
+      "median_duration_s": 91.5,
+      "median_latency_ms": 200.0
+    }
+  }
+}

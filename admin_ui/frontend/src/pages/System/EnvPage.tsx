@@ -1,13 +1,25 @@
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
+import {ariFields, ariAliases, ariStorageKey, providerKeyFields} from '../../components/config/connectionFields';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useAsyncScope } from '../../hooks/useAsyncScope';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
-import { Save, RefreshCw, AlertTriangle, AlertCircle, CheckCircle, XCircle, Loader2, Cpu, Server, Settings } from 'lucide-react';
+import {PageHeader} from '../../components/ui/PageHeader';
+import {SaveBar} from '../../components/ui/SaveBar';
+import {Button} from '../../components/ui/Button';
+import HelpTooltip from '../../components/ui/HelpTooltip';
+import {StatusBadge} from '../../components/ui/StatusBadge';
+import {useSettingsForm, type SaveResult} from '../../hooks/useSettingsForm';
+import {settingsSaveResult, type SettingsResponse} from '../../hooks/settingsSaveResult';
+import { AlertTriangle, AlertCircle, CheckCircle, XCircle, Loader2, KeyRound } from 'lucide-react';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
+import { TextArea } from '../../components/ui/TextArea';
+import { TextInput } from '../../components/ui/TextInput';
+import { Toggle } from '../../components/ui/Toggle';
 import { FormInput, FormLabel, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
-import { SecretInput } from '../../components/ui/SecretInput';
+import { ProviderCredentialGuide, ProviderSecretInput } from '../../components/config/providers/ProviderCredentialGuide';
 import { envString, envStrings, hasEnvValue, isSecretMarker, type EnvValue } from '../../utils/envValue';
 import { Link } from 'react-router-dom';
 import {
@@ -15,6 +27,33 @@ import {
     normalizeOutboundPbxType,
 } from '../../utils/outboundPbx';
 
+import { CallExportCard } from './CallExportCard';
+import { SectionChips } from '../../components/shell/SectionChips';
+
+// B4 saved-vs-running summary. Values are never returned by the API.
+interface PendingEnv {
+    pending: boolean; count: number;
+    variables: { name: string; containers: string[]; change: 'changed' | 'added' | 'removed'; secret: boolean }[];
+    containers_to_restart: string[]; unknown_containers: string[];
+}
+const CONTAINER_NAMES: Record<string, string> = { ai_engine: 'AI Engine', local_ai_server: 'Local AI Server', admin_ui: 'Admin UI' };
+const ENV_CHIPS: Record<'ai-engine' | 'local-ai' | 'system', { id: string; label: string }[]> = {
+    'ai-engine': [
+        { id: 'env-asterisk', label: 'Asterisk' }, { id: 'env-keys', label: 'Keys' }, { id: 'env-credentials', label: 'Credentials' },
+        { id: 'env-email', label: 'Email' }, { id: 'env-health', label: 'Health' }, { id: 'env-network', label: 'Network' },
+        { id: 'env-local-ai', label: 'Local AI' }, { id: 'env-logging', label: 'Logging' }, { id: 'env-diagnostics', label: 'Diagnostics' },
+    ],
+    'local-ai': [
+        { id: 'env-server-bind', label: 'Server bind' }, { id: 'env-runtime', label: 'Runtime & logging' }, { id: 'env-stt', label: 'STT' },
+        { id: 'env-tts', label: 'TTS' }, { id: 'env-llm', label: 'LLM' }, { id: 'env-advanced-llm', label: 'Advanced LLM' },
+    ],
+    system: [
+        { id: 'env-time-zone', label: 'Time zone' }, { id: 'env-auth', label: 'Authentication' }, { id: 'env-admin-server', label: 'Admin UI server' },
+        { id: 'env-health-urls', label: 'Health URLs' }, { id: 'env-call-history', label: 'Call history' }, { id: 'env-database-export', label: 'Database export' },
+        { id: 'env-backfill', label: 'Backfill' }, { id: 'env-outbound', label: 'Outbound campaign' }, { id: 'env-permissions', label: 'Container permissions' },
+        { id: 'env-docker-build', label: 'Docker build' }, { id: 'env-other', label: 'Other variables' },
+    ],
+};
 import { useAuth } from '../../auth/AuthContext';
 import { KOKORO_LANGUAGE_OPTIONS, kokoroLanguageForVoice, kokoroVoiceOptions } from '../../config/kokoroVoices';
 
@@ -30,7 +69,7 @@ const managedSecretKeys = new Set([
     'ASTERISK_ARI_PASSWORD', 'HEALTH_API_TOKEN', 'OPENAI_API_KEY', 'GROQ_API_KEY', 'DEEPGRAM_API_KEY',
     'GOOGLE_API_KEY', 'TELNYX_API_KEY', 'RESEND_API_KEY', 'ELEVENLABS_API_KEY', 'XAI_API_KEY',
     'GOOGLE_APPLICATION_CREDENTIALS', 'SMTP_PASSWORD', 'LOCAL_WS_AUTH_TOKEN', 'KROKO_API_KEY',
-    'KOKORO_API_KEY', 'JWT_SECRET', 'VICIDIAL_API_PASS',
+    'KOKORO_API_KEY', 'JWT_SECRET', 'VICIDIAL_API_PASS', 'AAVA_EXPORT_DB_URL',
 ]);
 const MODULAR_PROVIDER_KEY_RE = /_(stt|llm|tts|vad)$/;
 
@@ -47,9 +86,29 @@ interface PerInstanceCredentialRow {
 
 type ApplyStep = { service: string; method: string; endpoint: string };
 
+const localPrompting = {LOCAL_LLM_CHAT_FORMAT:'Chat Format', LOCAL_LLM_VOICE_PREAMBLE:'Voice Preamble'};
+
 type EnvTab = 'ai-engine' | 'local-ai' | 'system';
 
+type Draft = {values: Record<string,string>; secrets: Record<string,string>};
+const blankDraft = (): Draft => ({values:{}, secrets:{}});
+// Read-only value owned by another page: greyed input with a "Managed on X" link beneath.
+function ManagedField({ label, value, to, place }: { label: string; value: string; to: string; place: string }) {
+    return <div className="space-y-1">
+        {/* The input comes first in the DOM so the label names it, not the help button. */}
+        <label className="flex flex-col gap-1 text-sm font-medium">
+            <TextInput readOnly value={value} className="order-last cursor-not-allowed bg-surface-2 text-muted-foreground"/>
+            <span className="flex items-center gap-1">{label}<HelpTooltip content={`Read-only here. Change it on the ${place} page.`} ariaLabel={`${label} help`} /></span>
+        </label>
+        <Link to={to} aria-label={`${label} — Managed on ${place}`} className="text-xs text-muted-foreground hover:underline">{`Managed on ${place}`}</Link>
+    </div>;
+}
+
 const EnvPage = () => {
+    const {token, loading} = useAuth();
+    return <EnvironmentEditor key={JSON.stringify([token, loading])}/>;
+};
+const EnvironmentEditor = () => {
     const { confirm } = useConfirmDialog();
     const { token, loading: authLoading } = useAuth();
     const { isMounted, beginRead, cancelRead } = useAsyncScope();
@@ -59,18 +118,23 @@ const EnvPage = () => {
     const [operationBusy, setOperationBusy] = useState(false);
     const [statusKnown, setStatusKnown] = useState(false);
     const [savedEnv, setSavedEnv] = useState<Record<string, EnvValue>>({});
-    const [changes, setChanges] = useState<Record<string, string>>({});
-    const [secretChanges, setSecretChanges] = useState<Record<string, string>>({});
+    const form = useSettingsForm<Draft>({
+        initial: blankDraft, load: async () => blankDraft(), acceptedValue: blankDraft,
+        beforeSave: () => approveSave(), save: submitted => saveEnvironment(submitted), invalidate: ['home','providers','changes'],
+    });
+    const changes = form.value?.values ?? {};
+    const secretChanges = form.value?.secrets ?? {};
     const env = useMemo(() => ({ ...envStrings(savedEnv), ...changes }), [savedEnv, changes]);
     const [loading, setLoading] = useState(true);
     const configuredSenseVoiceLanguage = (env['SHERPA_SENSE_VOICE_LANGUAGE'] || 'auto').trim().toLowerCase();
     const displayedSenseVoiceLanguage = ['auto', 'zh', 'en', 'ja', 'ko', 'yue'].includes(configuredSenseVoiceLanguage) ? configuredSenseVoiceLanguage : 'auto';
-    const [saving, setSaving] = useState(false);
     const [ariTestResult, setAriTestResult] = useState<{success: boolean; message?: string; error?: string; asterisk_version?: string} | null>(null);
     const [ariTesting, setAriTesting] = useState(false);
     const [pendingRestart, setPendingRestart] = useState(false);
     const [restartingEngine, setRestartingEngine] = useState(false);
     const [applyPlan, setApplyPlan] = useState<ApplyStep[]>([]);
+    const [pendingEnv, setPendingEnv] = useState<PendingEnv | null>(null);
+    const [showDifferences, setShowDifferences] = useState(false);
     const [changedKeys, setChangedKeys] = useState<string[]>([]);
     const [showAdvancedKokoro, setShowAdvancedKokoro] = useState(false);
     const [showAdvancedSttSegment, setShowAdvancedSttSegment] = useState(false);
@@ -78,6 +142,7 @@ const EnvPage = () => {
     const [smtpTestTo, setSmtpTestTo] = useState('');
     const [smtpTesting, setSmtpTesting] = useState(false);
     const [smtpTestResult, setSmtpTestResult] = useState<{success: boolean; message?: string; error?: string} | null>(null);
+    const [providerFields,setProviderFields] = useState(providerKeyFields);
     const [perInstanceRows, setPerInstanceRows] = useState<PerInstanceCredentialRow[]>([]);
     const [perInstanceLoading, setPerInstanceLoading] = useState(false);
     const [savedCallHistoryRedactionMode, setSavedCallHistoryRedactionMode] = useState('strict');
@@ -88,14 +153,13 @@ const EnvPage = () => {
         currentAuth.current = authScope;
         setLoading(true);
         setSavedEnv({});
-        setChanges({});
-        setSecretChanges({});
+        form.reset();
         setPerInstanceRows([]);
+        setProviderFields(providerKeyFields());
         setApplyPlan([]);
         setPendingRestart(false);
         setStatusKnown(false);
         setOperationBusy(false);
-        setSaving(false);
         setRestartingEngine(false);
         setAriTesting(false);
         setSmtpTesting(false);
@@ -212,6 +276,8 @@ const EnvPage = () => {
                 providers = raw?.providers || {};
             }
 
+            setProviderFields(providerKeyFields(providers));
+
             // For each provider entry, probe the credentials endpoint. The backend
             // returns the authoritative provider kind (it knows about legacy
             // `type: full` entries, custom keys like `acme_voice`, and applies
@@ -315,6 +381,17 @@ const EnvPage = () => {
         } finally { request.finish(); }
     }, [beginRead, authScope, token]);
 
+    const fetchPendingEnv = useCallback(async () => {
+        if (!token) return;
+        try {
+            const res = await axios.get<PendingEnv>('/api/config/env/pending', { headers: { Authorization: `Bearer ${token}` }, timeout: 20000 });
+            if (isMounted()) setPendingEnv(res.data && Array.isArray(res.data.variables) ? res.data : null);
+        } catch {
+            if (isMounted()) setPendingEnv(null);
+        }
+    }, [token, isMounted]);
+    useEffect(() => { if (statusKnown) void fetchPendingEnv(); }, [applyPlan, statusKnown, fetchPendingEnv]);
+
     const fetchEnv = useCallback(async () => {
         if (operation.current || !token || authLoading) return;
         const request = beginRead('env');
@@ -332,8 +409,7 @@ const EnvPage = () => {
             setSavedEnv(Object.fromEntries(Object.entries(loadedEnv).map(([name, value]) =>
                 [name, managedSecretKeys.has(name) ? { set: hasEnvValue(value) } : value]
             )));
-            setChanges({});
-            setSecretChanges({});
+            form.reset();
             setSavedCallHistoryRedactionMode(
                 (envString(loadedEnv.CALL_HISTORY_TOOL_REDACTION_MODE) || 'strict').trim().toLowerCase()
             );
@@ -357,31 +433,35 @@ const EnvPage = () => {
 
     useEffect(() => { refreshAll(); }, [refreshAll]);
 
-    const handleSave = async () => {
+    const approvedSave = useRef<ReturnType<typeof startOperation>>(null);
+    const approveSave = async (): Promise<boolean> => {
         // Validate ARI Port
         const port = parseInt(env['ASTERISK_ARI_PORT'] || '8088');
         if (isNaN(port) || port < 1 || port > 65535) {
             toast.error('Invalid ARI Port. Must be between 1 and 65535.');
-            return;
+            return false;
         }
-
         const action = startOperation();
-        if (!action) return;
+        if (!action) return false;
+        const requested = (env.CALL_HISTORY_TOOL_REDACTION_MODE || 'strict').trim().toLowerCase();
+        if (requested === 'off' && savedCallHistoryRedactionMode !== 'off') {
+            const confirmed = await confirm({
+                title: 'Disable Call History redaction?',
+                description: 'Future in-call tool diagnostics may store credentials, caller information, free text, and routing data verbatim. These values can also appear in Call History exports and backups.',
+                confirmText: 'Disable redaction', variant: 'destructive',
+            });
+            if (!confirmed || !action.isCurrent()) { action.finish(); return false; }
+        }
+        approvedSave.current = action;
+        return true;
+    };
+    const saveEnvironment = async ({values, secrets}: Draft): Promise<SaveResult | void> => {
+        const action = approvedSave.current;
+        approvedSave.current = null;
+        if (!action?.isCurrent()) throw new Error('The editor session changed.');
+        const requestedRedactionMode = (env.CALL_HISTORY_TOOL_REDACTION_MODE || 'strict').trim().toLowerCase();
         try {
-            const requestedRedactionMode = (env['CALL_HISTORY_TOOL_REDACTION_MODE'] || 'strict').trim().toLowerCase();
-            if (requestedRedactionMode === 'off' && savedCallHistoryRedactionMode !== 'off') {
-                const confirmed = await confirm({
-                    title: 'Disable Call History redaction?',
-                    description: 'Future in-call tool diagnostics may store credentials, caller information, free text, and routing data verbatim. These values can also appear in Call History exports and backups.',
-                    confirmText: 'Disable redaction',
-                    variant: 'destructive',
-                });
-                if (!confirmed || !action.isCurrent()) return;
-            }
-
-            if (!action.isCurrent()) return;
-            setSaving(true);
-            const envToSave = { ...changes, ...secretChanges };
+            const envToSave = { ...values, ...secrets };
             if (!isSecretMarker(savedEnv.AAVA_OUTBOUND_PBX_TYPE)) {
                 envToSave.AAVA_OUTBOUND_PBX_TYPE = normalizeOutboundPbxType(env.AAVA_OUTBOUND_PBX_TYPE);
             }
@@ -399,38 +479,22 @@ const EnvPage = () => {
             const keys = (response.data?.changed_keys || []) as string[];
             setSavedEnv(previous => ({
                 ...previous, ...envToSave,
-                ...Object.fromEntries(Object.entries(secretChanges).map(([key, text]) => [key, { set: Boolean(text) }])),
+                ...Object.fromEntries(Object.entries(secrets).map(([key, text]) => [key, { set: Boolean(text) }])),
             }));
-            setChanges({});
-            setSecretChanges({});
             setChangedKeys(keys);
             setSavedCallHistoryRedactionMode(requestedRedactionMode);
 
             const plan = await refreshApplyStatus(action.isCurrent);
             if (!action.isCurrent()) return;
-            if (!plan) {
-                toast.warning('Environment saved; apply status is unknown. Refresh before applying changes.');
-                return;
-            }
-
-            const services = Array.from(new Set(plan.map((p) => p.service))).sort();
-            if (plan.length > 0) {
-                toast.success('Environment saved', { description: `Apply changes by restarting: ${services.join(', ')}` });
-            } else {
-                toast.success('Environment saved (no restart needed)');
-            }
+            if (!plan) toast.warning('Environment saved; apply status is unknown. Refresh before applying changes.');
+            return settingsSaveResult(response.data as SettingsResponse);
         } catch (err: any) {
             if (!action.isCurrent()) return;
             // A lost response does not prove the write was rejected.
             setStatusKnown(false);
             console.error('Failed to save env');
-            if (err.response && err.response.status === 401) {
-                toast.error('Session expired. Please login again.');
-            } else {
-                toast.error('Failed to save environment variables');
-            }
+            throw new Error(err.response?.status === 401 ? 'Session expired. Please login again.' : 'Failed to save environment variables');
         } finally {
-            if (action.isCurrent()) setSaving(false);
             action.finish();
         }
     };
@@ -441,7 +505,11 @@ const EnvPage = () => {
             toast.info('This setting is used as a credential. Replace it under System → Other Variables.');
             return;
         }
-        setChanges(prev => ({ ...prev, [key]: value }));
+        form.setValue(previous => {
+            const values = {...previous.values};
+            if (value === envString(savedEnv[key])) delete values[key]; else values[key] = value;
+            return {...previous, values};
+        });
     };
 
     const handleApplyChanges = async (force: boolean = false) => {
@@ -461,18 +529,24 @@ const EnvPage = () => {
             // Warn if applying includes admin-ui restart (can invalidate sessions)
             const touchesAdminUI = planByService.has('admin_ui');
             const jwtChanged = changedKeys.includes('JWT_SECRET');
-            if (touchesAdminUI) {
-                const msg = jwtChanged
-                    ? 'This will restart Admin UI and JWT_SECRET changed. You will be logged out.'
-                    : 'This will restart Admin UI and may interrupt your session.';
-                const confirmed = await confirm({
-                    title: 'Restart Admin UI?',
-                    description: msg,
-                    confirmText: 'Continue',
-                    variant: 'destructive'
-                });
-                if (!confirmed || !action.isCurrent()) return;
-            }
+            const restarting = ordered.filter(service => planByService.has(service));
+            let calls: number | null = null;
+            try {
+                const overview = await axios.get('/api/system/docker/overview', { timeout: 30000 });
+                calls = overview.data?.calls_in_progress_known ? overview.data.calls_in_progress : null;
+            } catch { /* unknown is shown as Unknown */ }
+            if (!action.isCurrent()) return;
+            const confirmed = await confirm({
+                title: touchesAdminUI ? 'Restart Admin UI?' : 'Apply changes?',
+                description: [
+                    'The listed containers restart with the saved values.',
+                    ...(touchesAdminUI ? [jwtChanged ? 'This will restart Admin UI and JWT_SECRET changed. You will be logged out.' : 'This will restart Admin UI and may interrupt your session.'] : []),
+                ].join('\n'),
+                impact: { containers: restarting, callsInProgress: calls, downtime: 'About a minute per container' },
+                confirmText: touchesAdminUI ? 'Continue' : 'Apply changes',
+                variant: 'destructive'
+            });
+            if (!confirmed || !action.isCurrent()) return;
 
             for (const service of ordered) {
                 if (!action.isCurrent()) return;
@@ -486,6 +560,10 @@ const EnvPage = () => {
                     headers: { Authorization: `Bearer ${token}` },
                 });
                 if (!action.isCurrent()) return;
+                if (showServiceRecovery(response.data)) {
+                    setStatusKnown(false);
+                    return;
+                }
                 if (response.data.status === 'warning') {
                     setStatusKnown(false);
                     toast.warning(response.data.message || `${service} restart was skipped.`);
@@ -513,6 +591,10 @@ const EnvPage = () => {
             if (!action.isCurrent()) return;
             setStatusKnown(false);
             const detail = error.response?.data?.detail;
+            if (detail && typeof detail === 'object' && !detail.recovery_status) {
+                toast.error('Service operation refused', { description: serviceRefusalMessage(detail, error.message) });
+                return;
+            }
             if (detail && typeof detail === 'object') {
                 const recovered = detail.recovery_status === 'recovered' || (
                     detail.recovery_status === 'not_needed' && detail.service_available
@@ -594,7 +676,7 @@ const EnvPage = () => {
             if (!action.isCurrent()) return;
             setSmtpTestResult({
                 success: false,
-                error: err.response?.data?.detail || err.message || 'SMTP test failed'
+                error: serviceRefusalMessage(err.response?.data?.detail, err.message) || 'SMTP test failed'
             });
         } finally {
             if (action.isCurrent()) setSmtpTesting(false);
@@ -615,11 +697,13 @@ const EnvPage = () => {
         } finally { action.finish(); }
     };
 
-    const renderSecretInput = (label: string, name: string, placeholder?: string, tooltip?: string) => (
-        <SecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
+    const renderSecretInput = (label: string, name: string, placeholder?: string, tooltip?: string) => Object.prototype.hasOwnProperty.call(providerFields,name) ? (
+        <Link className="text-primary underline" to="/providers">{label} — Managed on Providers</Link>
+    ) : (
+        <ProviderSecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
             value={secretChanges[name] ?? { set: hasEnvValue(savedEnv[name]) }}
             onChange={value => {
-                if (!operation.current) setSecretChanges(previous => ({ ...previous, [name]: value }));
+                if (!operation.current) form.setValue(previous => ({...previous, secrets:{...previous.secrets,[name]:value}}));
             }} />
     );
 
@@ -693,6 +777,7 @@ const EnvPage = () => {
         'ASTERISK_UID', 'ASTERISK_GID', 'DOCKER_GID',
         // System - Call History
         'CALL_HISTORY_ENABLED', 'CALL_HISTORY_RETENTION_DAYS', 'CALL_HISTORY_DB_PATH', 'CALL_HISTORY_TOOL_REDACTION_MODE',
+        'AAVA_EXPORT_ENABLED', 'AAVA_EXPORT_TABLE_PREFIX', 'AAVA_EXPORT_TRANSCRIPTS', 'AAVA_EXPORT_NUMBERS',
         // System - Outbound Campaign
         'AAVA_OUTBOUND_EXTENSION_IDENTITY', 'AAVA_OUTBOUND_AMD_CONTEXT', 'AAVA_MEDIA_DIR', 'AAVA_VM_UPLOAD_MAX_BYTES',
         'AAVA_OUTBOUND_PBX_TYPE', 'AAVA_OUTBOUND_DIAL_CONTEXT', 'AAVA_OUTBOUND_DIAL_PREFIX', 'AAVA_OUTBOUND_CHANNEL_TECH',
@@ -715,7 +800,7 @@ const EnvPage = () => {
         'SILERO_SAMPLE_RATE', 'SILERO_MODEL_PATH'
     ];
     const otherSettings = Object.keys(savedEnv).filter(key =>
-        !managedSecretKeys.has(key) && (!knownKeys.includes(key) || isSecretMarker(savedEnv[key]))
+        !Object.prototype.hasOwnProperty.call(localPrompting,key) && !Object.prototype.hasOwnProperty.call(providerFields,key) && !Object.prototype.hasOwnProperty.call(ariFields,key) && !Object.values(ariAliases).includes(key) && !managedSecretKeys.has(key) && (!knownKeys.includes(key) || isSecretMarker(savedEnv[key]))
     );
     // Helper to check boolean values (handles 'true', '1', 'on', etc.)
     const isTrue = (val: string | undefined) => {
@@ -735,131 +820,81 @@ const EnvPage = () => {
 
     return (
         <fieldset disabled={operationBusy} className="min-w-0 space-y-6" aria-busy={operationBusy}>
-            {/* Global Restart Banner */}
-            <div className={`${pendingRestart ? 'bg-orange-500/15 border-orange-500/30' : 'bg-yellow-500/10 border-yellow-500/20'} border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between`}>
-                <div className="flex items-center">
-                    <AlertCircle className="w-5 h-5 mr-2" />
-                    {pendingRestart && applyPlan.length > 0
-                        ? `Pending changes require restart of: ${Array.from(new Set(applyPlan.map((p) => p.service))).sort().join(', ')}`
-                        : 'Changes to environment variables require a service restart to take effect.'}
-                </div>
-                <button
-                    onClick={() => handleApplyChanges(false)}
-                    disabled={operationBusy || !statusKnown || applyPlan.length === 0}
-                    className={`flex items-center text-xs px-3 py-1.5 rounded transition-colors ${
-                        pendingRestart 
-                            ? 'bg-orange-500 text-white hover:bg-orange-600 font-medium' 
-                            : 'bg-yellow-500/20 hover:bg-yellow-500/30'
-                    } disabled:opacity-50`}
-                >
-                    {restartingEngine ? (
-                        <Loader2 className="w-3 h-3 mr-1.5 animate-spin" />
-                    ) : (
-                        <RefreshCw className="w-3 h-3 mr-1.5" />
-                    )}
-                    {restartingEngine ? 'Applying...' : 'Apply Changes'}
-                </button>
-            </div>
+            <PageHeader title="Environment" readiness={{ label: 'Changes to environment variables require a service restart',
+                facts: ['Asterisk: managed on Asterisk', 'Provider keys: managed on Providers'] }} actions={<>
+                    <Button variant="secondary" size="sm" onClick={runSetupWizard}>Setup wizard</Button>
+                    <Button variant="secondary" size="sm" onClick={refreshAll}>Refresh</Button>
+                    <SaveBar dirty={form.dirty} saving={form.saving} disabled={operationBusy} error={form.error}
+                        lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/>
+                    <Button size="sm" onClick={() => handleApplyChanges(false)} loading={restartingEngine}
+                        disabled={operationBusy || !statusKnown || applyPlan.length === 0}>
+                        {restartingEngine ? 'Applying...' : 'Apply changes'}
+                    </Button>
+                </>}/>
 
             {!statusKnown && <p role="status" className="text-sm text-muted-foreground">Apply status is unknown. Refresh to check which saved changes still need applying.</p>}
 
-            {/* Header */}
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Environment Variables</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Manage system-level configuration and API secrets.
-                    </p>
-                </div>
-                <div className="flex gap-2">
-                    <button
-                        onClick={runSetupWizard}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
-                    >
-                        <RefreshCw className="w-4 h-4 mr-2" />
-                        Setup Wizard
-                    </button>
-                    <button
-                        onClick={refreshAll}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
-                    >
-                        <RefreshCw className="w-4 h-4 mr-2" />
-                        Refresh
-                    </button>
-                    <button
-                        onClick={handleSave}
-                        disabled={saving}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                    >
-                        <Save className="w-4 h-4 mr-2" />
-                        {saving ? 'Saving...' : 'Save Changes'}
-                    </button>
-                </div>
-            </div>
+            {pendingEnv?.pending && pendingEnv.variables.length > 0 ? (
+                <section aria-label="Saved changes not applied" className="space-y-2 rounded-lg border border-dashed border-brand-text/60 px-4 py-2.5 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <p className="min-w-0">
+                            <span className="font-medium text-brand-text">{`${pendingEnv.count} ${pendingEnv.count === 1 ? 'variable' : 'variables'} saved, not applied:`}</span>
+                            {` ${pendingEnv.variables.slice(0, 3).map(v => v.name).join(', ')}${pendingEnv.variables.length > 3 ? `, +${pendingEnv.variables.length - 3}` : ''}. `}
+                            {`The running ${(pendingEnv.containers_to_restart.length ? pendingEnv.containers_to_restart : ['ai_engine']).map(c => CONTAINER_NAMES[c] || c).join(', ')} still ${pendingEnv.containers_to_restart.length > 1 ? 'use' : 'uses'} the previous values.`}
+                        </p>
+                        <div className="flex items-center gap-2 whitespace-nowrap">
+                            <Button variant="secondary" size="sm" aria-expanded={showDifferences} onClick={() => setShowDifferences(open => !open)}>
+                                {showDifferences ? 'Hide differences' : 'Show differences'}
+                            </Button>
+                            <Button size="sm" onClick={() => handleApplyChanges(false)} disabled={operationBusy || !statusKnown || applyPlan.length === 0}>Apply changes</Button>
+                        </div>
+                    </div>
+                    {showDifferences && <table className="w-full text-xs">
+                        <thead className="text-left text-muted-foreground"><tr><th className="py-1 font-medium">Variable</th><th className="py-1 font-medium">Container</th><th className="py-1 font-medium">Difference</th></tr></thead>
+                        <tbody>{pendingEnv.variables.map(variable => <tr key={variable.name} className="border-t border-border">
+                            <td className="py-1 font-mono">{variable.name}</td>
+                            <td className="py-1">{variable.containers.map(c => CONTAINER_NAMES[c] || c).join(', ')}</td>
+                            <td className="py-1">{variable.change === 'added' ? 'Saved, not in the running container' : variable.change === 'removed' ? 'Removed, still in the running container' : 'Saved differs from running'}</td>
+                        </tr>)}</tbody>
+                    </table>}
+                </section>
+            ) : pendingRestart && applyPlan.length > 0 ? (
+                <p role="status" className="text-sm text-muted-foreground">{`Pending changes require restart of: ${Array.from(new Set(applyPlan.map((p) => p.service))).sort().join(', ')}`}</p>
+            ) : null}
 
             {/* Tab Navigation */}
             <div className="border-b border-border">
-                <div className="flex space-x-1">
-                    <button
-                        onClick={() => handleTabChange('ai-engine')}
-                        className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-                            activeTab === 'ai-engine'
-                                ? 'border-primary text-primary'
-                                : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
-                        }`}
-                    >
-                        <Cpu className="w-4 h-4" />
-                        AI Engine
-                    </button>
-                    <button
-                        onClick={() => handleTabChange('local-ai')}
-                        className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-                            activeTab === 'local-ai'
-                                ? 'border-primary text-primary'
-                                : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
-                        }`}
-                    >
-                        <Server className="w-4 h-4" />
-                        Local AI Server
-                    </button>
-                    <button
-                        onClick={() => handleTabChange('system')}
-                        className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-                            activeTab === 'system'
-                                ? 'border-primary text-primary'
-                                : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
-                        }`}
-                    >
-                        <Settings className="w-4 h-4" />
-                        System
-                    </button>
+                <div role="tablist" aria-label="Environment sections" className="flex space-x-1">
+                    {([['ai-engine', 'AI Engine'], ['local-ai', 'Local AI Server'], ['system', 'System']] as const).map(([id, label]) => (
+                        <button
+                            key={id}
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === id}
+                            onClick={() => handleTabChange(id)}
+                            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+                                activeTab === id
+                                    ? 'border-primary text-primary'
+                                    : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
+                            }`}
+                        >
+                            {label}
+                        </button>
+                    ))}
                 </div>
             </div>
+
+            <SectionChips key={activeTab} sections={ENV_CHIPS[activeTab].filter(chip => chip.id !== 'env-other' || otherSettings.length > 0)} />
 
             {/* ===== AI ENGINE TAB ===== */}
             {activeTab === 'ai-engine' && (
                 <>
                     {/* Asterisk Settings */}
-                    <ConfigSection title="Asterisk Settings" description="Connection details for the Asterisk server.">
+                    <ConfigSection id="env-asterisk" title="Asterisk settings" description="Connection details for the Asterisk server.">
                 <ConfigCard>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        <FormInput
-                            label="Asterisk Host"
-                            value={env['ASTERISK_HOST'] || ''}
-                            onChange={(e) => updateEnv('ASTERISK_HOST', e.target.value)}
-                        />
-                        <FormInput
-                            label="ARI Username"
-                            value={env['ASTERISK_ARI_USERNAME'] || ''}
-                            onChange={(e) => updateEnv('ASTERISK_ARI_USERNAME', e.target.value)}
-                        />
-                        {renderSecretInput('ARI Password', 'ASTERISK_ARI_PASSWORD')}
-                        <FormInput
-                            label="ARI Port"
-                            type="number"
-                            value={env['ASTERISK_ARI_PORT'] || '8088'}
-                            onChange={(e) => updateEnv('ASTERISK_ARI_PORT', e.target.value)}
-                        />
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                        {Object.entries(ariFields).map(([key,label])=>{const value=savedEnv[ariStorageKey(key,savedEnv)];return <ManagedField key={key} label={label} to="/asterisk" place="Asterisk"
+                            value={key==='ASTERISK_ARI_PASSWORD' || isSecretMarker(value) ? (hasEnvValue(value) ? 'Set' : 'Not set') : envString(value) || (key==='ASTERISK_ARI_PORT' ? '8088 (default)' : 'Not set')}/>;})}
                         <FormSelect
                             label="WebSocket Scheme"
                             value={env['ASTERISK_ARI_WEBSOCKET_SCHEME'] || 'ws'}
@@ -875,20 +910,16 @@ const EnvPage = () => {
                             ]}
                         />
                         {env['ASTERISK_ARI_WEBSOCKET_SCHEME'] === 'wss' && (
-                            <div className="space-y-2">
-                                <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        className="w-4 h-4 rounded border border-input"
-                                        checked={env['ASTERISK_ARI_SSL_VERIFY'] !== 'false'}
-                                        onChange={(e) => updateEnv('ASTERISK_ARI_SSL_VERIFY', e.target.checked ? 'true' : 'false')}
-                                    />
-                                    Verify SSL Certificate
-                                </label>
-                                <p className="text-xs text-muted-foreground">
-                                    Uncheck for self-signed certificates or IP/hostname mismatches
-                                </p>
-                            </div>
+                            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-border px-3 py-2.5">
+                                <Toggle className="order-last"
+                                    checked={env['ASTERISK_ARI_SSL_VERIFY'] !== 'false'}
+                                    onChange={(e) => updateEnv('ASTERISK_ARI_SSL_VERIFY', e.target.checked ? 'true' : 'false')}
+                                />
+                                <span className="min-w-0">
+                                    <span className="flex items-center gap-1 text-sm font-medium">Verify SSL certificate<HelpTooltip content="Check the Asterisk server's certificate. Turn off only for self-signed certificates on a trusted network." ariaLabel="Verify SSL certificate help" /></span>
+                                    <span className="block text-xs text-muted-foreground">Turn off for self-signed certificates or IP/hostname mismatches</span>
+                                </span>
+                            </label>
                         )}
                         <FormInput
                             label="Stasis App Name"
@@ -911,7 +942,7 @@ const EnvPage = () => {
                                 type="button"
                                 onClick={testAriConnection}
                                 disabled={ariTesting}
-                                className="inline-flex items-center px-4 py-2 rounded-md text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50"
+                                className="inline-flex items-center rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm font-medium hover:bg-surface-2 disabled:opacity-50"
                             >
                                 {ariTesting ? (
                                     <>
@@ -919,7 +950,7 @@ const EnvPage = () => {
                                         Testing...
                                     </>
                                 ) : (
-                                    'Test Connection'
+                                    'Test connection'
                                 )}
                             </button>
                             
@@ -949,15 +980,29 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Cloud Provider API Keys */}
-                    <ConfigSection title="Cloud Provider API Keys" description="API keys for cloud AI services used by AI Engine.">
+                    <ConfigSection id="env-keys" title="Cloud provider API keys" description="API keys for cloud AI services used by AI Engine.">
                 <ConfigCard>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        {renderSecretInput('OpenAI API Key', 'OPENAI_API_KEY', 'sk-...')}
-                        {renderSecretInput('Groq API Key', 'GROQ_API_KEY', 'gsk_...')}
-                        {renderSecretInput('Deepgram API Key', 'DEEPGRAM_API_KEY', 'Token...')}
-                        {renderSecretInput('Google API Key', 'GOOGLE_API_KEY', 'AIza...')}
-                        {renderSecretInput('Telnyx API Key', 'TELNYX_API_KEY', 'KEY...')}
-                        {renderSecretInput('ElevenLabs API Key', 'ELEVENLABS_API_KEY', 'xi-...')}
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+
+
+
+
+
+
+                        <ul aria-label="Cloud provider API keys" className="divide-y divide-border rounded-lg border border-border md:col-span-2">
+                        {Object.entries(providerFields).map(([key,label])=><li key={key} className="flex flex-wrap items-start gap-3 px-3 py-2.5">
+                            <KeyRound aria-hidden="true" className="mt-0.5 h-4 w-4 flex-none text-muted-foreground"/>
+                            <div className="min-w-0 flex-1">
+                                <div className="text-sm font-medium">{label}</div>
+                                <div className="text-xs text-muted-foreground">
+                                    <Link className="hover:underline" to="/providers" aria-label={`${label} — Managed on Providers`}>Managed on Providers</Link>
+                                    <ProviderCredentialGuide field={key}/>
+                                </div>
+                            </div>
+                            <StatusBadge tone={hasEnvValue(savedEnv[key]) ? 'completed' : 'neutral'}>{hasEnvValue(savedEnv[key]) ? 'Set' : 'Not set'}</StatusBadge>
+                            <Link to="/providers" className="rounded-md border border-border px-2 py-1 text-xs font-medium hover:bg-surface-2" aria-label={`Edit ${label} on Providers`}>Edit →</Link>
+                        </li>)}
+                        </ul>
                         <FormInput
                             label="ElevenLabs Agent ID"
                             value={env['ELEVENLABS_AGENT_ID'] || ''}
@@ -965,7 +1010,7 @@ const EnvPage = () => {
                             placeholder="agent_..."
                             tooltip="Required for ElevenLabs Conversational AI mode."
                         />
-                        {renderSecretInput('xAI API Key', 'XAI_API_KEY', 'xai-...')}
+
                         {renderSecretInput('Resend API Key', 'RESEND_API_KEY', 're_...')}
                         {renderSecretInput('Google Service Account', 'GOOGLE_APPLICATION_CREDENTIALS', '/path/to/service-account-key.json', 'Path to Google Cloud service account JSON key file. Required for Vertex AI mode.')}
                         <FormInput
@@ -987,8 +1032,8 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Per-Instance Provider Credentials (multi-tenant audit) */}
-                    <ConfigSection
-                        title="Per-Instance Provider Credentials"
+                    <ConfigSection id="env-credentials"
+                        title="Per-instance provider credentials"
                         description="Status of credential files for each configured full-agent provider instance. Upload and edit on the Providers page."
                     >
                         <ConfigCard>
@@ -1057,11 +1102,12 @@ const EnvPage = () => {
 
                     {/* Email Delivery (SMTP) */}
                     <ConfigSection
-                        title="Email Delivery (SMTP)"
+                        id="env-email"
+                        title="Email delivery (SMTP)"
                         description="SMTP settings for sending transcript/summary emails when SMTP is selected as the email provider."
                     >
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="SMTP Host"
                                     value={env['SMTP_HOST'] || ''}
@@ -1123,7 +1169,7 @@ const EnvPage = () => {
                                             onClick={testSmtp}
                                             disabled={smtpTesting}
                                             className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                                            title="Validates SMTP connectivity/auth. For live calls to use SMTP, click Apply Changes to recreate ai_engine."
+                                            title="Validates SMTP connectivity/auth. For live calls to use SMTP, click Apply changes to recreate ai_engine."
                                         >
                                             {smtpTesting ? (
                                                 <>
@@ -1136,7 +1182,7 @@ const EnvPage = () => {
                                         </button>
                                     </div>
                                     <p className="text-xs text-muted-foreground mt-2">
-                                        Note: This test uses the values currently shown above. Live calls use the AI Engine container environment. After saving SMTP settings, click “Apply Changes” to recreate <code>ai_engine</code>.
+                                        Note: This test uses the values currently shown above. Live calls use the AI Engine container environment. After saving SMTP settings, click “Apply changes” to recreate <code>ai_engine</code>.
                                     </p>
                                     {smtpTestResult && (
                                         <div className={`flex items-center gap-2 text-sm mt-2 ${smtpTestResult.success ? 'text-green-600' : 'text-red-600'}`}>
@@ -1159,9 +1205,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Health Endpoint */}
-                    <ConfigSection title="Health Endpoint" description="Settings for the AI Engine health/metrics endpoint.">
+                    <ConfigSection id="env-health" title="Health endpoint" description="Settings for the AI Engine health/metrics endpoint.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="Bind Host"
                                     value={env['HEALTH_BIND_HOST'] || '127.0.0.1'}
@@ -1182,9 +1228,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* NAT/Hybrid Network */}
-                    <ConfigSection title="NAT / Hybrid Network" description="Use when AI Engine is behind NAT and Asterisk is remote.">
+                    <ConfigSection id="env-network" title="NAT / hybrid network" description="Use when AI Engine is behind NAT and Asterisk is remote.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="AudioSocket Advertise Host"
                                     value={env['AUDIOSOCKET_ADVERTISE_HOST'] || ''}
@@ -1207,9 +1253,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Local AI Server Connection (Client-side) */}
-                    <ConfigSection title="Local AI Connection" description="How AI Engine connects to Local AI Server.">
+                    <ConfigSection id="env-local-ai" title="Local AI connection" description="How AI Engine connects to Local AI Server.">
                 <ConfigCard>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                         <FormInput
                             label="WebSocket URL"
                             value={env['LOCAL_WS_URL'] || 'ws://local_ai_server:8765'}
@@ -1239,9 +1285,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Logging Section */}
-                    <ConfigSection title="Logging" description="System logging configuration.">
+                    <ConfigSection id="env-logging" title="Logging" description="System logging configuration.">
                 <ConfigCard>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                         <FormSelect
                             label="Log Level"
                             value={(env['LOG_LEVEL'] || 'info').toLowerCase()}
@@ -1309,9 +1355,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Streaming Logging Section */}
-                    <ConfigSection title="Streaming Logging" description="Logging settings for streaming operations.">
+                    <ConfigSection title="Streaming logging" description="Logging settings for streaming operations.">
                         <ConfigCard>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                         <FormSelect
                             label="Streaming Log Level"
                             value={(env['STREAMING_LOG_LEVEL'] || 'info').toLowerCase()}
@@ -1328,7 +1374,7 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Diagnostics */}
-                    <ConfigSection title="Diagnostics" description="Advanced debugging and diagnostic output settings.">
+                    <ConfigSection id="env-diagnostics" title="Diagnostics" description="Advanced debugging and diagnostic output settings.">
                         <ConfigCard>
                     <div className="space-y-6">
                         <FormSwitch
@@ -1394,9 +1440,9 @@ const EnvPage = () => {
             {activeTab === 'local-ai' && (
                 <>
                     {/* Server Bind Settings */}
-                    <ConfigSection title="Server Bind Settings" description="How Local AI Server listens for connections.">
+                    <ConfigSection id="env-server-bind" title="Server bind settings" description="How Local AI Server listens for connections.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="Bind Host"
                                     value={env['LOCAL_WS_HOST'] || '0.0.0.0'}
@@ -1416,9 +1462,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Runtime & Logging */}
-                    <ConfigSection title="Runtime & Logging" description="Server mode and logging configuration.">
+                    <ConfigSection id="env-runtime" title="Runtime & logging" description="Server mode and logging configuration.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormSelect
                                     label="Runtime Mode"
                                     value={env['LOCAL_AI_MODE'] || 'full'}
@@ -1452,9 +1498,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* STT Backend Settings */}
-                    <ConfigSection title="STT (Speech-to-Text)" description="Speech recognition model and backend settings.">
+                    <ConfigSection id="env-stt" title="STT (speech-to-text)" description="Speech recognition model and backend settings.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                         <FormSelect
                             label="STT Backend"
                             value={sttBackend}
@@ -1579,7 +1625,7 @@ const EnvPage = () => {
                                             onChange={(e) => updateEnv('KROKO_URL', e.target.value)}
                                             tooltip="Remote Kroko websocket endpoint used when Embedded Mode is disabled."
                                         />
-                                        {renderSecretInput('Kroko API Key', 'KROKO_API_KEY', 'Your Kroko API key')}
+
                                     </>
                                 )}
                                 <FormSelect
@@ -1796,9 +1842,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* TTS Backend Settings */}
-                    <ConfigSection title="TTS (Text-to-Speech)" description="Text-to-speech model and voice settings.">
+                    <ConfigSection id="env-tts" title="TTS (text-to-speech)" description="Text-to-speech model and voice settings.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                         <FormSelect
                             label="TTS Backend"
                             value={env['LOCAL_TTS_BACKEND'] || 'piper'}
@@ -1873,11 +1919,7 @@ const EnvPage = () => {
 	                                            onChange={(e) => updateEnv('KOKORO_API_BASE_URL', e.target.value)}
                                                 tooltip="Base URL for OpenAI-compatible Kokoro API endpoint."
 	                                        />
-	                                        {renderSecretInput(
-	                                            'Kokoro Web API Token (optional)',
-	                                            'KOKORO_API_KEY',
-	                                            'Bearer token (optional); Dashboard only shows Cloud/API option when a token is set'
-	                                        )}
+
                                         <FormInput
                                             label="Kokoro API Model"
                                             value={env['KOKORO_API_MODEL'] || 'model'}
@@ -1943,9 +1985,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* LLM Settings */}
-                    <ConfigSection title="LLM (Large Language Model)" description="Local language model for pipeline-based processing.">
+                    <ConfigSection id="env-llm" title="LLM (large language model)" description="Local language model for pipeline-based processing.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <div className="col-span-full">
                                     <FormInput
                                         label="LLM Model Path"
@@ -2002,9 +2044,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Advanced LLM Settings */}
-                    <ConfigSection title="Advanced LLM Settings" description="GPU acceleration and fine-tuning parameters.">
+                    <ConfigSection id="env-advanced-llm" title="Advanced LLM settings" description="GPU acceleration and fine-tuning parameters.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="GPU Layers"
                                     type="number"
@@ -2058,9 +2100,9 @@ const EnvPage = () => {
                                     >
                                         System Prompt
                                     </FormLabel>
-                                    <textarea
+                                    <TextArea
                                         id="local-llm-system-prompt"
-                                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 mt-1.5"
+                                        className="mt-1.5 min-h-20"
                                         value={env['LOCAL_LLM_SYSTEM_PROMPT'] || ''}
                                         onChange={(e) => updateEnv('LOCAL_LLM_SYSTEM_PROMPT', e.target.value)}
                                         placeholder="You are a helpful AI voice assistant..."
@@ -2077,33 +2119,13 @@ const EnvPage = () => {
                                         tooltip="Comma-separated stop sequences passed to llama.cpp generation."
                                     />
                                 </div>
-                                <div className="col-span-full">
-                                    <FormInput
-                                        label="Chat Format"
-                                        value={env['LOCAL_LLM_CHAT_FORMAT'] || ''}
-                                        onChange={(e) => updateEnv('LOCAL_LLM_CHAT_FORMAT', e.target.value)}
-                                        placeholder="e.g. chatml, llama-3, mistral-instruct, gemma"
-                                        tooltip="Chat template for create_chat_completion(). Auto-set when selecting a model. Leave empty for legacy Phi-style prompting."
-                                    />
-                                </div>
-                                <div className="col-span-full">
-                                    <FormLabel
-                                        htmlFor="local-llm-voice-preamble"
-                                        tooltip="Voice-mode instructions appended after system prompt to shape spoken style."
-                                    >
-                                        Voice Preamble
-                                    </FormLabel>
-                                    <textarea
-                                        id="local-llm-voice-preamble"
-                                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 mt-1.5"
-                                        value={env['LOCAL_LLM_VOICE_PREAMBLE'] || ''}
-                                        onChange={(e) => updateEnv('LOCAL_LLM_VOICE_PREAMBLE', e.target.value)}
-                                        placeholder="You are a voice assistant on a phone call. Keep responses short and conversational..."
-                                    />
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        Meta-instructions prepended to the system prompt for voice-optimized responses (no markdown, concise, natural speech).
-                                    </p>
-                                </div>
+                                {Object.entries(localPrompting).map(([key,label])=>{
+                                    const value=savedEnv[key];
+                                    return <div key={key} className="col-span-full">
+                                        <Link className="text-primary underline" to="/models?tab=runtime">{label} — Managed on Models → Runtime</Link>
+                                        <p className="whitespace-pre-wrap break-words text-sm">{isSecretMarker(value) ? (value.set ? 'Set (credential)' : 'Not set') : envString(value) || 'Not set'}</p>
+                                    </div>;
+                                })}
                             </div>
                         </ConfigCard>
                     </ConfigSection>
@@ -2114,9 +2136,9 @@ const EnvPage = () => {
             {activeTab === 'system' && (
                 <>
                     {/* Time Zone */}
-                    <ConfigSection title="Time Zone" description="Timezone used for timestamps and scheduling.">
+                    <ConfigSection id="env-time-zone" title="Time zone" description="Timezone used for timestamps and scheduling.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="TZ"
                                     tooltip="IANA timezone name (e.g., America/Phoenix). Leave empty for UTC."
@@ -2132,9 +2154,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Authentication */}
-                    <ConfigSection title="Authentication" description="Security settings for Admin UI.">
+                    <ConfigSection id="env-auth" title="Authentication" description="Security settings for Admin UI.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 {renderSecretInput('JWT Secret', 'JWT_SECRET', 'Secret key for auth tokens')}
                             </div>
                             <p className="text-xs text-muted-foreground mt-3">
@@ -2144,9 +2166,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Admin UI Server */}
-                    <ConfigSection title="Admin UI Server" description="Network settings for the Admin UI web server.">
+                    <ConfigSection id="env-admin-server" title="Admin UI server" description="Network settings for the Admin UI web server.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="Bind Address"
                                     value={env['UVICORN_HOST'] || '0.0.0.0'}
@@ -2170,9 +2192,9 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Health Check URLs */}
-                    <ConfigSection title="Health Check URLs" description="Internal URLs used for system health monitoring.">
+                    <ConfigSection id="env-health-urls" title="Health check URLs" description="Internal URLs used for system health monitoring.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="Local AI Health URL"
                                     value={env['HEALTH_CHECK_LOCAL_AI_URL'] || 'ws://local_ai_server:8765'}
@@ -2191,9 +2213,9 @@ const EnvPage = () => {
 
                     {/* Call History */}
                     <div id="call-history-privacy" className="scroll-mt-6">
-                        <ConfigSection title="Call History" description="Settings for call history persistence, privacy, and retention.">
+                        <ConfigSection id="env-call-history" title="Call history" description="Settings for call history persistence, privacy, and retention.">
                             <ConfigCard>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                     <FormSwitch
                                         id="call-history-enabled"
                                         label="Enable Call History"
@@ -2238,13 +2260,17 @@ const EnvPage = () => {
                                     Changes affect future tool executions after the AI Engine is recreated. Previously redacted values cannot be recovered.
                                 </p>
                             </ConfigCard>
+                            {token && <div id="env-database-export"><CallExportCard token={token} env={env} change={updateEnv} startOperation={startOperation}
+                                savedUrl={hasEnvValue(savedEnv.AAVA_EXPORT_DB_URL)}
+                                unsaved={Object.keys({ ...changes, ...secretChanges }).some(key => key.startsWith('AAVA_EXPORT_'))}
+                                secretInput={renderSecretInput('Export database URL', 'AAVA_EXPORT_DB_URL', undefined, 'A PostgreSQL, MySQL or MariaDB connection URL.')} /></div>}
                         </ConfigSection>
                     </div>
 
                     {/* Outbound Campaign */}
-                    <ConfigSection title="Outbound Campaign (Alpha)" description="Settings for outbound calling campaigns.">
+                    <ConfigSection id="env-outbound" title="Outbound campaign (alpha)" description="Settings for outbound calling campaigns.">
                         <ConfigCard>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormInput
                                     label="Extension Identity"
                                     value={env['AAVA_OUTBOUND_EXTENSION_IDENTITY'] || '6789'}
@@ -2320,7 +2346,7 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Container Permissions */}
-                    <ConfigSection title="Container Permissions" description="User/group IDs for container permission alignment.">
+                    <ConfigSection id="env-permissions" title="Container permissions" description="User/group IDs for container permission alignment.">
                         <ConfigCard>
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                                 <FormInput
@@ -2349,7 +2375,7 @@ const EnvPage = () => {
                     </ConfigSection>
 
                     {/* Docker Build Settings */}
-                    <ConfigSection title="Docker Build Settings" description="Control which ML backends are included in the Local AI Server image.">
+                    <ConfigSection id="env-docker-build" title="Docker build settings" description="Control which ML backends are included in the Local AI Server image.">
                         <ConfigCard>
                             <div className="rounded-md bg-amber-500/10 border border-amber-500/20 p-3 mb-4">
                                 <div className="flex items-start gap-2">
@@ -2461,7 +2487,7 @@ const EnvPage = () => {
 
                     {/* Other Variables */}
                     {otherSettings.length > 0 && (
-                        <ConfigSection title="Other Variables" description="Additional environment variables found in .env file.">
+                        <ConfigSection id="env-other" title="Other variables" description="Additional environment variables found in .env file.">
                             <ConfigCard>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     {otherSettings.map(key => isSecretMarker(savedEnv[key]) ? renderSecretInput(key, key) : (

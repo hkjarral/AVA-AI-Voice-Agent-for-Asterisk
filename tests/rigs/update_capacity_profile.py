@@ -1,10 +1,12 @@
 """Native Docker Compose profile resolution smoke; no images or containers built.
 
 The installed-label admission itself has daemon-free tests. Here a disposable
-Git tree carries the measured inputs so the real Compose dotenv/interpolation
-and config normalization run, including optional/GPU/custom fallbacks.
+Git tree carries the current release inputs. Only the immutable measured input
+set may select the smaller CPU allowance; changed release inputs retain the
+conservative allowance, including optional/GPU/custom fallbacks.
 """
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,8 @@ def qualify():
     if info.get('OSType')!='linux' or info.get('Architecture') not in ('x86_64','amd64'):
         raise RuntimeError('Native Linux amd64 Docker is required for measured CPU profile qualification')
     env={k:v for k,v in os.environ.items() if not k.startswith(('COMPOSE_','INCLUDE_','GPU_','GIT_')) and k!='DOCKER_DEFAULT_PLATFORM'}
+    unqualified = sorted(name for name, digest in p.MEASURED_CPU_INPUTS.items()
+                         if hashlib.sha256((ROOT/name).read_bytes()).hexdigest() != digest)
     with tempfile.TemporaryDirectory(prefix='ava-capacity-profile-') as temp:
         root=Path(temp)
         for name in p.MEASURED_CPU_INPUTS:
@@ -38,16 +42,24 @@ def qualify():
                     ('optional','GPU_AVAILABLE=false\nINCLUDE_MELOTTS=true\n'),('custom_selector','COMPOSE_FILE=custom.yml\n')]:
                 (root/'.env').write_text(settings)
                 observed=p.local_ai_build_profile(str(root),info,target,selection)
-                expected='default_cpu' if name=='default_cpu' else 'unmeasured'
+                expected='default_cpu' if name=='default_cpu' and not unqualified else 'unmeasured'
                 assert observed==expected,(name,observed,expected)
-                results[name]=dict(profile=observed,build_gib=p.requirements(selection['services'],observed)['disk']//p.G)
+                required=p.requirements(selection['services'],observed)
+                expected_local_gib=8 if expected=='default_cpu' else 16
+                assert required['disk']==(9+expected_local_gib)*p.G, (name, required)
+                local_component=next(row for row in required['components'] if row['name']=='local_ai_server')
+                assert local_component['bytes']==expected_local_gib*p.G, (name, local_component)
+                results[name]=dict(profile=observed,build_gib=required['disk']//p.G,local_ai_gib=expected_local_gib)
             (root/'.env').write_text('GPU_AVAILABLE=false\n')
             (root/'docker-compose.override.yml').write_text('services: {}\n')
             assert p.local_ai_build_profile(str(root),info,target,selection)=='unmeasured'
-            results['custom_override']=dict(profile='unmeasured',build_gib=25)
+            override=p.requirements(selection['services'],'unmeasured')
+            assert override['disk']==25*p.G
+            assert next(row for row in override['components'] if row['name']=='local_ai_server')['bytes']==16*p.G
+            results['custom_override']=dict(profile='unmeasured',build_gib=25,local_ai_gib=16)
         finally:os.environ.clear();os.environ.update(previous)
     print(json.dumps(dict(passed=True,compose_version=subprocess.check_output(['docker','compose','version','--short'],text=True).strip(),
-        architecture=info['Architecture'],profiles=results,no_image_build=True,no_container_start=True)))
+        architecture=info['Architecture'],unqualified_inputs=unqualified,source_profile=results['default_cpu']['profile'],profiles=results,no_image_build=True,no_container_start=True)))
 
 
 if __name__=='__main__':qualify()

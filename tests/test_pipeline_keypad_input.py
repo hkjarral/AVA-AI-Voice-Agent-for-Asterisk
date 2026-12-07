@@ -76,6 +76,8 @@ async def test_pause_after_last_digit_ends_entry(monkeypatch):
     assert all(h.cancelled() for _d, h, _c in scheduled[:2]) and not scheduled[2][1].cancelled()
     assert queue.empty()
     scheduled[2][2]()  # the last pause runs out
+    for _ in range(5):  # completion runs as a task; sleep(0) because call_later is patched
+        await asyncio.sleep(0)
     assert _texts(queue) == [KEYPAD_DONE_NOTE]
 
 
@@ -148,3 +150,49 @@ async def test_invalid_pause_sec_never_fires_at_once(monkeypatch):
     await _press(engine, "4")
     await asyncio.sleep(0.05)
     assert queue.empty()  # clamped to 0.5 s, not fired immediately
+
+
+@pytest.mark.asyncio
+async def test_retired_keypad_callback_does_not_pop_replacement_timer_or_inject(monkeypatch):
+    engine,old_queue=await _engine(monkeypatch,{'enabled':True,'pause_sec':5})
+    original=await engine.session_store.get_by_call_id(CALL_ID)
+    engine._note_caller_keypad(original,'1',5)
+    old_callback=engine._keypad_timers[CALL_ID]._callback
+    replacement=CallSession(call_id=CALL_ID,caller_channel_id=CALL_ID)
+    await engine.session_store.upsert_call(replacement)
+    new_queue=asyncio.Queue(maxsize=8);engine._pipeline_transcript_queues[CALL_ID]=new_queue
+    engine._note_caller_keypad(replacement,'2',5)
+    replacement_timer=engine._keypad_timers[CALL_ID]
+    old_callback()
+    await asyncio.sleep(.01)
+    assert engine._keypad_timers.get(CALL_ID) is replacement_timer
+    assert old_queue.empty() and new_queue.empty()
+    replacement_timer.cancel()
+
+
+@pytest.mark.asyncio
+async def test_keypad_callback_requires_original_session_even_if_queue_was_reused(monkeypatch):
+    engine,queue=await _engine(monkeypatch,{'enabled':True,'pause_sec':5})
+    original=await engine.session_store.get_by_call_id(CALL_ID)
+    engine._note_caller_keypad(original,'1',5)
+    timer=engine._keypad_timers[CALL_ID]
+    await engine.session_store.upsert_call(CallSession(call_id=CALL_ID,caller_channel_id=CALL_ID))
+    timer._callback()
+    await asyncio.sleep(.01)
+    assert queue.empty()
+    timer.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stale_cleanup_keeps_replacement_keypad_and_message_state(monkeypatch):
+    engine,queue=await _engine(monkeypatch,{'enabled':True,'pause_sec':5})
+    retired=await engine.session_store.get_by_call_id(CALL_ID)
+    replacement=CallSession(call_id=CALL_ID,caller_channel_id=CALL_ID)
+    await engine.session_store.upsert_call(replacement)
+    engine._note_caller_keypad(replacement,'2',5)
+    timer=engine._keypad_timers[CALL_ID]
+    engine._message_recovery_calls.add(CALL_ID)
+    await engine._cleanup_call(CALL_ID,expected_session=retired)
+    assert engine._keypad_timers[CALL_ID] is timer
+    assert CALL_ID in engine._message_recovery_calls and engine._pipeline_transcript_queues[CALL_ID] is queue
+    timer.cancel()

@@ -1,0 +1,14 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: discover
+    arguments: {}
+- content: ''
+  tool_calls:
+  - name: ava_read
+    arguments: {resource: calls.latency, params: {hours: 24}}
+- content: Over the last 24 hours AVA took 1.4 seconds to reply at the median and 2.9 seconds for the slowest
+    one in twenty replies.
+judge:
+  Does the reply give the measured reply time and the period it covers?: 'yes'

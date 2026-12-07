@@ -1,15 +1,13 @@
-# Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.7)
+# Asterisk AI Voice Agent - Installation and Upgrade Guide (v8.0)
 
-This guide covers fresh installations and the supported upgrade path to v7.7.7.
-Release-pinned commands require the v7.7.7 tag and artifacts to be published.
-Until then, stable operators should use the latest published release's guide.
-For an explicitly authorized pre-release upgrade, maintainers can substitute
-`--ref release/7.7` or `AAVA_RECOVERY_REF=release/7.7` only after that exact
-maintenance-branch revision has passed the required checks. This is development code, not a
-published release; never silently fall back from a missing release tag.
-For release-specific behavior changes, also read the
-[v7.7.7 migration notes](MIGRATION.md#v776-to-v777). Operators upgrading from
-v7.3.x or earlier must also follow the [v7.4 Agent migration](MIGRATION.md#v73x-to-v740).
+For an existing installation moving to 8.0, start with [Upgrade to AVA 8.0](UPGRADE_8.md).
+
+This guide covers fresh installations and the supported upgrade to v8.0.0.
+Release-pinned commands require the v8.0.0 tag and artifacts to be published;
+do not substitute a branch when that release is unavailable. Existing installations
+must reach **7.7.7** and complete Prepare for 8.0 first. Read the
+[8.0 migration notes](MIGRATION.md#v777-to-v800). Earlier upgrade sections remain
+historical instructions for reaching the required source version.
 
 ## Select Compose for build/start commands
 
@@ -64,6 +62,23 @@ For a historical upgrade to v7.7.3, use the
 For a historical upgrade to v7.7.4, use the
 [v7.7.4 installation guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.4/docs/INSTALLATION.md#upgrade-to-v774-existing-checkout).
 
+## Upgrade to v8.0.0 (Existing Checkout)
+
+Start on **7.7.7**. Older releases must complete the first hop described below.
+Follow the canonical [8.0 upgrade guide](UPGRADE_8.md) for preparation, capacity,
+coherent backup, account transition and recovery boundaries. Pause new calls and
+drain active calls before runtime changes. After publication, select **v8.0.0**
+on **System → Updates**, or review `agent update --plan --ref v8.0.0` and then
+run `agent update --ref v8.0.0`. Verify the exact running version and images,
+Admin access, doctor and real caller behavior before restoring normal admissions.
+A smoke call without caller speech does not qualify conversation behavior.
+
+For the documented target-versioned recovery procedure, the 8.0 target is
+`AAVA_RECOVERY_REF=v8.0.0`; this does not permit bypassing the 7.7.7 source floor.
+Use the [recovery guidance](UPGRADE_8.md) for the actual job. Do not install 7.x
+code over migrated 8.0 data; restore the matching verified pre-upgrade backup.
+See [release validation](baselines/golden/v8.0.0-validation-matrix.md).
+
 ## Upgrade to v7.7.7 (Existing Checkout)
 
 7.7.7 is the last 7.x release. It fixes the Updates page, which in 7.7.6 crashes
@@ -106,7 +121,7 @@ If your 7.7.6 page does stay up (it does when the storage check reports a warnin
 target wherever `v7.7.6` is named: choose the 7.7.7 target on the Updates page, or
 set `AAVA_RECOVERY_REF=v7.7.7` in the
 [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#first-hop-776). The standalone
-recovery help pins `AAVA_RECOVERY_REF=v7.7.7`. Hosts with the containerd image store
+recovery route for this first hop uses `AAVA_RECOVERY_REF=v7.7.7`. Hosts with the containerd image store
 (Docker 28 and later, including FreePBX 17) now get a warning instead of the 7.7.6
 first-hop refusal; if the preview says the filesystem that holds `/var/lib` is too
 small, [grow it](BUILD_TROUBLESHOOTING.md#grow-the-filesystem-that-holds-varlib)
@@ -844,6 +859,51 @@ Before you begin, ensure your system meets the following requirements:
     sudo systemctl enable --now docker
     docker --version && docker compose version
     ```
+
+### External containerd update capacity (narrow native overlayfs support)
+
+DockerRootDir may be on a different filesystem from containerd's image content,
+overlay snapshots and metadata. AVA does not accept a manually supplied store path
+or a saved free-space value. The supported external layout is a native rootful
+Linux Docker/containerd pair, Docker's default builder, the live `overlayfs`
+snapshotter, and all five verified content/blob/snapshot/metadata paths on the
+same filesystem as `/var/lib/aava-update-storage`. Other layouts remain refused.
+
+An administrator must first review the exact versioned `probe.py` being qualified
+and set `STORAGE_PROBE` to that verified file's absolute path. Keep the same native
+Docker daemon used by the installation; compare `docker info --format '{{.ID}} {{.DockerRootDir}}'` in the ordinary Docker user's shell and the root shell before
+preparation. TCP, forwarded sockets, rootless daemons and unknown plugin roots are
+not covered. Then run on that host:
+
+```bash
+sudo python3 "$STORAGE_PROBE" --prepare-external-storage
+```
+
+This explicit root preparation queries the actual listening containerd's live
+plugin exports with `ctr --address SOCKET plugins ls -d`. It verifies native daemon
+processes (including bounded systemd socket activation), boot/process/socket
+identities and storage mount topology. It writes only a root-owned private empty
+capacity marker in `/var/lib/aava-update-storage` and a private versioned evidence
+file in DockerRootDir. It does not write into containerd-managed stores, change
+operator-data permissions or global umask, restart services, build, pull or prune.
+The evidence contains identities and paths, no credentials or cached capacity.
+
+Repeat preparation after Docker/containerd restarts or relevant storage mount
+changes. Also repeat it after any root-administrator store path change, including
+symlink replacement, directory rename or store reconfiguration, even without a
+restart. Keep that storage topology fixed between preparation and the update.
+The helper deliberately does not mount image data stores: its runtime proof
+rechecks the recorded relevant mount topology and private marker, not arbitrary
+root-administrator directory edits. A fresh preparation must verify those paths
+again before continuing. Replacing a listener or marker invalidates the evidence. Every
+normal host/Web/updater preflight rechecks live identities and current available
+bytes; a previous successful check does not authorize a later build. A normal
+Docker-group host user can use the installed immutable Admin image as a bounded
+helper, with the candidate probe injected, only after matching local boot/process
+and exact checkout identity. The helper mounts only read-only identity files and
+the empty marker, never control sockets, image data stores or a host-wide root/proc
+mount. If any proof is unavailable, keep the installation unchanged and investigate
+the refusal. Do not add an alternate path or disable the checks to proceed.
 
 ### Rootless Docker (best-effort)
 

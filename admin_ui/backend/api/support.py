@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from services.route_policy import cap, policy
 import asyncio
 import hashlib
 import io
@@ -11,10 +12,12 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Tuple
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from services.principal import get_principal
+from services import archive_privacy
 from agents_store import AgentsStore
 from api.log_events import parse_log_line
 from api.logs import _call_log_channel_id, _compute_related_ids, _event_matches_call, _extract_ids_from_kv, _read_container_logs_sync
@@ -107,7 +110,7 @@ _IDENTITY_KEY_PARTS = {
     "caller_number", "caller_name", "called_number", "phone", "telephone",
     "contact_number", "customer_name",
 }
-_EMAIL_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,63}(?![A-Z0-9-])", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+")
 _URL_SECRET_RE = re.compile(r"(?i)([?&](?:api[_-]?key|token|secret|password|signature)=)[^&\s]+")
 _KV_SECRET_RE = re.compile(
@@ -138,7 +141,7 @@ _PHONE_CANDIDATE_RE = re.compile(r"(?<![\w.])\+?\d[\d() .-]{7,}\d(?![\w.])")
 
 def _sensitive_key(key: str) -> bool:
     normalized = str(key).strip().lower().replace("-", "_")
-    return any(part in normalized for part in _SENSITIVE_KEY_PARTS)
+    return normalized in {"knowledge", "search_knowledge", "passages"} or any(part in normalized for part in _SENSITIVE_KEY_PARTS)
 
 
 def _identity_key(key: str) -> bool:
@@ -146,14 +149,20 @@ def _identity_key(key: str) -> bool:
     return any(part in normalized for part in _IDENTITY_KEY_PARTS)
 
 
-def sanitize_text(value: str) -> str:
+def _knowledge_tool_event(value):
+    return any(value.get(key) == "search_knowledge" for key in ("name", "tool", "tool_name"))
+
+
+def sanitize_text(value: str, *, mask_phones: bool = True) -> str:
     raw_text = str(value or "")
     if "\n" in raw_text:
         trailing_newline = raw_text.endswith("\n")
-        sanitized_lines = "\n".join(sanitize_text(line) for line in raw_text.splitlines())
+        sanitized_lines = "\n".join(sanitize_text(line, mask_phones=mask_phones) for line in raw_text.splitlines())
         return sanitized_lines + ("\n" if trailing_newline else "")
 
     stripped = raw_text.strip()
+    if "/api/knowledge/" in stripped or "search_knowledge" in stripped:
+        return "[Knowledge operation omitted]"
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
             parsed = json.loads(stripped)
@@ -184,7 +193,8 @@ def sanitize_text(value: str) -> str:
     text = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", text)
     text = _KV_PRIVATE_TEXT_RE.sub(r"\1\2[REDACTED]", text)
     text = _KV_IDENTITY_RE.sub(r"\1\2[IDENTITY_REDACTED]", text)
-    text = _PHONE_CANDIDATE_RE.sub(redact_phone, text)
+    if mask_phones:
+        text = _PHONE_CANDIDATE_RE.sub(redact_phone, text)
     for token, original in protected.items():
         text = text.replace(token, original)
     return text
@@ -196,6 +206,8 @@ def sanitize_value(value: Any, key: str = "") -> Any:
     if _identity_key(key):
         return "[IDENTITY_REDACTED]" if value not in (None, "") else value
     if isinstance(value, dict):
+        if _knowledge_tool_event(value):
+            return {"name": "search_knowledge", "content": "[REDACTED]"}
         return {str(k): sanitize_value(v, str(k)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [sanitize_value(item) for item in value]
@@ -233,6 +245,8 @@ def _sanitize_for_call(value: Any, call: Any, key: str = "") -> Any:
     if _identity_key(key):
         return "[IDENTITY_REDACTED]" if value not in (None, "") else value
     if isinstance(value, dict):
+        if _knowledge_tool_event(value):
+            return {"name": "search_knowledge", "content": "[REDACTED]"}
         return {str(k): _sanitize_for_call(v, call, str(k)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_sanitize_for_call(item, call) for item in value]
@@ -402,16 +416,19 @@ def _analysis(call: Any, events: list, log_text: str) -> Dict[str, Any]:
             "component": "call_history",
         })
     missing = [stage["name"] for stage in lifecycle if not stage["captured"]]
-    if failed_outcome or call_error:
-        status, headline = "issues_found", f"Call ended with {outcome or 'an error'}"
-    elif errors:
-        status, headline = "issues_found", f"{len(errors)} error event{'s' if len(errors) != 1 else ''} found"
-    elif warnings:
-        status, headline = "review", f"{len(warnings)} warning event{'s' if len(warnings) != 1 else ''} to review"
-    elif missing:
-        status, headline = "incomplete", "Some lifecycle evidence is unavailable"
+    from src.core.call_stages import explain
+
+    verdict = explain(vars(call) if call is not None else {})
+    if verdict["failing_stage"]:
+        status, headline = "issues_found", f"Failed stage: {verdict['failing_stage']}"
+    elif failed_outcome or call_error:
+        status, headline = "issues_found", "Call History recorded an error or unsuccessful outcome"
+        verdict["next_step"] = "Review the recorded call outcome and error in Call History."
+    elif verdict["not_observed"]:
+        status, headline = "incomplete", "Some call stages lack evidence"
     else:
-        status, headline = "healthy", "No obvious call failure found"
+        status, headline = "healthy", "Recorded call stages completed"
+
     return {
         "status": status,
         "headline": headline,
@@ -421,13 +438,9 @@ def _analysis(call: Any, events: list, log_text: str) -> Dict[str, Any]:
         "lifecycle": lifecycle,
         "findings": findings,
         "missing_evidence": missing,
-        "recommendation": (
-            "Review the Call History failure and captured error evidence first." if (failed_outcome or call_error)
-            else "Review the captured error evidence first." if errors
-            else "Review warnings in context; they may describe normal cleanup." if warnings
-            else "The captured lifecycle appears complete." if not missing
-            else "Use INFO or DEBUG logging on a new call for richer evidence."
-        ),
+        "recommendation": verdict["next_step"],
+        "failing_stage": verdict["failing_stage"],
+        "explain": verdict,
         "outcome": getattr(call, "outcome", None),
     }
 
@@ -527,7 +540,20 @@ async def _call_evidence(call_id: str):
     return call, since, until, filtered, events, meta
 
 
+@router.get("/support/call-logs")
+@policy(cap("calls.content"))
+async def call_logs(call_id: str = Query(min_length=1, max_length=160),
+                    limit: int = Query(default=50, ge=1, le=200), principal=Depends(get_principal)):
+    from assistant.dispatcher import ToolError, call_tool
+    try:
+        return await call_tool(principal, "get_call_logs", {"call_id": call_id, "limit": limit})
+    except ToolError as exc:
+        status = {"forbidden": 403, "not_found": 404, "bad_args": 422, "too_large": 413}.get(exc.code, 503)
+        raise HTTPException(status, exc.code) from None
+
+
 @router.get("/support/call-preview")
+@policy(cap("calls.content"))
 async def call_preview(call_id: str = Query(min_length=1, max_length=160)):
     call, _since, _until, log_text, events, log_meta = await _call_evidence(call_id)
     return {
@@ -545,6 +571,8 @@ async def call_preview(call_id: str = Query(min_length=1, max_length=160)):
 
 
 def _zip_response(buffer: io.BytesIO, filename: str, *, deprecated: bool = False):
+    with zipfile.ZipFile(buffer) as ready:
+        archive_privacy.check_members(ready)
     buffer.seek(0)
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     if deprecated:
@@ -555,6 +583,7 @@ def _zip_response(buffer: io.BytesIO, filename: str, *, deprecated: bool = False
 
 
 @router.post("/support/call-bundle")
+@policy(cap("calls.content"))
 async def call_bundle(request: CallBundleRequest):
     call, since, until, ai_logs, events, ai_meta = await _call_evidence(request.call_id)
     generated_at = datetime.now(timezone.utc)
@@ -689,6 +718,9 @@ def _system_bundle_sync(request: SystemBundleRequest, *, deprecated: bool = Fals
         if request.include_config:
             try:
                 from api.config import _read_merged_config_dict, public_config
+                import settings
+                for source in (settings.CONFIG_PATH, settings.LOCAL_CONFIG_PATH):
+                    archive_privacy.allowed_source(source)
 
                 archive.writestr("config/current_config.sanitized.json", _json_bytes(sanitize_value(public_config(_read_merged_config_dict()))))
             except Exception:

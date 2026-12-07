@@ -64,7 +64,7 @@ from session import SessionContext
 from config import LocalAIConfig, llama_chat_format_override
 from live_status_publisher import LiveStatusPublisher, live_status_component
 from model_manager import ModelManager
-from status_builder import build_status_response
+from status_builder import build_status_response, listener_observation
 from ws_protocol import WebSocketProtocol
 
 
@@ -575,6 +575,7 @@ class LocalAIServer:
     def _build_live_status_components(self) -> Dict[str, Dict[str, Any]]:
         """Build Admin UI live-status components from the canonical status response."""
         status = build_status_response(self)
+        status["listener"] = listener_observation(getattr(self, "_active_listener", None))
         models = status.get("models") or {}
         model_count = sum(1 for value in models.values() if isinstance(value, dict))
         loaded_count = sum(
@@ -6379,7 +6380,8 @@ async def main():
             # inbound WS frames before JSON/base64 allocation.
             max_size=6 * 1024 * 1024,
             origins=None,  # Allow connections from other containers/browsers
-        ):
+        ) as listener:
+            server._active_listener = listener
             logging.info("🚀 Enhanced Local AI Server started on ws://%s:%s", host, port)
             logging.info(
                 "📋 Pipeline: ExternalMedia (8kHz) → STT (16kHz) → LLM → TTS (8kHz µ-law) "

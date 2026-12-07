@@ -432,7 +432,7 @@ check-python:
 # ==============================================================================
 
 # Version management (uses git tags or fallback)
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "5.0.0-dev")
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "8.0.0-dev")
 BUILD_TIME := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)
 

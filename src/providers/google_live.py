@@ -45,7 +45,9 @@ except ImportError:
 from structlog import get_logger
 from prometheus_client import Gauge, Counter
 
+from .realtime_stage import NativeAudioTurn
 from .base import AIProviderInterface, ProviderCapabilities
+from src.core.transcript_log import append_history
 from ..utils.voice_catalog import known_voice_map
 from ..utils.provider_catalog import provider_default
 from ..audio import (
@@ -171,6 +173,7 @@ class GoogleLiveProvider(AIProviderInterface):
     - Input: 8kHz µ-law → 16kHz PCM16 → Gemini Live API
     - Output: 24kHz PCM16 from Gemini → 8kHz µ-law/PCM16 → AudioSocket
     """
+    transcript_capability = "finals_lagged"
     DEFAULT_LIVE_MODEL = provider_default("google_live", "llm_model")
     GEMINI_3_8_LIVE_MODEL = "gemini-3.8-live"
     GEMINI_3_8_THINKING_MODEL = "gemini-3.8-live-extended-thinking"
@@ -237,6 +240,7 @@ class GoogleLiveProvider(AIProviderInterface):
         self._session_id: Optional[str] = None
         self._setup_complete: bool = False
         self._greeting_completed: bool = False
+        self._stage_audio = NativeAudioTurn(hosted_greeting=False)
         self._in_audio_burst: bool = False
         self._audio_response_id = 0
         self._last_audio_turn_completed_id = 0
@@ -856,6 +860,7 @@ class GoogleLiveProvider(AIProviderInterface):
         self._reset_input_audio()
         self._release_transfer_tool_responses()
         self._handoff_evidence.reset(call_id)
+        self._stage_audio = NativeAudioTurn(hosted_greeting=False)
         self._call_id = call_id
         self._closing = False
         self._closed = False
@@ -1290,7 +1295,7 @@ class GoogleLiveProvider(AIProviderInterface):
         )
 
     async def _send_message(
-        self, message: Dict[str, Any], *, send_guard: Optional[Callable[[], Awaitable[bool]]] = None
+        self, message: Dict[str, Any], *, stage_purpose: str = "announcement", send_guard: Optional[Callable[[], Awaitable[bool]]] = None
     ) -> bool:
         """Send a message to Google Live API and report confirmed websocket acceptance."""
         summary = self._summarize_outbound(message)
@@ -1321,6 +1326,8 @@ class GoogleLiveProvider(AIProviderInterface):
             if send_guard is not None and not await send_guard():
                 return False
             try:
+                if "clientContent" in message or "toolResponse" in message:
+                    self._stage_audio.requested(stage_purpose)
                 await self.websocket.send(json.dumps(message))
                 self._ws_unavailable_logged = False
                 return True
@@ -1469,7 +1476,11 @@ class GoogleLiveProvider(AIProviderInterface):
         if not greeting:
             return
         
-        logger.info("Sending greeting request to Google Live", call_id=self._call_id, greeting_preview=greeting[:50])
+        logger.info("Sending greeting request to Google Live", call_id=self._call_id)
+        logger.debug(
+            "Greeting preview", call_id=self._call_id,
+            greeting_preview=greeting[:50],
+        )
         
         # Per Golden Baseline (docs/case-studies/Google-Live-Golden-Baseline.md):
         # Validated approach for ExternalMedia RTP - send user turn requesting greeting
@@ -1489,7 +1500,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 "turnComplete": True
             }
         }
-        await self._send_message(greeting_msg)
+        await self._send_message(greeting_msg, stage_purpose="greeting")
         
         logger.info(
             "✅ Greeting request sent to Gemini (Golden Baseline pattern)",
@@ -1525,6 +1536,9 @@ class GoogleLiveProvider(AIProviderInterface):
             logger.info(
                 "Sent no-input announcement request to Google Live",
                 call_id=self._call_id,
+            )
+            logger.debug(
+                "Text preview", call_id=self._call_id,
                 text_preview=text[:80],
             )
             return True
@@ -1852,7 +1866,7 @@ class GoogleLiveProvider(AIProviderInterface):
         assistant_text = (self._output_transcription_buffer or self._model_text_buffer or "").strip()
         if user_text:
             self._last_final_user_text = user_text
-            await self._track_conversation_message("user", user_text)
+            await self._track_conversation_message("user", user_text, final_user=True)
             self._input_transcription_buffer = ""
             self._last_input_transcription_fragment = ""
         if assistant_text:
@@ -1971,6 +1985,8 @@ class GoogleLiveProvider(AIProviderInterface):
                 # user continues speaking. This prevents premature hangups during transcript/email
                 # capture where the model may say "thank you for calling" before the user is done.
                 await self._maybe_disarm_cleanup_after_tts_fallback_on_user_speech()
+                if not self._input_transcription_buffer:
+                    self._stage_audio.requested("model_reply")
                 # Track turn start time on EVERY user input fragment (Milestone 21)
                 # This captures the LAST speech fragment time before AI responds
                 # Measures: last user speech → first AI audio response
@@ -1997,6 +2013,9 @@ class GoogleLiveProvider(AIProviderInterface):
                         "Google Live detected user end-of-call intent",
                         call_id=self._call_id,
                         intent=intent,
+                    )
+                    logger.debug(
+                        "Buffer preview", call_id=self._call_id,
                         buffer_preview=self._input_transcription_buffer[:120],
                     )
 
@@ -2030,6 +2049,9 @@ class GoogleLiveProvider(AIProviderInterface):
                         "Google Live detected assistant farewell intent",
                         call_id=self._call_id,
                         intent=farewell,
+                    )
+                    logger.debug(
+                        "Buffer preview", call_id=self._call_id,
                         buffer_preview=self._output_transcription_buffer[:120],
                     )
         
@@ -2051,7 +2073,7 @@ class GoogleLiveProvider(AIProviderInterface):
                     call_id=self._call_id,
                     text=self._input_transcription_buffer[:150],
                 )
-                await self._track_conversation_message("user", self._input_transcription_buffer)
+                await self._track_conversation_message("user", self._input_transcription_buffer, final_user=True)
                 self._input_transcription_buffer = ""
                 self._last_input_transcription_fragment = ""
 
@@ -2381,6 +2403,7 @@ class GoogleLiveProvider(AIProviderInterface):
 
             # Emit audio event (matching OpenAI Realtime pattern)
             if not self._in_audio_burst:
+                self._stage_audio.start_audio()
                 self._in_audio_burst = True
                 self._output_prefill_ready = not self.config.playback_prefill_ms
                 if self.long_audio_playback_enabled:
@@ -2389,6 +2412,7 @@ class GoogleLiveProvider(AIProviderInterface):
             
             event = {
                 "type": "AgentAudio", "data": output_audio, "call_id": self._call_id,
+                "stage_purpose": self._stage_audio.active,
                 "encoding": target_encoding, "sample_rate": target_rate,
                 **({"audio_response_id": self._audio_response_id} if self.long_audio_playback_enabled else {}),
             }
@@ -2843,6 +2867,9 @@ class GoogleLiveProvider(AIProviderInterface):
                     logger.info(
                         "📢 Sent immediate farewell prompt after hangup_call",
                         call_id=self._call_id,
+                    )
+                    logger.debug(
+                        "Farewell preview", call_id=self._call_id,
                         farewell_preview=farewell[:60],
                     )
                 
@@ -3006,6 +3033,9 @@ class GoogleLiveProvider(AIProviderInterface):
             logger.info(
                 "✅ Forced farewell prompt sent after hangup_call (no audio observed)",
                 call_id=self._call_id,
+            )
+            logger.debug(
+                "Farewell preview", call_id=self._call_id,
                 farewell_preview=farewell[:80],
             )
         except asyncio.CancelledError:
@@ -3017,7 +3047,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 exc_info=True,
             )
 
-    async def _track_conversation_message(self, role: str, text: str) -> None:
+    async def _track_conversation_message(self, role: str, text: str, *, final_user: bool = False) -> None:
         """
         Track conversation message to session history for transcripts.
         
@@ -3044,12 +3074,12 @@ class GoogleLiveProvider(AIProviderInterface):
         try:
             session = await session_store.get_by_call_id(self._call_id)
             if session:
+                if final_user:
+                    session.stage_events.mark("user_transcript_first_final", source="provider")
+                elif role == "assistant" and self._stage_audio.text_purpose(self._in_audio_burst) == "model_reply":
+                    session.stage_events.mark("model_output_first", source="provider")
                 # Add to conversation history
-                session.conversation_history.append({
-                    "role": role,  # "user" or "assistant"
-                    "content": text,
-                    "timestamp": time.time()
-                })
+                append_history(session, role, text)
                 # Update session
                 await session_store.upsert_call(session)
                 logger.debug(

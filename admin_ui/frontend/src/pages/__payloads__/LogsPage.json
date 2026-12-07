@@ -1,0 +1,10 @@
+{
+  "endpoint": "/api/support/system-bundle",
+  "body": {
+    "hours": 6,
+    "include_ai_engine": true,
+    "include_local_ai_server": true,
+    "include_admin_ui": true,
+    "include_config": false
+  }
+}

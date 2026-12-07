@@ -21,7 +21,7 @@ const state = vi.hoisted(() => ({
     refetch: vi.fn(),
 }));
 vi.mock('axios', () => ({ default: { post: state.post, get: state.get } }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('../../hooks/useRestartRequired', () => ({
     useRestartRequired: () => ({ restartRequired: state.restart, refetch: state.refetch }),
 }));
@@ -84,6 +84,11 @@ describe('saved greeting controls', () => {
         state.get.mockResolvedValue({ data: agents });
         await open();
         await waitFor(() => expect(state.get).toHaveBeenCalledWith('/api/agents'));
+        if (transport !== 'externalmedia') {
+            expect(screen.queryByLabelText('Greeting RTP Wait (ms)')).not.toBeInTheDocument();
+            expect(minStart()).toHaveAttribute('readonly');
+            return;
+        }
         await waitFor(() => expect(document.getElementById('greeting-rtp-support')).toHaveTextContent(help as string));
         expect(minStart()).toHaveAttribute('readonly');
         expect(rtpWait().hasAttribute('readonly')).toBe(readonly);
@@ -96,6 +101,9 @@ describe('saved greeting controls', () => {
         { greeting_min_start_ms: 83, greeting_rtp_wait_ms: 777 },
     ])('preserves saved values and absent keys through save and reopen: %j', async settings => {
         state.disk.streaming = { ...settings };
+        state.disk.audio_transport = 'externalmedia';
+        state.get.mockResolvedValue({data: [{provider: 'hybrid'}]});
+        Object.assign(state.disk,{pipelines:{hybrid:{}}});
         let view = await open();
         expect(minStart()).toHaveValue(settings.greeting_min_start_ms ?? null);
         expect(rtpWait()).toHaveValue(settings.greeting_rtp_wait_ms ?? null);
@@ -112,8 +120,9 @@ describe('saved greeting controls', () => {
         view = await open();
         expect(minStart()).toHaveValue(settings.greeting_min_start_ms ?? null);
         expect(rtpWait()).toHaveValue(settings.greeting_rtp_wait_ms ?? null);
+        expect(save()).toBeDisabled();
         fireEvent.click(save());
-        await waitFor(() => expect(state.post).toHaveBeenCalledTimes(2));
+        expect(state.post).toHaveBeenCalledOnce();
         expect(state.disk.streaming).toEqual({ ...settings, chunk_size_ms: 40 });
         expect(state.post.mock.calls.every(([url]) => url === '/api/config/yaml')).toBe(true);
         view.unmount();

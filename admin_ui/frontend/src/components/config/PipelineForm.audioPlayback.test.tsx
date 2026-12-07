@@ -5,6 +5,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import PipelineForm from './PipelineForm';
+import selection from '../../pages/__payloads__/PipelineForm.json';
 
 
 const providers = {
@@ -53,6 +54,18 @@ describe('PipelineForm TTS playback policy', () => {
                 options: { tts: { streaming_overlap: false } },
             })
         ));
+    });
+
+    it('preserves the complete draft after selecting another STT provider', async () => {
+        const onChange = vi.fn();
+        render(<PipelineForm config={baseConfig} providers={{
+            ...providers,
+            alternate_stt: { type: 'local', capabilities: ['stt'] },
+        }} onChange={onChange} />);
+        fireEvent.change(screen.getByRole('combobox', {name: 'Speech-to-Text (STT)'}), {
+            target: {value: 'alternate_stt'},
+        });
+        await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(selection));
     });
 
     it('removes only the overlap override when returning to inherit', async () => {

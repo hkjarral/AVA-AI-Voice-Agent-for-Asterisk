@@ -1,0 +1,147 @@
+[
+  {
+    "group": "Overview",
+    "label": "Dashboard",
+    "path": "/"
+  },
+  {
+    "group": "Overview",
+    "label": "Call History",
+    "path": "/history"
+  },
+  {
+    "group": "Overview",
+    "label": "Call Scheduling",
+    "path": "/scheduling"
+  },
+  {
+    "group": "Overview",
+    "label": "Setup Wizard",
+    "path": "/wizard"
+  },
+  {
+    "group": "Core Configuration",
+    "label": "Agents",
+    "path": "/agents"
+  },
+  {
+    "group": "Core Configuration",
+    "label": "Providers",
+    "path": "/providers"
+  },
+  {
+    "group": "Core Configuration",
+    "label": "Pipelines",
+    "path": "/pipelines"
+  },
+  {
+    "group": "Core Configuration",
+    "label": "Audio Profiles",
+    "path": "/profiles"
+  },
+  {
+    "group": "Core Configuration",
+    "label": "Tools",
+    "path": "/tools"
+  },
+  {
+    "group": "Core Configuration",
+    "label": "MCP",
+    "path": "/mcp"
+  },
+  {
+    "group": "Advanced Settings",
+    "label": "Voice Activity Detection",
+    "path": "/vad"
+  },
+  {
+    "group": "Advanced Settings",
+    "label": "Streaming",
+    "path": "/streaming"
+  },
+  {
+    "group": "Advanced Settings",
+    "label": "LLM Defaults",
+    "path": "/llm"
+  },
+  {
+    "group": "Advanced Settings",
+    "label": "Audio Transport",
+    "path": "/transport"
+  },
+  {
+    "group": "Advanced Settings",
+    "label": "Barge-in",
+    "path": "/barge-in"
+  },
+  {
+    "group": "System",
+    "label": "Environment",
+    "path": "/env"
+  },
+  {
+    "group": "System",
+    "label": "Docker Services",
+    "path": "/docker"
+  },
+  {
+    "group": "System",
+    "label": "Asterisk",
+    "path": "/asterisk"
+  },
+  {
+    "group": "System",
+    "label": "Models",
+    "path": "/models"
+  },
+  {
+    "group": "System",
+    "label": "Updates",
+    "path": "/updates"
+  },
+  {
+    "group": "System",
+    "label": "Logs",
+    "path": "/logs"
+  },
+  {
+    "group": "System",
+    "label": "Terminal",
+    "path": "/terminal"
+  },
+  {
+    "group": "System",
+    "label": "Users & Roles",
+    "path": "/users"
+  },
+  {
+    "group": "System",
+    "label": "Change History",
+    "path": "/changes"
+  },
+  {
+    "group": "Danger Zone",
+    "label": "Raw YAML",
+    "path": "/yaml"
+  },
+  {
+    "group": "Support",
+    "label": "Help",
+    "path": "/help"
+  },
+  {
+    "group": "Support",
+    "label": "API Docs",
+    "path": "/docs"
+  },
+  {
+    "group": "Support",
+    "label": "Support on Ko-fi",
+    "path": "https://ko-fi.com/asteriskaivoiceagent"
+  },
+  {
+    "group": "Support",
+    "label": "Sponsor",
+    "path": "https://github.com/sponsors/hkjarral"
+  }
+]

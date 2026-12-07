@@ -187,7 +187,7 @@ class _LocalAdapterBase:
                     ws_url,
                     ping_interval=None,
                     ping_timeout=None,
-                    max_size=None,
+                    max_size=128 * 1024 if getattr(self, "_typed_test", False) else None,
                 ),
                 timeout=connect_timeout,
             )
@@ -218,7 +218,7 @@ class _LocalAdapterBase:
                     raise RuntimeError("Unexpected binary auth response")
                 resp = json.loads(raw)
                 if resp.get("type") != "auth_response" or resp.get("status") != "ok":
-                    raise RuntimeError(f"Auth rejected: {resp}")
+                    raise RuntimeError("Local adapter authentication rejected")
                 logger.info(
                     "Local adapter authenticated",
                     component=self.component_key,
@@ -873,8 +873,12 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
                     "Local STT final received by adapter",
                     component=self.component_key,
                     call_id=session.call_id,
-                    transcript_preview=text[:80],
+                    transcript_length=len(text),
                     receiver_restart_count=session.receiver_restart_count,
+                )
+                logger.debug(
+                    "Caller transcript preview", call_id=session.call_id,
+                    transcript_preview=text[:80],
                 )
                 try:
                     queue.put_nowait(text)
@@ -997,6 +1001,10 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
                 component=self.component_key,
                 call_id=call_id,
                 latency_ms=round(latency_ms, 2),
+                transcript_length=len(transcript),
+            )
+            logger.debug(
+                "Caller transcript preview", call_id=call_id,
                 transcript_preview=transcript[:80],
             )
             return transcript
@@ -1115,8 +1123,9 @@ class LocalLLMAdapter(_LocalAdapterBase, LLMComponent):
                     component=self.component_key,
                     call_id=call_id,
                     latency_ms=round(latency_ms, 2),
-                    response_preview=response[:80],
+                    response_length=len(response),
                 )
+                logger.debug("Local LLM response preview", component=self.component_key, call_id=call_id, response_preview=response[:80])
                 return LLMResponse(text=response)
         except Exception as exc:
             logger.error(

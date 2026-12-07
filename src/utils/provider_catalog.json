@@ -142,35 +142,41 @@
         "llm": [
           {
             "id": "gpt-6-luna",
-            "label": "gpt-6-luna"
+            "label": "gpt-6-luna",
+            "assistant_note": "Fast and low cost. Handles tool calls well."
           },
           {
             "id": "gpt-6.2-astra",
             "label": "gpt-6.2-astra (Chat Completions: no tools)",
-            "chat_tools": false
+            "chat_tools": false,
+            "assistant_note": "No tool calls in Chat Completions, so AVA cannot use it."
           },
           {
             "id": "gpt-6.2-sol",
             "label": "gpt-6.2-sol (Chat Completions: no tools)",
-            "chat_tools": false
+            "chat_tools": false,
+            "assistant_note": "No tool calls in Chat Completions, so AVA cannot use it."
           },
           {
             "id": "gpt-4o-mini",
             "label": "gpt-4o-mini (deprecated)",
             "status": "deprecated",
-            "shutdown_date": "2027-01-14"
+            "shutdown_date": "2027-01-14",
+            "assistant_note": "Older model. OpenAI retires it in January 2027."
           },
           {
             "id": "gpt-4o",
             "label": "gpt-4o (deprecated)",
             "status": "deprecated",
-            "shutdown_date": "2027-01-14"
+            "shutdown_date": "2027-01-14",
+            "assistant_note": "Older model. OpenAI retires it in January 2027."
           },
           {
             "id": "gpt-4o-2024-08-06",
             "label": "gpt-4o-2024-08-06 (deprecated)",
             "status": "deprecated",
-            "shutdown_date": "2027-01-14"
+            "shutdown_date": "2027-01-14",
+            "assistant_note": "Older model. OpenAI retires it in January 2027."
           }
         ],
         "stt": [
@@ -765,19 +771,23 @@
         "llm": [
           {
             "id": "gpt-5.6-luna",
-            "label": "gpt-5.6-luna"
+            "label": "gpt-5.6-luna",
+            "assistant_note": "Voice agent thinking model run by Deepgram."
           },
           {
             "id": "gpt-5.6-terra",
-            "label": "gpt-5.6-terra"
+            "label": "gpt-5.6-terra",
+            "assistant_note": "Voice agent thinking model run by Deepgram."
           },
           {
             "id": "gpt-5.4-mini",
-            "label": "gpt-5.4-mini"
+            "label": "gpt-5.4-mini",
+            "assistant_note": "Voice agent thinking model run by Deepgram."
           },
           {
             "id": "gpt-4o-mini",
-            "label": "gpt-4o-mini"
+            "label": "gpt-4o-mini",
+            "assistant_note": "Older voice agent thinking model run by Deepgram."
           }
         ]
       },
@@ -2924,11 +2934,13 @@
         "llm": [
           {
             "id": "deepseek-flash",
-            "label": "deepseek-flash"
+            "label": "deepseek-flash",
+            "assistant_note": "Low cost. Handles tool calls."
           },
           {
             "id": "deepseek-v4-pro",
-            "label": "deepseek-v4-pro"
+            "label": "deepseek-v4-pro",
+            "assistant_note": "Stronger answers, slower and costs more."
           }
         ]
       }
@@ -2946,15 +2958,18 @@
         "llm": [
           {
             "id": "gemini-3.8-flash",
-            "label": "gemini-3.8-flash"
+            "label": "gemini-3.8-flash",
+            "assistant_note": "Voice pipelines only; not available for the assistant yet."
           },
           {
             "id": "gemini-3.6-flash",
-            "label": "gemini-3.6-flash"
+            "label": "gemini-3.6-flash",
+            "assistant_note": "Voice pipelines only; not available for the assistant yet."
           },
           {
             "id": "gemini-3.5-flash-lite",
-            "label": "gemini-3.5-flash-lite"
+            "label": "gemini-3.5-flash-lite",
+            "assistant_note": "Voice pipelines only; not available for the assistant yet."
           }
         ]
       },
@@ -2980,31 +2995,38 @@
         "llm": [
           {
             "id": "zai-org/GLM-5.3-Flash",
-            "label": "zai-org/GLM-5.3-Flash"
+            "label": "zai-org/GLM-5.3-Flash",
+            "assistant_note": "Hosted by Telnyx inference."
           },
           {
             "id": "moonshotai/Kimi-K2.6",
-            "label": "moonshotai/Kimi-K2.6"
+            "label": "moonshotai/Kimi-K2.6",
+            "assistant_note": "Hosted by Telnyx inference."
           },
           {
             "id": "zai-org/GLM-5.2",
-            "label": "zai-org/GLM-5.2"
+            "label": "zai-org/GLM-5.2",
+            "assistant_note": "Hosted by Telnyx inference."
           },
           {
             "id": "MiniMaxAI/MiniMax-M3-MXFP8",
-            "label": "MiniMaxAI/MiniMax-M3-MXFP8"
+            "label": "MiniMaxAI/MiniMax-M3-MXFP8",
+            "assistant_note": "Hosted by Telnyx inference."
           },
           {
             "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-            "label": "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+            "label": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "assistant_note": "Hosted by Telnyx inference."
           },
           {
             "id": "Qwen/Qwen3.8-27B",
-            "label": "Qwen/Qwen3.8-27B"
+            "label": "Qwen/Qwen3.8-27B",
+            "assistant_note": "Hosted by Telnyx inference."
           },
           {
             "id": "google/gemma-4-26B-A4B-it",
-            "label": "google/gemma-4-26B-A4B-it"
+            "label": "google/gemma-4-26B-A4B-it",
+            "assistant_note": "Hosted by Telnyx inference."
           }
         ]
       }
@@ -3020,11 +3042,13 @@
         "llm": [
           {
             "id": "MiniMax-M3",
-            "label": "MiniMax-M3"
+            "label": "MiniMax-M3",
+            "assistant_note": "General model. Handles tool calls."
           },
           {
             "id": "MiniMax-M3.1-Flash",
-            "label": "MiniMax-M3.1-Flash"
+            "label": "MiniMax-M3.1-Flash",
+            "assistant_note": "Faster and lower cost."
           }
         ]
       }
@@ -3032,7 +3056,9 @@
     "groq": {
       "sources": [
         "https://console.groq.com/docs/speech-to-text",
-        "https://console.groq.com/docs/text-to-speech/orpheus"
+        "https://console.groq.com/docs/text-to-speech/orpheus",
+        "https://console.groq.com/docs/models",
+        "https://console.groq.com/docs/tool-use"
       ],
       "defaults": {
         "stt_model": "whisper-large-v3-turbo",
@@ -3040,6 +3066,18 @@
         "voice": "hannah"
       },
       "models": {
+        "llm": [
+          {
+            "id": "openai/gpt-oss-20b",
+            "label": "openai/gpt-oss-20b",
+            "assistant_note": "Very fast and low cost. Handles tool calls."
+          },
+          {
+            "id": "openai/gpt-oss-120b",
+            "label": "openai/gpt-oss-120b",
+            "assistant_note": "Stronger answers, a little slower."
+          }
+        ],
         "stt": [
           {
             "id": "whisper-large-v3-turbo",
@@ -3346,27 +3384,112 @@
         "llm": [
           {
             "id": "llama3.2",
-            "label": "llama3.2"
+            "label": "llama3.2",
+            "assistant_note": "Runs on your own server. Handles tool calls."
           },
           {
             "id": "qwen3",
-            "label": "qwen3"
+            "label": "qwen3",
+            "assistant_note": "Runs on your own server. No tool calls."
           },
           {
             "id": "qwen3:8b",
-            "label": "qwen3:8b"
+            "label": "qwen3:8b",
+            "assistant_note": "Runs on your own server. No tool calls."
           },
           {
             "id": "mistral",
-            "label": "mistral"
+            "label": "mistral",
+            "assistant_note": "Runs on your own server. Handles tool calls."
           },
           {
             "id": "phi3",
-            "label": "phi3"
+            "label": "phi3",
+            "assistant_note": "Runs on your own server. Small; no tool calls."
           },
           {
             "id": "gemma2",
-            "label": "gemma2"
+            "label": "gemma2",
+            "assistant_note": "Runs on your own server. No tool calls."
+          }
+        ]
+      }
+    },
+    "openrouter": {
+      "sources": [
+        "https://openrouter.ai/docs/api-reference/list-available-models"
+      ],
+      "defaults": {},
+      "models": {
+        "llm": []
+      }
+    },
+    "xai": {
+      "sources": [
+        "https://docs.x.ai/docs/models"
+      ],
+      "defaults": {},
+      "models": {
+        "llm": [
+          {
+            "id": "grok-4.7",
+            "label": "grok-4.7",
+            "chat_tools": null,
+            "assistant_note": "Latest Grok chat model."
+          },
+          {
+            "id": "grok-4.6",
+            "label": "grok-4.6",
+            "chat_tools": null,
+            "assistant_note": "Previous Grok chat model."
+          }
+        ]
+      }
+    },
+    "gemini": {
+      "sources": [
+        "https://aistudio.google.com/docs/openai",
+        "https://aistudio.google.com/docs/models"
+      ],
+      "defaults": {
+        "chat_model": "gemini-3.1-flash-lite"
+      },
+      "models": {
+        "llm": [
+          {
+            "id": "gemini-3.1-flash-lite",
+            "label": "gemini-3.1-flash-lite",
+            "assistant_note": "Verified tool calls. Fast."
+          },
+          {
+            "id": "gemini-3.5-flash",
+            "label": "gemini-3.5-flash",
+            "assistant_note": "Gemini Flash model. Run the quick check before using it."
+          },
+          {
+            "id": "gemini-3.6-flash",
+            "label": "gemini-3.6-flash",
+            "assistant_note": "Gemini Flash model. Run the quick check before using it."
+          },
+          {
+            "id": "gemini-3.7-flash",
+            "label": "gemini-3.7-flash",
+            "assistant_note": "Gemini Flash model. Run the quick check before using it."
+          },
+          {
+            "id": "gemini-3.8-flash",
+            "label": "gemini-3.8-flash",
+            "assistant_note": "Can be slow to answer"
+          },
+          {
+            "id": "gemini-pro-latest",
+            "label": "gemini-pro-latest",
+            "assistant_note": "Latest Gemini Pro model. Run the quick check before using it."
+          },
+          {
+            "id": "gemini-flash-latest",
+            "label": "gemini-flash-latest",
+            "assistant_note": "Latest Gemini Flash model. Run the quick check before using it."
           }
         ]
       }

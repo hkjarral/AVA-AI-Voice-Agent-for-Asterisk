@@ -1,0 +1,1 @@
+{"args": {"names": ["turn_latency_p95_ms", "active_calls"], "window_s": 900}, "response": {"result": {"samples": [{"baseline_p50": 1400, "name": "turn_latency_p95_ms", "value": 1450}, {"name": "active_calls", "value": 2}], "stale": false, "window_s": 900}, "sensitive": false, "taint_added": false}, "tool": "query_metrics"}

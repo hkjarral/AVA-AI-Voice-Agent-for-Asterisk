@@ -1,0 +1,6 @@
+{
+  "endpoint": "/api/config/yaml",
+  "body": {
+    "content": "profiles:\n  office:\n    internal_rate_hz: 8000\n    talk_detect_talking_threshold: 2000\n"
+  }
+}

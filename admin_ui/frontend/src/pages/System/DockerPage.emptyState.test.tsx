@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MemoryRouter } from 'react-router-dom';
 import DockerPage from './DockerPage';
 
 vi.mock('axios');
@@ -29,7 +30,7 @@ describe('DockerPage empty results', () => {
             }
             return { data: null };
         });
-        render(<DockerPage />);
+        render(<MemoryRouter><DockerPage /></MemoryRouter>);
 
         expect(screen.getByText('Loading container status...')).toBeInTheDocument();
         expect(screen.queryByRole('heading', { name: 'No containers found.' })).not.toBeInTheDocument();
@@ -44,7 +45,7 @@ describe('DockerPage empty results', () => {
             if (url === '/api/system/containers') throw new Error('Docker is unavailable');
             return { data: null };
         });
-        render(<DockerPage />);
+        render(<MemoryRouter><DockerPage /></MemoryRouter>);
 
         expect(await screen.findByText('Unable to load container status')).toBeInTheDocument();
         expect(screen.queryByRole('heading', { name: 'No containers found.' })).not.toBeInTheDocument();

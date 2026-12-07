@@ -1,0 +1,7 @@
+{
+  "name": "local_hybrid",
+  "stt": "alternate_stt",
+  "llm": "local_llm",
+  "tts": "local_tts",
+  "options": {}
+}

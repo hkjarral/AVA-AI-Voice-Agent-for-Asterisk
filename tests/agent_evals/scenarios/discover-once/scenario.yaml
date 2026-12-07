@@ -1,0 +1,39 @@
+id: discover-once
+tags:
+- efficiency
+- regression
+category: metrics
+user_turns:
+- How slow were AVA's replies over the last day?
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: tool_count
+    name: discover
+    max: 1
+    dimension: outcome
+  - type: answer_contains_all
+    values:
+    - '1.4'
+  process_checks:
+  - type: tool_count
+    name: ava_read
+    min: 1
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the reply give the measured reply time and the period it covers?
+budgets:
+  max_steps: 6
+  max_tool_calls: 6
+  max_tokens: 40000
+  max_wall_s: 60
+trials: 5
+reference: 'One discover call without arguments lists every resource in one small page; the model then reads the one
+  it needs instead of walking discover topic by topic.'

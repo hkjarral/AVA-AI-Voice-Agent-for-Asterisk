@@ -620,6 +620,8 @@ Tool Definitions:
             logger.warning(f"Could not import LiveAgentTransferTool: {e}")
         
         # Business tools
+        from src.tools.business.record_callback_request import RecordCallbackRequestTool
+        self.register(RecordCallbackRequestTool)
         try:
             from src.tools.business.email_summary import SendEmailSummaryTool
             self.register(SendEmailSummaryTool)
@@ -637,6 +639,9 @@ Tool Definitions:
             self.register(UpdateCallMetadataTool)
         except ImportError as e:
             logger.warning(f"Could not import UpdateCallMetadataTool: {e}")
+
+        from src.tools.business.search_knowledge import SearchKnowledgeTool
+        self.register(SearchKnowledgeTool)
         
         try:
             from src.tools.business.gcal_tool import GCalendarTool

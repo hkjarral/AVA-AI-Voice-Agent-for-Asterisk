@@ -1,3 +1,8 @@
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
+import {useSettingsForm, equalSettings, type SaveResult} from '../hooks/useSettingsForm';
+import {Button, PageHeader, StatusBadge, type BadgeTone} from '../components/ui';
+import {SaveBar} from '../components/ui/SaveBar';
+import {settingsSaveResult} from '../hooks/settingsSaveResult';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -5,16 +10,15 @@ import { usePendingAction } from '../hooks/usePendingAction';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import yaml from 'js-yaml';
 import { sanitizeConfigForSave } from '../utils/configSanitizers';
-import { Settings, Radio, Star, AlertCircle, RefreshCw, Loader2, Plus, Trash2, Copy } from 'lucide-react';
-import { IconButton } from '../components/ui/IconButton';
+import { AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
 import { YamlErrorBanner, YamlErrorInfo } from '../components/ui/YamlErrorBanner';
-import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { Modal } from '../components/ui/Modal';
 import { FormInput, FormSelect } from '../components/ui/FormComponents';
 import { getCachedConfig, loadConfigYaml } from '../utils/configCache';
 import AudioResetButton, { AudioResetResponse } from '../components/config/AudioResetButton';
 import AudioEnvironmentOverrideWarning from '../components/config/AudioEnvironmentOverrideWarning';
+import { notify } from '../components/ui/notify';
 
 type ApplyState = {
     pendingApply: boolean;
@@ -41,7 +45,6 @@ const ProfilesPage = () => {
     const [error, setError] = useState<string | null>(null);
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
 	const [editingProfile, setEditingProfile] = useState<string | null>(null);
-	const [profileForm, setProfileForm] = useState<any>({});
 	const [isNewProfile, setIsNewProfile] = useState(false);
 	const [newProfileName, setNewProfileName] = useState('');
 	const [applying, setApplying] = useState(false);
@@ -50,6 +53,15 @@ const ProfilesPage = () => {
         applyMethod: 'restart',
     });
     const { pendingApply, applyMethod } = applyState;
+    const form = useSettingsForm<Record<string, any>>({
+        initial: () => ({}), load: async () => ({}),
+        active: !!editingProfile && !isNewProfile,
+        canSave: () => !isPending(),
+        save: edited => saveProfileEdit(edited),
+        invalidate: ['agents','changes','home','profiles'],
+    });
+    const profileForm = form.value ?? {};
+    const setProfileForm = form.setValue;
     const [builtInAudioProfiles, setBuiltInAudioProfiles] = useState<ReadonlySet<string> | null>(null);
 
     useEffect(() => {
@@ -126,23 +138,23 @@ const ProfilesPage = () => {
         setApplyState((current) => mergeApplyRecommendation(current, method));
         const refreshed = await fetchConfig(true);
         if (refreshed && editingProfile === profileName) {
-            setProfileForm({ ...(refreshed.profiles?.[profileName] || {}) });
+            form.begin({ ...(refreshed.profiles?.[profileName] || {}) });
         }
     };
 
-    const saveConfig = async (newConfig: any) => {
+    // The settings form reports its own failure through SaveBar; other callers report here.
+    const saveConfig = async (newConfig: any, report = true) => {
         try {
             const sanitized = sanitizeConfigForSave(newConfig);
             const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
             const method = (response.data?.recommended_apply_method || 'restart') as 'hot_reload' | 'restart';
             setApplyState((current) => mergeApplyRecommendation(current, method));
             setConfig(sanitized);
-            return true;
+            return settingsSaveResult(response.data);
         } catch (err) {
             console.error('Failed to save config', err);
-            toast.error('Failed to save configuration', {
-                description: (err as any)?.response?.data?.detail || (err as Error)?.message,
-            });
+            const detail = (err as any)?.response?.data?.detail || (err as Error)?.message;
+            if (report) notify('error', `Failed to save configuration${typeof detail === 'string' && detail ? ` · ${detail}` : ''}`);
             return false;
         }
     };
@@ -167,6 +179,7 @@ const ProfilesPage = () => {
 	            }
 
 	            const response = await axios.post(`/api/system/containers/ai_engine/restart?force=${force}`);
+            if (showServiceRecovery(response.data)) return;
 	            const status = response.data?.status ?? (response.status === 200 ? 'success' : undefined);
 	            if (status === 'warning') {
 	                toast.warning(response.data.message, { description: 'Use force restart if needed.' });
@@ -186,7 +199,7 @@ const ProfilesPage = () => {
 	            }
 	        } catch (err: any) {
 	            const action = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
-	            toast.error(`Failed to ${action} AI Engine`, { description: err.response?.data?.detail || err.message });
+	            toast.error(`Failed to ${action} AI Engine`, { description: serviceRefusalMessage(err.response?.data?.detail, err.message) });
 	        } finally {
 	            setApplying(false);
 	        }
@@ -195,7 +208,7 @@ const ProfilesPage = () => {
 	const handleEditProfile = (name: string) => {
         if (isPending()) return;
 		setEditingProfile(name);
-		setProfileForm({ ...config.profiles?.[name] });
+		form.begin({ ...config.profiles?.[name] });
 		setIsNewProfile(false);
 		setNewProfileName('');
 	};
@@ -203,7 +216,7 @@ const ProfilesPage = () => {
 	const handleAddProfile = () => {
         if (isPending()) return;
 		setEditingProfile('new_profile');
-		setProfileForm({
+		form.begin({
 			output_resampler: 'linear',
 			chunk_ms: 'auto',
 			idle_cutoff_ms: 600,
@@ -223,6 +236,28 @@ const ProfilesPage = () => {
 		setNewProfileName('');
 	};
 
+    const saveProfileEdit = async (edited: Record<string, unknown>): Promise<SaveResult> => {
+        if (!editingProfile || agentsLoading || agentsLoadFailed) throw new Error('Agent usage could not be verified. Reload before saving.');
+        const using = getAgentsUsingProfile(editingProfile);
+        if (using.length) throw new Error(`Cannot modify '${editingProfile}' while in use by ${using.join(', ')}. Clone the profile first.`);
+        const live = await loadConfigYaml(true);
+        if (live.yamlError || !equalSettings(live.config?.profiles?.[editingProfile], form.savedValue))
+            throw new Error('The saved profile changed. Reopen it before editing.');
+        const config = {...live.config, profiles:{...live.config.profiles, [editingProfile]:edited}};
+        const result = await saveConfig(config, false);
+        if (!result) throw new Error('Failed to save the profile.');
+        setEditingProfile(null);
+        return result;
+    };
+
+    const closeEditor = async () => {
+        if (isPending() || form.saving) return;
+        if (!isNewProfile && form.dirty && !await confirm({title:'Discard unsaved changes?',
+            description:'Your profile edits have not been saved.', confirmText:'Discard changes', cancelText:'Keep editing', variant:'destructive'})) return;
+        setEditingProfile(null); setIsNewProfile(false); setNewProfileName('');
+        form.begin({});
+    };
+
 	const handleSaveProfile = () => runAction('save', async () => {
 		if (!editingProfile) return;
 
@@ -239,23 +274,6 @@ const ProfilesPage = () => {
 			toast.error(`Profile '${profileKey}' already exists`);
 			return;
 		}
-		if (!isNewProfile) {
-			if (agentsLoading || agentsLoadFailed) {
-				toast.error('Cannot safely modify this profile', {
-					description: 'Agent usage could not be verified. Reload the page and try again.',
-				});
-				return;
-			}
-			const agentsUsing = getAgentsUsingProfile(profileKey);
-			const currentProfile = config.profiles?.[profileKey] || {};
-			if (agentsUsing.length > 0 && JSON.stringify(profileForm) !== JSON.stringify(currentProfile)) {
-				toast.error(`Cannot modify '${profileKey}' while it is in use`, {
-					description: `Clone the profile, move Agent${agentsUsing.length === 1 ? '' : 's'} ${agentsUsing.join(', ')} to the clone, then edit it.`,
-				});
-				return;
-			}
-		}
-
 		const newConfig = {
 			...config,
 			profiles: { ...(config.profiles || {}) },
@@ -322,6 +340,7 @@ const ProfilesPage = () => {
         if (profileName === 'telephony_enhanced_8k') return 'enhanced';
         if (profileName === 'telephony_ulaw_8k' || profileName === 'telephony_responsive') return 'ga';
         if (profileName === 'wideband_pcm_16k') return 'wideband';
+        if (profileName === 'openai_realtime_24k') return 'experimental';
         const wireRate = Number(profile?.transport_out?.sample_rate_hz || 0);
         if (wireRate > 8000) return 'experimental';
         const providerRate = Number(profile?.provider_pref?.output_sample_rate_hz || profile?.internal_rate_hz || 0);
@@ -351,7 +370,7 @@ const ProfilesPage = () => {
             suffix++;
         }
         setEditingProfile('new_profile');
-        setProfileForm({ ...sourceData });
+        form.begin({ ...sourceData });
         setIsNewProfile(true);
         setNewProfileName(cloneName);
     };
@@ -372,6 +391,7 @@ const ProfilesPage = () => {
 			return;
 		}
 
+        if (currentDefaultProfile === profileName) return;
         const contextsUsing = getContextsUsingProfile(profileName);
         const agentsUsing = getAgentsUsingProfile(profileName);
         if (agentsUsing.length > 0) {
@@ -391,7 +411,7 @@ const ProfilesPage = () => {
             lines.push(`This profile is currently set as the default. Default will be changed to "${fallbackDefault}".`);
         }
         if (contextsUsing.length > 0) {
-            lines.push(`Used by ${contextsUsing.length} context(s): ${contextsUsing.join(', ')}. They will fall back to the default profile.`);
+            lines.push(`Used by ${contextsUsing.length} legacy YAML agent definition(s): ${contextsUsing.join(', ')}. They will fall back to the default profile.`);
         }
         lines.push('This cannot be undone.');
 
@@ -446,11 +466,13 @@ const ProfilesPage = () => {
     const profiles = config.profiles || {};
     const profileKeys = Object.keys(profiles).filter(k => k !== 'default');
     const defaultProfile = profiles.default || 'telephony_ulaw_8k';
+    // Default first, then by name (agreed mock order).
+    const orderedProfileKeys = [...profileKeys].sort((a, b) => Number(b === defaultProfile) - Number(a === defaultProfile) || a.localeCompare(b));
 
 	return (
-		<fieldset disabled={!!pendingAction} aria-busy={!!pendingAction} className="min-w-0 space-y-6">
+		<fieldset disabled={!!pendingAction || form.saving} aria-busy={!!pendingAction || form.saving} className="min-w-0 space-y-6">
 			{pendingApply && (
-				<div className="bg-orange-500/15 border border-orange-500/30 text-yellow-700 dark:text-yellow-400 p-4 rounded-md flex items-center justify-between">
+				<div className="bg-orange-500/15 border border-orange-500/30 text-yellow-700 dark:text-yellow-400 p-4 rounded-md flex flex-wrap items-center justify-between gap-2">
 					<div className="flex items-center">
 						<AlertCircle className="w-5 h-5 mr-2" />
 						{applyMethod === 'hot_reload' ? 'Changes saved. Apply to make them active.' : 'Changes saved. Restart required to make them active.'}
@@ -482,6 +504,8 @@ const ProfilesPage = () => {
 					</button>
 				</div>
 			)}
+            {!editingProfile && form.lastResult && <SaveBar receiptOnly dirty={false} saving={false} lastResult={form.lastResult}
+                onSave={form.save} onReset={form.reset}/>}
             {agentsLoadFailed && (
                 <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center">
                     <AlertCircle className="w-5 h-5 mr-2" />
@@ -489,7 +513,7 @@ const ProfilesPage = () => {
                 </div>
             )}
             {error && (
-                <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center justify-between">
+                <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2" />
                         {error}
@@ -503,196 +527,114 @@ const ProfilesPage = () => {
                 </div>
             )}
             <AudioEnvironmentOverrideWarning />
-			<div className="flex justify-between items-center">
-				<div>
-					<h1 className="text-3xl font-bold tracking-tight">Audio Profiles</h1>
-					<p className="text-muted-foreground mt-1">
-						Audio encoding and sampling configurations for different scenarios and providers.
-					</p>
-				</div>
-				<button
-					onClick={handleAddProfile}
-					className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-				>
-					<Plus className="w-4 h-4 mr-2" />
-					Add Profile
-				</button>
-			</div>
+            <PageHeader title="Audio profiles"
+                readiness={{label:`${profileKeys.length} profiles`,facts:[`Default: ${defaultProfile}`,`${agentsLoading ? 'Loading' : agentsLoadFailed ? 'Unknown' : agents.length} agents assigned`]}}
+                actions={<Button onClick={handleAddProfile}>+ Add profile</Button>} />
 
-	            <ConfigSection title="Audio Profiles" description="Click a profile card to edit its settings.">
-	                <div className="grid grid-cols-1 gap-4">
-	                    {profileKeys.map((profileName) => {
-	                        const profile = profiles[profileName];
-	                        const agentsUsing = getAgentsUsingProfile(profileName);
-	                        const isDefault = defaultProfile === profileName;
-	                        const support = getProfileSupport(profileName, profile);
-                            const canDelete = profileKeys.length > 1 && !agentsLoading && !agentsLoadFailed;
-	                        
-	                        return (
-	                            <div 
-	                                key={profileName}
-	                                onClick={() => handleEditProfile(profileName)}
+            <ConfigCard className="p-0">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-4 py-3">
+                    <h2 className="text-sm font-medium">Audio profiles</h2>
+                    <span className="text-xs text-muted-foreground">Encoding and sampling per call path · click Edit to change a profile · agents pick a profile in Agents → Voice &amp; audio</span>
+                </div>
+                <div>
+                    {orderedProfileKeys.map((profileName) => {
+                        const profile = profiles[profileName];
+                        const agentsUsing = getAgentsUsingProfile(profileName);
+                        const isDefault = defaultProfile === profileName;
+                        const support = getProfileSupport(profileName, profile);
+                        const canDelete = profileKeys.length > 1 && !agentsLoading && !agentsLoadFailed && !isDefault && agentsUsing.length === 0;
+                        const supportBadge: {tone: BadgeTone; label: string} = support === 'ga' ? {tone: 'completed', label: 'GA telephony'}
+                            : support === 'enhanced' ? {tone: 'neutral', label: 'Enhanced · opt-in'}
+                            : support === 'wideband' ? {tone: 'neutral', label: 'Wideband · opt-in · Asterisk 20.17+'}
+                            : support === 'experimental' ? {tone: 'abandoned', label: 'Experimental'}
+                            : support === 'provider-native' ? {tone: 'neutral', label: 'Provider native'}
+                            : {tone: 'neutral', label: 'Custom'};
+                        const values: [string, string][] = [
+                            [`${profile.internal_rate_hz || 8000} Hz`, 'Internal rate'],
+                            [profile.chunk_ms == null || profile.chunk_ms === 'auto' ? 'auto' : `${profile.chunk_ms} ms`, 'Chunk'],
+                            [profile.provider_pref?.input_encoding || 'mulaw', 'Provider in'],
+                            [profile.transport_out?.encoding || 'slin', 'Transport out'],
+                            [profile.output_resampler === 'bandlimited' ? 'Alias-safe' : 'Compatibility', 'Downsampling'],
+                            [String(profile.talk_detect_talking_threshold ?? config.barge_in?.pipeline_talk_detect_talking_threshold ?? 256), 'Barge DSP'],
+                        ];
+
+                        return (
+                            <article
+                                key={profileName}
+                                aria-label={profileName}
+                                className="border-b px-4 py-4 last:border-b-0"
+                                onClick={(event) => { if (!(event.target as HTMLElement).closest('button')) handleEditProfile(profileName); }}
                             >
-                            <ConfigCard 
-                                className="group relative hover:border-primary/50 transition-colors cursor-pointer"
-                            >
-                                <div className="flex justify-between items-start">
-                                    <div className="flex items-center gap-3 mb-4">
-                                        <div className="p-2 bg-secondary rounded-md">
-                                            <Radio className="w-5 h-5 text-primary" />
-                                        </div>
-                                        <div>
-                                            <div className="flex items-center gap-2">
-                                                <h4 className="font-semibold text-lg">{profileName}</h4>
-                                                {isDefault && (
-                                                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
-                                                        <Star className="w-3 h-3" />
-                                                        Default
-                                                    </span>
-                                                )}
-                                                <span className={[
-                                                    'inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold',
-                                                    support === 'ga'
-                                                        ? 'bg-green-500/15 text-green-700 dark:text-green-300'
-                                                        : support === 'enhanced'
-                                                            ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                                                        : support === 'wideband'
-                                                            ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
-                                                        : support === 'experimental' || support === 'provider-native'
-                                                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                                            : 'bg-secondary text-muted-foreground'
-                                                ].join(' ')}>
-                                                    {support === 'ga'
-                                                        ? 'GA Telephony'
-                                                        : support === 'enhanced'
-                                                            ? 'Enhanced Telephony'
-                                                        : support === 'wideband'
-                                                            ? 'Opt-in Wideband · Asterisk 20.17+'
-                                                        : support === 'experimental'
-                                                            ? 'Experimental Wideband'
-                                                            : support === 'provider-native'
-                                                                ? 'Provider Native · 8 kHz Wire'
-                                                                : 'Custom'}
-                                                </span>
-                                            </div>
-                                            <p className="text-sm text-muted-foreground mt-1">
-                                                {getProfileDescription(profileName)}
-                                            </p>
-                                        </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <h3 className="max-w-full break-all text-sm font-semibold">{profileName}</h3>
+                                    {isDefault && <StatusBadge tone="abandoned">Default</StatusBadge>}
+                                    <StatusBadge tone={supportBadge.tone}>{supportBadge.label}</StatusBadge>
+                                </div>
+                                <p className="mt-1 text-sm text-muted-foreground">{getProfileDescription(profileName)}</p>
+                                <div className="mt-3 grid grid-cols-2 gap-3 break-words md:grid-cols-6">
+                                    {values.map(([value, label]) => <div key={label} className="rounded-md bg-secondary/30 px-3 py-2">
+                                        <div className="font-mono text-sm font-medium tabular-nums">{value}</div>
+                                        <div className="text-xs text-muted-foreground">{label}</div>
+                                    </div>)}
+                                </div>
+                                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                                        {agentsUsing.length > 0 && <span className="text-muted-foreground">Used by</span>}
+                                        {agentsUsing.length === 0 && <span className="text-muted-foreground">{agentsLoading ? 'Loading agent usage…' : agentsLoadFailed ? 'Agent usage unavailable' : 'Not used by any agent'}</span>}
+                                        {agentsUsing.map((agent, index) => (
+                                            <span key={`${agent}-${index}`} className="rounded-md border px-2 py-0.5">{agent}</span>
+                                        ))}
                                     </div>
-	                                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-	                                        <AudioResetButton
-	                                            scope="profile"
-	                                            target={profileName}
-	                                            customProfile={isCustomAudioProfile(profileName)}
-	                                            compact
-	                                            onResetComplete={(response) => handleProfileAudioResetComplete(profileName, response)}
-	                                        />
-	                                        <IconButton
-	                                            icon={Copy}
-	                                            onClick={(e) => {
-	                                                e.stopPropagation();
-	                                                handleCloneProfile(profileName);
-	                                            }}
-	                                            className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
-	                                            label={`Clone profile ${profileName}`}
-	                                            title="Clone profile"
-	                                        />
-	                                        <IconButton
-	                                            icon={Settings}
-	                                            label={`Edit profile ${profileName}`}
-	                                            onClick={(e) => {
-	                                                e.stopPropagation();
-	                                                handleEditProfile(profileName);
-	                                            }}
-	                                            className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
-	                                        />
-                                            <IconButton
-                                                icon={pendingAction === `delete:${profileName}` ? Loader2 : Trash2}
-                                                iconClassName={pendingAction === `delete:${profileName}` ? 'animate-spin' : undefined}
-                                                aria-busy={pendingAction === `delete:${profileName}`}
-                                                variant="destructive"
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    handleDeleteProfile(profileName);
-                                                }}
-                                                disabled={!canDelete}
-                                                label={`Delete profile ${profileName}`}
-                                                title={!canDelete
-                                                    ? agentsLoading || agentsLoadFailed
-                                                        ? 'Agent usage must be verified before deleting a profile'
+                                    <div className="flex flex-wrap items-center gap-1">
+                                        <Button variant="secondary" size="sm" aria-label={`Edit profile ${profileName}`} onClick={(e) => { e.stopPropagation(); handleEditProfile(profileName); }}>Edit</Button>
+                                        <Button variant="secondary" size="sm" aria-label={`Clone profile ${profileName}`} title="Clone profile" onClick={(e) => { e.stopPropagation(); handleCloneProfile(profileName); }}>Clone</Button>
+                                        <Button
+                                            variant="secondary" size="sm"
+                                            aria-busy={pendingAction === `delete:${profileName}`}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleDeleteProfile(profileName);
+                                            }}
+                                            disabled={!canDelete}
+                                            aria-label={`Delete profile ${profileName}`}
+                                            title={!canDelete
+                                                ? agentsLoading || agentsLoadFailed
+                                                    ? 'Agent usage must be verified before deleting a profile'
+                                                    : isDefault || agentsUsing.length > 0
+                                                        ? 'The default profile or a profile in use cannot be deleted. Move its agents first.'
                                                         : 'Cannot delete the last remaining audio profile'
-                                                    : undefined}
-                                                className={[
-                                                    "p-2 rounded-md",
-                                                    canDelete
-                                                        ? "hover:bg-destructive/10 text-destructive"
-                                                        : "text-muted-foreground/50 cursor-not-allowed hover:bg-transparent disabled:opacity-100"
-                                                ].join(' ')}
-                                            />
-	                                    </div>
-	                                </div>
-
-                                <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-sm">
-                                    <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Internal Rate</span>
-                                        <p className="text-foreground font-mono">{profile.internal_rate_hz || 8000} Hz</p>
-                                    </div>
-                                    <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Chunk</span>
-                                        <p className="text-foreground font-mono">{profile.chunk_ms || 'auto'} ms</p>
-                                    </div>
-                                    <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Provider In</span>
-                                        <p className="text-foreground font-mono">{profile.provider_pref?.input_encoding || 'mulaw'}</p>
-                                    </div>
-                                    <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Transport Out</span>
-                                        <p className="text-foreground font-mono">{profile.transport_out?.encoding || 'slin'}</p>
-                                    </div>
-                                    <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Downsampling</span>
-                                        <p className="text-foreground font-mono">
-                                            {profile.output_resampler === 'bandlimited' ? 'Alias-safe' : 'Compatibility'}
-                                        </p>
-                                    </div>
-                                    <div className="bg-secondary/30 p-2 rounded-md">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block">Barge DSP</span>
-                                        <p className="text-foreground font-mono">
-                                            {profile.talk_detect_talking_threshold ?? config.barge_in?.pipeline_talk_detect_talking_threshold ?? 256}
-                                        </p>
+                                                : undefined}
+                                            className={canDelete ? 'text-destructive' : undefined}
+                                        >{pendingAction === `delete:${profileName}` && <Loader2 aria-hidden="true" className="mr-1 h-3 w-3 animate-spin" />}Delete</Button>
+                                        <AudioResetButton
+                                            scope="profile"
+                                            target={profileName}
+                                            customProfile={isCustomAudioProfile(profileName)}
+                                            compact
+                                            textLabel="Restore"
+                                            className="rounded-md border px-2 py-1 text-xs text-foreground"
+                                            onResetComplete={(response) => handleProfileAudioResetComplete(profileName, response)}
+                                        />
                                     </div>
                                 </div>
-
-                                {agentsUsing.length > 0 && (
-                                    <div className="mt-3">
-                                        <span className="font-medium text-xs uppercase tracking-wider text-muted-foreground block mb-2">Used By Agents</span>
-                                        <div className="flex flex-wrap gap-1.5">
-                                            {agentsUsing.map((agent, index) => (
-                                                <span key={`${agent}-${index}`} className="px-2 py-1 rounded-md text-xs bg-accent text-accent-foreground font-medium border border-accent-foreground/10">
-                                                    {agent}
-                                                </span>
-                                            ))}
-                                        </div>
-                                    </div>
-                                )}
-                            </ConfigCard>
-                            </div>
+                            </article>
                         );
                     })}
                 </div>
-            </ConfigSection>
+                <div className="flex flex-wrap justify-between gap-2 border-t px-4 py-3 text-xs text-muted-foreground">
+                    <span>Which profile? 8 kHz μ-law for ordinary phone lines · wideband only when the whole call path is G.722 · the experimental profile only when a provider asks for 24 kHz.</span>
+                    <span>The full form (idle cutoff, TALK_DETECT threshold, input/output encodings) stays behind Edit.</span>
+                </div>
+            </ConfigCard>
 
 				<Modal
 					isOpen={!!editingProfile}
-                    busy={!!pendingAction}
-					onClose={() => {
-                        if (isPending()) return;
-						setEditingProfile(null);
-					setIsNewProfile(false);
-					setNewProfileName('');
-				}}
-				title={isNewProfile ? 'Add Profile' : `Edit Profile: ${editingProfile}`}
+                    busy={!!pendingAction || form.saving}
+					onClose={closeEditor}
+                    headerActions={!isNewProfile && <SaveBar dirty={form.dirty} saving={form.saving}
+                        disabled={!!pendingAction} error={form.error} lastResult={form.lastResult}
+                        onSave={form.save} onReset={form.reset}/>}
+                    title={isNewProfile ? 'Add Profile' : `Edit Profile: ${editingProfile}`}
 					size="lg"
 					footer={
 						<>
@@ -712,10 +654,12 @@ const ProfilesPage = () => {
                                                 handleDeleteProfile(editingProfile);
                                             }
                                         }}
-                                        disabled={!editingProfile || profileKeys.length <= 1 || agentsLoading || agentsLoadFailed}
+                                        disabled={!editingProfile || profileKeys.length <= 1 || agentsLoading || agentsLoadFailed || editingProfile === defaultProfile || getAgentsUsingProfile(editingProfile).length > 0}
                                         title={agentsLoading || agentsLoadFailed
                                             ? 'Agent usage must be verified before deleting a profile'
-                                            : profileKeys.length <= 1
+                                            : editingProfile && (editingProfile === defaultProfile || getAgentsUsingProfile(editingProfile).length > 0)
+                                                ? 'The default profile or a profile in use cannot be deleted. Move its agents first.'
+                                                : profileKeys.length <= 1
                                                 ? 'Cannot delete the last remaining audio profile'
                                                 : undefined}
                                         className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border border-destructive/30 text-destructive hover:bg-destructive/10 h-9 px-4 py-2"
@@ -726,24 +670,19 @@ const ProfilesPage = () => {
                                 </div>
                             )}
 							<button
-								onClick={() => {
-                                    if (isPending()) return;
-									setEditingProfile(null);
-									setIsNewProfile(false);
-								setNewProfileName('');
-							}}
-							className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
+								onClick={closeEditor}
+                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
 						>
 							Cancel
 						</button>
-                        <button
+                        {isNewProfile && <button
                             onClick={handleSaveProfile}
                             aria-busy={pendingAction === 'save'}
                             className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
                         >
                             {pendingAction === 'save' && <Loader2 aria-hidden="true" className="w-4 h-4 mr-2 animate-spin" />}
-                            Save Changes
-                        </button>
+                            Create profile
+                        </button>}
 					</>
 				}
 			>

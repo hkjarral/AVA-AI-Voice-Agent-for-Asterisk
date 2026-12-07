@@ -98,16 +98,30 @@ async def test_non_update_operations_build_uncached_helper_without_update_policy
     build = Mock(return_value=(0, "built"))
     monkeypatch.setattr(system, "_run_docker_with_updater_status", build)
     if operation == "restart":
+        # Synthetic native stack authority is independent of the shared updater
+        # builder's Web-only resource policy; Compose ownership has its own suite.
+        binding = {"service":"ai_engine", "host_root":str(tmp_path), "project_root":str(tmp_path),
+                   "project":"synthetic", "files":"-f docker-compose.yml", "environment":"", "labels":{}, "container":None, "_client":client}
+        monkeypatch.setattr(system, "_compose_operation_binding", lambda *a: binding)
+        monkeypatch.setattr(system, "_compose_service_command", lambda *a, **kw: "synthetic-compose")
+        monkeypatch.setattr(system, "_verify_compose_operation_binding", lambda *a: None)
+        monkeypatch.setattr(system, "_compose_recovery_files", lambda *a: ("-f docker-compose.yml", ()))
+        monkeypatch.setattr(system, "_compose_recreate_files", lambda *a: ("-f docker-compose.yml", ()))
+        monkeypatch.setattr(system, "_compose_environment_files", lambda *a: ("", ()))
+        monkeypatch.setattr(system, "_find_compose_service_container", Mock(return_value=replacement))
         result = await system._recreate_via_compose("ai_engine", health_check=False)
         assert result["status"] == "success"
     else:
+        binding = {"service":"local_ai_server", "host_root":str(tmp_path)}
+        monkeypatch.setattr(system, "_compose_operation_binding", lambda *a: binding)
+        monkeypatch.setattr(system, "_compose_service_command", lambda *a, **kw: "synthetic-compose")
         monkeypatch.setattr(local_ai, "_read_env_values", lambda *a: {})
         monkeypatch.setattr(local_ai, "_update_env_file", lambda *a: None)
         monkeypatch.setattr(local_ai, "_disk_build_preflight", lambda *a, **kw: (True, None))
         monkeypatch.setattr(system, "_recreate_via_compose", AsyncMock())
         result = await local_ai.rebuild_local_ai_server(local_ai.RebuildRequest(include_faster_whisper=True))
         assert result.success, result.message
-        system._recreate_via_compose.assert_awaited_once_with("local_ai_server")
+        system._recreate_via_compose.assert_awaited_once_with("local_ai_server", binding=binding)
     build.assert_called_once()
     policy.assert_not_called()
 

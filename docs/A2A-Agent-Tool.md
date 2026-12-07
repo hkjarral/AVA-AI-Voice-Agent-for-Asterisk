@@ -1,5 +1,7 @@
 # A2A Agent Tool
 
+For setup, credential ownership and a first read-only test, see [Connect a remote A2A agent](tool-integration-setup.md#connect-a-remote-a2a-agent).
+
 AVA can delegate one bounded text request during a call to a separately deployed
 [Agent2Agent Protocol](https://a2a-protocol.org/) 1.0 service. AVA remains the
 voice and telephony owner; the remote service owns its agent runtime and task

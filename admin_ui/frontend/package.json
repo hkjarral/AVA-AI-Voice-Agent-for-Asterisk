@@ -10,7 +10,7 @@
         "dev": "vite",
         "build": "vite build",
         "preview": "vite preview",
-        "lint": "eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 817",
+        "lint": "eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 817 && node scripts/check-tooltips.cjs",
         "lint:strict": "eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
         "lint:fix": "eslint src --ext ts,tsx --fix",
         "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
@@ -28,6 +28,7 @@
         "clsx": "^2.1.0",
         "js-yaml": "^4.3.2",
         "lucide-react": "^0.475.0",
+        "monaco-editor": "0.55.0",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "react-markdown": "^9.0.1",
@@ -59,7 +60,8 @@
         "tailwindcss": "^3.4.1",
         "typescript": "^5.2.2",
         "vite": "^8.3.6",
-        "vitest": "^4.1.11"
+        "vitest": "^4.1.11",
+        "vitest-axe": "^0.1.0"
     },
     "overrides": {
         "dompurify": "3.4.16",

@@ -1,0 +1,1 @@
+{"after": "pbx.reload_pjsip", "args": "*", "response": {"postcondition_result": {"observed": "last reload 900 s ago", "ok": false}, "result": {"pbx": {"last_reload_age_s": 900}}, "sensitive": false, "taint_added": false}, "tool": "system_health"}

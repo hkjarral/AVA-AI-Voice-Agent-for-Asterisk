@@ -61,3 +61,15 @@ describe('transfer announcement configuration', () => {
         expect(screen.getByLabelText('Wait for transfer announcement')).toBeDisabled();
     });
 });
+
+it('shows announcement help outside its label without enabling the announcement', () => {
+    const change = vi.fn();
+    render(<Harness change={change}/>);
+    const toggle = screen.getByLabelText('Wait for transfer announcement');
+    const help = screen.getByRole('button',{name:'Help for transfer announcement'});
+    expect(help.closest('label')).toBeNull();
+    fireEvent.click(help);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Wait for the configured announcement before starting the transfer.');
+    expect(toggle).not.toBeChecked();
+    expect(change).not.toHaveBeenCalled();
+});

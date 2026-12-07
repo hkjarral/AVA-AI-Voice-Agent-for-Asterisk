@@ -1419,9 +1419,7 @@ tools:
 ```
 
 **Farewell completion:** The engine waits for caller-facing audio to drain before
-hanging up. The legacy root-level and provider-level `farewell_hangup_delay_sec`
-fields are deprecated and ignored; existing values remain loadable but add no
-extra pause. They are no longer editable in the Admin UI. For Local AI,
+hanging up. For Local AI,
 `farewell_mode` and `farewell_timeout_sec` remain supported and have separate
 purposes.
 
@@ -1458,9 +1456,7 @@ Reference: [Asterisk 20.17 playback state mapping](https://github.com/asterisk/a
 
 The modular pipeline also handles a spoken farewell without a `hangup_call`
 tool invocation when both caller end-of-call intent and an assistant farewell
-are recognized. It plays the response, drains audio, and hangs up. This fallback
-does not depend on `farewell_hangup_delay_sec` and is not a guarantee that every
-model response will be recognized as a closing.
+are recognized. It plays the response, drains audio, and hangs up. This fallback requires the response to be recognized as a closing.
 
 **End-call STT correction:** Local AI, Deepgram's farewell fallback, and modular
 pipeline hangup checks share light transcription normalization. "Hand off" is
@@ -1789,7 +1785,8 @@ enough: the current or an earlier caller turn must ask to leave a message
 Sam know..."; not "let me know", not reported speech such as "Sam asked me to
 leave a message", not a refusal such as "I don't need to leave a message", and
 not withdrawn by a later "never mind" or "forget it/that/the message"; "don't
-forget it" is not a withdrawal, and other replies such as "No thanks" do not
+forget it" is not a withdrawal, nor is a negation inside the message itself
+such as "tell him I can't make it Friday", and other replies such as "No thanks" do not
 cancel the request), so a booking turn whose reply says "I'll let you know once
 that is booked" saves nothing. Each call
 gets at most one recovery, even if it fails. A result whose status is

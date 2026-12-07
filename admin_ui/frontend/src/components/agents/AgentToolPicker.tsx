@@ -1,7 +1,8 @@
+import { AgentKnowledgeGrant } from './AgentKnowledgeGrant';
+import { Toggle } from '@/components/ui';
 import AgentCompletionSettings from './AgentCompletionSettings';
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { FormLabel } from '../ui/FormComponents';
 import HelpTooltip from '../ui/HelpTooltip';
 import TransferAccessEditor from './TransferAccessEditor';
 import type { TransferDestination } from './agentToolInventory';
@@ -13,6 +14,8 @@ import {
 interface Props {
     catalog: ToolDef[];
     catalogError: boolean;
+    providerKind?: string|null;
+    hasLocalPrompt?: boolean;
     state: AgentToolState;
     onChange: (next: AgentToolState) => void;
     transferDestinations: TransferDestination[];
@@ -39,6 +42,8 @@ const SOURCE_BADGE: Record<string, string> = {
 const AgentToolPicker: React.FC<Props> = ({
     catalog,
     catalogError,
+    providerKind,
+    hasLocalPrompt,
     state,
     onChange,
     transferDestinations,
@@ -60,7 +65,7 @@ const AgentToolPicker: React.FC<Props> = ({
     if (catalogError) {
         return (
             <div className="space-y-2">
-                <FormLabel tooltip="Choose which tools this agent can use in each call phase.">Tools</FormLabel>
+                <AgentKnowledgeGrant state={state} onChange={onChange} providerKind={providerKind} hasLocalPrompt={hasLocalPrompt}/>
                 <div className="text-sm text-muted-foreground border border-border rounded-lg p-3 bg-muted/20">
                     Couldn&apos;t load the tool catalog (is the AI engine running?). Existing tool selections are preserved on save.
                 </div>
@@ -70,7 +75,7 @@ const AgentToolPicker: React.FC<Props> = ({
 
     return (
         <div className="space-y-3">
-            <FormLabel tooltip="Choose which tools this agent can use in each call phase. Global tools are on for every agent unless you turn them off here.">Tools</FormLabel>
+            <AgentKnowledgeGrant state={state} onChange={onChange} providerKind={providerKind} hasLocalPrompt={hasLocalPrompt}/>
             {state.storedJson?.tool_configs_json && (
                 <p className="text-sm text-muted-foreground">This Agent has stored tool policies that the form cannot display. Saving preserves those policies.</p>
             )}
@@ -80,7 +85,7 @@ const AgentToolPicker: React.FC<Props> = ({
             </>}
             {PHASES.map(({ key, label, hint }) => {
                 const tools = catalog
-                    .filter((t) => phaseOf(t) === key)
+                    .filter((t) => t.name !== 'search_knowledge' && phaseOf(t) === key)
                     .sort((a, b) => a.name.localeCompare(b.name));
                 const selected = tools.filter((t) => isToolChecked(state, t)).length;
                 return (
@@ -110,8 +115,8 @@ const AgentToolPicker: React.FC<Props> = ({
                                         <label
                                             className={`flex items-center gap-3 px-4 py-2.5 ${locked ? 'bg-amber-50/40' : 'cursor-pointer hover:bg-accent/40'}`}
                                         >
-                                            <input
-                                                type="checkbox"
+                                            <Toggle
+                                                role="checkbox"
                                                 className="rounded border-input text-primary focus:ring-primary"
                                                 checked={checked}
                                                 disabled={locked}

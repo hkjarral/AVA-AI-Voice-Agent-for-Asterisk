@@ -21,7 +21,7 @@ import sys
 import uuid
 import wave
 import zipfile
-from datetime import date, datetime, time as datetime_time, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -793,6 +793,146 @@ async def campaign_stats(campaign_id: str):
     return await store.campaign_stats(campaign_id)
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# Call scheduling taxonomy (B7 contract): real lead states and outcome strings
+# written by the engine and OutboundStore.
+_REACHED_OUTCOMES = ("answered_human", "transferred", "no_input_timeout", "consent_denied", "consent_timeout")
+_VOICEMAIL_OUTCOMES = ("voicemail_dropped", "machine_detected")
+_UNREACHABLE_OUTCOMES = ("no_answer", "busy", "congestion", "chanunavail")
+_FAILED_OUTCOMES = ("error", *_UNREACHABLE_OUTCOMES, "canceled")
+_CONSENT_OUTCOMES = ("consent_denied", "consent_timeout")
+_IN_CALL_STATES = ("dialing", "amd_pending", "in_progress")
+
+
+def _lead_partition(groups: List[Tuple[str, Optional[str], int]]) -> Dict[str, Any]:
+    """Partition (state, last_outcome, count) groups; mirrors LEAD_ATTENTION_SQL."""
+    totals = {"leads_total": 0, "pending": 0, "leased": 0, "in_call": 0, "done": 0, "attention": 0}
+    by_category = {"unreachable": 0, "dial_error": 0, "consent_declined": 0}
+    for state, outcome, count in groups:
+        totals["leads_total"] += count
+        if state == "failed":
+            by_category["unreachable" if outcome in _UNREACHABLE_OUTCOMES else "dial_error"] += count
+        elif state == "canceled" and outcome in _CONSENT_OUTCOMES:
+            by_category["consent_declined"] += count
+        elif state in ("completed", "canceled"):
+            totals["done"] += count
+        elif state in _IN_CALL_STATES:
+            totals["in_call"] += count
+        elif state in ("pending", "leased"):
+            totals[state] += count
+    totals["attention"] = sum(by_category.values())
+    return {"totals": totals, "by_category": by_category}
+
+
+def _today_counts(outcomes: Dict[str, int]) -> Dict[str, int]:
+    return {
+        "dialed": sum(outcomes.values()),
+        "reached": sum(outcomes.get(key, 0) for key in _REACHED_OUTCOMES),
+        "voicemail": sum(outcomes.get(key, 0) for key in _VOICEMAIL_OUTCOMES),
+        "failed": sum(outcomes.get(key, 0) for key in _FAILED_OUTCOMES),
+    }
+
+
+def _campaign_day_utc(campaign: Dict[str, Any], now: datetime) -> Tuple[str, str, str]:
+    """(campaign id, start, end) of the campaign-timezone calendar day containing now."""
+    try:
+        tz = ZoneInfo(str(campaign.get("timezone") or "UTC").strip() or "UTC")
+    except Exception:
+        tz = timezone.utc
+    day = now.astimezone(tz).date()
+    start = datetime.combine(day, datetime_time(0), tz).astimezone(timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), datetime_time(0), tz).astimezone(timezone.utc)
+    return str(campaign["id"]), start.isoformat(), end.isoformat()
+
+
+def _earliest(values: List[Optional[str]]) -> Optional[str]:
+    present = [value for value in values if value]
+    return min(present, key=datetime.fromisoformat) if present else None
+
+
+@router.get("/summary")
+async def outbound_summary():
+    """Global Call scheduling figures over campaigns currently dialing (running)."""
+    from src.core.outbound_schedule import campaign_window_state
+
+    store = _get_outbound_store()
+    now = _utcnow()
+    running = await store.list_running_campaigns()
+    counts = await store.scheduling_counts(
+        [_campaign_day_utc(row, now) for row in running],
+        since_utc=(now - timedelta(minutes=60)).isoformat(),
+    )
+    windows = [campaign_window_state(row, now) for row in running]
+    partition = _lead_partition(counts["lead_groups"])
+    return {
+        "generated_at": now.isoformat(),
+        "campaigns_active": len(running),
+        **partition["totals"],
+        "attention_by_category": partition["by_category"],
+        "today": _today_counts(counts["today_outcomes"]),
+        "pace_per_hour": float(counts["recent_attempts"]),
+        "next_window_starts_at": (
+            None if any(item["in_window"] for item in windows)
+            else _earliest([item["next_start_utc"] for item in windows])
+        ),
+    }
+
+
+@router.get("/campaigns/{campaign_id}/summary")
+async def campaign_summary(campaign_id: str):
+    """Today, pace, totals and attention for one campaign on the Call scheduling page."""
+    from src.core.outbound_schedule import campaign_window_state
+
+    store = _get_outbound_store()
+    try:
+        campaign = await store.get_campaign(campaign_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    now = _utcnow()
+    counts = await store.scheduling_counts(
+        [_campaign_day_utc(campaign, now)],
+        since_utc=(now - timedelta(minutes=60)).isoformat(),
+    )
+    partition = _lead_partition(counts["lead_groups"])
+    window = campaign_window_state(campaign, now)
+    status = str(campaign.get("status") or "").strip().lower()
+
+    next_dial_at = None
+    if status == "running" and window["in_window"] and partition["totals"]["pending"] > 0:
+        next_dial = now
+        last = counts["last_started_at_utc"]
+        if last:
+            try:
+                last_dt = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                interval = int(campaign.get("min_interval_seconds_between_calls") or 0)
+                next_dial = max(now, last_dt + timedelta(seconds=interval))
+            except (TypeError, ValueError):
+                pass
+        next_dial_at = next_dial.astimezone(timezone.utc).isoformat()
+
+    return {
+        "generated_at": now.isoformat(),
+        "timezone": str(campaign.get("timezone") or "UTC").strip() or "UTC",
+        "status": status,
+        "today": _today_counts(counts["today_outcomes"]),
+        "pace": {
+            "per_hour": float(counts["recent_attempts"]),
+            "window": window["window"],
+            "in_window_now": window["in_window"],
+            "remaining_window_minutes": window["remaining_minutes"],
+            "next_window_starts_at": window["next_start_utc"],
+            "next_dial_at": next_dial_at,
+        },
+        "totals": partition["totals"],
+        "attention": {"total": partition["totals"]["attention"], "by_category": partition["by_category"]},
+    }
+
+
 @router.post("/campaigns/{campaign_id}/leads/import", response_model=LeadImportResponse)
 async def import_leads(
     campaign_id: str,
@@ -887,13 +1027,18 @@ async def list_leads(
     campaign_id: str,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
-    state: Optional[str] = Query(None),
+    state: Optional[List[str]] = Query(None),
     q: Optional[str] = Query(None),
+    last_outcome: Optional[List[str]] = Query(None),
+    attention: bool = Query(False),
 ):
     store = _get_outbound_store()
     from src.core.credential_fields import mask_business_data
 
-    result = await store.list_leads(campaign_id, page=page, page_size=page_size, state=state, q=q)
+    result = await store.list_leads(
+        campaign_id, page=page, page_size=page_size, state=state, q=q,
+        last_outcome=last_outcome, attention=attention
+    )
     return {**result, "leads": [{**lead, "custom_vars": mask_business_data(lead["custom_vars"])}
                                 if "custom_vars" in lead else lead for lead in result["leads"]]}
 

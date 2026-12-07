@@ -107,6 +107,7 @@ class PlaybackManager:
     async def play_audio(self, call_id: str, audio_bytes: bytes,
                         playback_type: str = "response", *,
                         owner_check: Optional[Callable[[], bool]] = None,
+                        stage_event: Optional[str] = None,
                         playback_id: Optional[str] = None) -> Optional[str]:
         """
         Play audio with deterministic playback ID and gating.
@@ -165,6 +166,18 @@ class PlaybackManager:
                     await self.conversation_coordinator.update_conversation_state(call_id, "listening")
                 return None
             
+            # Record the file's attributed purpose before ARI can send PlaybackStarted.
+            # All files written by this manager are played as Asterisk ulaw.
+            recorder = getattr(session, "stage_events", None)
+            if recorder:
+                if stage_event is None:
+                    if playback_type == "pipeline-tts-greeting":
+                        stage_event = recorder.pending_audio("greeting")
+                    elif playback_type == "pipeline-tts":
+                        stage_event = recorder.pending_audio("model_reply")
+                if stage_event and not recorder.has_audio(audio_bytes, "ulaw"):
+                    stage_event = None
+
             # Create playback reference
             playback_ref = PlaybackRef(
                 playback_id=playback_id,
@@ -172,7 +185,8 @@ class PlaybackManager:
                 channel_id=session.caller_channel_id,
                 bridge_id=session.bridge_id,
                 media_uri=f"sound:ai-generated/{os.path.basename(audio_file).replace('.ulaw', '')}",
-                audio_file=audio_file
+                audio_file=audio_file,
+                stage_event=stage_event,
             )
             
             # Track playback reference BEFORE playing to avoid race condition
@@ -347,6 +361,16 @@ class PlaybackManager:
         session = await self.session_store.get_by_call_id(call_id)
         if session:
             session.audio_capture_enabled = False
+
+    async def on_playback_started(self, playback_id: str, target_uri: str | None = None) -> None:
+        ref = await self.session_store.get_playback(playback_id)
+        if not ref or ref.cancel_cleanup_pending or ref.stage_event not in ("greeting_audio_first_sent", "reply_audio_first_sent"):
+            return
+        if target_uri and target_uri not in (f"channel:{ref.channel_id}", f"bridge:{ref.bridge_id}"):
+            return
+        session = await self.session_store.get_by_call_id(ref.call_id)
+        if session and session.caller_channel_id == ref.channel_id:
+            session.stage_events.mark(ref.stage_event, source="asterisk", detail="file_playback_started")
 
     async def on_playback_finished(self, playback_id: str) -> bool:
         """

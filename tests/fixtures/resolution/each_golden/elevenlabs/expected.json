@@ -1,0 +1,86 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "golden_desk",
+    "provider": "elevenlabs_agent",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": "provider:elevenlabs_agent",
+    "prompt_source": "provider:elevenlabs_agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "golden_desk",
+    "agent": "golden_desk",
+    "provider": "elevenlabs_agent",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": "provider:elevenlabs_agent",
+    "prompt_source": "provider:elevenlabs_agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "elevenlabs_agent",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": "provider:elevenlabs_agent",
+    "prompt_source": "provider:elevenlabs_agent"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "GOLDEN-DESK",
+    "agent": "golden_desk",
+    "provider": "elevenlabs_agent",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": "provider:elevenlabs_agent",
+    "prompt_source": "provider:elevenlabs_agent"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "elevenlabs_agent",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": "provider:elevenlabs_agent",
+    "prompt_source": "provider:elevenlabs_agent"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "default",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "demo_elevenlabs",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  }
+]

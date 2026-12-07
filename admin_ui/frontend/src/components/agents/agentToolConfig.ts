@@ -27,6 +27,9 @@ export interface AgentToolState {
     completionSelected?: boolean;
     hangupMarkerStrategy: 'inherit' | 'extend' | 'replace';
     hangupEndCallMarkers: string[];
+    knowledgeFolders?: string[];
+    knowledgeEdited?: boolean;
+    uneditedToolConfigs?: Record<string,unknown>;
     extraPassthrough: Record<string, unknown>; // extra keys we do not own (+ object-form in_call_http_tools)
     mcpJsonRaw: string;               // mcp_json preserved verbatim — NOTE: no runtime effect, MCP is configured globally not per-agent (audit LOW-T2)
     storedJson?: Partial<Record<'tools_json' | 'tool_configs_json' | 'hangup_policy_json', string>>;
@@ -191,6 +194,9 @@ export function parseAgentConfig(agent: AgentLike | null | undefined): AgentTool
         extraPassthrough: passthrough,
         mcpJsonRaw: agent?.mcp_json || '',
         storedJson,
+        knowledgeFolders: asStrArray(asObject(toolConfigs.search_knowledge).folders),
+        uneditedToolConfigs: Object.fromEntries(Object.entries(toolConfigs).filter(([key]) =>
+            !['transfer','google_calendar','microsoft_calendar','calendly_calendar','voicemail'].includes(key))),
         transferDestinationPolicy,
         transferDestinationKeys: transferDestinationPolicy === 'selected' || !isKnownPolicy(transferDestinationPolicy)
             ? asStrArray(transferConfig['destination_keys']) : [],
@@ -236,12 +242,23 @@ export function serializeAgentConfig(state: AgentToolState): SerializedAgentConf
     if (Object.keys(noInput).length) extra['no_input'] = noInput;
     else delete extra['no_input'];
 
-    const toolConfigs: Record<string, unknown> = {};
-    if (state.completionDefault || state.completionSelected) {
-        toolConfigs.hangup_call = {
-            ...(state.completionDefault ? { default_next_step: state.completionDefault } : {}),
-            ...(state.completionSelected ? { destination_keys: [...new Set(state.completionDestinationKeys || [])] } : {}),
-        };
+    const toolConfigs: Record<string, unknown> = {...state.uneditedToolConfigs};
+    if (state.knowledgeEdited) {
+        toolConfigs.search_knowledge = {folders:state.knowledgeFolders??[]};
+    }
+    const savedCompletion = asObject(toolConfigs.hangup_call);
+    const completionChanged = (state.completionDefault || '') !== asString(savedCompletion.default_next_step)
+        || !!state.completionSelected !== Object.prototype.hasOwnProperty.call(savedCompletion, 'destination_keys')
+        || JSON.stringify(state.completionDestinationKeys || []) !== JSON.stringify(asStrArray(savedCompletion.destination_keys));
+    if (completionChanged) {
+        // Edit only the completion fields we own; unrelated future restrictions
+        // survive. Returning both controls to inherit removes the old override.
+        delete savedCompletion.default_next_step;
+        delete savedCompletion.destination_keys;
+        if (state.completionDefault) savedCompletion.default_next_step = state.completionDefault;
+        if (state.completionSelected) savedCompletion.destination_keys = [...new Set(state.completionDestinationKeys || [])];
+        if (Object.keys(savedCompletion).length) toolConfigs.hangup_call = savedCompletion;
+        else delete toolConfigs.hangup_call;
     }
     if (state.calendlyPolicy && state.calendlyPolicy !== 'inherit') {
         toolConfigs.calendly_calendar = {
@@ -358,5 +375,21 @@ export function toggleTool(state: AgentToolState, tool: ToolDef): AgentToolState
     const listName = tool.is_global ? disableListName(tool) : ownedListName(tool);
     const list = state[listName] as string[];
     const next = list.includes(tool.name) ? list.filter((n) => n !== tool.name) : [...list, tool.name];
-    return { ...state, [listName]: next };
+    const toggled = { ...state, [listName]: next } as AgentToolState;
+    return isToolChecked(toggled, tool) ? toggled : dropStaleScope(toggled, tool.name);
+}
+
+const TRANSFER_SCOPE_TOOLS = ['blind_transfer', 'attended_transfer', 'live_agent_transfer', 'check_extension_status'];
+
+// An unticked tool keeps no resource scope, so ticking it again starts from inherit.
+function dropStaleScope(state: AgentToolState, name: string): AgentToolState {
+    if (TRANSFER_SCOPE_TOOLS.includes(name)) {
+        return state.inCallTools.some(tool => TRANSFER_SCOPE_TOOLS.includes(tool))
+            ? state : { ...state, transferDestinationPolicy: 'inherit', transferDestinationKeys: [] };
+    }
+    if (name === 'google_calendar') return { ...state, googleCalendarPolicy: 'inherit', googleCalendarKeys: [] };
+    if (name === 'microsoft_calendar') return { ...state, microsoftCalendarPolicy: 'inherit', microsoftAccountKeys: [] };
+    if (name === 'calendly_calendar') return { ...state, calendlyPolicy: 'inherit', calendlyKeys: [] };
+    if (name === 'leave_voicemail') return { ...state, voicemailMailboxPolicy: 'inherit', voicemailMailboxKey: '' };
+    return state;
 }

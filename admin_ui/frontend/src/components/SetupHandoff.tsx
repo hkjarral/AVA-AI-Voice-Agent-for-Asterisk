@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { Button, Select, TextArea, Toggle } from '@/components/ui';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import { copyTextToClipboard } from '../utils/clipboard';
+
+const OnboardingStepper = lazy(() => import('./avabot/onboarding/OnboardingStepper'));
 
 export interface SetupReadiness {
     stage: string;
@@ -24,6 +27,8 @@ export default function SetupHandoff() {
     const [pbx, setPbx] = useState('freepbx');
     const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
     const [saving, setSaving] = useState(false);
+    const [chatStep, setChatStep] = useState<'offered' | 'open' | 'skipped'>('offered');
+    const [exchanged, setExchanged] = useState(false);
     const [refresh, setRefresh] = useState(0);
     const identityRef = useRef<string | null>(null);
     useEffect(() => {
@@ -76,13 +81,13 @@ export default function SetupHandoff() {
             <h3 className="font-semibold">2. Route a test call to {result?.agent_slug || 'your Agent'}</h3>
             {result?.message && <p role="alert">{result.message} <Link to="/agents" className="underline">Open Agents</Link></p>}
             <label className="block">PBX type
-                <select aria-label="PBX type" value={pbx} onChange={e => setPbx(e.target.value)} className="ml-2 border rounded p-2 bg-background">
+                <Select aria-label="PBX type" value={pbx} onChange={e => setPbx(e.target.value)} className="ml-2">
                     <option value="freepbx">FreePBX</option><option value="asterisk">Plain Asterisk</option>
-                </select>
+                </Select>
             </label>
             {result?.dialplan && <>
                 <p className="text-sm">{pbx === 'freepbx' ? 'Add this to /etc/asterisk/extensions_custom.conf.' : 'Add this to extensions.conf or a custom file included by it.'} Preserve existing contexts and choose an unused test route.</p>
-                <textarea aria-label="Generated dialplan" readOnly value={result.dialplan} rows={8} className="w-full p-3 font-mono text-xs bg-muted rounded" />
+                <TextArea aria-label="Generated dialplan" readOnly value={result.dialplan} rows={8} className="p-3 font-mono text-xs bg-muted" />
                 <button type="button" className="px-3 py-2 border rounded" onClick={async () => setCopyMessage(await copyTextToClipboard(result.dialplan!) ? 'Copied.' : 'Select the snippet above and copy it manually.')}>Copy dialplan</button>
                 <p role="status" className="text-sm">{copyMessage}</p>
                 {pbx === 'freepbx' ? <ol className="list-decimal pl-5 space-y-2 text-sm">
@@ -103,7 +108,7 @@ export default function SetupHandoff() {
             <h3 className="font-semibold">3. Verify the conversation</h3>
             <p className="text-sm">Listen for the greeting, ask a simple question, then hang up. Open <Link className="underline" to="/history">Call History</Link> to inspect the result.</p>
             {confirmations.map(([key, label]) => <label key={key} className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={!!confirmed[key]} onChange={e => setConfirmed(v => ({ ...v, [key]: e.target.checked }))} />{label}
+                <Toggle role="checkbox" checked={!!confirmed[key]} onChange={e => setConfirmed(v => ({ ...v, [key]: e.target.checked }))} />{label}
             </label>)}
             <button type="button" disabled={saving || !result?.ready_for_test || !confirmations.every(([key]) => confirmed[key])} className="px-4 py-2 rounded bg-primary text-primary-foreground disabled:opacity-50" onClick={async () => {
                 setSaving(true);
@@ -116,6 +121,17 @@ export default function SetupHandoff() {
             {result?.stage === 'verified' && <p role="status">First call verified by you. Onboarding complete.</p>}
             <p className="text-sm">No greeting: check the route, Stasis name and active Agent. One-way audio: check media bind/advertised addresses and firewall rules. Failed provider: inspect the call error and validate the selected provider credentials.</p>
         </div>
+        {result?.stage === 'verified' && chatStep !== 'skipped' && (
+            <section aria-label="Optional chat setup" className="space-y-3 rounded-lg border p-4">
+                <h3 className="font-semibold">Put AVA in your chat app</h3>
+                {chatStep === 'offered' && <Button onClick={() => setChatStep('open')}>Set up AVA Bot</Button>}
+                {chatStep === 'open' && !exchanged && <Suspense fallback={<p role="status">Loading chat setup…</p>}>
+                    <OnboardingStepper onFinish={() => setExchanged(true)} />
+                </Suspense>}
+                {exchanged && <p role="status">AVA Bot is set up. Open <Link to="/ava-bot" className="underline">AVA Bot</Link> to add teammates and groups.</p>}
+                {!exchanged && <Button variant="ghost" onClick={() => setChatStep('skipped')}>Skip chat setup</Button>}
+            </section>
+        )}
         <p className="text-sm">After your first call, customize <Link to="/agents" className="underline">Agents</Link> and optionally configure <Link to="/tools" className="underline">Tools</Link> for transfers, calendars and notifications.</p>
         <Link to="/" className="inline-block px-4 py-2 border rounded">{result?.stage === 'verified' ? 'Go to Dashboard' : 'Go to Dashboard — resume setup later'}</Link>
     </section>;

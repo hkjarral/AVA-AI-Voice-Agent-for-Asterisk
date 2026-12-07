@@ -66,11 +66,71 @@ jobs:
       with:
         input: sarif-results/python.sarif
         output: sarif-results/python.sarif
+        # src/knowledge/vault.py:py/path-injection — Validated components and no-follow descriptor-relative vault traversal.
+        # admin_ui/backend/services/pbx_journal.py:py/path-injection — Fullmatched opaque IDs and fixed filenames under current-user private journal directories.
+        # admin_ui/backend/services/knowledge_writes.py:py/path-injection — Validated note/upload leaves and generated staging names use held directory descriptors.
+        # admin_ui/backend/services/knowledge_uploads.py:py/path-injection — Fullmatched upload IDs and fixed or validated leaf names under no-follow held directories.
+        # admin_ui/backend/services/knowledge_recovery.py:py/path-injection — Canonical note parent plus digest-prefixed fullmatched opaque recovery ID.
+        # admin_ui/backend/services/host_network_fix.py:py/path-injection — Hex-only job IDs and fixed suffixes under deployment-selected project state root.
+        # admin_ui/backend/services/update_build_retry.py:py/path-injection — Validated opaque job IDs and fixed evidence filenames under configured project spool.
+        # admin_ui/backend/tests/test_sqlite_file_locking.py:py/overly-permissive-file — Synthetic temporary modes exercise SQLite inode and permission preservation.
+        # ava_bot/tests/harness/conftest.py:py/overly-permissive-file — Synthetic public-only Ed25519 trust fixtures; private fixture state remains separate.
+        # ava_bot/tests/harness/test_signing.py:py/overly-permissive-file — Synthetic unsafe-mode rejection cases and public-only trust fixtures.
+        # tests/upgrade/test_prepare8_host.py:py/overly-permissive-file — Synthetic shared-group control lease fixture verifies inherited lock adoption.
+        # admin_ui/backend/services/agent_command_key.py:py/overly-permissive-file — Trust JSON contains only public Ed25519 key and validity metadata; private seed stays0600.
+        # ava_bot/migration.py:py/overly-permissive-file — Explicit0644 callers publish identity/version/hash receipts only; private intents stay0600.
+        # admin_ui/backend/services/knowledge_writes.py:py/overly-permissive-file — Knowledge notes are intentionally shared group-readable application content; updates preserve mode.
+        # cli/internal/prepare8/host.py:py/overly-permissive-file — Empty public control lock holds advisory coordination only, never credentials or state bytes.
+        # admin_ui/backend/services/config_state.py:py/weak-sensitive-data-hashing — Content fingerprints and private sentinel fields are installation-key HMAC-bound before storage.
+        # admin_ui/backend/services/checklist.py:py/weak-sensitive-data-hashing — Credential verification evidence already uses installation-key domain-bound HMAC-SHA256.
+        # admin_ui/backend/services/pbx_plan.py:py/weak-sensitive-data-hashing — Internal exact-byte CAS fingerprints retained; read-only Detection excludes raw digests.
+        # admin_ui/backend/pbx_helper/blocks.py:py/weak-sensitive-data-hashing — Internal block ownership/restore checksum retained; read-only Detection excludes raw digests.
+        # admin_ui/backend/pbx_helper/ops.py:py/weak-sensitive-data-hashing — Internal byte-exact compare/restore checksum retained; read-only Detection excludes raw digests.
+        # admin_ui/backend/tests/pbx/test_setup_api.py:py/weak-sensitive-data-hashing — Literal synthetic ARI secret fixture exercises the guessing oracle and omitted public digests; no credential storage.
+        # admin_ui/backend/tests/pbx/test_ops.py:py/weak-sensitive-data-hashing — Synthetic block checksum fixture pins byte-exact preservation and rollback.
+        # admin_ui/backend/tests/frogman/test_trusted_ca.py:py/insecure-protocol — Loopback TLS server fixture uses PROTOCOL_TLS_SERVER and HTTPS; no insecure client protocol.
+        # tests/qualification/optional_package/k2fu_scenario.py:py/clear-text-storage-sensitive-data — Synthetic qualification credential fixture only; no production credentials.
+        # admin_ui/backend/services/telegram_admin.py:py/partial-ssrf — Strict token, fixed HTTPS Telegram host and methods; redirects and environment proxies disabled.
+        # admin_ui/backend/api/system.py:py/partial-ssrf — ADMIN-only PBX connectivity probe intentionally uses selected destination; saved credentials remain destination-bound.
+        # admin_ui/backend/api/agents.py:py/stack-trace-exposure — Traced typed operation and fixed policy-validation diagnostics, not caught transport errors or stack text.
+        # admin_ui/backend/api/chat_calling.py:py/stack-trace-exposure — Only fixed agent-eligibility messages reach the traced responses.
+        # src/core/playback_manager.py:py/overly-permissive-file — Shared Asterisk media directories intentionally use0775; no credential storage.
+        # scripts/optional-whatsapp.py:py/clear-text-storage-sensitive-data — private 0600 service credential file the Evolution runtime must read — same contract as `.env` and the existing config.py / provider_instances.py entries
         patterns: |
           -admin_ui/backend/api/config.py:py/path-injection
           -admin_ui/backend/api/config.py:py/clear-text-storage-sensitive-data
           -src/config/provider_instances.py:py/path-injection
           -src/config/provider_instances.py:py/clear-text-storage-sensitive-data
+          -src/knowledge/vault.py:py/path-injection
+          -admin_ui/backend/services/pbx_journal.py:py/path-injection
+          -admin_ui/backend/services/knowledge_writes.py:py/path-injection
+          -admin_ui/backend/services/knowledge_uploads.py:py/path-injection
+          -admin_ui/backend/services/knowledge_recovery.py:py/path-injection
+          -admin_ui/backend/services/host_network_fix.py:py/path-injection
+          -admin_ui/backend/services/update_build_retry.py:py/path-injection
+          -admin_ui/backend/tests/test_sqlite_file_locking.py:py/overly-permissive-file
+          -ava_bot/tests/harness/conftest.py:py/overly-permissive-file
+          -ava_bot/tests/harness/test_signing.py:py/overly-permissive-file
+          -tests/upgrade/test_prepare8_host.py:py/overly-permissive-file
+          -admin_ui/backend/services/agent_command_key.py:py/overly-permissive-file
+          -ava_bot/migration.py:py/overly-permissive-file
+          -admin_ui/backend/services/knowledge_writes.py:py/overly-permissive-file
+          -cli/internal/prepare8/host.py:py/overly-permissive-file
+          -admin_ui/backend/services/config_state.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/services/checklist.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/services/pbx_plan.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/pbx_helper/blocks.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/pbx_helper/ops.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/tests/pbx/test_setup_api.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/tests/pbx/test_ops.py:py/weak-sensitive-data-hashing
+          -admin_ui/backend/tests/frogman/test_trusted_ca.py:py/insecure-protocol
+          -tests/qualification/optional_package/k2fu_scenario.py:py/clear-text-storage-sensitive-data
+          -admin_ui/backend/services/telegram_admin.py:py/partial-ssrf
+          -admin_ui/backend/api/system.py:py/partial-ssrf
+          -admin_ui/backend/api/agents.py:py/stack-trace-exposure
+          -admin_ui/backend/api/chat_calling.py:py/stack-trace-exposure
+          -src/core/playback_manager.py:py/overly-permissive-file
+          -scripts/optional-whatsapp.py:py/clear-text-storage-sensitive-data
 
     - name: Upload filtered SARIF
       uses: github/codeql-action/upload-sarif@v4

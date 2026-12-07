@@ -374,6 +374,10 @@ contexts:
 
 > **Tool Names**: Use standard names (`transfer`, `hangup_call`, etc.) in both the context `tools:` list and the ElevenLabs dashboard. Note: `transfer` is an alias of canonical `blind_transfer`.
 
+## Knowledge search
+
+[Connect the hosted Agent to AVA Knowledge and verify its assigned sources](elevenlabs-knowledge.md).
+
 ## Dynamic Variables & Overrides
 
 ElevenLabs supports runtime personalization through dynamic variables and configuration overrides. **This aligns ElevenLabs with other full providers** - your context's `greeting` and `prompt` control the agent behavior, not the dashboard settings.

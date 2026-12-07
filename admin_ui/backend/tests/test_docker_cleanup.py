@@ -618,3 +618,29 @@ asyncio.run(main())
                             cwd=Path(cleanup.__file__).resolve().parents[1], timeout=3,
                             capture_output=True)
     assert result.returncode == 0
+
+
+@pytest.mark.parametrize('kind,is_admin,status',[('user',True,200),('user',False,403),('service',False,403)])
+def test_cleanup_routes_enforce_admin_without_side_effects(root,monkeypatch,kind,is_admin,status):
+    from fastapi import FastAPI,Depends
+    from fastapi.testclient import TestClient
+    from services.principal import Principal,get_principal
+    from services.route_policy import ADMIN,enforce,router_policy
+    from api import system
+    app=FastAPI(dependencies=[Depends(enforce)])
+    router_policy(system.router,ADMIN)
+    app.include_router(system.router,prefix='/api/system')
+    app.dependency_overrides[get_principal]=lambda:Principal(kind,'synthetic','Synthetic',frozenset({'config.read','config.approve'}),is_admin)
+    calls=[]
+    def latest():
+        calls.append('read')
+        return None
+    def start(resources):
+        calls.append('start')
+        return {'status':'running'}
+    monkeypatch.setattr(cleanup,'latest',latest)
+    monkeypatch.setattr(cleanup,'start',start)
+    client=TestClient(app)
+    assert client.get('/api/system/docker/prune').status_code==status
+    assert client.post('/api/system/docker/prune',json={'prune_images':True}).status_code==(202 if is_admin else status)
+    assert calls==(['read','start'] if is_admin else [])

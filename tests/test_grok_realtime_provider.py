@@ -272,7 +272,7 @@ async def test_session_update_includes_xai_native_extra_tools(grok_config):
 async def test_response_text_delta_event_emits_transcript(provider):
     captured: list[tuple[str, bool]] = []
 
-    async def fake_emit(text, *, is_final):
+    async def fake_emit(text, *, is_final, response_id=None):
         captured.append((text, is_final))
 
     provider._emit_transcript = fake_emit
@@ -286,7 +286,7 @@ async def test_response_output_text_delta_still_handled(provider):
     """Defensive — if xAI later adds the OpenAI-style event, we still route it."""
     captured: list[tuple[str, bool]] = []
 
-    async def fake_emit(text, *, is_final):
+    async def fake_emit(text, *, is_final, response_id=None):
         captured.append((text, is_final))
 
     provider._emit_transcript = fake_emit
@@ -761,5 +761,50 @@ async def test_greeting_retry_rechecks_call_after_waiting_for_send_lock(provider
         assert len(_greeting_requests(ws)) == (2 if change in {"quiet", "noise_burst"} else 1)
         if change == "new_response":
             assert provider._greeting_response_id != "answer"
+    finally:
+        await provider.stop_session()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_explicit_pickup_greeting_preserves_call_stage_audio_evidence(
+    provider, monkeypatch, retry
+):
+    """The locked pickup sender must retain the normal response's stage evidence."""
+    provider.websocket = _RecordingWebSocket()
+    provider._egress_pacer_enabled = False
+    provider.on_event = AsyncMock()
+    monkeypatch.setattr(provider, "_GREETING_QUIET_SECONDS", 0.001)
+    monkeypatch.setattr(provider, "_GREETING_RECOVERY_SECONDS", 0.1)
+    try:
+        await provider._send_explicit_greeting()
+        await provider._handle_event(
+            {"type": "response.created", "response": {"id": "first"}}
+        )
+        response_id = "first"
+        if retry:
+            await provider._handle_event(
+                {
+                    "type": "response.done",
+                    "response": {"id": "first", "status": "cancelled"},
+                }
+            )
+            await asyncio.wait_for(provider._greeting_retry_task, timeout=1)
+            assert len(_greeting_requests(provider.websocket)) == 2
+            await provider._handle_event(
+                {"type": "response.created", "response": {"id": "retry"}}
+            )
+            response_id = "retry"
+        await provider._handle_output_audio(
+            base64.b64encode(b"\xff" * 320).decode(), response_id=response_id
+        )
+        audio = [
+            call.args[0]
+            for call in provider.on_event.await_args_list
+            if call.args[0].get("type") == "AgentAudio"
+        ]
+        assert audio and all(
+            event.get("stage_purpose") == "greeting" for event in audio
+        )
     finally:
         await provider.stop_session()
