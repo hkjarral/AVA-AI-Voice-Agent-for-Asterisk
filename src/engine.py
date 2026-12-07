@@ -3930,9 +3930,45 @@ class Engine:
                 return u.split("sound:", 1)[1]
             return u
 
-        voicemail_enabled = voicemail_drop_enabled(campaign.get("voicemail_drop_enabled"))
-        consent_enabled = consent_gate_enabled(campaign.get("consent_enabled"))
-        consent_timeout = int(campaign.get("consent_timeout_seconds") or 5)
+        async def _reject_before_originate(error_message: str, log_message: str) -> None:
+            logger.warning(
+                log_message,
+                campaign_id=campaign_id,
+                lead_id=lead_id,
+                attempt_id=attempt_id,
+                error=error_message,
+            )
+            await self.outbound_store.finish_attempt(
+                attempt_id,
+                outcome="error",
+                error_message=error_message,
+            )
+            try:
+                await self.outbound_store.set_lead_state(
+                    lead_id,
+                    state="failed",
+                    last_outcome="error",
+                )
+            except Exception:
+                logger.error(
+                    "Failed to persist rejected outbound lead state",
+                    campaign_id=campaign_id,
+                    lead_id=lead_id,
+                    attempt_id=attempt_id,
+                    exc_info=True,
+                )
+            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+
+        try:
+            voicemail_enabled = voicemail_drop_enabled(campaign.get("voicemail_drop_enabled"))
+            consent_enabled = consent_gate_enabled(campaign.get("consent_enabled"))
+            consent_timeout = int(campaign.get("consent_timeout_seconds") or 5)
+        except (TypeError, ValueError) as exc:
+            await _reject_before_originate(
+                f"Invalid campaign configuration: {exc}",
+                "Outbound originate rejected invalid campaign configuration",
+            )
+            return
         if consent_timeout < 1:
             consent_timeout = 5
         if consent_timeout > 30:
@@ -3977,34 +4013,10 @@ class Engine:
         try:
             custom_vars_json = self._serialize_outbound_custom_vars(custom_vars)
         except ValueError as exc:
-            error_message = str(exc)
-            logger.warning(
+            await _reject_before_originate(
+                str(exc),
                 "Outbound originate rejected invalid custom_vars",
-                campaign_id=campaign_id,
-                lead_id=lead_id,
-                attempt_id=attempt_id,
-                error=error_message,
             )
-            await self.outbound_store.finish_attempt(
-                attempt_id,
-                outcome="error",
-                error_message=error_message,
-            )
-            try:
-                await self.outbound_store.set_lead_state(
-                    lead_id,
-                    state="failed",
-                    last_outcome="error",
-                )
-            except Exception:
-                logger.error(
-                    "Failed to persist invalid custom_vars lead state",
-                    campaign_id=campaign_id,
-                    lead_id=lead_id,
-                    attempt_id=attempt_id,
-                    exc_info=True,
-                )
-            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
             return
         channel_vars["AAVA_CUSTOM_VARS_JSON"] = custom_vars_json
         meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)

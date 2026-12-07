@@ -489,3 +489,52 @@ async def test_oversized_custom_vars_fail_before_ari_originate():
         last_outcome="error",
     )
     assert "attempt-1" not in engine._outbound_attempt_meta_by_attempt_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("consent_enabled", "corrupt"),
+        ("voicemail_drop_enabled", "corrupt"),
+        ("consent_timeout_seconds", "not-an-int"),
+    ],
+)
+async def test_corrupt_campaign_flag_finishes_attempt_before_ari_originate(field, value):
+    engine = Engine.__new__(Engine)
+    engine._outbound_extension_identity = "6789"
+    engine._outbound_pbx_type = "generic"
+    engine._outbound_attempt_meta_by_attempt_id = {
+        "attempt-1": {"attempt_id": "attempt-1"}
+    }
+    engine.transport_orchestrator = SimpleNamespace(
+        get_context_config=Mock(return_value=None)
+    )
+    engine.providers = {}
+    engine._outbound_build_amd_opts = Mock(return_value="")
+    engine.ari_client = SimpleNamespace(originate_channel=AsyncMock())
+    engine.outbound_store = SimpleNamespace(
+        finish_attempt=AsyncMock(),
+        set_lead_state=AsyncMock(),
+    )
+    lead = {"id": "lead-1", "phone_number": "+15551234567", "custom_vars": {}}
+    campaign = {
+        "id": "campaign-1",
+        "default_context": "sales",
+        "agent_routing_method": "ai_agent",
+        field: value,
+    }
+
+    await engine._outbound_originate_attempt(campaign, lead, "attempt-1")
+
+    engine.ari_client.originate_channel.assert_not_awaited()
+    engine.outbound_store.finish_attempt.assert_awaited_once()
+    kwargs = engine.outbound_store.finish_attempt.await_args.kwargs
+    assert kwargs["outcome"] == "error"
+    assert "Invalid campaign configuration" in kwargs["error_message"]
+    engine.outbound_store.set_lead_state.assert_awaited_once_with(
+        "lead-1",
+        state="failed",
+        last_outcome="error",
+    )
+    assert "attempt-1" not in engine._outbound_attempt_meta_by_attempt_id
