@@ -13,9 +13,9 @@ def presence():
 @pytest.mark.parametrize('defined,value,expected',[
     (False,None,{'state':'unset'}),
     (True,'',{'state':'empty'}),
-    (True,' ',{'state':'nonempty','nonblank':False}),
-    (True,'\t\r\n',{'state':'nonempty','nonblank':False}),
-    (True,'synthetic-private-key',{'state':'nonempty','nonblank':True}),
+    (True,' ',{'state':'nonempty','nonblank':False,'yaml_value':'null','yaml_null':True}),
+    (True,'\t\r\n',{'state':'nonempty','nonblank':False,'yaml_value':'unknown'}),
+    (True,'synthetic-private-key',{'state':'nonempty','nonblank':True,'yaml_value':'truthy'}),
     (False,'synthetic-private-inconsistent',{'state':'unavailable'}),
     (True,None,{'state':'unavailable'}),
     ('true','synthetic-private-inconsistent',{'state':'unavailable'}),
@@ -44,7 +44,7 @@ def test_inconsistent_or_extra_fields_never_become_presence(fact):
 def test_native_dotenv_qualified_common_forms(source,state,nonblank):
     result=presence().parse_env_presence_metadata(source,['KEY'])
     assert result['source_state']=='observed' and result['parser_profile']=='python_dotenv_last_binding'
-    assert result['values']['KEY']==({'state':state,'nonblank':nonblank} if state=='nonempty' else {'state':state})
+    assert result['values']['KEY']==({'state':state,'nonblank':nonblank, **({'yaml_value':'truthy'} if nonblank else {'yaml_value':'null','yaml_null':True})} if state=='nonempty' else {'state':state})
     assert 'synthetic-private' not in json.dumps(result)
 
 
@@ -172,7 +172,7 @@ def test_real_fixed_child_reads_only_selected_file_facts_without_inheriting_valu
     result=json.loads(child.stdout)
     assert result['source_state']=='observed' and result['schema_version']==2
     assert result['process_profile']=='caller_process' and result['process']==selection()['process']
-    assert result['file']['values']=={'KEY':{'state':'nonempty','nonblank':False}}
+    assert result['file']['values']=={'KEY':{'state':'nonempty','nonblank':False,'yaml_value':'null','yaml_null':True}}
     assert result['file']['parser_profile']=='python_dotenv_last_binding'
     assert path.read_bytes()==before and presence()._identity(path.stat())==identity
     assert set(tmp_path.iterdir())=={path}

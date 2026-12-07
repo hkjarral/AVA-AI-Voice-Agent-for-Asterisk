@@ -34,6 +34,17 @@ func envCases(t *testing.T) []struct {
 			t.Fatal("invalid fixture case")
 		}
 	}
+	// Preserve the existing raw-presence fixture, adding explicit new facts.
+	for i := range result {
+		fact := result[i].Fact
+		if fact["state"] == "nonempty" {
+			fact["yaml_value"] = "truthy"
+			if fact["nonblank"] == false {
+				fact["yaml_value"] = "null"
+				fact["yaml_null"] = true
+			}
+		}
+	}
 	return result
 }
 

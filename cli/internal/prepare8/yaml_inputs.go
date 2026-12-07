@@ -433,7 +433,7 @@ func pipelineDeclarationOrder(original *yaml.Node, budget *int, depth int) ([]st
 	for i := 0; i < len(node.Content); i += 2 {
 		key := node.Content[i]
 		if key.Value != "<<" || key.ShortTag() != "!!merge" {
-			result = append(result, key.Value)
+			result = append(result, dereference(key).Value)
 		}
 	}
 	seen := map[string]bool{}

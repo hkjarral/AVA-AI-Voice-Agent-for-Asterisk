@@ -548,7 +548,7 @@ func TestPreparationAdapterBoundsEnginePresence(t *testing.T) {
 
 func TestPreparationAdapterExactYAMLNullFacts(t *testing.T) {
 	for _, value := range []string{"null", "Null", "NULL", "~", " \tNull\n", "nUlL", "null-value", "true", "0", "synthetic-private-key", " ", ""} {
-		expected := value == "null" || value == "Null" || value == "NULL" || value == "~" || value == " \tNull\n"
+		expected := value == "null" || value == "Null" || value == "NULL" || value == "~" || value == " "
 		request, _ := json.Marshal(map[string]any{"kind": "process_presence", "names": []string{"CUSTOM_KEY"}, "environment": map[string]string{"CUSTOM_KEY": value}})
 		output, err := preparationAdapter(request)
 		if err != nil {
@@ -562,6 +562,23 @@ func TestPreparationAdapterExactYAMLNullFacts(t *testing.T) {
 		raw, _ := json.Marshal(output)
 		if strings.Contains(string(raw), "synthetic-private-key") {
 			t.Fatal("source value escaped projection")
+		}
+	}
+}
+
+func TestPreparationAdapterScalarClasses(t *testing.T) {
+	for raw, want := range map[string]string{"null": "null", " ": "null", "\u00a0null\u00a0": "truthy", "false": "falsy", "0": "falsy", "[]": "falsy", "{}": "falsy", "' '": "blank", "''": "falsy", "'false'": "truthy", "123abc": "truthy", "0abcd": "truthy", "123e4567-e89b-12d3-a456-426614174000": "truthy", "1e3": "unknown", "yes": "unknown", "!!str null": "unknown", "&a null": "unknown", "null\nx: y": "unknown"} {
+		request, _ := json.Marshal(map[string]any{"kind": "process_presence", "names": []string{"KEY"}, "environment": map[string]string{"KEY": raw}})
+		output, err := preparationAdapter(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := output["KEY"].(map[string]any)
+		if fact["yaml_value"] != want {
+			t.Fatalf("scalar class mismatch: got %v want %s", fact["yaml_value"], want)
+		}
+		if flag, _ := fact["yaml_null"].(bool); flag != (want == "null") {
+			t.Fatal("null marker mismatch")
 		}
 	}
 }

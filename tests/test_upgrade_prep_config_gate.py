@@ -22,7 +22,7 @@ def inputs(text, process=None, dotenv=None, route=None):
  requirements = report.configuration_requirements(source, route or roster())
  names = set(requirements.get('environment_names', [])) | set(process or {}) | set(dotenv or {})
  def facts(values):
-  return {name:{'state':'nonempty','nonblank':True} if values.get(name) else {'state':'unset'} for name in names}
+  return {name:{'state':'nonempty','nonblank':True,'yaml_value':'truthy'} if values.get(name) else {'state':'unset'} for name in names}
  source['schema_version'] = 2
  source['environment'] = {'schema_version':2,'source_state':'observed','process_profile':'engine_container','process':facts(process or {}),'file':{'schema_version':1,'source_state':'observed','parser_profile':'python_dotenv_last_binding','values':facts(dotenv or {})}}
  return source
@@ -55,7 +55,7 @@ def test_shipped_configs_with_engine_presence_witness(path):
  expected='config_route_unresolved' if path.name=='ai-agent.golden-local-hybrid.yaml' else 'config_agents_compatible'
  assert requirements['source_state']==('unavailable' if expected=='config_route_unresolved' else 'observed'),requirements
  for name in requirements.get('environment_names',[]):
-  source['environment']['process'][name]={'state':'nonempty','nonblank':True}
+  source['environment']['process'][name]={'state':'nonempty','nonblank':True,'yaml_value':'truthy'}
   source['environment']['file']['values'][name]={'state':'unset'}
  model=report.combine_config_metadata(source['main'],source['local'])['model']
  provider=report._scalar(model.get('default_provider'))
@@ -422,5 +422,65 @@ def test_shipped_default_with_synthetic_cloud_keys_is_compatible():
  names=set(re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)',text))
  assert 'OPENAI_API_KEY' in names
  source=inputs(text,{name:True for name in names},route=roster('local_hybrid'))
- assert source['environment']['process']['OPENAI_API_KEY']=={'state':'nonempty','nonblank':True}
+ assert source['environment']['process']['OPENAI_API_KEY']=={'state':'nonempty','nonblank':True,'yaml_value':'truthy'}
  assert report.assess_configuration(source,roster('local_hybrid'),checked_at=STAMP)['reason']=='config_agents_compatible'
+
+
+@pytest.mark.parametrize('raw,witness',[
+ ('\u00a0null\u00a0','truthy'),('null','null'),('false','falsy'),('0','falsy'),
+ ('[]','falsy'),('{}','falsy'),(' ','null'),("' '",'blank'),("''",'falsy'),
+ ('true','truthy'),('7','truthy'),('synthetic-key','truthy')])
+@pytest.mark.parametrize('quoted',[False,True])
+@pytest.mark.parametrize('default',[False,True])
+@pytest.mark.parametrize('legacy',[False,True])
+def test_yaml_value_witness_matches_actual_runtime_registration(tmp_path,monkeypatch,raw,witness,quoted,default,legacy):
+ from src.config import load_config
+ from src.pipelines.orchestrator import PipelineOrchestrator,PipelineOrchestratorError
+ monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic');monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+ monkeypatch.setenv('CUSTOM_KEY',raw);monkeypatch.delenv('OPENAI_API_KEY',raising=False)
+ if legacy:monkeypatch.setenv('CUSTOM_API_KEY','synthetic-legacy')
+ else:monkeypatch.delenv('CUSTOM_API_KEY',raising=False)
+ ref='${CUSTOM_KEY:-synthetic-default}' if default else '${CUSTOM_KEY}'
+ if quoted:ref='"'+ref+'"'
+ text='default_provider: fixture\nproviders:\n local: {type: local}\n custom_llm:\n  type: openai\n  chat_base_url: https://synthetic.invalid\n  api_key: '+ref+'\npipelines: {fixture: {stt: local_stt, llm: custom_llm, tts: local_tts}}'
+ path=tmp_path/'ai-agent.yaml';path.write_text(text);config=load_config(str(path))
+ runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_tts')})
+ accepted=bool(raw.strip()) if quoted else witness=='truthy' or legacy and witness in ('null','falsy')
+ if accepted:runtime._validate_pipeline_entry('fixture',config.pipelines['fixture'])
+ else:
+  with pytest.raises(PipelineOrchestratorError,match="cannot resolve llm component 'custom_llm'"):
+   runtime._validate_pipeline_entry('fixture',config.pipelines['fixture'])
+ source=inputs(text,process={'CUSTOM_API_KEY':legacy},route=roster(None,'fixture'))
+ source['environment']['process']['CUSTOM_KEY']={'state':'nonempty','nonblank':bool(raw.strip()),'yaml_value':witness}
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']==('config_agents_compatible' if accepted else 'config_credentials_missing')
+
+
+@pytest.mark.parametrize('witness',['null','falsy','blank','truthy','unknown'])
+def test_yaml_value_fact_accepts_only_known_enum(witness):
+ fact={'state':'nonempty','nonblank':True,'yaml_value':witness}
+ assert report._valid_presence_fact(fact)
+ assert report._valid_presence_fact(dict(fact,yaml_null=False))
+ assert not report._valid_presence_fact(dict(fact,state='unset'))
+
+
+@pytest.mark.parametrize('witness',[None,True,False,0,1,[],{},'present',''])
+def test_yaml_value_fact_rejects_invalid_enum(witness):
+ assert not report._valid_presence_fact({'state':'nonempty','nonblank':True,'yaml_value':witness})
+
+
+@pytest.mark.parametrize('default',[False,True])
+@pytest.mark.parametrize('quoted',[False,True])
+@pytest.mark.parametrize('proof',[{}, {'yaml_value':'unknown'}, {'yaml_null':False}])
+def test_unproved_yaml_expansion_is_unknown_but_quoted_uses_raw_presence(default,quoted,proof):
+ token=dict(environment='CUSTOM_KEY',reference_kind='default' if default else 'bare',quoted=quoted,
+            default_present=default,default_raw_nonempty=default,default_safe=True)
+ env=report._EngineEnvironment(CUSTOM_KEY=dict(state='nonempty',nonblank=True,**proof))
+ assert report._reference_resolution(token,env)==('present' if quoted else 'unknown')
+
+
+@pytest.mark.parametrize('default',[False,True])
+def test_legacy_yaml_null_proof_remains_accepted_for_unquoted_references(default):
+ token=dict(environment='CUSTOM_KEY',reference_kind='default' if default else 'bare',quoted=False,
+            default_present=default,default_raw_nonempty=default,default_safe=True)
+ env=report._EngineEnvironment(CUSTOM_KEY={'state':'nonempty','nonblank':True,'yaml_null':True})
+ assert report._reference_resolution(token,env)=='empty'

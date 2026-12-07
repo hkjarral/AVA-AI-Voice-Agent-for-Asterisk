@@ -75,9 +75,9 @@ func ParseEnvPresenceMetadata(data []byte, names []string) map[string]any {
 				fact["state"] = "empty"
 			} else {
 				fact["state"] = "nonempty"
-				fact["nonblank"] = strings.TrimSpace(value) != ""
-				switch strings.TrimSpace(value) {
-				case "null", "Null", "NULL", "~":
+				fact["nonblank"] = ScalarNonblank(value)
+				fact["yaml_value"] = YAMLValueClass(value)
+				if fact["yaml_value"] == "null" {
 					fact["yaml_null"] = true
 				}
 			}

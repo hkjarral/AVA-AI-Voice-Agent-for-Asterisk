@@ -316,3 +316,78 @@ func TestNativePipelineOrderMergeInterpreterIsRequiredInCI(t *testing.T) {
 		})
 	}
 }
+
+func TestNativePipelineAliasOrderMatchesAdmin(t *testing.T) {
+	python := os.Getenv("AAVA_PREP_TEST_PYTHON")
+	if python == "" {
+		t.Skip("set paired parser interpreter")
+	}
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := []string{
+		"anchor: &key first\npipelines: {*key: {stt: local_stt, llm: local_llm, tts: local_tts}, second: {llm: other_llm}}",
+		"pipelines: {first: {stt: local_stt, llm: local_llm, tts: local_tts}, second: {llm: other_llm}}",
+		"anchor: &key first\nbase: &base {*key: {stt: local_stt, llm: local_llm, tts: local_tts}}\npipelines: {<<: *base, second: {llm: other_llm}}",
+	}
+	payload := []map[string]any{}
+	for _, source := range sources {
+		source = "providers: {local: {type: local}}\n" + source
+		payload = append(payload, map[string]any{"text": source, "metadata": ParseYAMLMetadata([]byte(source))})
+	}
+	data, _ := json.Marshal(payload)
+	code := `import json,sys,importlib.util
+from pathlib import Path
+root=Path(sys.argv[1]);sys.path.insert(0,str(root/'admin_ui/backend'))
+from services.upgrade_prep_inputs import parse_metadata
+spec=importlib.util.spec_from_file_location('report',root/'cli/internal/prepare8/report.py')
+report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
+for index,case in enumerate(json.load(sys.stdin)):
+ admin=parse_metadata(case['text'])
+ assert case['metadata']==admin,(index,case['metadata'],admin)
+ assert admin['pipeline_order']==['first','second']
+ for local in ({'schema_version':1,'source_state':'missing'},parse_metadata('pipelines: {first: {llm: changed_llm}, second: null, third: {stt: local_stt, llm: local_llm, tts: local_tts}}')):
+  native=report.combine_config_metadata(case['metadata'],local)
+  expected=report.combine_config_metadata(admin,local)
+  assert native==expected,(index,native,expected)
+  assert native['source_state']=='observed',native
+  assert native['model']['pipeline_order']==(['first','second'] if local['source_state']=='missing' else ['first','third'])
+ roster={'source_state':'observed','migration_complete':True,'rows':[{'slug':'fixture','active':True,'default':True,'provider':None,'pipeline':None}]}
+ source={'schema_version':2,'main':admin,'local':{'schema_version':1,'source_state':'missing'},'external':{'schema_version':1,'source_state':'observed','contexts':[]},'environment':{'schema_version':2,'source_state':'observed','process_profile':'engine_container','process':{},'file':{'schema_version':1,'source_state':'observed','parser_profile':'python_dotenv_last_binding','values':{}}}}
+ expected=report.assess_configuration(source,roster,checked_at='2026-12-01T00:00:00Z')
+ source['main']=case['metadata']
+ actual=report.assess_configuration(source,roster,checked_at='2026-12-01T00:00:00Z')
+ assert actual==expected,(index,actual,expected)
+ assert actual['reason']=='config_agents_compatible',(index,actual)
+print('3 native/Admin metadata, 6 shared-report merge and 3 first-pipeline assessment probes passed')`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, python, "-I", "-B", "-c", code, root)
+	command.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	command.Stdin = strings.NewReader(string(data))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("alias parser/report parity failed: %s %v", output, err)
+	}
+	t.Log(string(output))
+}
+
+func TestNativePipelineAliasKeyValidation(t *testing.T) {
+	duplicate := ParseYAMLMetadata([]byte("anchor: &key first\npipelines: {*key: {llm: local_llm}, first: {llm: other_llm}}"))
+	if !reflect.DeepEqual(duplicate["pipeline_order"], []string{"first"}) {
+		t.Fatalf("alias duplicate order not unique: %v", duplicate)
+	}
+
+	for _, source := range []string{
+		"pipelines: {*undefined: {llm: local_llm}}",
+		"anchor: &key [first]\npipelines: {*key: {llm: local_llm}}",
+		"anchor: &key " + strings.Repeat("a", 129) + "\npipelines: {*key: {llm: local_llm}}",
+		"anchor: &key {self: *key}\npipelines: {*key: {llm: local_llm}}",
+	} {
+		metadata := ParseYAMLMetadata([]byte(source))
+		if order, ok := metadata["pipeline_order"]; ok {
+			t.Fatalf("invalid alias produced pipeline order: %v", order)
+		}
+	}
+}

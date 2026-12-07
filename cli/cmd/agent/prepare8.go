@@ -232,9 +232,9 @@ func preparationAdapter(raw []byte) (map[string]any, error) {
 				state = "empty"
 				if *value != "" {
 					state = "nonempty"
-					fact["nonblank"] = strings.TrimSpace(*value) != ""
-					switch strings.TrimSpace(*value) {
-					case "null", "Null", "NULL", "~":
+					fact["nonblank"] = prepare8.ScalarNonblank(*value)
+					fact["yaml_value"] = prepare8.YAMLValueClass(*value)
+					if fact["yaml_value"] == "null" {
 						fact["yaml_null"] = true
 					}
 				}

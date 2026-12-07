@@ -628,8 +628,10 @@ def _valid_presence_fact(value):
         return False
     if value.get('state') in ('unset','empty','unavailable'):
         return set(value) == {'state'}
-    return (value.get('state') == 'nonempty' and set(value) in ({'state','nonblank'},{'state','nonblank','yaml_null'})
-            and type(value['nonblank']) is bool and type(value.get('yaml_null',False)) is bool)
+    return (value.get('state') == 'nonempty' and {'state','nonblank'} <= set(value) <= {'state','nonblank','yaml_null','yaml_value'}
+            and type(value['nonblank']) is bool and type(value.get('yaml_null',False)) is bool
+            and ('yaml_value' not in value or isinstance(value['yaml_value'],str)
+                 and value['yaml_value'] in ('null','falsy','blank','truthy','unknown')))
 
 
 def _environment_presence(value):
@@ -693,9 +695,15 @@ def _reference_resolution(token, environment):
     if fact['state'] == 'nonempty':
         if not isinstance(environment,_EngineEnvironment):
             return 'unknown'
-        if token['reference_kind'] == 'bare' and not token['quoted'] and fact.get('yaml_null',False):
-            return 'empty'
-        return 'present' if fact['nonblank'] else 'blank'
+        if token['quoted']:
+            return 'present' if fact['nonblank'] else 'blank'
+        # The witness describes the parsed expansion, whose truthiness can
+        # differ from its raw environment string. Unknown typing never proves
+        # presence; old null-only facts retain their original safe evidence.
+        if 'yaml_value' in fact:
+            return {'null':'empty','falsy':'empty','blank':'blank',
+                    'truthy':'present','unknown':'unknown'}[fact['yaml_value']]
+        return 'empty' if fact.get('yaml_null',False) else 'unknown'
     if token['reference_kind'] == 'bare':
         return 'empty' if isinstance(environment,_EngineEnvironment) or fact['state'] == 'empty' else 'unknown'
     if not token['default_safe']:

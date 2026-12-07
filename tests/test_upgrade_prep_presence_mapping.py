@@ -343,8 +343,8 @@ def test_ordered_family_match_is_identical_to_runtime(name,kind,url_field,url):
 
 
 @pytest.mark.parametrize('raw,expected',[
-    ('null',True),('Null',True),('NULL',True),('~',True),(' \tNull\n',True),
-    ('nUlL',False),('null-value',False),('true',False),('0',False),('synthetic-private-key',False),(' ',False),('',False),
+    ('null',True),('Null',True),('NULL',True),('~',True),(' \tNull\n',False),
+    ('nUlL',False),('null-value',False),('true',False),('0',False),('synthetic-private-key',False),(' ',True),('',False),
 ])
 def test_admin_presence_producer_projects_only_exact_yaml_null_literals(raw,expected):
     from services.upgrade_prep_presence import binding_fact,parse_env_presence_metadata,valid_fact
@@ -369,3 +369,20 @@ def test_optional_yaml_null_fact_accepts_only_boolean_nonempty_shape(flag):
 def test_optional_yaml_null_fact_refuses_nonboolean_values(flag):
     from services.upgrade_prep_presence import valid_fact
     assert not valid_fact({'state':'nonempty','nonblank':True,'yaml_null':flag})
+
+
+@pytest.mark.parametrize('raw,witness',[("null","null"),("false","falsy"),("0","falsy"),
+    ("[]","falsy"),("{}","falsy"),(" ","null"),("\u00a0null\u00a0","truthy"),
+    ("' '","blank"),("''","falsy"),("synthetic-private-key","truthy"),("1:20","unknown")])
+@pytest.mark.parametrize('quoted',[False,True])
+@pytest.mark.parametrize('default',[False,True])
+def test_produced_yaml_value_drives_reference_resolution(raw,witness,quoted,default):
+    from services.upgrade_prep_presence import binding_fact
+    fact=binding_fact(raw,defined=True)
+    assert fact['yaml_value']==witness
+    token=dict(environment='SOURCE',reference_kind='default' if default else 'bare',quoted=quoted,
+               default_present=default,default_raw_nonempty=default,default_safe=True)
+    environment=report._EngineEnvironment(SOURCE=fact)
+    expected=('present' if raw.strip() else 'blank') if quoted else {
+        'null':'empty','falsy':'empty','blank':'blank','truthy':'present','unknown':'unknown'}[witness]
+    assert report._reference_resolution(token,environment)==expected
