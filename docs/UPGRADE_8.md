@@ -250,6 +250,7 @@ Use this route when an assistant committed code, the installed source has diverg
 | --- | --- |
 | Disk, memory, build-tool or job-directory refusal | Follow the measured message and [capacity guide](UPDATER_PREFLIGHT.md). Repair the named resource or permissions; do not make the directory world-writable, delete recovery images, or use a general Docker cleanup. |
 | `checkout owner UID … differs from Git metadata owner UID 0` or `differs from updater state owner UID 0` | Follow the [numbered ownership recovery steps](#update-file-ownership). A status refresh does not replace an older cached updater helper. |
+| `Preparation is unavailable. Check the server and try again.`, with every Prepare for 8.0 server item **Not checked** | On a standard `install.sh` installation this is the `data/` group check. Follow the [data directory group steps](#data-directory-group). |
 | Local-file conflict or **diverged** | Preserve the original files and stash. Use Route 3 and [get upgrade help](../README.md#community-and-support); do not force checkout or run a partly merged tree. |
 | **First job started on 7.7.5:** build failed | Keep the failed job log and recovery copy. The 7.7.5 page has no **Retry the build** or **Review a normal update**. Confirm the job has a terminal status and no corresponding updater container or lock holder remains using the [stopped-job checks](UPDATER_RECOVERY.md#when-cancellation-is-refused), then fix the space/memory/build error named in its log, then start the same selected update again through its normal preview and confirmation. This is a new update attempt. If the running state is uncertain, use the verified restore script below instead. **Do not press that first job's Rollback button.** |
 | **Job started on 8.0:** build failed, existing services unchanged | Use **Retry the build** only if offered on that failed run. After three failed retries, investigate the cause. Keep its saved build record. [Failed-build recovery](UPDATER_RECOVERY.md#failed-builds-and-unhealthy-replacement-services) |
@@ -301,6 +302,20 @@ If you are still on 7.7.6 or older, use the [7.7.7 ownership recovery guide](htt
 3. Require a successful command result and **Recovery completed**, then [check the result before reopening calls](#check-the-result-before-reopening-calls): confirm the source version, replaced service images, accounts, Agents and History, and the agreed test call. Open the updated Admin and check a fresh update preview; the ownership refusal should be absent. If recovery fails or the refusal returns, keep its recovery directory and job ID and [get upgrade help](../README.md#community-and-support) before another attempt.
 
 After the fixed 8.x Admin is running, its status reads run as the checkout owner and no longer introduce these root-owned Git files. This does not prevent a separate root-run Git command or an older Admin from creating another ownership mismatch. Do not treat a successful repair alone as proof that calls work.
+
+<a id="data-directory-group"></a>
+
+### If Prepare for 8.0 says Preparation is unavailable on a standard installation
+
+Prepare for 8.0 in 8.0.0 requires the `data/` directory to be owned by the Admin account, user **and** group `1000:1000`. The standard installer gives `data/` the Asterisk group instead (user `1000`, group `asterisk`, mode `2775`), so on an installation laid out by `install.sh` every server item shows **Not checked** and the update stops with `Preparation is unavailable. Check the server and try again.` The message does not name the check. A first failed run can also leave `data/upgrade-prep` with the Asterisk group, which makes the next run fail in the same way after `data/` is corrected. Tracked as [issue #987](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/987); 8.0.1 accepts the installed Asterisk group and names the failing check.
+
+The engine and Admin write their files as user `1000`, so `data/` does not need the Asterisk group for AVA to run. Call recordings and other media that Asterisk must read stay in `asterisk_media/`, which this procedure does not touch.
+
+1. Keep new calls paused. In the root shell from **Before you start**, change to the installation path and confirm the layout: `stat -c '%u:%g %a %n' data data/upgrade-prep`. A group other than `1000` on either line confirms this case.
+2. Give `data/` the Admin group: `chgrp 1000 data`. If `data/upgrade-prep` exists, run `chgrp -R 1000 data/upgrade-prep` as well. Do not change the user, the mode, or any other directory.
+3. Run `agent prepare-8 --ref v8.0.0` again. **Server**, **File ownership**, **Admin accounts** and **Calls** should now read **Ready**; continue with the route you chose.
+
+If the items still read **Not checked** after this change, the cause is different: keep the output and [get upgrade help](../README.md#community-and-support).
 
 ### Pre-release optional-service recovery
 
