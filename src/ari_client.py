@@ -700,7 +700,12 @@ class ARIClient:
                 if 300 <= response.status < 400:
                     return {"status": response.status, "reason": await response.text()}
                 if response.status >= 400:
-                    reason = await response.text()
+                    # A failed body read must not hide the HTTP status: a 4xx
+                    # is still an explicit rejection that callers fail closed on.
+                    try:
+                        reason = await response.text()
+                    except aiohttp.ClientError as e:
+                        reason = f"<failed to read response body: {e}>"
                     # Common benign case: reading a missing channel variable.
                     # Asterisk returns 404 with: {"message":"Provided variable was not found"}
                     # This is expected when probing optional vars (e.g., AI_CONTEXT/AAVA_*). Treat as debug.
