@@ -40,7 +40,14 @@ jobs:
           files=""
           case "$EVENT_NAME" in
             pull_request)
-              files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+              # The files endpoint returns at most 3,000 entries; treat an incomplete list as a code change.
+              entries=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
+              expected=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files')
+              if [ "$(printf '%s\n' "$entries" | grep -c .)" -ne "$expected" ]; then
+                files="file-list-incomplete"
+              else
+                files=$(printf '%s\n' "$entries" | tr '\t' '\n')
+              fi
               ;;
             push)
               if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
