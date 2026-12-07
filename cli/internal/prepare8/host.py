@@ -500,6 +500,11 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
     current_binding = None
     sources = None
     runtime = None
+    configuration_engine_dependent = False
+    runtime_changed = False
+    handles = []
+    family = None
+    database = None
     try:
         sources = Sources(root)
         runtime = snapshot(root)
@@ -518,9 +523,7 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
             observations['accounts'] = report.assess_accounts(json.loads(raw_users), checked_at=checked)
         inputs,references = source_metadata(sources)
         database = agents_database(root, runtime, sources)
-        handles = []
         connection = None
-        family = None
         try:
             family = report._family_witness(database, handles)
             connection = sqlite3.connect(database.as_uri()+'?mode=ro', uri=True, timeout=.25, isolation_level=None)
@@ -528,70 +531,145 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
             reason, counts = report._agent_rows(connection, deadline)
             if reason in ('agents_readable', 'agents_missing'):
                 facts = report._agent_configuration(connection, deadline)
+                baseline = report.assess_configuration(dict(inputs, schema_version=2,
+                    environment=dict(schema_version=2, source_state='observed', process_profile='engine_container',
+                        process={}, file=dict(schema_version=1, source_state='observed',
+                            parser_profile='go_cli_first_binding', values={}))), facts, checked_at=checked)
+                engine_independent = baseline['reason'] in report.ENGINE_INDEPENDENT_REASONS
+                if engine_independent:
+                    # An early static conclusion still needs its source/DB bracket.
+                    try:
+                        sources.check()
+                    except (OSError, ValueError):
+                        raise report._ChangedInput from None
+                    report._check_family(database, family, handles)
+                    observations['config_agents'] = baseline
                 required = report.configuration_requirements(inputs, facts)
+                if required.get('source_state') == 'too_large':
+                    raise report._OversizedInput
+                if required.get('source_state') == 'changed':
+                    raise report._ChangedInput
                 require(required.get('source_state') == 'observed')
                 credential_files(sources,inputs,references,required['file_fields'])
                 names = required['environment_names']
                 env = sources.read('.env', 256*1024) or b''
                 file_presence = adapter('env_metadata', source=base64.b64encode(env).decode('ascii'), names=names)
-                process = adapter('process_presence', names=names)
+                engine_env = environment(runtime['services']['ai_engine']['Config']['Env'])
+                process = adapter('process_presence', names=names,
+                    environment={name:engine_env.get(name) for name in names})
                 inputs = dict(inputs, schema_version=2, environment=dict(schema_version=2, source_state='observed',
-                    process_profile='caller_process', process=process, file=file_presence))
+                    process_profile='engine_container', process=process, file=file_presence))
                 observations['config_agents'] = report.assess_configuration(inputs, facts, checked_at=checked)
+                configuration_engine_dependent = not engine_independent
             else:
                 observations['config_agents'] = report._observation(reason, checked, counts)
             report._check_family(database, family, handles)
         finally:
             if connection is not None:
                 connection.close()
-            for fd in handles:
-                os.close(fd)
-        engine_env = environment(runtime['services']['ai_engine']['Config']['Env'])
-        inspected_env = runtime['services']['ai_engine']['Config']['Env']
-        main_yaml = report.expand_listener_yaml((sources.read('config/ai-agent.yaml') or b'').decode('utf-8'), inspected_env).encode()
-        local_yaml = report.expand_listener_yaml((sources.read('config/ai-agent.local.yaml') or b'').decode('utf-8'), inspected_env).encode()
-        listener = adapter('health_listener', main=base64.b64encode(main_yaml).decode('ascii'),
-                           local=base64.b64encode(local_yaml).decode('ascii'),
-                           environment={name:engine_env.get(name) for name in ('HEALTH_BIND_HOST','HEALTH_BIND_PORT')})
-        port = listener.get('port')
-        require(type(port) is int and 1 <= port <= 65535)
-        token = engine_env.get('HEALTH_API_TOKEN', '')
-        require(type(token) is str and len(token) <= 4096 and all(32 <= ord(c) < 127 for c in token))
-        headers = {'Authorization':'Bearer '+token} if token else {}
-        request = urllib.request.Request('http://127.0.0.1:'+str(port)+'/sessions/stats', headers=headers)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=2) as response:
-            value = json.loads(response.read(65537))
-        count = value.get('active_calls')
-        require(type(count) is int and 0 <= count <= 10000 and type(value.get('sessions')) is list and len(value['sessions']) == count)
-        require(all(type(value.get(k)) is int and value[k] >= 0 for k in ('active_playbacks','provider_sessions')))
-        observations['active_calls'] = dict(state='pass' if count == 0 else 'attention', reason='calls_idle' if count == 0 else 'calls_active', checked_at=checked, reachable=True, counts={'active_calls':count})
-        chosen = runtime['selection']
-        inventory = sources.inventory(chosen['ordered_compose_files']+chosen['ordered_environment_files']+['.env','config/ai-agent.yaml','config/ai-agent.local.yaml'])
-        configuration = receipt.binding.configuration_binding(inventory, chosen)
-        if tool_identity is not None:
-            receipt.binding._tool(tool_identity)
-            maps = runtime['maps']
-            expected = dict(install_path=str(root), source_commit=source, tool=tool_identity, selection=chosen, configuration=configuration)
-            if set(maps)=={'uid_map','gid_map'}:
-                backup = receipt.read_receipts(root, expected, dict(maps, reader_uid=1000, reader_gid=1000,
-                    device=data_info.st_dev, visibility='host'), now=datetime.now(timezone.utc))
-            current_binding = dict(install_path=str(root), source_commit=source, target_ref=target_ref, target_commit=target_commit,
-                daemon_id=chosen['daemon_id'], project=chosen['project'],
-                selection_sha256=receipt.binding.digest_json(dict(schema_version=1, updates=selection, compose_selection_sha256=chosen['selection_sha256'])),
-                prior_runtime_sha256=chosen['prior_runtime_sha256'], configuration=configuration,
-                tool_sha256=receipt.binding.digest_json(tool_identity))
-        sources.check()
-        require(runtime == snapshot(root))
-        require(source == git(root, 'rev-parse', 'HEAD', maximum=64).decode('ascii').strip())
+        # Calls and receipt availability are independent of configuration.
+        try:
+            engine_env = environment(runtime['services']['ai_engine']['Config']['Env'])
+            inspected_env = runtime['services']['ai_engine']['Config']['Env']
+            main_yaml = report.expand_listener_yaml((sources.read('config/ai-agent.yaml') or b'').decode('utf-8'), inspected_env).encode()
+            local_yaml = report.expand_listener_yaml((sources.read('config/ai-agent.local.yaml') or b'').decode('utf-8'), inspected_env).encode()
+            listener = adapter('health_listener', main=base64.b64encode(main_yaml).decode('ascii'),
+                               local=base64.b64encode(local_yaml).decode('ascii'),
+                               environment={name:engine_env.get(name) for name in ('HEALTH_BIND_HOST','HEALTH_BIND_PORT')})
+            port = listener.get('port')
+            require(type(port) is int and 1 <= port <= 65535)
+            token = engine_env.get('HEALTH_API_TOKEN', '')
+            require(type(token) is str and len(token) <= 4096 and all(32 <= ord(c) < 127 for c in token))
+            headers = {'Authorization':'Bearer '+token} if token else {}
+            request = urllib.request.Request('http://127.0.0.1:'+str(port)+'/sessions/stats', headers=headers)
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=2) as response:
+                value = json.loads(response.read(65537))
+            count = value.get('active_calls')
+            require(type(count) is int and 0 <= count <= 10000 and type(value.get('sessions')) is list and len(value['sessions']) == count)
+            require(all(type(value.get(k)) is int and value[k] >= 0 for k in ('active_playbacks','provider_sessions')))
+            observations['active_calls'] = dict(state='pass' if count == 0 else 'attention', reason='calls_idle' if count == 0 else 'calls_active', checked_at=checked, reachable=True, counts={'active_calls':count})
+            chosen = runtime['selection']
+            inventory = sources.inventory(chosen['ordered_compose_files']+chosen['ordered_environment_files']+['.env','config/ai-agent.yaml','config/ai-agent.local.yaml'])
+            configuration = receipt.binding.configuration_binding(inventory, chosen)
+            if tool_identity is not None:
+                receipt.binding._tool(tool_identity)
+                maps = runtime['maps']
+                expected = dict(install_path=str(root), source_commit=source, tool=tool_identity, selection=chosen, configuration=configuration)
+                if set(maps)=={'uid_map','gid_map'}:
+                    backup = receipt.read_receipts(root, expected, dict(maps, reader_uid=1000, reader_gid=1000,
+                        device=data_info.st_dev, visibility='host'), now=datetime.now(timezone.utc))
+                current_binding = dict(install_path=str(root), source_commit=source, target_ref=target_ref, target_commit=target_commit,
+                    daemon_id=chosen['daemon_id'], project=chosen['project'],
+                    selection_sha256=receipt.binding.digest_json(dict(schema_version=1, updates=selection, compose_selection_sha256=chosen['selection_sha256'])),
+                    prior_runtime_sha256=chosen['prior_runtime_sha256'], configuration=configuration,
+                    tool_sha256=receipt.binding.digest_json(tool_identity))
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, subprocess.SubprocessError,
+                report._ChangedInput, report._OversizedInput, report._UnavailableInput):
+            current_binding = None
+            backup = receipt.unavailable('unavailable')
+            observations['active_calls'] = dict(state='not_observed', reason='calls_unavailable', checked_at=checked)
+            observations['ownership'] = dict(state='not_observed', reason='ownership_unavailable', checked_at=checked)
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, sqlite3.Error, subprocess.SubprocessError,
-            report._ChangedInput, report._OversizedInput, report._UnavailableInput):
+            report._ChangedInput, report._OversizedInput, report._UnavailableInput) as error:
         current_binding = None
         backup = receipt.unavailable('unavailable')
+        if isinstance(error, report._OversizedInput):
+            observations['config_agents'] = report._unchecked('input_too_large')
+        elif isinstance(error, report._ChangedInput):
+            observations['config_agents'] = report._unchecked('input_changed')
+        elif configuration_engine_dependent:
+            observations['config_agents'] = report._observation('config_inputs_unavailable',checked)
         # Never preserve a previous call/ownership result outside its bracket.
         observations['active_calls'] = dict(state='not_observed', reason='calls_unavailable', checked_at=checked)
         observations['ownership'] = dict(state='not_observed', reason='ownership_unavailable', checked_at=checked)
     finally:
+        # These witnesses must close even when calls, receipts or discovery fail.
+        configuration_bracket_failed = False
+        final_bracket_failed = False
+        try:
+            if sources is not None:
+                try:
+                    sources.check()
+                except (OSError, ValueError):
+                    raise report._ChangedInput from None
+            if family is not None:
+                report._check_family(database, family, handles)
+        except report._OversizedInput:
+            observations['config_agents'] = report._unchecked('input_too_large')
+            configuration_bracket_failed = final_bracket_failed = True
+        except (report._ChangedInput, OSError):
+            observations['config_agents'] = report._unchecked('input_changed')
+            configuration_bracket_failed = final_bracket_failed = True
+        except (report._UnavailableInput, ValueError, TypeError, KeyError, sqlite3.Error):
+            observations['config_agents'] = report._observation('config_inputs_unavailable',checked)
+            configuration_bracket_failed = final_bracket_failed = True
+        if runtime is not None:
+            try:
+                runtime_changed = runtime != snapshot(root)
+                require(not runtime_changed)
+            except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, subprocess.SubprocessError):
+                if configuration_engine_dependent and not configuration_bracket_failed:
+                    observations['config_agents'] = (report._unchecked('input_changed') if runtime_changed else
+                        report._observation('config_inputs_unavailable',checked))
+                final_bracket_failed = True
+            try:
+                current_source = git(root, 'rev-parse', 'HEAD', maximum=64).decode('ascii').strip()
+                if source != current_source:
+                    observations['config_agents'] = report._unchecked('input_changed')
+                    final_bracket_failed = True
+            except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
+                if (configuration_engine_dependent and not configuration_bracket_failed
+                        and observations['config_agents']['reason'] not in ('input_changed','input_too_large')):
+                    observations['config_agents'] = report._observation('config_inputs_unavailable',checked)
+                final_bracket_failed = True
+        if final_bracket_failed:
+            current_binding = None
+            backup = receipt.unavailable('unavailable')
+            observations['active_calls'] = dict(state='not_observed', reason='calls_unavailable', checked_at=checked)
+            observations['ownership'] = dict(state='not_observed', reason='ownership_unavailable', checked_at=checked)
+        for fd in handles:
+            os.close(fd)
         if sources is not None:
             sources.close()
     raw = None

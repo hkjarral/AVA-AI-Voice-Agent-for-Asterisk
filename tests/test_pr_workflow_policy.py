@@ -46,6 +46,8 @@ def test_ci_has_fast_draft_and_final_validation_gate() -> None:
     gate = workflow["jobs"]["pr-gate"]
     assert gate["name"] == "PR gate"
     assert set(gate["needs"]) == {
+        "changes",
+        "docs-check",
         "build",
         "admin-backend-tests",
         "admin-frontend-tests",
@@ -53,6 +55,14 @@ def test_ci_has_fast_draft_and_final_validation_gate() -> None:
         "cli-cross-compile",
     }
     assert "full-ci" in gate["env"]["FINAL_VALIDATION_REQUIRED"]
+    assert gate["env"]["CODE_CHANGED"] == "${{ needs.changes.outputs.code }}"
+
+    # Docs-only changes skip the heavy jobs; the classifier and the release
+    # documentation check run on every change.
+    for job in ("build", "admin-backend-tests", "admin-frontend-tests", "image-size", "cli-cross-compile"):
+        assert "changes" in workflow["jobs"][job]["needs"]
+        assert "needs.changes.outputs.code == 'true'" in workflow["jobs"][job]["if"]
+    assert "if" not in workflow["jobs"]["docs-check"]
 
 
 def test_path_scoped_docker_workflows_wait_for_final_validation() -> None:

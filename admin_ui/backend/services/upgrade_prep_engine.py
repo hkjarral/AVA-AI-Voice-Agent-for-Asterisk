@@ -241,7 +241,8 @@ class Observer:
         self.initial=self._snapshot()
         if self.self_mount is not None and hostname_mount_witness()!=self.self_mount:raise Changed
         self.phase('engine_listener')
-        self.port=listener(sources,self.initial.pop('_environment'))
+        self._credential_environment=self.initial.pop('_environment')
+        self.port=listener(sources,self._credential_environment)
         self.identity={'schema_version':1,'source_state':'observed','profile':profile['profile'],
                      'daemon_id':self.initial['daemon'],'admin_id':self.initial['admin'][0],
                      'engine_id':self.initial['engine'][0],'image_id':self.initial['engine'][1],
@@ -378,12 +379,31 @@ class Observer:
                     row.get('Labels',{}).get(_PREFIX+'service'),
                     row.get('Labels',{}).get(_PREFIX+'oneoff')] for row in rows.values()])}
 
+    def credential_presence(self, names):
+        """Project selected-engine facts inside the child; never return raw values."""
+        from services.upgrade_prep_presence import binding_fact
+        if (not isinstance(names,list) or len(names)>256 or names!=sorted(set(names))
+                or any(not isinstance(name,str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is None for name in names)):
+            raise Unavailable
+        rows = self._credential_environment
+        # A malformed generation is globally unavailable; ambiguity of one
+        # otherwise valid credential name belongs only to blocks using it.
+        if not isinstance(rows,list) or len(rows)>4096 or any(not isinstance(row,str) for row in rows):
+            raise Unavailable
+        result = {}
+        for name in names:
+            selected = [row.split('=',1)[1] for row in rows if row.startswith(name+'=')]
+            result[name] = ({'state':'unavailable'} if len(selected)>1 else
+                binding_fact(selected[0] if selected else None,defined=bool(selected)))
+        return result
+
     def check(self):
         metadata=os.stat(self.path)
         if self.socket_identity!=(metadata.st_dev,metadata.st_ino,metadata.st_uid,metadata.st_mode):raise Changed
         now=self._snapshot()
         if self.self_mount is not None and hostname_mount_witness()!=self.self_mount:raise Changed
-        now.pop('_environment')
+        # Keep raw environment comparison child-local, outside public fingerprints.
+        if now.pop('_environment')!=self._credential_environment:raise Changed
         if now!=self.initial:raise Changed
 
     def calls(self, raw_process_token, stamp):
