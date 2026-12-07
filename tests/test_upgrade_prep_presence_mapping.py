@@ -203,9 +203,9 @@ def test_unclassified_compatible_host_is_unknown_without_exporting_its_url(monke
     runtime={'providers':{'cloud_llm':dict(provider)}};inject_provider_api_keys(runtime)
     assert 'api_key' not in runtime['providers']['cloud_llm']
     fields=parse_metadata('providers: '+json.dumps({'cloud_llm':provider}))['providers'][0]['fields']
-    assert fields['chat_base_url']=={'endpoint_configured':True}
+    assert fields['chat_base_url']=={'endpoint_configured':True,'host_membership':{'openai':True,'groq':False,'minimax':False,'telnyx':False}}
     result=report.apply_provider_injection_metadata('cloud_llm',fields,facts(OPENAI_API_KEY=None))
-    assert result['api_key']=={'typing':'ambiguous'}
+    assert 'api_key' not in result
     assert 'https:' not in json.dumps(result) and 'synthetic-private' not in json.dumps(result)
 
 
@@ -299,3 +299,90 @@ def test_actual_owned_canonical_child_consumes_schema2_and_applies_injection_bef
     assert result['reason']==reason
     assert path.read_bytes()==before and 'synthetic-private' not in json.dumps(result)
     assert str(tmp_path) not in json.dumps(result)
+
+
+@pytest.mark.parametrize('main_host,local_host', [('api.openai.com','private.example.test'),('private.example.test','api.openai.com')])
+def test_endpoint_override_replaces_the_whole_host_witness(main_host,local_host):
+    from services.upgrade_prep_inputs import parse_metadata
+    def document(host): return parse_metadata('providers: {fixture: {type: openai, base_url: "https://'+host+'/v1"}}')
+    model=report.combine_config_metadata(document(main_host),document(local_host))['model']
+    family,_=report._injection_candidates('fixture',model['providers']['fixture'])
+    assert (family['name'] if family else None)==('openai' if local_host=='api.openai.com' else None)
+
+
+def test_endpoint_null_deletion_discards_earlier_host_witness():
+    from services.upgrade_prep_inputs import parse_metadata
+    main=parse_metadata('providers: {fixture: {type: openai, base_url: "https://api.openai.com/v1"}}')
+    local=parse_metadata('providers: {fixture: {base_url: null}}')
+    fields=report.combine_config_metadata(main,local)['model']['providers']['fixture']
+    assert report._injection_candidates('fixture',fields)==(None,())
+
+@pytest.mark.parametrize('name,kind,url_field,url', [
+    ('fixture','openai','base_url','https://api.openai.com/v1'),
+    ('fixture','openai','base_url','https://private.example.test/v1'),
+    ('openai_custom','openai','base_url','https://private.example.test/v1'),
+    ('fixture','minimax','chat_base_url','https://api.openai.com/v1'),
+    ('groq_custom','minimax','base_url','https://api.openai.com/v1'),
+    ('fixture','deepgram','chat_base_url','https://api.groq.com/v1'),
+    ('fixture','deepgram','base_url','https://api.groq.com/v1'),
+    ('fixture','grok','base_url','https://api.minimaxi.com/v1'),
+    ('fixture','azure','base_url','https://api.telnyx.com/v1'),
+    ('azure_tts','google_live','base_url','https://private.example.test'),
+    ('custom_google_live','modular','base_url','https://private.example.test'),
+    ('native_llm','openai','base_url','http://127.0.0.1:8080/v1'),
+])
+def test_ordered_family_match_is_identical_to_runtime(name,kind,url_field,url):
+    from services.upgrade_prep_inputs import parse_metadata
+    from src.config.security import PROVIDER_KEY_FAMILIES,_matches_provider_family
+    block={'type':kind,url_field:url}
+    expected=next((spec['name'] for spec in PROVIDER_KEY_FAMILIES if _matches_provider_family(name.lower(),kind.lower(),block,spec)),None)
+    fields=parse_metadata('providers: '+json.dumps({name:block}))['providers'][0]['fields']
+    family,candidates=report._injection_candidates(name,fields)
+    assert (family['name'] if family else None)==expected
+    assert bool(candidates)==bool(expected)
+
+
+@pytest.mark.parametrize('raw,expected',[
+    ('null',True),('Null',True),('NULL',True),('~',True),(' \tNull\n',False),
+    ('nUlL',False),('null-value',False),('true',False),('0',False),('synthetic-private-key',False),(' ',True),('',False),
+])
+def test_admin_presence_producer_projects_only_exact_yaml_null_literals(raw,expected):
+    from services.upgrade_prep_presence import binding_fact,parse_env_presence_metadata,valid_fact
+    fact=binding_fact(raw,defined=True)
+    assert fact.get('yaml_null',False) is expected
+    assert valid_fact(fact)
+    if raw.strip() and '\n' not in raw:
+        file=parse_env_presence_metadata('CUSTOM_KEY='+json.dumps(raw)+'\n',['CUSTOM_KEY'])
+        assert file['values']['CUSTOM_KEY'].get('yaml_null',False) is expected
+    assert 'synthetic-private-key' not in json.dumps(fact)
+
+
+@pytest.mark.parametrize('flag',[True,False])
+def test_optional_yaml_null_fact_accepts_only_boolean_nonempty_shape(flag):
+    from services.upgrade_prep_presence import valid_fact
+    assert valid_fact({'state':'nonempty','nonblank':True,'yaml_null':flag})
+    assert valid_fact({'state':'nonempty','nonblank':True})
+    assert not valid_fact({'state':'unset','yaml_null':flag})
+
+
+@pytest.mark.parametrize('flag',[0,1,'true',None,[],{}])
+def test_optional_yaml_null_fact_refuses_nonboolean_values(flag):
+    from services.upgrade_prep_presence import valid_fact
+    assert not valid_fact({'state':'nonempty','nonblank':True,'yaml_null':flag})
+
+
+@pytest.mark.parametrize('raw,witness',[("null","null"),("false","falsy"),("0","falsy"),
+    ("[]","falsy"),("{}","falsy"),(" ","null"),("\u00a0null\u00a0","truthy"),
+    ("' '","blank"),("''","falsy"),("synthetic-private-key","truthy"),("1:20","unknown")])
+@pytest.mark.parametrize('quoted',[False,True])
+@pytest.mark.parametrize('default',[False,True])
+def test_produced_yaml_value_drives_reference_resolution(raw,witness,quoted,default):
+    from services.upgrade_prep_presence import binding_fact
+    fact=binding_fact(raw,defined=True)
+    assert fact['yaml_value']==witness
+    token=dict(environment='SOURCE',reference_kind='default' if default else 'bare',quoted=quoted,
+               default_present=default,default_raw_nonempty=default,default_safe=True)
+    environment=report._EngineEnvironment(SOURCE=fact)
+    expected=(('present' if raw.strip() else 'blank') if fact.get('yaml_quoted_safe') else 'unknown') if quoted else {
+        'null':'empty','falsy':'empty','blank':'blank','truthy':'present','unknown':'unknown'}[witness]
+    assert report._reference_resolution(token,environment)==expected
