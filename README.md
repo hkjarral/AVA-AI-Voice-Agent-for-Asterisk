@@ -135,7 +135,10 @@ is opt-in and has additional Asterisk requirements. See the
 
 ## Demo
 
-[![Watch the demo](https://img.youtube.com/vi/fDZ_yMNenJc/hqdefault.jpg)](https://youtu.be/fDZ_yMNenJc "Asterisk AI Voice Agent v6.1 Deep Dive")
+[![AVA 8.0 overview](https://img.youtube.com/vi/58RrhXvWLBo/hqdefault.jpg)](https://youtu.be/58RrhXvWLBo "AVA 8.0 Overview: Named Users, AVA Bot, Knowledge and Updates")
+
+[AVA 8.0 overview](https://youtu.be/58RrhXvWLBo) (7 min: Users & Roles, AVA Bot, Ask AVA, live transcript, Knowledge, Updates) ·
+[v6.1 deep dive](https://youtu.be/fDZ_yMNenJc)
 
 [Demo homepage](https://demo.agent6789.com) ·
 [Setup videos](https://www.youtube.com/@Jugaarooo)
@@ -147,8 +150,8 @@ Try the US demo lines and follow the current voice menu:
 
 HD voice requires a G.722-capable carrier/device path and the opt-in
 `wideband_pcm_16k` Audio Profile; other calls fall back to standard telephony
-audio. The video is a v6.1 walkthrough, not a description of every current UI
-screen or model.
+audio. The 8.0 overview is a quick tour of the release; the v6.1 deep dive
+predates the current UI and model list.
 
 <a id="-documentation"></a>
 <a id="-agent-cli-tools"></a>

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README and the 8.0 release notes link to the AVA 8.0 overview video.
+- CI classifies the changed paths first: docs-only changes (`docs/`, Markdown files, LICENSE) skip the test, build, CLI cross-compile and image-size jobs, and the regression-hardening workflow no longer runs for them; the release-documentation check runs in its own job on every change, and the PR gate accepts the skipped jobs only when the classification found no code change.
+
 ### Fixed
 
 - Assess upgrade preparation credentials from the running engine and dotenv facts, keep unused provider ambiguity local, and resolve supported provider families and default endpoints consistently in CLI and Admin reports.
