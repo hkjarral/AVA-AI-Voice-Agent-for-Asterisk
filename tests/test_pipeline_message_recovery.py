@@ -286,6 +286,12 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
         (["Can I leave a message?", "Please don't forget it."], 0),
         (["Can I leave a message?", "Do not forget the message."], 0),
         (["Can I leave a message?", "Actually, forget it."], None),
+        # A negation inside the message body is neither a refusal nor a withdrawal.
+        (["Can I leave a message for Sam?", "Tell him I can't make it Friday."], 0),
+        (["Can I leave a message for Sam? Tell him I can't make it Friday."], 0),
+        (["Can I leave a message for Sam?", "Tell him not to forget that the meeting moved to Monday."], 0),
+        (["Can I leave a message for Sam?", "Tell him never to forget it."], 0),
+        (["Never mind, just take a message for Sam."], 0),
         # Reported speech is not a request to this agent.
         (["Sam asked me to leave a message on his office voicemail."], None),
         (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),

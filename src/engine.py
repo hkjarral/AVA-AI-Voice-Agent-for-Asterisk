@@ -9888,13 +9888,13 @@ class Engine:
         r"|let (?!me\b|us\b)\w+ know)",
         re.IGNORECASE,
     )
-    _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|not|never mind|nevermind)\b)", re.IGNORECASE)
+    _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|not|never|nevermind)\b)", re.IGNORECASE)
     # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
     _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
-    # A later caller sentence that withdraws the request ("Actually, never mind.", "Forget the message."),
-    # but not a negated reminder ("Please don't forget it.").
+    # A later caller clause that withdraws the request ("Actually, never mind.", "Forget the message."); a negation
+    # before it makes it a reminder instead ("Please don't forget it.", "Tell him not to forget that ...").
     _CALLER_MESSAGE_WITHDRAWAL_RE = re.compile(
-        r"\b(?:never ?mind|(?<!n't )(?<!not )forget (?:about )?(?:it|that|the message))\b(?!')", re.IGNORECASE
+        r"\b(?:never ?mind|forget (?:about )?(?:it|that|the message))\b(?!')", re.IGNORECASE
     )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
@@ -9909,14 +9909,18 @@ class Engine:
             text = str(caller_turns[index] or "").replace("\u2019", "'")
             for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
                 # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
-                clauses = re.split(r"[,;]\s*|\s+so\s+", sentence)
-                if any(
-                    Engine._CALLER_MESSAGE_REQUEST_RE.search(c) and not Engine._CALLER_MESSAGE_REPORTED_RE.search(c)
-                    for c in clauses
-                ):
-                    return None if Engine._CALLER_MESSAGE_REFUSAL_RE.search(sentence) else index
-                if Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(sentence):
-                    return None
+                for clause in reversed(re.split(r"[,;]\s*|\s+so\s+", sentence)):
+                    # Only a negation before the phrase refuses it; one after belongs to the message body.
+                    request = Engine._CALLER_MESSAGE_REQUEST_RE.search(clause)
+                    if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(clause):
+                        if Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: request.start()]):
+                            return None  # "I don't want to leave a message"
+                        if not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[request.end() :]):
+                            return index
+                        continue  # "Tell him I can't make it Friday" is not a request on its own; keep scanning
+                    withdrawal = Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(clause)
+                    if withdrawal and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: withdrawal.start()]):
+                        return None
         return None
 
     @staticmethod
