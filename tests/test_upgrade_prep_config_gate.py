@@ -52,8 +52,8 @@ def test_shipped_configs_with_engine_presence_witness(path):
  model=report.combine_config_metadata(source['main'],source['local'])['model']
  route=roster(report._scalar(model.get('default_provider')))
  requirements=report.configuration_requirements(source_v1,route)
- expected='config_route_unresolved' if path.name=='ai-agent.golden-local-hybrid.yaml' else 'config_agents_compatible'
- assert requirements['source_state']==('unavailable' if expected=='config_route_unresolved' else 'observed'),requirements
+ expected='config_agents_compatible'
+ assert requirements['source_state']=='observed',requirements
  for name in requirements.get('environment_names',[]):
   source['environment']['process'][name]={'state':'nonempty','nonblank':True,'yaml_value':'truthy','yaml_quoted_safe':True}
   source['environment']['file']['values'][name]={'state':'unset'}
@@ -90,17 +90,22 @@ def test_unrouted_ambiguity_and_factless_credential_do_not_change_result():
     assert report.assess_configuration(source,roster(),checked_at=STAMP)['reason']=='config_agents_compatible'
 
 
-def test_golden_local_hybrid_missing_llm_is_also_refused_by_runtime(monkeypatch):
+def test_golden_local_hybrid_declared_llm_resolves_in_runtime(monkeypatch):
     from src.config import load_config
-    from src.pipelines.orchestrator import PipelineOrchestrator, PipelineOrchestratorError
+    from src.pipelines.orchestrator import PipelineOrchestrator
     for name in ('OPENAI_API_KEY','ASTERISK_ARI_USERNAME','ASTERISK_ARI_PASSWORD'):
         monkeypatch.setenv(name,'synthetic-key')
     config=load_config(str(ROOT/'config/ai-agent.golden-local-hybrid.yaml'))
     runtime=PipelineOrchestrator(config)
-    assert set(config.providers)=={'local'}
-    assert runtime._openai_component_configs=={}
-    with pytest.raises(PipelineOrchestratorError,match="cannot resolve llm component 'openai_llm'"):
-        runtime._validate_pipeline_entry('local_hybrid',config.pipelines['local_hybrid'])
+    assert set(config.providers)=={'local','openai_llm'}
+    assert 'openai_llm' in runtime._openai_component_configs
+    runtime._validate_pipeline_entry('local_hybrid',config.pipelines['local_hybrid'])
+
+@pytest.mark.parametrize('key_present,expected', [(True,'config_agents_compatible'),(False,'config_credentials_missing')])
+def test_golden_local_hybrid_assessment_requires_openai_key(key_present,expected):
+    text=(ROOT/'config/ai-agent.golden-local-hybrid.yaml').read_text()
+    source=inputs(text,{'OPENAI_API_KEY':key_present})
+    assert report.assess_configuration(source,roster('local_hybrid'),checked_at=STAMP)['reason']==expected
 
 @pytest.mark.parametrize('engine,file,expected', [
     ({'state':'nonempty','nonblank':True}, {'state':'unset'}, 'present'),
