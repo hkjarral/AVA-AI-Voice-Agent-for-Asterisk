@@ -11,7 +11,7 @@ STAMP = '2026-12-01T00:00:00Z'
 CASES = [
  ('unused', 'fixture: {type: local}\n  unused_tts: {type: cambai, enabled: false, api_key: "${UNUSED_KEY}"}', {}, {}),
  ('dotenv', 'fixture: {type: openai_realtime}', {}, {'OPENAI_API_KEY': True}),
- ('inline', 'fixture: {type: deepgram, api_key: "${SELECTED_KEY}"}', {'SELECTED_KEY': True}, {}),
+ ('inline', 'fixture: {type: deepgram, api_key: "${SELECTED_KEY}"}', {'SELECTED_KEY': True, 'DEEPGRAM_API_KEY': True}, {}),
  ('url', 'fixture: {type: grok, base_url: "https://api.example.test/v1"}', {'XAI_API_KEY': True}, {}),
  ('endpoint', 'fixture: {type: local, ws_url: "${LOCAL_WS_URL:-ws://127.0.0.1:8765}"}', {}, {}),
 ]
@@ -129,3 +129,53 @@ def test_known_family_url_without_any_key_is_missing_with_engine_witness():
 def test_unset_injected_family_still_removes_nonreference_inline_literal():
     source=inputs('providers: {fixture: {type: deepgram, api_key: "synthetic-inline-literal"}}')
     assert report.assess_configuration(source,roster(),checked_at=STAMP)['reason']=='config_credentials_missing'
+
+@pytest.mark.parametrize('name,url,inline,env,expected', [
+ ('fixture_llm','https://api.groq.com/openai/v1','${GROQ_API_KEY}',{'OPENAI_API_KEY':True},'config_credentials_missing'),
+ ('deepseek_llm','https://api.deepseek.com/v1','${DEEPSEEK_API_KEY}',{'OPENAI_API_KEY':True},'config_credentials_missing'),
+ ('native_llm','http://127.0.0.1:8080/v1','not-needed',{},'config_agents_compatible'),
+ ('fixture_llm','https://api.openai.com/v1','discarded',{'OPENAI_API_KEY':True},'config_agents_compatible'),
+])
+def test_runtime_host_gate_probes(monkeypatch,name,url,inline,env,expected):
+ import yaml
+ from src.config.loaders import _expand_env_vars_with_defaults
+ from src.config.security import inject_provider_api_keys, PROVIDER_KEY_FAMILIES
+ for family in PROVIDER_KEY_FAMILIES:
+  for variable in family['secret_fields']: monkeypatch.delenv(variable,raising=False)
+ for variable in env: monkeypatch.setenv(variable,'synthetic-key')
+ block={'type':'openai','chat_base_url':url,'api_key':inline}
+ runtime=yaml.safe_load(_expand_env_vars_with_defaults(yaml.safe_dump({'providers':{name:block}})))
+ inject_provider_api_keys(runtime)
+ source=inputs(yaml.safe_dump({'providers':{name:block, 'local':{'type':'local'}}, 'pipelines':{'fixture':{'stt':'local_stt','llm':name,'tts':'local_tts'}}}),env)
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']==expected
+ metadata=next(entry['fields'] for entry in source['main']['providers'] if entry['name']['value']==name)
+ injected=report.apply_provider_injection_metadata(name,metadata,report.qualified_environment_facts(source['environment']))
+ assert ('api_key' in injected)==('api_key' in runtime['providers'][name])
+
+
+def test_shared_type_without_host_witness_is_ambiguous():
+ source=inputs('providers: {fixture_llm: {type: openai, base_url: "https://api.openai.com/v1"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True})
+ source['main']['providers'][0]['fields']['base_url']={'endpoint_configured':True}
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']=='config_credentials_unavailable'
+
+
+def test_earlier_host_match_precedes_later_explicit_type(monkeypatch):
+ from src.config.security import inject_provider_api_keys
+ monkeypatch.setenv('OPENAI_API_KEY','synthetic-openai')
+ monkeypatch.setenv('GROQ_API_KEY','synthetic-groq')
+ block={'type':'minimax','chat_base_url':'https://api.openai.com/v1'}
+ runtime={'providers':{'fixture':dict(block)}}
+ inject_provider_api_keys(runtime)
+ source=inputs('providers: {fixture_llm: {type: minimax, chat_base_url: "https://api.openai.com/v1"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True})
+ assert runtime['providers']['fixture']['api_key']=='synthetic-openai'
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']=='config_agents_compatible'
+
+
+def test_dynamic_endpoint_witness_is_unknown_even_with_safe_default():
+ source=inputs('providers: {fixture_llm: {type: openai, base_url: "${DYNAMIC_ENDPOINT:-https://api.openai.com/v1}"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True})
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']=='config_credentials_unavailable'
+
+
+def test_family_injection_discards_missing_inline_reference_before_resolution():
+ source=inputs('providers: {fixture: {type: deepgram, api_key: "${MISSING_INLINE}"}}',{'DEEPGRAM_API_KEY':True})
+ assert report.assess_configuration(source,roster(),checked_at=STAMP)['reason']=='config_agents_compatible'

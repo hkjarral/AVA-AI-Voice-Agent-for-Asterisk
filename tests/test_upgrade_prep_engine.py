@@ -624,16 +624,16 @@ async def test_engine_only_change_preserves_independent_sources_and_clears_bindi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('engine_value,shell_value,file_value,credential,expected',[
-    ('engine-private-value',None,'','${PRIVATE_TEST_KEY}','config_agents_compatible'),
-    (None,'admin-private-value','','${PRIVATE_TEST_KEY}','config_credentials_missing'),
-    (None,None,'PRIVATE_TEST_KEY=file-private-value\n','${PRIVATE_TEST_KEY}','config_agents_compatible'),
+    ('engine-private-value',None,'','PRIVATE_TEST_KEY','config_agents_compatible'),
+    (None,'admin-private-value','','PRIVATE_TEST_KEY','config_credentials_missing'),
+    (None,None,'PRIVATE_TEST_KEY=file-private-value\n','PRIVATE_TEST_KEY','config_agents_compatible'),
 ])
 async def test_installed_configuration_uses_selected_engine_credentials(installed,monkeypatch,engine_value,shell_value,file_value,credential,expected):
     if shell_value is None:monkeypatch.delenv('PRIVATE_TEST_KEY',raising=False)
     else:monkeypatch.setenv('PRIVATE_TEST_KEY',shell_value)
     if engine_value is not None:installed['engine']['Config']['Env'].append('PRIVATE_TEST_KEY='+engine_value)
     (installed['root']/'.env').write_text('HEALTH_API_TOKEN=example-health-token\n'+file_value)
-    (installed['root']/'config/ai-agent.yaml').write_text('providers:\n  fixture:\n    type: openai_realtime\n    api_key: '+credential+'\n')
+    (installed['root']/'config/ai-agent.yaml').write_text('providers:\n  fixture:\n    type: openai_realtime\n    api_key_env: '+credential+'\n')
     result=await installed_read(installed)
     assert result['observations']['config_agents']['reason']==expected
     assert 'private-value' not in json.dumps(result)
@@ -643,13 +643,13 @@ async def test_installed_configuration_uses_selected_engine_credentials(installe
 @pytest.mark.parametrize('fault',['unavailable','changed','environment_changed','duplicate'])
 async def test_installed_configuration_engine_authority_fails_closed(installed,fault):
     installed['engine']['Config']['Env'].append('PRIVATE_TEST_KEY=engine-private-value')
-    (installed['root']/'config/ai-agent.yaml').write_text('providers:\n  fixture:\n    type: openai_realtime\n    api_key: ${PRIVATE_TEST_KEY}\n')
+    (installed['root']/'config/ai-agent.yaml').write_text('providers:\n  fixture:\n    type: openai_realtime\n    api_key_env: PRIVATE_TEST_KEY\n')
     if fault=='unavailable':installed['metadata_status']=500
     elif fault=='changed':installed['mutate']=lambda:installed['engine'].__setitem__('RestartCount',1)
     elif fault=='environment_changed':installed['mutate']=lambda:installed['engine']['Config']['Env'].append('UNRELATED=value')
     else:installed['engine']['Config']['Env'].append('PRIVATE_TEST_KEY=conflicting-private-value')
     result=await installed_read(installed)
-    assert result['observations']['config_agents']['reason']==('input_changed' if fault in ('changed','environment_changed') else 'config_metadata_ambiguous' if fault=='duplicate' else 'config_inputs_unavailable')
+    assert result['observations']['config_agents']['reason']==('input_changed' if fault in ('changed','environment_changed') else 'config_credentials_unavailable' if fault=='duplicate' else 'config_inputs_unavailable')
 
 
 from tests.test_upgrade_prep_config_gate import CASES as CONFIG_GATE_CASES
@@ -673,12 +673,12 @@ async def test_real_admin_collector_and_cli_report_same_shapes(installed,name,bl
 @pytest.mark.parametrize('routed',[False,True])
 async def test_duplicate_engine_credential_is_local_to_its_block(installed,routed):
     text=('providers:\n  fixture: {type: local}\n  unused_tts: {type: cambai, enabled: false, api_key: "${UNUSED_KEY}"}\n'
-          if not routed else 'providers:\n  fixture: {type: deepgram, api_key: "${UNUSED_KEY}"}\n')
+          if not routed else 'providers:\n  fixture: {type: deepgram, api_key_env: UNUSED_KEY}\n')
     (installed['root']/'config/ai-agent.yaml').write_text(text)
     installed['engine']['Config']['Env'].extend(['UNUSED_KEY=first-private-value','UNUSED_KEY=second-private-value'])
     result=await installed_read(installed)
     observed=result['observations']['config_agents']
-    assert observed['reason']==('config_metadata_ambiguous' if routed else 'config_agents_compatible')
+    assert observed['reason']==('config_credentials_unavailable' if routed else 'config_agents_compatible')
     assert 'private-value' not in json.dumps(result)
 
 
@@ -696,3 +696,26 @@ async def test_engine_independent_config_survives_engine_loss(installed,unused,f
     assert result['observations']['accounts']['reason']=='accounts_readable'
     assert result['engine_identity']['source_state']==('unavailable' if fault=='missing' else 'changed')
     assert result['observations']['active_calls']['reason']==('calls_unavailable' if fault=='missing' else 'input_changed')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name,host,key,env,expected',[
+    ('fixture_llm','api.groq.com','${GROQ_API_KEY}',{'OPENAI_API_KEY':True},'config_credentials_missing'),
+    ('deepseek_llm','api.deepseek.com','${DEEPSEEK_API_KEY}',{'OPENAI_API_KEY':True},'config_credentials_missing'),
+    ('native_llm','127.0.0.1:8080','not-needed',{},'config_agents_compatible'),
+    ('fixture_llm','api.openai.com','discarded',{'OPENAI_API_KEY':True},'config_agents_compatible'),
+])
+async def test_real_admin_collector_host_gate_matches_cli(installed,name,host,key,env,expected):
+    import sqlite3
+    import yaml
+    from tests.test_upgrade_prep_config_gate import inputs,roster,report
+    text=yaml.safe_dump({'providers':{name:{'type':'openai','chat_base_url':'https://'+host+'/v1','api_key':key},'local':{'type':'local'}},
+                         'pipelines':{'fixture':{'stt':'local_stt','llm':name,'tts':'local_tts'}}})
+    (installed['root']/'config/ai-agent.yaml').write_text(text)
+    connection=sqlite3.connect(installed['database'])
+    connection.execute("UPDATE agents SET provider='', extra_json=?",(json.dumps({'pipeline':'fixture'}),))
+    connection.commit();connection.close()
+    installed['engine']['Config']['Env'].extend(name+'=synthetic-key' for name in env)
+    actual=(await installed_read(installed))['observations']['config_agents']
+    cli=report.assess_configuration(inputs(text,env),roster(None,'fixture'),checked_at=STAMP)
+    assert actual['reason']==cli['reason']==expected

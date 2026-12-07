@@ -73,7 +73,7 @@ def test_normal_pipeline_options_and_scalar_refs_are_selected_without_text_or_ur
     fields=result['pipelines'][0]['fields']
     assert fields['provider']=={'value':'openai'}
     assert fields['llm']=={'value':'openai_llm'}
-    assert fields['options']=={'llm':{'base_url':{'endpoint_configured':True},'api_key':{'literal_present':True}}}
+    assert fields['options']=={'llm':{'base_url':{'endpoint_configured':True,'host_membership':dict.fromkeys(('openai','groq','minimax','telnyx'),False)},'api_key':{'literal_present':True}}}
     assert 'synthetic' not in json.dumps(result)
 
 
@@ -209,3 +209,12 @@ def test_unproved_or_unsafe_endpoint_expressions_remain_ambiguous(endpoint):
 def test_endpoint_default_does_not_relax_scalar_type_validation(value):
     source=inputs.parse_metadata('providers: {fixture: {ws_url: '+json.dumps(value)+'}}')
     assert source['providers'][0]['fields']['ws_url']=={'typing':'ambiguous'}
+
+
+@pytest.mark.parametrize('host,family', [('api.openai.com','openai'),('api.groq.com','groq'),('api.minimax.io','minimax'),('api.minimaxi.com','minimax'),('api.telnyx.com','telnyx'),('synthetic-private.example.test',None)])
+def test_endpoint_host_witness_is_boolean_only(host,family):
+    source=inputs.parse_metadata('providers: {fixture: {chat_base_url: "https://'+host+'/secret-path"}}')
+    token=source['providers'][0]['fields']['chat_base_url']
+    assert token=={'endpoint_configured':True,'host_membership':{name:name==family for name in ('openai','groq','minimax','telnyx')}}
+    assert host not in json.dumps(source) and 'secret-path' not in json.dumps(source)
+    canonical()._config_metadata_model(source)

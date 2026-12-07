@@ -108,6 +108,78 @@ func credentialMetadata(original *yaml.Node) any {
 	return map[string]any{"literal_present": raw != ""}
 }
 
+// endpointHost mirrors urllib.parse.urlparse for the fixed ASCII family hosts.
+// Source text stays private to this parser.
+func endpointHost(raw string) string {
+	raw = strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(raw)
+	raw = strings.TrimLeftFunc(raw, func(r rune) bool { return r <= 32 })
+	if index := strings.Index(raw, ":"); index >= 0 {
+		scheme := raw[:index]
+		valid := len(scheme) > 0 && ((scheme[0] >= 'A' && scheme[0] <= 'Z') || (scheme[0] >= 'a' && scheme[0] <= 'z'))
+		for _, r := range scheme {
+			if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("+.-", r)) {
+				valid = false
+			}
+		}
+		if valid {
+			raw = raw[index+1:]
+		}
+	}
+	if !strings.HasPrefix(raw, "//") {
+		return ""
+	}
+	authority := raw[2:]
+	if index := strings.IndexAny(authority, "/?#"); index >= 0 {
+		authority = authority[:index]
+	}
+	// urllib rejects NFKC characters that introduce authority delimiters.
+	if strings.ContainsAny(authority, "\u2047\u2048\u2049\u2100\u2101\u2105\u2106\u2a74\ufe13\ufe16\ufe55\ufe56\ufe5f\ufe6b\uff03\uff0f\uff1a\uff1f\uff20") {
+		return ""
+	}
+	if strings.ContainsAny(authority, "[]") {
+		return ""
+	}
+	if index := strings.LastIndex(authority, "@"); index >= 0 {
+		authority = authority[index+1:]
+	}
+	if strings.ContainsAny(authority, "[]") {
+		return ""
+	}
+	if index := strings.Index(authority, ":"); index >= 0 {
+		authority = authority[:index]
+	}
+	// Registered hosts are ASCII; Unicode case folding must not turn a
+	// non-ASCII hostname into a canonical ASCII host (for example dotted I).
+	for _, r := range authority {
+		if r > 127 {
+			return ""
+		}
+	}
+	return strings.ToLower(authority)
+}
+func endpointMetadata(original *yaml.Node) any {
+	node := dereference(original)
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {
+		return ambiguous()
+	}
+	raw := node.Value
+	if !strings.Contains(raw, "$") {
+		host := endpointHost(raw)
+		return map[string]any{"endpoint_configured": strings.TrimSpace(raw) != "", "host_membership": map[string]bool{
+			"openai": host == "api.openai.com", "groq": host == "api.groq.com", "minimax": host == "api.minimax.io" || host == "api.minimaxi.com", "telnyx": host == "api.telnyx.com",
+		}}
+	}
+	if match := credentialReference.FindStringSubmatch(raw); match != nil && match[2] == "-" {
+		for _, r := range match[3] {
+			if r < 33 || r > 126 || strings.ContainsRune("${#\\\"'", r) {
+				return ambiguous()
+			}
+		}
+		return map[string]any{"endpoint_configured": match[3] != ""}
+	}
+	return ambiguous()
+}
+
 // Native string-key decoding is essential: yaml.v3 merge precedence is keyed
 // by native strings. Custom map-key types interfere with its override checks.
 var errMetadataTooLarge = errors.New("metadata exceeds bounds")
@@ -223,12 +295,7 @@ func projectMetadataFields(node *yaml.Node, fields map[string]string) (map[strin
 				selected[field] = map[string]any{"file_state": "unknown"}
 			}
 		case "endpoint":
-			endpoint := dereference(&value)
-			if endpoint.Kind == yaml.ScalarNode && endpoint.ShortTag() == "!!str" && !strings.Contains(endpoint.Value, "$") {
-				selected[field] = map[string]any{"endpoint_configured": strings.TrimSpace(endpoint.Value) != ""}
-			} else {
-				selected[field] = ambiguous()
-			}
+			selected[field] = endpointMetadata(&value)
 		case "options":
 			slots, err := nativeMapping(&value)
 			if err != nil {

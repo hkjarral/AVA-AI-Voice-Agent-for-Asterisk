@@ -543,23 +543,38 @@ def _injection_candidates(name,selected):
     if not isinstance(name,str) or not isinstance(kind,str):
         raise _AmbiguousMetadata
     lower,kind = name.lower(),kind.lower()
-    # Explicit implementation identity wins over endpoint shape. Redacted URL
-    # presence cannot determine a host, and cannot hide a known factory type.
+    # Runtime iterates families, checking type/name/host inside each family.
+    # An unknown earlier host can select a different secret than a later type.
+    candidates = []
+    uncertain = False
     for spec in _INJECTION_FAMILIES:
-        if kind in spec['types']:
-            return spec,(spec,)
-    for spec in _INJECTION_FAMILIES:
-        if (any(lower.startswith(prefix) for prefix in spec['prefixes'])
-                or lower in spec['exact'] or any(lower.endswith(suffix) for suffix in spec['suffixes'])):
-            return spec,(spec,)
-    return None,()
+        direct = (kind in spec['types'] and kind not in spec['gated_types'])
+        named = (any(lower.startswith(prefix) for prefix in spec['prefixes'])
+                 or lower in spec['exact'] or any(lower.endswith(suffix) for suffix in spec['suffixes']))
+        hosts, unknown = False, False
+        for field in spec['url_fields']:
+            token = selected.get(field)
+            if token is None:
+                continue
+            witness = token.get('host_membership') if isinstance(token,dict) else None
+            if witness is None:
+                unknown = True
+            elif witness[spec['name']]:
+                hosts = True
+        if direct or named or hosts:
+            candidates.append(spec)
+            return (None if uncertain else spec),tuple(candidates)
+        if unknown:
+            uncertain = True
+            candidates.append(spec)
+    return None,tuple(candidates)
 
 
 def apply_provider_injection_metadata(name, selected, environment):
     """Canonical env-only injection on metadata, before factory admission.
 
-    Implementation type identifies the credential family independently of URL
-    fields. Qualified engine facts also witness successful inline expansion.
+    Ordered type/name/host matching mirrors runtime env-only injection.
+    Inline expansion never overrides a family stripping an unset secret.
     File/env selectors retain their terminal resolution precedence.
     """
     if (not isinstance(name,str) or not isinstance(selected,dict) or not isinstance(environment,dict)
@@ -593,16 +608,14 @@ def apply_provider_injection_metadata(name, selected, environment):
             if not _valid_presence_fact(fact) or fact['state'] == 'unavailable':
                 result[field] = {'typing':'ambiguous'}
             elif fact['state'] in ('unset','empty'):
-                reference = selected.get(field)
-                if not (isinstance(environment,_EngineEnvironment) and isinstance(reference,dict)
-                        and 'environment' in reference):
-                    result.pop(field,None)
+                result.pop(field,None)
             elif fact['nonblank']:
                 result[field] = {'literal_present':True}
             else:
                 result[field] = {'literal_present':False,'raw_nonempty':True}
-        return result
-    return unknown() if candidates else result
+    elif candidates:
+        return unknown()
+    return result
 
 
 def _valid_presence_fact(value):
@@ -830,7 +843,11 @@ def _valid_metadata_token(value, kind):
     if kind == 'file':
         return set(value) == {'file_state'} and value['file_state'] in ('present','missing','unknown')
     if kind == 'endpoint':
-        return set(value) == {'endpoint_configured'} and type(value['endpoint_configured']) is bool
+        return (set(value) in ({'endpoint_configured'},{'endpoint_configured','host_membership'})
+                and type(value['endpoint_configured']) is bool
+                and ('host_membership' not in value or isinstance(value['host_membership'],dict)
+                     and set(value['host_membership']) == {'openai','groq','minimax','telnyx'}
+                     and all(type(flag) is bool for flag in value['host_membership'].values())))
     if set(value) != {'value'}:
         return False
     if kind == 'boolean':
@@ -886,7 +903,8 @@ def _merge_config_metadata(base, override):
     wrapped = (isinstance(base,dict) and
                (base == {'typing':'ambiguous'} or
                 set(base) == {'value'} and type(base['value']) in (str,bool) or
-                set(base) in ({'literal_present'},{'literal_present','raw_nonempty'},{'endpoint_configured'}) and type(next(iter(base.values()))) is bool or
+                set(base) in ({'literal_present'},{'literal_present','raw_nonempty'}) and type(next(iter(base.values()))) is bool or
+                _valid_metadata_token(base,'endpoint') or
                 set(base) == {'file_state'} and isinstance(base['file_state'],str) or
                 'environment' in base and _valid_metadata_token(base,'credential')))
     if not isinstance(base,dict) or not isinstance(override,dict) or wrapped:
@@ -1084,7 +1102,8 @@ def _required_provider(model, name, environment, *, role=None, options=None):
     # not rescue a factory the runtime has already refused to register.
     presence = _provider_credential_presence(kind,selected,environment,role=role,name=name)
     if (not isinstance(environment,_EngineEnvironment) and role is None and presence == 'missing'
-            and any(selected.get(field) == {'endpoint_configured':True} for field in ('base_url','ws_url'))):
+            and any(isinstance(selected.get(field),dict) and selected[field].get('endpoint_configured') is True
+                    for field in ('base_url','ws_url'))):
         presence = 'unknown'
     failure = _credential_failure(presence)
     if failure:

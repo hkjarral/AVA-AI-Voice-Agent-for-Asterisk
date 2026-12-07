@@ -5,6 +5,7 @@ whitelisted metadata leaves this adapter; prompts and credential values do not.
 """
 import json
 import re
+from urllib.parse import urlparse
 
 import yaml
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
@@ -145,7 +146,14 @@ def _selected_fields(loader, declaration, fields, file_presence, file_reference=
             if isinstance(field_node,ScalarNode) and field_node.tag == 'tag:yaml.org,2002:str':
                 raw = field_node.value
                 if '$' not in raw:
-                    token = {'endpoint_configured':bool(raw.strip())}
+                    try:
+                        host = (urlparse(raw).hostname or '').lower()
+                    except Exception:
+                        host = ''
+                    token = {'endpoint_configured':bool(raw.strip()), 'host_membership':{
+                        'openai':host == 'api.openai.com', 'groq':host == 'api.groq.com',
+                        'minimax':host in ('api.minimax.io','api.minimaxi.com'),
+                        'telnyx':host == 'api.telnyx.com'}}
                 else:
                     reference = re.fullmatch(r'\$\{[A-Za-z_][A-Za-z0-9_]{0,127}:-([^}]*)\}',raw)
                     if reference:

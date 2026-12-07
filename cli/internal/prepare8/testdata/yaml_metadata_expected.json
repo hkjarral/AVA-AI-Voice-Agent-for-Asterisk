@@ -287,7 +287,13 @@
                 "literal_present": true
               },
               "base_url": {
-                "endpoint_configured": true
+                "endpoint_configured": true,
+                "host_membership": {
+                  "groq": false,
+                  "minimax": false,
+                  "openai": false,
+                  "telnyx": false
+                }
               }
             }
           },
@@ -774,13 +780,31 @@
       {
         "fields": {
           "chat_base_url": {
-            "endpoint_configured": true
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
           },
           "realtime_base_url": {
-            "endpoint_configured": true
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
           },
           "tts_base_url": {
-            "endpoint_configured": true
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
           }
         },
         "name": {
@@ -819,6 +843,601 @@
           },
           "base_url": {
             "typing": "ambiguous"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": true,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": true,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": true,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": true,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": true
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": true,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": true,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": true,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": true,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": false,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": false
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "typing": "ambiguous"
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "typing": "ambiguous"
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "typing": "ambiguous"
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "base_url": {
+            "endpoint_configured": true,
+            "host_membership": {
+              "groq": false,
+              "minimax": false,
+              "openai": false,
+              "telnyx": false
+            }
+          },
+          "type": {
+            "value": "openai"
           }
         },
         "name": {
