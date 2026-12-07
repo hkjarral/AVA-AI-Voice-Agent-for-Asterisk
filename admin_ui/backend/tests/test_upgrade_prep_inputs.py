@@ -285,3 +285,49 @@ def test_empty_endpoint_default_has_no_absence_proof(tmp_path,monkeypatch,field,
     assert metadata[0]['providers'][0]['fields'][field]=={'typing':'ambiguous'}
     assert 'FIXTURE_ENDPOINT' not in json.dumps(metadata) and 'synthetic-private' not in json.dumps(metadata)
     canonical()._config_metadata_model(metadata[0])
+
+
+@pytest.mark.parametrize('style',['|','>','|-','>-'])
+@pytest.mark.parametrize('reference',['${CUSTOM_KEY}','${CUSTOM_KEY:-fallback}'])
+@pytest.mark.parametrize('raw',['false','null','0'])
+def test_block_reference_cannot_use_plain_yaml_facts(tmp_path,monkeypatch,style,reference,raw):
+    from src.config import load_config
+    from src.pipelines.orchestrator import PipelineOrchestrator
+    from services.upgrade_prep_presence import binding_fact
+    monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic');monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+    monkeypatch.setenv('CUSTOM_KEY',raw)
+    for name in ('CUSTOM_API_KEY','OPENAI_API_KEY'):monkeypatch.delenv(name,raising=False)
+    text='default_provider: fixture\nproviders:\n local: {type: local}\n custom_llm:\n  type: openai\n  chat_base_url: https://synthetic.invalid\n  api_key: '+style+'\n    '+reference+'\npipelines: {fixture: {stt: local_stt, llm: custom_llm, tts: local_tts}}'
+    path=tmp_path/'agent.yaml';path.write_text(text)
+    config=load_config(str(path))
+    assert config.providers['custom_llm']['api_key'].strip()==raw
+    runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_tts')})
+    runtime._validate_pipeline_entry('fixture',config.pipelines['fixture'])
+    metadata=inputs.parse_metadata(text)
+    fields=next(p['fields'] for p in metadata['providers'] if p['name']=={'value':'custom_llm'})
+    report=canonical()
+    env=report._EngineEnvironment(CUSTOM_KEY=binding_fact(raw,defined=True),CUSTOM_API_KEY={'state':'unset'},OPENAI_API_KEY={'state':'unset'})
+    assert report.credential_presence('openai',fields,env,api_key_legacy_names=('CUSTOM_API_KEY',))=='unknown'
+    assert fields['api_key']=={'typing':'ambiguous'}
+
+
+@pytest.mark.parametrize('style',['|','>','|-','>-'])
+def test_literal_block_credentials_stay_present(style):
+    fields=inputs.parse_metadata('providers:\n fixture:\n  api_key: '+style+'\n    synthetic-literal\n')['providers'][0]['fields']
+    assert fields['api_key']=={'literal_present':True}
+
+
+@pytest.mark.parametrize('quoted',[False,True])
+def test_plain_falsy_and_quoted_string_credential_controls(monkeypatch,tmp_path,quoted):
+    from src.config.loaders import load_yaml_with_env_expansion
+    from services.upgrade_prep_presence import binding_fact
+    monkeypatch.setenv('CUSTOM_KEY','false')
+    ref='"${CUSTOM_KEY}"' if quoted else '${CUSTOM_KEY}'
+    text='providers:\n fixture:\n  api_key: '+ref+'\n'
+    path=tmp_path/'control.yaml';path.write_text(text)
+    actual=load_yaml_with_env_expansion(str(path))['providers']['fixture']['api_key']
+    assert actual==('false' if quoted else False)
+    fields=inputs.parse_metadata(text)['providers'][0]['fields']
+    report=canonical()
+    env=report._EngineEnvironment(CUSTOM_KEY=binding_fact('false',defined=True),OPENAI_API_KEY={'state':'unset'})
+    assert report.credential_presence('openai',fields,env)==('present' if quoted else 'missing')

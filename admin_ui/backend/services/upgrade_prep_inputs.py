@@ -73,7 +73,7 @@ def _credential(node):
     # syntax. Canonical presence/precedence rules consume these booleans later.
     match = re.fullmatch(r'\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::([-=])([^}]*))?\}', raw)
     if match:
-        if node.value != raw:
+        if node.value != raw or node.style in ('|', '>'):
             return {'typing':'ambiguous'}
         default = match[3] or ''
         return {'environment':match[1], 'default_present':bool(default.strip()),

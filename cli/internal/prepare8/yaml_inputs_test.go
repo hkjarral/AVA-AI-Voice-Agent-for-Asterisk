@@ -402,3 +402,48 @@ func TestNativePipelineAliasKeyValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockCredentialReferenceProjection(t *testing.T) {
+	payload := []map[string]any{}
+	for _, style := range []string{"|", ">", "|-", ">-"} {
+		for _, value := range []string{"${CUSTOM_KEY}", "${CUSTOM_KEY:-fallback}", "synthetic-literal"} {
+			source := "providers:\n fixture:\n  api_key: " + style + "\n    " + value + "\n"
+			metadata := ParseYAMLMetadata([]byte(source))
+			payload = append(payload, map[string]any{"text": source, "metadata": metadata})
+			token := metadata["providers"].([]map[string]any)[0]["fields"].(map[string]any)["api_key"]
+			expected := any(ambiguous())
+			if value == "synthetic-literal" {
+				expected = map[string]any{"literal_present": true}
+			}
+			if !reflect.DeepEqual(token, expected) {
+				t.Errorf("style %s reference %t: %v", style, value != "synthetic-literal", token)
+			}
+		}
+	}
+
+	python := os.Getenv("AAVA_PREP_TEST_PYTHON")
+	if python == "" {
+		return
+	}
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(payload)
+	code := `import json,sys
+sys.path.insert(0,sys.argv[1])
+from services.upgrade_prep_inputs import parse_metadata
+for index,case in enumerate(json.load(sys.stdin)):
+ assert parse_metadata(case['text'])==case['metadata'],index
+print('12 block style/reference native/Admin metadata cases passed')`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, python, "-I", "-B", "-c", code, filepath.Join(root, "admin_ui/backend"))
+	command.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	command.Stdin = strings.NewReader(string(data))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("paired block projection failed: %s %v", output, err)
+	}
+	t.Log(string(output))
+}

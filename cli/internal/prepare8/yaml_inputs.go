@@ -81,7 +81,7 @@ func credentialMetadata(original *yaml.Node) any {
 		return ambiguous()
 	}
 	if match := credentialReference.FindStringSubmatch(raw); match != nil {
-		if node.Value != raw {
+		if node.Value != raw || node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 			return ambiguous()
 		}
 		kind := "bare"
